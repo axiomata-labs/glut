@@ -41,11 +41,12 @@ const PRIVATE_DIRS: [&str; 3] = [".git", ".hg", ".jj"];
 /// into `.git/config` (`core.fsmonitor`, an alias with `!`) runs as the owner at their next `git status`; a role, a
 /// task file or an agent's settings — the harness's own rules in `.glut/` included — would be obeyed by the next
 /// session. Security audit of HS1, 2026-10-13.
-pub(crate) const PROTECTED_DIRS: [&str; 10] = [
+pub(crate) const PROTECTED_DIRS: [&str; 11] = [
     ".git",
     ".hg",
     ".jj",
     ".axiomata",
+    ".lohe",
     ".claude",
     ".opencode",
     ".vscode",
@@ -1429,6 +1430,7 @@ mod tests {
             "sub/.git/hooks/pre-commit",
             ".claude/settings.json",
             ".axiomata/tasks.json",
+            ".lohe/tasks.json",
             "a/.mcp.json",
             "opencode.json",
         ] {

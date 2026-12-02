@@ -44,9 +44,10 @@ const HOME_WRITABLE: [&str; 6] = [
 /// Files below the home folder a command may write: cargo's lock on its package cache.
 const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 
-/// Folders and files below the home folder no command reads: keys and credentials, Axiomata's and the harness's own
-/// configuration (`~/.axiomata/config.toml` holds API keys), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 65] = [
+/// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
+/// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
+/// secrets of its agent sessions), other agents' credentials, browser and mail data.
+const HOME_SECRETS: [&str; 66] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -72,6 +73,7 @@ const HOME_SECRETS: [&str; 65] = [
     ".kube",
     "Library/Keychains",
     ".axiomata",
+    ".lohe",
     ".glut",
     ".local/share/opencode",
     ".config/opencode",
@@ -119,9 +121,10 @@ const HOME_SECRETS: [&str; 65] = [
 /// Names in the working folder no command writes (the same configuration the file tools protect; the git folder is
 /// handled on its own: commits may write it). Public for what else must not bring them in: a pane's worktree merged
 /// back (T36a) would put them in the owner's folder.
-pub const PROTECTED_IN_ROOT: [&str; 11] = [
+pub const PROTECTED_IN_ROOT: [&str; 12] = [
     ".glut",
     ".axiomata",
+    ".lohe",
     ".claude",
     ".opencode",
     ".vscode",
@@ -934,7 +937,7 @@ mod tests {
         let user = Path::new("/nowhere/user");
         let glut = Path::new("/nowhere/glut-home");
         let found = secrets_in(user, Some(glut), &[]);
-        for rel in [".ssh", ".aws", ".glut"] {
+        for rel in [".ssh", ".aws", ".glut", ".axiomata", ".lohe"] {
             assert!(found.contains(&user.join(rel)), "{rel} of the user's home");
             assert!(found.contains(&glut.join(rel)), "{rel} of Glut's home");
         }
