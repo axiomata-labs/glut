@@ -72,10 +72,20 @@ each other, plans that run while you sleep, and your editor at hand.
 
 ## A look
 
-| A first task | The arena | Neovim |
-|---|---|---|
-| ![Glut after a first task: the failing tests found, two bugs fixed, the steps it took on the left, its side panel on the right](docs/images/scene-1.png) | ![Three models' results side by side in the arena's card, the chosen one's diff below](docs/images/scene-5.png) | ![Glut's edit as a Neovim diff, the owner's own line on its right side, Glut's question beside it](docs/images/scene-8.png) |
-| failing tests found and fixed, every step shown | three models blind, their time, cost and diff | an edit as a diff in your editor, your change in it |
+**Glut asks before a change.** The model wants to commit; you pick how far the yes reaches: this once, `git add *`
+and `git commit *` for the session, or all of `git`. The `cat .env` above it was refused by the sandbox, and the side
+panel shows every judgement of the turn.
+
+![Glut's question card for a git commit, with the scopes to allow it once, for git add and git commit, or for all of git; the refused cat .env in red above it; the gate panel on the right with every judgement](docs/images/scene-2.png)
+
+**The arena runs one task on several models, blind.** Their time, cost, tokens and diff side by side; you take the
+one you want.
+
+![Three models' results in the arena's card, with time, cost and tokens, the first one's diff below](docs/images/scene-5.png)
+
+**Your editor shows Glut's edit as a diff.** Change it there before you answer, and Glut writes your version.
+
+![Glut's edit as a Neovim diff, the owner's own line on its right side, Glut's question beside it](docs/images/scene-8.png)
 
 Every scene is a real run; [the website](https://glut-ai.com) replays ten of them as text.
 
