@@ -477,8 +477,8 @@ pub const COMMANDS: [Command; 71] = [
         Topic::Settings,
         "update",
         "[on|off]",
-        "whether Glut looks once a day for a newer version (at glut-ai.com) and shows it in the footer — /update \
-         alone shows the command that updates this Glut",
+        "whether Glut looks once a day for a newer version (at glut-ai.com) and for your plugins' updates, and \
+         shows them in the footer — /update alone shows the command that updates this Glut",
     ),
     command(
         Topic::Settings,

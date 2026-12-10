@@ -1899,10 +1899,12 @@ impl App {
                 match prefs::set_update_check(&self.parts.home, on) {
                     Ok(()) if on => {
                         crate::version::auto(&self.parts.home, true);
+                        crate::version::plugins_auto(&self.parts.home, true);
                         self.say(tr!(update_on).to_owned());
                     }
                     Ok(()) => {
                         crate::version::forget_available();
+                        crate::version::forget_plugins_waiting();
                         self.say(tr!(update_off).to_owned());
                     }
                     Err(reason) => self.transcript.note(reason, Tone::Fault),

@@ -18,6 +18,7 @@ mod texts;
 pub mod keychain;
 pub mod mcp_servers;
 pub mod models;
+mod plugin;
 pub mod providers;
 pub mod sandbox;
 pub mod trust;
@@ -96,6 +97,10 @@ pub enum Command {
     /// The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands.
     #[command(subcommand)]
     Trust(trust::TrustCommand),
+    /// The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only
+    /// through its gate.
+    #[command(subcommand)]
+    Plugin(plugin::PluginCommand),
 }
 
 /// Writes each event as one JSON line, flushed at once so a reader sees it while the run goes on.
@@ -267,6 +272,7 @@ pub async fn dispatch(command: Command) -> ExitCode {
         Command::Keychain(command) => keychain::run(command),
         Command::Sandbox(command) => sandbox::run(command),
         Command::Trust(command) => trust::run(command),
+        Command::Plugin(command) => plugin::run(command),
     }
 }
 

@@ -327,6 +327,100 @@ crate::catalog! {
         route_chosen: &'static str,
         /// `/route`: a host at the end, too slow or unreliable.
         route_slow: &'static str,
+        /// Changing a plugin: the owner's word alone.
+        plugin_owners_only: &'static str,
+        /// No plugins (none installed).
+        plugins_none: &'static str,
+        /// `glut plugin back` done: `{id}`, `{version}`.
+        plugin_back: &'static str,
+        /// A plugin switched on: `{id}`.
+        plugin_switched_on: &'static str,
+        /// A plugin switched off: `{id}`.
+        plugin_switched_off: &'static str,
+        /// A right granted: `{id}`, `{right}`.
+        plugin_right_granted: &'static str,
+        /// A right taken back: `{id}`, `{right}`.
+        plugin_right_taken: &'static str,
+        /// Updating by itself allowed: `{id}`.
+        plugin_auto_on: &'static str,
+        /// Updating by itself refused: `{id}`.
+        plugin_auto_off: &'static str,
+        /// One plugin of `glut plugin list`: `{name}`, `{id}`, `{version}`, `{switch}` (on/off), `{publisher}`.
+        plugin_line: &'static str,
+        /// A plugin's state: on.
+        plugin_is_on: &'static str,
+        /// A plugin's state: off.
+        plugin_is_off: &'static str,
+        /// Where a plugin holds no right.
+        plugin_no_rights: &'static str,
+        /// The rights a plugin holds: `{rights}`.
+        plugin_rights_held: &'static str,
+        /// Under a plugin that updates itself.
+        plugin_updates_itself: &'static str,
+        /// An update waits: `{version}`, `{id}`.
+        plugin_update_waits: &'static str,
+        /// The version one step back: `{version}`, `{id}`.
+        plugin_step_back: &'static str,
+        /// What a release is: `{name}`, `{id}`, `{version}`, `{publisher}`.
+        plugin_offer: &'static str,
+        /// The installed version it replaces: `{version}`.
+        plugin_offer_replaces: &'static str,
+        /// A plugin that asks for no right.
+        plugin_asks_nothing: &'static str,
+        /// Before the rights a plugin asks for.
+        plugin_asks: &'static str,
+        /// A right the installed version did not ask for: `{line}`.
+        plugin_right_new: &'static str,
+        /// More memory than usual: `{mib}`.
+        plugin_memory: &'static str,
+        /// The right `tool`.
+        right_tool: &'static str,
+        /// The right `command`.
+        right_command: &'static str,
+        /// The right `files`.
+        right_files: &'static str,
+        /// The right `storage`.
+        right_storage: &'static str,
+        /// No terminal to ask on.
+        plugin_needs_yes: &'static str,
+        /// Fetching a release: `{source}`.
+        plugin_fetching: &'static str,
+        /// The question before an install.
+        plugin_install_ask: &'static str,
+        /// The owner said no.
+        plugin_nothing_changed: &'static str,
+        /// Installed: `{name}`, `{version}`.
+        plugin_installed: &'static str,
+        /// Before a plugin's tools.
+        plugin_tools: &'static str,
+        /// A tool left out: `{line}`.
+        plugin_tool_left_out: &'static str,
+        /// Its tools could not be listed: `{reason}`.
+        plugin_tools_unlisted: &'static str,
+        /// No newer release: `{id}`, `{version}`.
+        plugin_up_to_date: &'static str,
+        /// An update that asks for more.
+        plugin_asks_more: &'static str,
+        /// The question before such an update.
+        plugin_update_ask: &'static str,
+        /// Updated: `{id}`, `{version}`.
+        plugin_updated: &'static str,
+        /// The question before removing: `{id}`.
+        plugin_remove_ask: &'static str,
+        /// Removed: `{id}`.
+        plugin_removed: &'static str,
+        /// Where a plugin came from when it is a folder here: `{path}`.
+        plugin_from_folder: &'static str,
+        /// A right loaded with the plugin taken back: `{id}`, `{right}`.
+        plugin_right_taken_later: &'static str,
+        /// Under an offer no newer than what is installed: `{version}`.
+        plugin_not_newer: &'static str,
+        /// A hook of Glut's the update answers that the installed version did not: `{hook}`.
+        plugin_hook_new: &'static str,
+        /// After updating every plugin, how many failed: `{n}`.
+        plugin_updates_failed: &'static str,
+        /// No such plugin installed: `{id}`.
+        plugin_not_installed: &'static str,
     }
 }
 

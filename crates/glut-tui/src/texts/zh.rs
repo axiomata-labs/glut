@@ -674,8 +674,8 @@ pub const TEXTS: Texts = Texts {
     steps_set: "从现在起一个回合最多 {n} 步",
     steps_bad: "/maxsteps 需要 1 到 {most} 之间的数字",
     update_now: "每天检查一次新版 Glut：{state} — /update on 或 off",
-    update_on: "Glut 每天在 glut-ai.com 检查一次新版本，并在底栏显示",
-    update_off: "Glut 不再检查新版本",
+    update_on: "Glut 每天在 glut-ai.com 检查一次新版本，并在插件的来源处检查其更新，在底栏显示",
+    update_off: "Glut 不再检查新版本，也不再检查插件的更新",
     update_available: "Glut {version} 已发布 — 更新命令：{commands}",
     update_current: "此 Glut（{version}）是 Glut 所知的最新版本",
     news_title: "{version} 新内容",
@@ -1146,6 +1146,64 @@ pub const TEXTS: Texts = Texts {
     ],
     setup_provider_prompt: "提供商：",
     cli: &[
+        (
+            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only through its gate",
+            "所有者在 ~/.glut/plugins 中的插件：向模型提供工具、只能通过 Glut 的 Gate 访问 Glut 的 WebAssembly 组件",
+        ),
+        (
+            "Shows the installed plugins: version, on or off, the rights they hold, an update waiting",
+            "显示已安装的插件：版本、开启或关闭、所持权限、等待中的更新",
+        ),
+        (
+            "Installs a plugin from a release — owner/repo on GitHub, the address of a release's plugin.json, or a folder — after showing what it is and the rights it asks for",
+            "从发布版安装插件 — GitHub 上的 owner/repo、发布版 plugin.json 的地址或一个文件夹 — 先展示它是什么以及它要求的权限",
+        ),
+        (
+            "Looks for a newer release of one plugin, or of every one, and installs it — asking first where it wants more than the installed version",
+            "为一个或所有插件查找更新的发布版并安装 — 若要求的比已安装版本更多则先询问",
+        ),
+        (
+            "Goes back to the version before, and forward again with a second call",
+            "回到上一个版本，再调用一次则前进回来",
+        ),
+        (
+            "Removes a plugin with everything it stored",
+            "删除插件及其保存的所有内容",
+        ),
+        (
+            "Switches a plugin on: its tools are offered from the next session on",
+            "开启插件：其工具从下一个会话起提供",
+        ),
+        (
+            "Switches a plugin off: nothing of it runs",
+            "关闭插件：它的任何部分都不会运行",
+        ),
+        (
+            "Grants or takes back one of the rights a plugin asks for",
+            "授予或收回插件要求的某项权限",
+        ),
+        (
+            "Lets a plugin install an update by itself where the update asks for nothing more — or not",
+            "允许插件自行安装不要求更多权限的更新 — 或不允许",
+        ),
+        (
+            "owner/repo, an address, or a folder",
+            "owner/repo、地址或文件夹",
+        ),
+        (
+            "Say yes in the command instead of being asked",
+            "在命令中表示同意，而不是被询问",
+        ),
+        (
+            "The plugin's id; every plugin when left out",
+            "插件的 id；省略时为所有插件",
+        ),
+        ("The plugin's id", "插件的 id"),
+        (
+            "tool, command, files or storage",
+            "tool、command、files 或 storage",
+        ),
+        ("on or off", "on 或 off"),
         (
             "Cleans Glut's own data in ~/.glut by the owner's terms: old snapshots, journals and sessions, and what \
              only they held",
@@ -2104,6 +2162,7 @@ pub const TEXTS: Texts = Texts {
     ask_unsandboxed: "沙箱之外",
     ask_unsandboxed_line: "在没有沙箱的情况下运行：除了你的回答，没有任何东西约束它 — 最多允许一次",
     update_footer: "↑ {version} 可更新",
+    plugins_update_footer: "↑ 插件：{n} (glut plugin update)",
     keychain_footer: "🔑 开放",
     ide_connected: "已连接到 {ide} — 你在那里的工作会随消息一起发送",
     ide_rename_here: "此次重命名涉及的文件多于编辑器能以 diff 显示的数量——请在 Glut 中回答",
@@ -2125,6 +2184,7 @@ pub const TEXTS: Texts = Texts {
         "隔离区",
         "竞技场",
         "版本",
+        "插件",
         "其他",
     ],
     clean_item: "{name}：{bytes}",

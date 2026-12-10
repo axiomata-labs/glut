@@ -238,7 +238,15 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   no second model judges its command, the shell starts it in the run's
   folder and carries no `cd` over, a read gets the whole text and a listing bare names. Never answer a plugin's call
   anywhere else; outside a serving run (a library's own toolbox call) every one is refused, and a call whose future
-  is dropped is ended (`EndsWith`).
+  is dropped is ended (`EndsWith`). Only the owner manages them: `glut plugin` (`cli/plugin.rs`) refuses every change
+  under `GLUT_SANDBOXED` (the sandbox's write-deny on `~/.glut` is the barrier, the variable a second word), shows every
+  reason an update asks for more before the owner's yes — typed on a terminal or `--yes`, never piped input — and runs
+  on a thread of its own (the shared host's client blocks). The TUI looks for updates once a day beside Glut's own
+  (`version::plugins_auto`, the same `/update` word) on an engine and a thread of its own, the manifest alone until one
+  is newer; one from a folder never updates itself (anything may write there). `glut clean` counts `plugins` and never
+  removes one. A right of Glut's (`tool`, `command`, `files`) is read again from disk at every tool call
+  (`Call.granted`), so one another Glut took back holds from the next call; a grant and `storage` count from the next
+  start.
 - **Glut windows talk through Glut alone** (T83, `crates/glut-tui/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes

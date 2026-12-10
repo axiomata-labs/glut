@@ -818,8 +818,8 @@ pub const TEXTS: Texts = Texts {
     steps_set: "un tour fait désormais au plus {n} étapes",
     steps_bad: "/maxsteps prend un nombre de 1 à {most}",
     update_now: "chercher une fois par jour un Glut plus récent : {state} — /update on ou off",
-    update_on: "Glut cherche une fois par jour sur glut-ai.com une version plus récente et l'indique dans le pied",
-    update_off: "Glut ne cherche plus de version plus récente",
+    update_on: "Glut cherche une fois par jour sur glut-ai.com une version plus récente, et là d'où viennent tes plugins les leurs, et les indique dans le pied",
+    update_off: "Glut ne cherche plus de version plus récente, ni de mises à jour de tes plugins",
     update_available: "Glut {version} est sorti — mettre à jour avec : {commands}",
     update_current: "ce Glut ({version}) est le plus récent que Glut connaisse",
     news_title: "Nouveau dans {version}",
@@ -1318,6 +1318,64 @@ code",
     ],
     setup_provider_prompt: "Fournisseur :",
     cli: &[
+        (
+            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only through its gate",
+            "Les plugins du propriétaire dans ~/.glut/plugins : des composants WebAssembly qui proposent des outils au modèle et n'atteignent Glut qu'à travers son Gate",
+        ),
+        (
+            "Shows the installed plugins: version, on or off, the rights they hold, an update waiting",
+            "Affiche les plugins installés : version, activé ou non, leurs droits, une mise à jour en attente",
+        ),
+        (
+            "Installs a plugin from a release — owner/repo on GitHub, the address of a release's plugin.json, or a folder — after showing what it is and the rights it asks for",
+            "Installe un plugin depuis une release — owner/repo sur GitHub, l'adresse du plugin.json d'une release, ou un dossier — après avoir montré ce qu'il est et les droits qu'il demande",
+        ),
+        (
+            "Looks for a newer release of one plugin, or of every one, and installs it — asking first where it wants more than the installed version",
+            "Cherche une release plus récente d'un plugin, ou de tous, et l'installe — en demandant d'abord s'il veut plus que la version installée",
+        ),
+        (
+            "Goes back to the version before, and forward again with a second call",
+            "Revient à la version précédente, et repart en avant avec un second appel",
+        ),
+        (
+            "Removes a plugin with everything it stored",
+            "Supprime un plugin avec tout ce qu'il a stocké",
+        ),
+        (
+            "Switches a plugin on: its tools are offered from the next session on",
+            "Active un plugin : ses outils sont proposés dès la prochaine session",
+        ),
+        (
+            "Switches a plugin off: nothing of it runs",
+            "Désactive un plugin : rien de lui ne s'exécute",
+        ),
+        (
+            "Grants or takes back one of the rights a plugin asks for",
+            "Accorde ou retire l'un des droits qu'un plugin demande",
+        ),
+        (
+            "Lets a plugin install an update by itself where the update asks for nothing more — or not",
+            "Laisse un plugin installer seul une mise à jour qui ne demande rien de plus — ou non",
+        ),
+        (
+            "owner/repo, an address, or a folder",
+            "owner/repo, une adresse ou un dossier",
+        ),
+        (
+            "Say yes in the command instead of being asked",
+            "Dire oui dans la commande au lieu d'être interrogé",
+        ),
+        (
+            "The plugin's id; every plugin when left out",
+            "L'id du plugin ; tous les plugins s'il est omis",
+        ),
+        ("The plugin's id", "L'id du plugin"),
+        (
+            "tool, command, files or storage",
+            "tool, command, files ou storage",
+        ),
+        ("on or off", "on ou off"),
         (
             "Cleans Glut's own data in ~/.glut by the owner's terms: old snapshots, journals and sessions, and what \
              only they held",
@@ -2391,6 +2449,7 @@ code",
     ask_unsandboxed: "hors du bac à sable",
     ask_unsandboxed_line: "s’exécute SANS bac à sable : rien ne le retient que votre réponse — autorisé une fois au plus",
     update_footer: "↑ {version} disponible",
+    plugins_update_footer: "↑ plugins : {n} (glut plugin update)",
     keychain_footer: "🔑 ouvert",
     ide_connected: "relié à {ide} — ce sur quoi tu y travailles accompagne tes messages",
     ide_rename_here: "ce renommage touche plus de fichiers que l'éditeur n'en montre en diffs — réponds dans Glut",
@@ -2412,6 +2471,7 @@ code",
         "quarantaine",
         "arène",
         "Version",
+        "plugins",
         "autres",
     ],
     clean_item: "{name} : {bytes}",

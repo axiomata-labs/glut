@@ -181,6 +181,87 @@ pub fn auto(home: &Path, setting: bool) {
     });
 }
 
+/// The owner's plugins whose newer release waits for their word (plans glut-plugins P4), for the footer.
+static PLUGINS_WAITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The plugins whose update waits for the owner (`glut plugin update`).
+pub fn plugins_waiting() -> Vec<String> {
+    PLUGINS_WAITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Forgets the plugins' waiting updates, as [`forget_available`] Glut's own.
+pub fn forget_plugins_waiting() {
+    set_plugins_waiting(Vec::new());
+}
+
+fn set_plugins_waiting(ids: Vec<String>) {
+    *PLUGINS_WAITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = ids;
+}
+
+/// At a window's start, beside [`auto`] and under the same word of the owner's (plans glut-plugins P4): the plugins'
+/// updates found before show at once, and each plugin not looked at within a day is looked at again, in the
+/// background. An update that asks for nothing more installs itself where the owner allowed it; every other waits for
+/// `glut plugin update`. It works on an engine of its own: what it installs, this window's sessions — whose plugins
+/// were loaded as they began — see at the next start, so a plugin never changes during a run. Its thread is no task
+/// of the runtime's: a window that closes does not wait for a slow publisher (an install is written to a side folder
+/// and moved in whole, so leaving midway leaves the plugin as it was).
+pub fn plugins_auto(home: &Path, setting: bool) {
+    if !ON_ITS_OWN.load(std::sync::atomic::Ordering::Relaxed) || !allowed(home, setting) {
+        return;
+    }
+    let root = glut::plugins::root(home);
+    if !root.is_dir() {
+        return;
+    }
+    let looked = std::thread::Builder::new()
+        .name("glut-plugin-updates".into())
+        .spawn(move || {
+            let log: glut::plugins::LogSink = std::sync::Arc::new(|id, level, line| {
+                glut::plugins::note(&format!("{id}: {level:?}: {line}"));
+            });
+            let plugins = match glut::plugins::open(root, glut::lang::current().code(), log) {
+                Ok(plugins) => plugins,
+                Err(err) => {
+                    glut::plugins::note(&format!("updates not looked for: {err}"));
+                    return;
+                }
+            };
+            let waiting = |plugins: &glut::plugins::Plugins| -> Vec<String> {
+                plugins
+                    .list()
+                    .into_iter()
+                    .filter(|installed| installed.state.available.is_some())
+                    .map(|installed| installed.manifest.id)
+                    .collect()
+            };
+            set_plugins_waiting(waiting(&plugins));
+            for checked in plugins.check_due() {
+                match checked {
+                    glut::plugins::Checked::Updated { id, version } => {
+                        glut::plugins::note(&format!("{id}: updated itself to {version}"));
+                    }
+                    glut::plugins::Checked::Waiting(offer) => glut::plugins::note(&format!(
+                        "{}: {} waits for glut plugin update",
+                        offer.manifest.id, offer.manifest.version
+                    )),
+                    glut::plugins::Checked::Failed { id, error } => {
+                        glut::plugins::note(&format!("{id}: no update looked for: {error}"));
+                    }
+                    glut::plugins::Checked::Current(_) => {}
+                }
+            }
+            set_plugins_waiting(waiting(&plugins));
+        });
+    if let Err(err) = looked {
+        glut::plugins::note(&format!("updates not looked for: {err}"));
+    }
+}
+
 /// The newest version the site names; `None` on any failure.
 async fn fetch() -> Option<String> {
     let client = reqwest::Client::builder()

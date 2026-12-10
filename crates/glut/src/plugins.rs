@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use axiomata_plugin::semver::Version;
 use axiomata_plugin::wasmtime::component::{ComponentType, Lift, Linker, Lower};
 use axiomata_plugin::wasmtime::{self, StoreContextMut};
-use axiomata_plugin::{App, Limits, LogSink, Plugged, Plugins};
+use axiomata_plugin::{App, Limits, Plugged};
+/// The shared host's own, for a caller that manages the owner's plugins (`glut plugin`, the daily look for updates).
+pub use axiomata_plugin::{Checked, Installed, LogSink, Offer, Plugins};
 use serde_json::Value;
 
 use crate::model::ToolSpec;
@@ -107,6 +109,9 @@ pub trait Host: Send + Sync {
 /// The tool call a plugin runs for on this thread: whose it is, and what it has asked of Glut so far.
 struct Call {
     host: Arc<dyn Host>,
+    /// The rights the owner's state granted as the tool call began, read from disk: a right taken back from another
+    /// Glut (`glut plugin right … off`) holds from the next tool call, though this process loaded the plugin before.
+    granted: Vec<String>,
     calls: u32,
     spent: Duration,
 }
@@ -116,6 +121,14 @@ thread_local! {
     /// process — reaches the session whose call runs, and nothing else does. A plugin call is synchronous: its
     /// imports run on the thread that called it.
     static CALL: RefCell<Option<Call>> = const { RefCell::new(None) };
+}
+
+/// The folder of the owner's plugins in `~/.glut`.
+pub const FOLDER: &str = "plugins";
+
+/// Where the owner's plugins are kept: `~/.glut/plugins` below `home`.
+pub fn root(home: &std::path::Path) -> PathBuf {
+    home.join(crate::providers::DIR).join(FOLDER)
 }
 
 /// Opens the plugins kept under `root` (`~/.glut/plugins`), with Glut's calls linked.
@@ -133,7 +146,7 @@ static LOG: std::sync::Mutex<std::collections::VecDeque<String>> =
 
 /// Keeps `line` among the latest [`KEPT_LOG_LINES`], as text a terminal cannot take for a command, its `[glut]`
 /// quoted (T89): it is a plugin's word.
-pub(crate) fn note(line: &str) {
+pub fn note(line: &str) {
     let line = crate::planning::unforged(crate::permissions::printable(line));
     let mut log = LOG
         .lock()
@@ -159,10 +172,7 @@ pub fn log() -> Vec<String> {
 /// Blocks while the engine starts: call it where a thread may wait.
 pub fn owners() -> Option<Arc<Plugins>> {
     static OWNERS: OnceLock<Option<Arc<Plugins>>> = OnceLock::new();
-    let root = crate::permissions::settings::home_dir()
-        .ok()?
-        .join(".glut")
-        .join("plugins");
+    let root = root(&crate::permissions::settings::home_dir().ok()?);
     if !root.is_dir() {
         return None;
     }
@@ -259,6 +269,9 @@ fn into_glut<R>(
         let Some(call) = slot.as_mut() else {
             return Err("Glut runs no tool call of this plugin now".to_owned());
         };
+        if !call.granted.iter().any(|had| had == right) {
+            return Err(format!("not granted: {right}"));
+        }
         if call.calls >= MAX_CALLS_INTO_GLUT {
             return Err(format!(
                 "this tool call asked Glut {MAX_CALLS_INTO_GLUT} times, the most it may"
@@ -319,12 +332,18 @@ pub fn model_name(plugin: &str, tool: &str) -> String {
 /// Whether `id` is enabled, holds the right [`TOOL`] and provides both hooks: else Glut neither lists nor calls its
 /// tools.
 fn offers_tools(plugins: &Plugins, id: &str) -> Result<bool, String> {
+    Ok(granted_if_offering(plugins, id)?.is_some())
+}
+
+/// The rights `id` holds now, read from its state on disk, where [`offers_tools`] says yes.
+fn granted_if_offering(plugins: &Plugins, id: &str) -> Result<Option<Vec<String>>, String> {
     let installed = plugins.installed(id).map_err(|err| err.to_string())?;
     let provides = |hook: &str| installed.manifest.provides.iter().any(|had| had == hook);
-    Ok(installed.state.enabled
+    let offering = installed.state.enabled
         && installed.state.granted.iter().any(|right| right == TOOL)
         && provides(TOOLS_HOOK)
-        && provides(CALL_HOOK))
+        && provides(CALL_HOOK);
+    Ok(offering.then_some(installed.state.granted))
 }
 
 /// The tools `id` offers, or none where [`offers_tools`] says no. A tool whose name, description or schema does not
@@ -438,10 +457,10 @@ pub fn call_tool(
     tool: &str,
     arguments: &Value,
 ) -> Result<String, String> {
-    if !offers_tools(plugins, id)? {
+    let Some(granted) = granted_if_offering(plugins, id)? else {
         return Err(format!("the plugin {id} offers no tools now"));
-    }
-    let _session = Session::enter(Some(host));
+    };
+    let _session = Session::enter(Some((host, granted)));
     let (answer,) = plugins
         .call::<(String, String), (Result<String, String>,)>(
             id,
@@ -638,9 +657,10 @@ impl Drop for EndsWith {
 struct Session(Option<Call>);
 
 impl Session {
-    fn enter(host: Option<Arc<dyn Host>>) -> Self {
-        let call = host.map(|host| Call {
+    fn enter(host: Option<(Arc<dyn Host>, Vec<String>)>) -> Self {
+        let call = host.map(|(host, granted)| Call {
             host,
+            granted,
             calls: 0,
             spent: Duration::ZERO,
         });
@@ -678,15 +698,14 @@ pub(crate) mod testing {
         format!("{:x}", sha2::Sha256::digest(bytes))
     }
 
-    /// The test plugin installed from a release folder with `rights`.
-    pub(crate) fn installed(tag: &str, rights: &[&str]) -> Plugins {
-        let dir = scratch(tag);
-        let release = dir.join("release");
+    /// A release folder of the test plugin in `dir`, at `version` with `rights`.
+    pub(crate) fn release(dir: &std::path::Path, version: &str, rights: &[&str]) -> PathBuf {
+        let release = dir.join(format!("release-{version}"));
         std::fs::create_dir_all(&release).unwrap();
         let manifest = serde_json::json!({
             "id": "test",
             "name": "Test",
-            "version": "0.1.0",
+            "version": version,
             "app": "glut",
             "interface": "0.1.0",
             "description": "Glut's test plugin",
@@ -697,8 +716,20 @@ pub(crate) mod testing {
         });
         std::fs::write(release.join("plugin.json"), manifest.to_string()).unwrap();
         std::fs::write(release.join("plugin.wasm"), PLUGIN).unwrap();
+        release
+    }
+
+    /// The owner's plugins in `dir`, none installed.
+    pub(crate) fn opened(dir: &std::path::Path) -> Plugins {
         let log: LogSink = Arc::new(|_, _, _| {});
-        let plugins = open(dir.join("plugins"), "de", log).expect("the plugins open");
+        open(dir.join("plugins"), "de", log).expect("the plugins open")
+    }
+
+    /// The test plugin installed from a release folder with `rights`.
+    pub(crate) fn installed(tag: &str, rights: &[&str]) -> Plugins {
+        let dir = scratch(tag);
+        let release = release(&dir, "0.1.0", rights);
+        let plugins = opened(&dir);
         let offer = plugins
             .fetch(&release.display().to_string())
             .expect("fetched");
@@ -913,7 +944,10 @@ mod tests {
     #[test]
     fn listing_tools_reaches_no_session_even_inside_a_tool_call() {
         let plugins = installed("list", &[TOOL, COMMAND, FILES]);
-        let _inside = Session::enter(Some(Arc::new(Noted::default())));
+        let _inside = Session::enter(Some((
+            Arc::new(Noted::default()) as Arc<dyn Host>,
+            vec![COMMAND.to_owned(), FILES.to_owned()],
+        )));
         let (tools, _) = tools(&plugins, "test").expect("its tools");
         assert!(
             !tools.iter().any(|tool| tool.tool == "leaked"),
@@ -1039,6 +1073,29 @@ mod tests {
             .call("plugin__test__echo", r#"{"text":"hallo"}"#)
             .await;
         assert!(!ok, "a guessed name stays refused");
+    }
+
+    #[test]
+    fn a_right_another_glut_takes_back_holds_from_the_next_tool_call() {
+        let dir = scratch("other");
+        let release = release(&dir, "0.1.0", &[TOOL, COMMAND, FILES]);
+        let here = opened(&dir);
+        here.install(here.fetch(&release.display().to_string()).unwrap())
+            .unwrap();
+        let host = Arc::new(Noted::default());
+        let run = || {
+            call_tool(
+                &here,
+                host.clone(),
+                "test",
+                "run",
+                &serde_json::json!({"command": "ls"}),
+            )
+        };
+        assert_eq!(run(), Ok("ran ls".into()), "loaded, and running");
+        // Another Glut's `glut plugin right test command off`: this process keeps the plugin it loaded.
+        opened(&dir).set_right("test", COMMAND, false).unwrap();
+        assert_eq!(run(), Err("not granted: command".into()));
     }
 
     #[test]

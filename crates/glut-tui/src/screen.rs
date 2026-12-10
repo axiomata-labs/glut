@@ -190,6 +190,8 @@ async fn run_switching(
     }
     // #159: once a day, in the background, whether a newer Glut is out — the owner's terminal UI only.
     crate::version::auto(&app.parts.home, app.parts.update_check);
+    // P4: the plugins' updates likewise, under the same word.
+    crate::version::plugins_auto(&app.parts.home, app.parts.update_check);
     let (mut panes, mut inlets) = Panes::new(app, from_session, host.may_split(), servers);
     // `glut -c` goes on with the folder's newest session, and offers the panes kept with it (TUI9e) — not when a
     // first message, a pick or a lost turn has the first word.

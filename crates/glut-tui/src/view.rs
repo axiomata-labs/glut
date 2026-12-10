@@ -1947,6 +1947,15 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
             2,
         ));
     }
+    // P4: a plugin's update waits for `glut plugin update`.
+    let waiting = crate::version::plugins_waiting();
+    if !waiting.is_empty() {
+        segments.push(Segment::marked(
+            tr!(plugins_update_footer, n = waiting.len()),
+            theme::c().glow,
+            2,
+        ));
+    }
     let scopes = app
         .ask
         .as_ref()

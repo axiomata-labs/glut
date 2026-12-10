@@ -1,8 +1,8 @@
 //! Glut cleans its own `~/.glut` (T82, `glut clean`, `/clean`): the snapshots, journals and `lean.jsonl` by the
 //! library's passes, the sessions — with their event logs and long results — and the images no kept session holds by
-//! this one; the exports and the Linux sandbox's quarantine are only counted, they are the owner's files. The owner's
-//! terms are in `~/.glut/clean.json` ([`glut::clean::Keep`]); a pass runs on its own once a day as Glut starts, in
-//! the background. Axiomata never touches `~/.glut`: it calls `glut clean --json` and shows what it says.
+//! this one; the exports, the Linux sandbox's quarantine and the plugins are only counted, they are the owner's files.
+//! The owner's terms are in `~/.glut/clean.json` ([`glut::clean::Keep`]); a pass runs on its own once a day as Glut
+//! starts, in the background. Axiomata never touches `~/.glut`: it calls `glut clean --json` and shows what it says.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ const MARKER: &str = "cleaned";
 /// The lock one pass at a time holds, in `~/.glut`: two windows starting together sweep once.
 const LOCK: &str = "clean.lock";
 /// The kinds a report lists, in its order: the fixed words of `--json`.
-pub const ITEMS: [&str; 11] = [
+pub const ITEMS: [&str; 12] = [
     "snapshots",
     "journals",
     "sessions",
@@ -38,6 +38,7 @@ pub const ITEMS: [&str; 11] = [
     "quarantine",
     "arena",
     "version",
+    "plugins",
     "other",
 ];
 /// A bench task's start repository left behind (a window closed mid-task) goes after this long.
@@ -96,8 +97,14 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
     let mut version = Tally::new("version", None);
     version.bytes = std::fs::metadata(&kept).map_or(0, |meta| meta.len());
     version.count = u64::from(kept.is_file());
+    // The owner's plugins and their storage: only counted — they go by `glut plugin remove`, never by age.
+    let installed = glut_dir.join(glut::plugins::FOLDER);
+    let mut plugins = Tally::new("plugins", None);
+    plugins.bytes = glut::clean::size_of(&installed);
+    plugins.count = glut::clean::entries_in(&installed);
     let mut items = vec![
         snapshots, journals, sessions, results, images, exports, lean, quarantine, arena, version,
+        plugins,
     ];
     let mut other = Tally::new("other", None);
     other.bytes = total_bytes.saturating_sub(items.iter().map(|item| item.bytes).sum());
@@ -879,6 +886,26 @@ mod tests {
         std::fs::remove_file(runs.join("run-1.jsonl")).unwrap();
         clean(&home, &Keep::default(), false);
         assert!(!images.join(&name).exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_plugins_are_counted_and_never_removed_however_old() {
+        let home = home("plugins");
+        let storage = home.join(".glut/plugins/test/storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("kept"), b"twelve bytes").unwrap();
+        aged(&storage.join("kept"), 400);
+        clean(&home, &Keep::default(), false);
+        let counted = clean(&home, &Keep::default(), true);
+        let item = counted
+            .items
+            .iter()
+            .find(|item| item.name == "plugins")
+            .unwrap();
+        assert!(item.bytes >= 12 && item.count >= 1, "{item:?}");
+        assert_eq!(item.freeable_bytes, 0);
+        assert!(storage.join("kept").is_file());
         let _ = std::fs::remove_dir_all(&home);
     }
 

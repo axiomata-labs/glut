@@ -747,8 +747,8 @@ pub const TEXTS: Texts = Texts {
     steps_set: "これから 1 ターンは最大 {n} ステップです",
     steps_bad: "/maxsteps には 1 から {most} までの数を指定します",
     update_now: "1日1回新しい Glut を確認: {state} — /update on または off",
-    update_on: "Glut は1日1回 glut-ai.com で新しいバージョンを確認し、フッターに表示します",
-    update_off: "Glut は新しいバージョンを確認しません",
+    update_on: "Glut は1日1回 glut-ai.com で新しいバージョンを、プラグインはその提供元で更新を確認し、フッターに表示します",
+    update_off: "Glut は新しいバージョンもプラグインの更新も確認しません",
     update_available: "Glut {version} が出ました — 更新コマンド: {commands}",
     update_current: "この Glut（{version}）は Glut が知る最新版です",
     news_title: "{version} の新機能",
@@ -1220,6 +1220,64 @@ pub const TEXTS: Texts = Texts {
     ],
     setup_provider_prompt: "プロバイダー:",
     cli: &[
+        (
+            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only through its gate",
+            "~/.glut/plugins にあるオーナーのプラグイン: モデルにツールを提供し、Gate を通してのみ Glut に届く WebAssembly コンポーネント",
+        ),
+        (
+            "Shows the installed plugins: version, on or off, the rights they hold, an update waiting",
+            "インストール済みのプラグインを表示します: バージョン、オンかオフか、持っている権限、待機中の更新",
+        ),
+        (
+            "Installs a plugin from a release — owner/repo on GitHub, the address of a release's plugin.json, or a folder — after showing what it is and the rights it asks for",
+            "リリースからプラグインをインストールします — GitHub の owner/repo、リリースの plugin.json のアドレス、またはフォルダー — 何であるかと求める権限を示した後で",
+        ),
+        (
+            "Looks for a newer release of one plugin, or of every one, and installs it — asking first where it wants more than the installed version",
+            "1 つまたはすべてのプラグインの新しいリリースを探してインストールします — インストール済みより多くを求める場合は先に確認します",
+        ),
+        (
+            "Goes back to the version before, and forward again with a second call",
+            "一つ前のバージョンに戻ります。もう一度呼ぶと元に進みます",
+        ),
+        (
+            "Removes a plugin with everything it stored",
+            "プラグインを保存したものすべてと一緒に削除します",
+        ),
+        (
+            "Switches a plugin on: its tools are offered from the next session on",
+            "プラグインをオンにします: ツールは次のセッションから提供されます",
+        ),
+        (
+            "Switches a plugin off: nothing of it runs",
+            "プラグインをオフにします: 何も実行されません",
+        ),
+        (
+            "Grants or takes back one of the rights a plugin asks for",
+            "プラグインが求める権限の 1 つを与えるか取り消します",
+        ),
+        (
+            "Lets a plugin install an update by itself where the update asks for nothing more — or not",
+            "それ以上を求めない更新をプラグインが自分でインストールすることを許可します — またはしません",
+        ),
+        (
+            "owner/repo, an address, or a folder",
+            "owner/repo、アドレス、またはフォルダー",
+        ),
+        (
+            "Say yes in the command instead of being asked",
+            "確認される代わりにコマンドで yes と指定します",
+        ),
+        (
+            "The plugin's id; every plugin when left out",
+            "プラグインの id。省略するとすべてのプラグイン",
+        ),
+        ("The plugin's id", "プラグインの id"),
+        (
+            "tool, command, files or storage",
+            "tool、command、files または storage",
+        ),
+        ("on or off", "on または off"),
         (
             "Cleans Glut's own data in ~/.glut by the owner's terms: old snapshots, journals and sessions, and what \
              only they held",
@@ -2208,6 +2266,7 @@ pub const TEXTS: Texts = Texts {
     ask_unsandboxed: "サンドボックスの外",
     ask_unsandboxed_line: "サンドボックスなしで実行されます：あなたの答え以外に止めるものはありません — 許可は最大1回",
     update_footer: "↑ {version} 利用可能",
+    plugins_update_footer: "↑ プラグイン: {n} (glut plugin update)",
     keychain_footer: "🔑 開",
     ide_connected: "{ide} に接続しました — そこで作業中のものがメッセージに付きます",
     ide_rename_here: "この名前変更はエディタが diff で示せるより多くのファイルに及びます — Glut で答えてください",
@@ -2229,6 +2288,7 @@ pub const TEXTS: Texts = Texts {
         "隔離",
         "アリーナ",
         "バージョン",
+        "プラグイン",
         "その他",
     ],
     clean_item: "{name}：{bytes}",

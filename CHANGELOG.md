@@ -11,10 +11,16 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `plugin__<id>__<tool>`, called without a question in every mode — a rule `plugin__<id>` (or one tool) denies or
   asks. What a plugin does through Glut — a command, reading a file or a folder — goes the way of the model's own: the
   gate judges it (its question names the plugin), the sandbox holds it, hooks see it, the refusals count it, a
-  snapshot comes first. Installing and managing them comes next. For library users: `permissions::Access` has a new
-  variant, `Plugin` — an exhaustive `match` on it needs an arm; `permissions::AskRequest` has a new field, `plugin`
-  (a struct literal needs it, `None` for every ask but a plugin's); the module `glut::plugins`,
-  `permissions::as_plugin`/`plugin` and `setup::owner_plugins`/`add_plugins` are new.
+  snapshot comes first. `glut plugin add owner/repo` installs one after showing what it is and the rights it asks
+  for; `list`, `update`, `back`, `remove`, `on`/`off`, `right` and `auto` manage them. Glut looks for their updates
+  once a day as it does for its own (`/update off` stops both); one that asks for nothing more installs itself
+  where you allowed it, the footer shows those that wait. `glut clean` counts them.
+  For library users: `permissions::Access` has a new variant, `Plugin` — an exhaustive `match` on it needs an arm;
+  `permissions::AskRequest` has a new field, `plugin` (a struct literal needs it, `None` for every ask but a plugin's);
+  the module `glut::plugins`, `permissions::as_plugin`/`plugin` and `setup::owner_plugins`/`add_plugins` are new.
+  `cli::Command` has a new variant, `Plugin` (a `match` over it needs the arm); `plugins::root`, `FOLDER`, `note` and
+  the shared host's `Plugins`, `Installed`, `Offer`, `Checked`, `LogSink` re-exported there are new. `glut clean --json`
+  has a new item, `plugins`, before `other`.
 
 ## [0.1.2] — 2026-11-11
 
