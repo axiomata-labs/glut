@@ -559,6 +559,10 @@ pub async fn build(
     )
     .await
     .map_err(|err| err.to_string())?;
+    if launch.plugins {
+        // What was left out is kept in the plugins' log (`/plugins` shows it), never printed over the screen.
+        setup::add_plugins(&mut tools, setup::owner_plugins().await).await;
+    }
     tools.extend([
         Box::new(tell) as Box<dyn glut::Tool>,
         Box::new(who) as Box<dyn glut::Tool>,

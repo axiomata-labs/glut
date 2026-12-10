@@ -5,6 +5,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+### Added
+
+- **Plugins (in progress)**: the tools of WebAssembly plugins in `~/.glut/plugins` are offered to the model as
+  `plugin__<id>__<tool>`, called without a question in every mode — a rule `plugin__<id>` (or one tool) denies or
+  asks. Installing and managing them comes next. For library users: `permissions::Access` has a new variant,
+  `Plugin` — an exhaustive `match` on it needs an arm; the module `glut::plugins` and `setup::owner_plugins`/
+  `add_plugins` are new.
+
 ## [0.1.2] — 2026-11-11
 
 ### Changed

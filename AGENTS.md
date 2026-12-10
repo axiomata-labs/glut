@@ -224,7 +224,13 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   runs off the plugin's clock. Everything a plugin says — descriptions, every string and key of a schema, results —
   is its own words: cleaned, quoted (T89) after parsing, masked like any tool's result. Only the owner installs;
   `~/.glut/plugins` holds machine code Glut loads into its own process, so no command writes it
-  (`sandbox::GLUT_STATE`).
+  (`sandbox::GLUT_STATE`). A plugin's tool is `Access::Plugin`, allowed in every mode (plan too) unless a rule
+  `plugin__<id>[__<tool>]` denies or asks; a plan's run gets the owner's plugins too (P1: every mode) — safe only while
+  everything it does goes through Glut's own judgement: never give a plugin a way to act that a `plugins::Host` call
+  does not judge. The toolbox gets the owner's plugins only through `setup::add_plugins` (`plugins::owners`, one
+  engine per process, opened only where `~/.glut/plugins` exists), never in an arena (the contained gate refuses them
+  too) or a helper's copy (`Launch::plugins`). A plugin's log and what was left out go to `plugins::log`, never to
+  the terminal the UI owns.
 - **Glut windows talk through Glut alone** (T83, `crates/glut-tui/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes

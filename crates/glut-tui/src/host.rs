@@ -36,6 +36,8 @@ pub struct Launch {
     pub instructions: Instructions,
     /// Which MCP servers the session starts.
     pub servers: Servers,
+    /// Whether the model is offered the tools of the owner's plugins (`~/.glut/plugins`).
+    pub plugins: bool,
     /// The skills' folders beside the owner's and the project's; `None` takes the run's default.
     pub skill_dirs: Option<Vec<PathBuf>>,
     /// The web search.
@@ -94,6 +96,7 @@ impl Launch {
             owner_trust: true,
             instructions: Instructions::Guides,
             servers: Servers::Owner,
+            plugins: true,
             skill_dirs: None,
             search: Search::Owner,
             engine: EngineChoice::Providers { provider, model },

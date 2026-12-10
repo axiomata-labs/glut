@@ -1930,6 +1930,8 @@ impl Panes {
             self.servers.clone()
         };
         let mut launch = launch_beside(app, servers);
+        // Nor a plugin: what it runs through Glut would run on the copy's word, outside the lead's view.
+        launch.plugins = !copy;
         launch.gate.mode = Some(app.mode());
         launch.gate.allow = app.sender().granted;
         if queued.asked.model.is_some() || queued.asked.provider.is_some() {
@@ -4665,6 +4667,8 @@ impl Panes {
         let sandboxed = session::sandboxed(&self.list[from].app.parts);
         // Unattended: none of the owner's servers, which run outside the sandbox, and no message to another pane.
         let mut launch = launch_beside(&self.list[from].app, crate::host::Servers::None);
+        // Nor a plugin: an arena compares models on the same tools, Glut's own.
+        launch.plugins = false;
         launch.gate.deny.push("tell".to_owned());
         launch.cwd = tree.place.clone();
         launch.engine = crate::host::EngineChoice::Providers {

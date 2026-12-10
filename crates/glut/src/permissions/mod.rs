@@ -48,6 +48,10 @@ pub enum Access {
     /// An MCP tool call (HS5): the server's name and the tool's own name on it. The model sees it as
     /// `mcp__<server>__<tool>`, which is what the rules are written as.
     Mcp { server: String, tool: String },
+    /// A plugin's tool (glut-plugins P1): the plugin's id and the tool's own name. The model sees it as
+    /// `plugin__<id>__<tool>`, which is what the rules are written as. Allowed in every mode unless a rule says
+    /// otherwise: a plugin changes nothing by itself, and what it does through Glut is judged on its own.
+    Plugin { plugin: String, tool: String },
     /// Only the run's own state (`bash_output`, `kill_shell`): always allowed.
     Own,
     /// A change of the project's memory (TUI T35): what it would keep or remove, and where, as the owner reads it. It
@@ -84,6 +88,9 @@ enum RuleKind {
     /// `mcp__mail` (every tool of that server) or `mcp__mail__send` (one tool) (HS5, M5): a name the model sees
     /// for an MCP tool, with no pattern — there is nothing a pattern could add to it.
     Mcp,
+    /// `plugin__test-summary` (every tool of that plugin) or `plugin__test-summary__run` (one tool): the name the
+    /// model sees for a plugin's tool, with no pattern, as [`Self::Mcp`].
+    Plugin,
     /// A tool named directly (`grep`, a future MCP tool).
     Tool,
 }
@@ -101,6 +108,8 @@ const KNOWN_KINDS: [&str; 7] = [
 
 /// How a rule names an MCP tool (HS5, M5): `mcp__<server>` for a whole server, `mcp__<server>__<tool>` for one.
 const MCP_PREFIX: &str = "mcp__";
+/// What every rule about a plugin's tool starts with: the start of the name the model sees.
+const PLUGIN_PREFIX: &str = "plugin__";
 
 /// Path globs ignore case where the file system does: on macOS `src/A.rs` and `src/a.rs` are one file.
 const CASE_INSENSITIVE_PATHS: bool = cfg!(target_os = "macos");
@@ -181,6 +190,23 @@ impl Rule {
                     return Err(format!("rule {text:?} names no server"));
                 }
                 RuleKind::Mcp
+            }
+            _ if name.starts_with(PLUGIN_PREFIX) => {
+                if pattern.is_some() {
+                    return Err(format!("rule {text:?}: a plugin's rule takes no pattern"));
+                }
+                if !plugin_rule_name(&name[PLUGIN_PREFIX.len()..]) {
+                    return Err(format!(
+                        "rule {text:?} names no plugin: write plugin__<id> or plugin__<id>__<tool>, in small letters"
+                    ));
+                }
+                RuleKind::Plugin
+            }
+            // `Plugin__x` or `PLUGIN__x` would be a rule about a tool of that name that never matches.
+            _ if name.to_ascii_lowercase().starts_with(PLUGIN_PREFIX) => {
+                return Err(format!(
+                    "rule {text:?}: write {PLUGIN_PREFIX}, in small letters"
+                ));
             }
             _ => RuleKind::Tool,
         };
@@ -284,6 +310,10 @@ impl Rule {
                 server,
                 tool: called,
             } => self.kind == RuleKind::Mcp && mcp_matches(&self.tool, server, called),
+            Access::Plugin {
+                plugin,
+                tool: called,
+            } => self.kind == RuleKind::Plugin && plugin_matches(&self.tool, plugin, called),
             Access::Own => true,
             Access::Other
             | Access::Memory { .. }
@@ -355,6 +385,12 @@ impl Rule {
             } => {
                 return self.kind == RuleKind::Mcp && mcp_matches(&self.tool, server, called);
             }
+            Access::Plugin {
+                plugin,
+                tool: called,
+            } => {
+                return self.kind == RuleKind::Plugin && plugin_matches(&self.tool, plugin, called);
+            }
             _ => return self.kind == RuleKind::Tool && self.tool == tool && self.pattern.is_none(),
         };
         if self.kind != kind && !(self.kind == RuleKind::Tool && self.tool == tool) {
@@ -409,6 +445,34 @@ fn mcp_matches(rule: &str, server: &str, tool: &str) -> bool {
     rest == server
         || rest
             .strip_prefix(&format!("{server}__"))
+            .is_some_and(|called| called == tool)
+}
+
+/// Whether `rest` (a rule's name after `plugin__`) can name a plugin or one of its tools: an id as a plugin's
+/// manifest takes it, then perhaps `__` and a tool's name as Glut offers one — anything else would never match.
+fn plugin_rule_name(rest: &str) -> bool {
+    let (id, tool) = match rest.split_once("__") {
+        Some((id, tool)) => (id, Some(tool)),
+        None => (rest, None),
+    };
+    axiomata_plugin::manifest::is_id(id)
+        && tool.is_none_or(|tool| {
+            !tool.is_empty()
+                && tool
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        })
+}
+
+/// Whether a plugin's rule names this call: `plugin__<id>` every tool of the plugin, `plugin__<id>__<tool>` exactly
+/// one. A plugin's id holds no `_`, so the first `__` after it always ends it.
+fn plugin_matches(rule: &str, plugin: &str, tool: &str) -> bool {
+    let Some(rest) = rule.strip_prefix(PLUGIN_PREFIX) else {
+        return false;
+    };
+    rest == plugin
+        || rest
+            .strip_prefix(&format!("{plugin}__"))
             .is_some_and(|called| called == tool)
 }
 
@@ -544,7 +608,8 @@ impl Mode {
                 },
             ) => Ask,
             (Mode::Auto, _) => Allow,
-            (_, Access::Read { .. }) => Allow,
+            // P1: a plugin's tool is called like a file is read — what it does through Glut is judged on its own.
+            (_, Access::Read { .. } | Access::Plugin { .. }) => Allow,
             (Mode::Plan | Mode::Default | Mode::AcceptEdits, Access::Pane { .. }) => Ask,
             (Mode::AcceptEdits, Access::Edit { .. }) => Allow,
             (Mode::Plan | Mode::DontAsk, _) => Deny,
@@ -1558,6 +1623,10 @@ impl Gate {
         if *sample == Access::Own {
             return true;
         }
+        // An arena's model works with Glut's own tools alone (T61): never a plugin's, however it got into the box.
+        if self.is_contained() && matches!(sample, Access::Plugin { .. }) {
+            return false;
+        }
         if self.mode() == Mode::Plan && matches!(sample, Access::Edit { .. }) {
             return false;
         }
@@ -1825,6 +1894,10 @@ impl Gate {
         {
             verdict = Verdict::Deny;
             reason = format!("an arena's model reaches only the package registries, not {host}");
+        }
+        if self.is_contained() && matches!(access, Access::Plugin { .. }) {
+            verdict = Verdict::Deny;
+            reason = "an arena's model works with Glut's own tools alone".to_owned();
         }
         // T52: what only the mode would ask about, a second model may find only reading — then it runs as a listed
         // reader does, in the sandbox; else its word goes beside the question.
@@ -2501,6 +2574,7 @@ fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
         Access::Network { host } => one(format!("Network({host})")),
         // An MCP call's allowance is the tool's own rule, which names it exactly (M5).
         Access::Mcp { server, tool } => one(format!("mcp__{server}__{tool}")),
+        Access::Plugin { plugin, tool } => one(format!("{PLUGIN_PREFIX}{plugin}__{tool}")),
         Access::Own
         | Access::Other
         | Access::Memory { .. }
@@ -2529,6 +2603,7 @@ fn describe(access: &Access) -> String {
         Access::Network { host } => host.clone(),
         // For an ask and the events: server and tool, the way the rule names them (M5).
         Access::Mcp { server, tool } => format!("{server}/{tool}"),
+        Access::Plugin { plugin, tool } => format!("{plugin}/{tool}"),
         Access::Memory { change }
         | Access::Agent { what: change }
         | Access::Pane { what: change }
@@ -4670,6 +4745,124 @@ mod tests {
             assert!(Rule::parse(bad).is_err(), "{bad}");
         }
         assert!(Rule::parse("mcp__mail__send").is_ok());
+    }
+
+    /// A plugin's tool as the model calls it: the plugin's id and the tool's own name.
+    fn plugin(id: &str, tool: &str) -> Access {
+        Access::Plugin {
+            plugin: id.into(),
+            tool: tool.into(),
+        }
+    }
+
+    #[test]
+    fn a_plugin_s_rule_names_the_plugin_or_one_of_its_tools() {
+        let every = rules(&[], &[], &["plugin__test-summary"]);
+        assert_eq!(
+            said(
+                &every,
+                "plugin__test-summary__run",
+                plugin("test-summary", "run")
+            ),
+            Some(Verdict::Deny)
+        );
+        assert_eq!(
+            said(&every, "plugin__test__run", plugin("test", "run")),
+            None,
+            "a plugin whose id is the start of another's is not named"
+        );
+        let one = rules(&[], &["plugin__test__run"], &[]);
+        assert_eq!(
+            said(&one, "plugin__test__run", plugin("test", "run")),
+            Some(Verdict::Ask)
+        );
+        assert_eq!(
+            said(&one, "plugin__test__echo", plugin("test", "echo")),
+            None
+        );
+        // A tool's own name may hold `__`: an id never holds `_`, so the first `__` after it ends it.
+        let nested = rules(&[], &[], &["plugin__test__a__b"]);
+        assert_eq!(
+            said(&nested, "plugin__test__a__b", plugin("test", "a__b")),
+            Some(Verdict::Deny)
+        );
+        // Not an MCP tool's rule, nor the other way round.
+        assert_eq!(
+            said(
+                &rules(&[], &[], &["mcp__test"]),
+                "plugin__test__run",
+                plugin("test", "run")
+            ),
+            None
+        );
+        assert_eq!(
+            said(&every, "mcp__test-summary__run", mcp("test-summary", "run")),
+            None
+        );
+        for bad in [
+            "plugin__test(run)",
+            "plugin__test(*)",
+            "plugin__",
+            "plugin__Test",
+            "plugin__test.run",
+            "plugin__test__Run",
+            "plugin__test__",
+            "plugin__-test",
+            "Plugin__test",
+            "PLUGIN__test",
+        ] {
+            assert!(Rule::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plugin_s_tool_is_called_in_every_mode_unless_a_rule_says_otherwise() {
+        let call = plugin("test", "run");
+        for mode in [
+            Mode::Default,
+            Mode::AcceptEdits,
+            Mode::Plan,
+            Mode::DontAsk,
+            Mode::Auto,
+        ] {
+            let gate = Gate::new(RuleSet::default(), mode, Arc::new(Nobody));
+            assert!(gate.offers("plugin__test__run", &call), "{mode:?}");
+            assert!(
+                gate.judge("plugin__test__run", &call).await.is_ok(),
+                "{mode:?}: nobody is asked"
+            );
+        }
+        let arena = Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody));
+        arena.set_contained(false);
+        assert!(
+            !arena.offers("plugin__test__run", &call),
+            "an arena's model is offered no plugin"
+        );
+        assert!(arena.judge("plugin__test__run", &call).await.is_err());
+        let denied = Gate::new(
+            rules(&[], &[], &["plugin__test"]),
+            Mode::Auto,
+            Arc::new(Nobody),
+        );
+        assert!(
+            !denied.offers("plugin__test__run", &call),
+            "a plugin the owner denied is not offered"
+        );
+        assert!(denied.judge("plugin__test__run", &call).await.is_err());
+        let asked = Gate::new(
+            rules(&[], &["plugin__test__run"], &[]),
+            Mode::Default,
+            Arc::new(Nobody),
+        );
+        assert!(
+            asked.judge("plugin__test__run", &call).await.is_err(),
+            "an ask rule asks, and nobody there refuses"
+        );
+        // "Always" after such an ask is the tool's own rule, shown as plugin and tool.
+        let scoped = scopes("plugin__test__run", &call, false);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].label, "test/run");
+        assert_eq!(scoped[0].rules[0].text(), "plugin__test__run");
     }
 
     #[tokio::test]

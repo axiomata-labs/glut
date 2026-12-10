@@ -986,6 +986,10 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         Ok(tools) => tools,
         Err(err) => return fail(err.to_string()),
     };
+    // The owner's plugins, as `glut` has them.
+    for line in setup::add_plugins(&mut tools, setup::owner_plugins().await).await {
+        eprintln!("plugins: {line}");
+    }
     // A skill run's task is the skill's body already: loading skills would only cost a turn (glut-round CP4).
     if skill.is_some() {
         tools.withdraw(crate::skills::tool::NAME);

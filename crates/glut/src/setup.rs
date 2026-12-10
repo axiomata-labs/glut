@@ -99,6 +99,43 @@ pub async fn toolbox(
     Ok(tools)
 }
 
+/// The owner's plugins ([`crate::plugins::owners`]), opened on a thread that may wait.
+pub async fn owner_plugins() -> Option<Arc<axiomata_plugin::Plugins>> {
+    tokio::task::spawn_blocking(crate::plugins::owners)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Adds the tools of `plugins` to `tools` (glut-plugins step 2), after the rest: what each plugin offers when the
+/// run starts, for the whole run (P4). Returns a line for each tool or plugin left out and why, kept in the plugins'
+/// log too ([`crate::plugins::log`]) — `glut run` prints them, the terminal UI leaves its screen alone. A separate step
+/// rather than an [`Extras`] field, so a host that builds its extras by name (Axiomata) is not changed.
+pub async fn add_plugins(
+    tools: &mut Toolbox,
+    plugins: Option<Arc<axiomata_plugin::Plugins>>,
+) -> Vec<String> {
+    let Some(plugins) = plugins else {
+        return Vec::new();
+    };
+    let listed = tokio::task::spawn_blocking(move || crate::plugins::offered(&plugins)).await;
+    let (offered, left_out) = listed.unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            vec!["their tools could not be listed; the run goes on without them".to_owned()],
+        )
+    });
+    let left_out: Vec<String> = left_out
+        .into_iter()
+        .map(|line| format!("left out: {line}"))
+        .collect();
+    for line in &left_out {
+        crate::plugins::note(line);
+    }
+    tools.extend(offered);
+    left_out
+}
+
 /// The owner's kept sign-ins (T56), opened only where a server is reached over HTTP; none where the home or the
 /// store cannot be found — such a server then asks for its sign-in like one that never had one.
 fn signed_in(servers: &[ServerEntry]) -> mcp::Keys {

@@ -11,7 +11,8 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axiomata_plugin::semver::Version;
@@ -19,6 +20,10 @@ use axiomata_plugin::wasmtime::component::{ComponentType, Lift, Linker, Lower};
 use axiomata_plugin::wasmtime::{self, StoreContextMut};
 use axiomata_plugin::{App, Limits, LogSink, Plugged, Plugins};
 use serde_json::Value;
+
+use crate::model::ToolSpec;
+use crate::permissions::Access;
+use crate::tools::{CallContext, StopFlag, Tool, ToolFuture};
 
 /// Glut's WIT package, whose interfaces a plugin imports and exports.
 pub const PACKAGE: &str = "glut:plugin";
@@ -116,6 +121,67 @@ thread_local! {
 /// Opens the plugins kept under `root` (`~/.glut/plugins`), with Glut's calls linked.
 pub fn open(root: PathBuf, language: &str, log: LogSink) -> axiomata_plugin::Result<Plugins> {
     Plugins::open_with(root, app(), Limits::default(), language, log, link)
+}
+
+/// How many of the plugins' latest log lines Glut keeps, for the owner's view of them.
+const KEPT_LOG_LINES: usize = 200;
+
+/// The plugins' latest log lines and Glut's notes about them (a tool left out, a plugin that could not be read) —
+/// kept, never printed: a plugin writes them while the terminal UI owns the screen.
+static LOG: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Keeps `line` among the latest [`KEPT_LOG_LINES`], as text a terminal cannot take for a command, its `[glut]`
+/// quoted (T89): it is a plugin's word.
+pub(crate) fn note(line: &str) {
+    let line = crate::planning::unforged(crate::permissions::printable(line));
+    let mut log = LOG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if log.len() >= KEPT_LOG_LINES {
+        log.pop_front();
+    }
+    log.push_back(line);
+}
+
+/// The plugins' latest log lines, oldest first.
+pub fn log() -> Vec<String> {
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// The owner's plugins (`~/.glut/plugins`), opened once for the whole process: every session shares one engine,
+/// so a plugin changed from another Glut is seen at this one's next start (P4: never during a run). None while the
+/// folder does not exist — nothing is started for an owner without plugins — and where the engine cannot start.
+/// Blocks while the engine starts: call it where a thread may wait.
+pub fn owners() -> Option<Arc<Plugins>> {
+    static OWNERS: OnceLock<Option<Arc<Plugins>>> = OnceLock::new();
+    let root = crate::permissions::settings::home_dir()
+        .ok()?
+        .join(".glut")
+        .join("plugins");
+    if !root.is_dir() {
+        return None;
+    }
+    let plugins = OWNERS
+        .get_or_init(|| {
+            let log: LogSink =
+                Arc::new(|id, level, line| note(&format!("{id}: {level:?}: {line}")));
+            match open(root, crate::lang::current().code(), log) {
+                Ok(plugins) => Some(Arc::new(plugins)),
+                Err(err) => {
+                    note(&format!("not opened, Glut runs without plugins: {err}"));
+                    None
+                }
+            }
+        })
+        .clone()?;
+    // A plugin's pages and words follow the language the owner chose since.
+    plugins.set_language(crate::lang::current().code());
+    Some(plugins)
 }
 
 /// Links Glut's interfaces: each function checks its input, its right and the calling session, and works off the
@@ -384,6 +450,111 @@ pub fn call_tool(
         )
         .map_err(|err| err.to_string())?;
     answer
+}
+
+/// The tools of every enabled plugin that offers some, as the run's toolbox holds them, and a line for each tool or
+/// plugin left out and why. Blocks while each plugin lists its tools: call it where a thread may wait.
+pub fn offered(plugins: &Arc<Plugins>) -> (Vec<Box<dyn Tool>>, Vec<String>) {
+    let mut offered: Vec<Box<dyn Tool>> = Vec::new();
+    let mut left_out = Vec::new();
+    for id in plugins.providing(TOOLS_HOOK) {
+        match tools(plugins, &id) {
+            Ok((tools, skipped)) => {
+                offered.extend(tools.into_iter().map(|tool| {
+                    Box::new(Offered {
+                        tool,
+                        plugins: Arc::clone(plugins),
+                    }) as Box<dyn Tool>
+                }));
+                left_out.extend(skipped.into_iter().map(|line| format!("{id}: {line}")));
+            }
+            Err(err) => left_out.push(format!(
+                "{id}: its tools could not be listed: {}",
+                crate::permissions::printable(
+                    &err.chars().take(MAX_ERROR_CHARS).collect::<String>()
+                )
+            )),
+        }
+    }
+    (offered, left_out)
+}
+
+/// The most characters of a plugin's error in the line that says its tools were left out.
+const MAX_ERROR_CHARS: usize = 300;
+
+/// How often a call that waits for its plugin checks whether the run was stopped.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
+/// A plugin's tool in the run's toolbox: called on a thread of its own (a plugin call blocks), judged by the gate as
+/// [`Access::Plugin`].
+struct Offered {
+    tool: PluginTool,
+    plugins: Arc<Plugins>,
+}
+
+impl Tool for Offered {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.tool.name.clone(),
+            description: self.tool.description.clone(),
+            parameters: self.tool.parameters.clone(),
+        }
+    }
+
+    fn access(&self, _arguments: &Value) -> Access {
+        Access::Plugin {
+            plugin: self.tool.plugin.clone(),
+            tool: self.tool.tool.clone(),
+        }
+    }
+
+    fn call(&self, arguments: Value, context: CallContext) -> ToolFuture<'_> {
+        let plugins = Arc::clone(&self.plugins);
+        let (id, tool) = (self.tool.plugin.clone(), self.tool.tool.clone());
+        let host: Arc<dyn Host> = Arc::new(NoCallsYet {
+            stop: Arc::clone(&context.stop),
+        });
+        Box::pin(async move {
+            let mut answer = tokio::task::spawn_blocking(move || {
+                call_tool(&plugins, host, &id, &tool, &arguments)
+            });
+            loop {
+                tokio::select! {
+                    joined = &mut answer => {
+                        return joined.unwrap_or_else(|err| Err(format!("the plugin's call ended: {err}")));
+                    }
+                    _ = tokio::time::sleep(STOP_POLL) => {
+                        // The plugin's own time is bounded by its limit and its calls into Glut see the stop: the
+                        // thread ends soon, the run need not wait for it.
+                        if context.stop.load(Ordering::SeqCst) {
+                            return Err("the run was stopped".to_owned());
+                        }
+                    }
+                }
+            }
+        })
+    }
+}
+
+/// The session a plugin's call reaches until Glut takes its commands and files (plans step 3): every call refused,
+/// a stop seen.
+struct NoCallsYet {
+    stop: StopFlag,
+}
+
+impl Host for NoCallsYet {
+    fn run(&self, _: &str, _: &str) -> Result<String, String> {
+        Err("Glut does not run a plugin's commands yet".to_owned())
+    }
+    fn read(&self, _: &str, _: &str) -> Result<String, String> {
+        Err("Glut does not read files for a plugin yet".to_owned())
+    }
+    fn names(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+        Err("Glut does not list folders for a plugin yet".to_owned())
+    }
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
 }
 
 /// The tool call set on this thread for a while, the one before put back after (also when the call panics).
@@ -724,5 +895,92 @@ mod tests {
         );
         assert!(answer("x".repeat(MAX_ANSWER_BYTES + 1), String::len).is_err());
         assert!(answer("x".repeat(MAX_ANSWER_BYTES), String::len).is_ok());
+    }
+
+    /// The test plugin's tools in a toolbox whose gate is in `mode`, with `deny` rules and nobody to ask.
+    fn toolbox(tag: &str, mode: crate::permissions::Mode, deny: &[&str]) -> crate::tools::Toolbox {
+        use crate::permissions::{Gate, Nobody, Rule, RuleSet};
+        let plugins = Arc::new(installed(tag, &[TOOL, COMMAND, FILES]));
+        let (offered, left_out) = offered(&plugins);
+        assert!(left_out.is_empty(), "{left_out:?}");
+        let mut tools = crate::tools::Toolbox::new();
+        tools.extend(offered);
+        let rules = RuleSet {
+            deny: deny.iter().map(|text| Rule::parse(text).unwrap()).collect(),
+            ..RuleSet::default()
+        };
+        tools.set_gate(Arc::new(Gate::new(rules, mode, Arc::new(Nobody))));
+        tools
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_s_tool_runs_in_the_toolbox_even_in_plan_mode() {
+        let tools = toolbox("box", crate::permissions::Mode::Plan, &[]);
+        assert_eq!(
+            tools.names(),
+            [
+                "plugin__test__echo",
+                "plugin__test__run",
+                "plugin__test__peek",
+                "plugin__test__pester"
+            ]
+        );
+        assert_eq!(
+            tools
+                .call("plugin__test__echo", r#"{"text":"hallo"}"#)
+                .await,
+            (true, "hallo".to_owned())
+        );
+        // Until Glut takes a plugin's commands (step 3), the plugin is told so, and nothing runs.
+        let (ok, text) = tools
+            .call("plugin__test__run", r#"{"command":"touch x"}"#)
+            .await;
+        assert!(!ok);
+        assert!(
+            text.contains("does not run a plugin's commands yet"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_the_owner_denied_is_neither_offered_nor_run() {
+        let tools = toolbox(
+            "denied",
+            crate::permissions::Mode::Auto,
+            &["plugin__test__echo"],
+        );
+        assert!(!tools.names().contains(&"plugin__test__echo".to_owned()));
+        assert!(tools.names().contains(&"plugin__test__run".to_owned()));
+        let (ok, _) = tools
+            .call("plugin__test__echo", r#"{"text":"hallo"}"#)
+            .await;
+        assert!(!ok, "a guessed name stays refused");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_run_reaches_the_plugin_s_calls_into_glut() {
+        let plugins = Arc::new(installed("stop", &[TOOL, COMMAND, FILES]));
+        let (tools, _) = tools(&plugins, "test").unwrap();
+        let pester = tools
+            .into_iter()
+            .find(|tool| tool.tool == "pester")
+            .unwrap();
+        let tool = Offered {
+            tool: pester,
+            plugins,
+        };
+        let stop: StopFlag = Arc::default();
+        stop.store(true, Ordering::SeqCst);
+        let context = CallContext {
+            stop,
+            gate: None,
+            report: crate::tools::Report::default(),
+        };
+        let text = tool
+            .call(serde_json::json!({"path": "."}), context)
+            .await
+            .unwrap_err();
+        // The plugin's own words: Glut refused its first call into Glut because the run had stopped.
+        assert_eq!(text, "0 times, then: the run was stopped");
     }
 }

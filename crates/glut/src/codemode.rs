@@ -203,8 +203,8 @@ fn declarations(specs: &[ToolSpec]) -> String {
     let mut rest = Vec::new();
     for spec in specs {
         let line = format!(
-            "tools.{}(args: {}): Promise<string> // {}\n",
-            spec.name,
+            "{}(args: {}): Promise<string> // {}\n",
+            accessor(&spec.name),
             type_of(&spec.parameters),
             first_sentence(&spec.description)
         );
@@ -221,6 +221,21 @@ fn declarations(specs: &[ToolSpec]) -> String {
         ));
     }
     out
+}
+
+/// How a script names the tool `name`: `tools.read_file`, or `tools["plugin__test-summary__run"]` where the name is
+/// no JavaScript identifier (a plugin's id holds `-`) and `tools.<name>` would read as a subtraction.
+fn accessor(name: &str) -> String {
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if identifier {
+        format!("tools.{name}")
+    } else {
+        format!("tools[{}]", serde_json::Value::from(name))
+    }
 }
 
 /// One line per MCP server: its name, how many tools, a few of them.
@@ -581,6 +596,24 @@ pub(crate) fn bounded(text: String, store: &ResultStore) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_whose_name_is_no_identifier_is_declared_in_brackets() {
+        assert_eq!(accessor("read_file"), "tools.read_file");
+        assert_eq!(
+            accessor("plugin__test-summary__run"),
+            r#"tools["plugin__test-summary__run"]"#
+        );
+        let declared = declarations(&[ToolSpec {
+            name: "plugin__test-summary__run".into(),
+            description: "Runs the tests.".into(),
+            parameters: json!({"type": "object"}),
+        }]);
+        assert!(
+            declared.starts_with(r#"tools["plugin__test-summary__run"](args"#),
+            "{declared}"
+        );
+    }
 
     fn spec_of(name: &str, description: &str, parameters: Value) -> ToolSpec {
         ToolSpec {
