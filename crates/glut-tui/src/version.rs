@@ -192,6 +192,13 @@ pub fn plugins_waiting() -> Vec<String> {
         .clone()
 }
 
+/// Plugin `id`'s waiting update installed (the Plugins tab): the footer stops counting it.
+pub fn plugin_updated(id: &str) {
+    let mut waiting = plugins_waiting();
+    waiting.retain(|had| had != id);
+    set_plugins_waiting(waiting);
+}
+
 /// Forgets the plugins' waiting updates, as [`forget_available`] Glut's own.
 pub fn forget_plugins_waiting() {
     set_plugins_waiting(Vec::new());
@@ -224,7 +231,8 @@ pub fn plugins_auto(home: &Path, setting: bool) {
             let log: glut::plugins::LogSink = std::sync::Arc::new(|id, level, line| {
                 glut::plugins::note(&format!("{id}: {level:?}: {line}"));
             });
-            let plugins = match glut::plugins::open(root, glut::lang::current().code(), log) {
+            let plugins = match glut::plugins::open(root.clone(), glut::lang::current().code(), log)
+            {
                 Ok(plugins) => plugins,
                 Err(err) => {
                     glut::plugins::note(&format!("updates not looked for: {err}"));
@@ -244,6 +252,14 @@ pub fn plugins_auto(home: &Path, setting: bool) {
                 match checked {
                     glut::plugins::Checked::Updated { id, version } => {
                         glut::plugins::note(&format!("{id}: updated itself to {version}"));
+                        // What the owner allowed the code before holds for it alone.
+                        match glut::plugins::clear_allowed(&root, &id) {
+                            Ok(true) => glut::plugins::note(&format!(
+                                "{id}: its allowances were taken back"
+                            )),
+                            Ok(false) => {}
+                            Err(err) => glut::plugins::note(&format!("{id}: {err}")),
+                        }
                     }
                     glut::plugins::Checked::Waiting(offer) => glut::plugins::note(&format!(
                         "{}: {} waits for glut plugin update",

@@ -50,6 +50,7 @@ mod paths;
 mod picker;
 mod pictures;
 mod plan;
+mod plugin_tab;
 mod prefs;
 mod projects;
 mod requests;

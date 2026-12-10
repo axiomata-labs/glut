@@ -20,7 +20,7 @@ use axiomata_plugin::wasmtime::component::{ComponentType, Lift, Linker, Lower};
 use axiomata_plugin::wasmtime::{self, StoreContextMut};
 use axiomata_plugin::{App, Limits, Plugged};
 /// The shared host's own, for a caller that manages the owner's plugins (`glut plugin`, the daily look for updates).
-pub use axiomata_plugin::{Checked, Installed, LogSink, Offer, Plugins};
+pub use axiomata_plugin::{Checked, Installed, LogSink, Offer, Plugins, Source, ui};
 use serde_json::Value;
 
 use crate::model::ToolSpec;
@@ -129,6 +129,108 @@ pub const FOLDER: &str = "plugins";
 /// Where the owner's plugins are kept: `~/.glut/plugins` below `home`.
 pub fn root(home: &std::path::Path) -> PathBuf {
     home.join(crate::providers::DIR).join(FOLDER)
+}
+
+/// The file in a plugin's folder that keeps the owner's lasting allowances for it (plugins step 5): rules as an allow
+/// list writes them (`Bash(cargo test *)`), matched only for this plugin's calls into Glut — never the model's. It
+/// goes with the plugin (`glut plugin remove`); the sandbox keeps `~/.glut` from every command's writes.
+pub const ALLOWED: &str = "glut-allowed.json";
+
+/// The most allowances one plugin keeps: each is weighed at every call of the plugin's into Glut.
+pub const MAX_ALLOWED: usize = 64;
+/// The most bytes a plugin's allowances file is read with: `MAX_ALLOWED` rules of a command's length and more.
+const ALLOWED_BYTES: u64 = 256 * 1024;
+
+/// The owner's lasting allowances for plugin `id` under `root`, oldest first: none where it keeps none, or the file
+/// does not read (noted in the plugins' log — an allowance is never guessed).
+pub fn allowed(root: &std::path::Path, id: &str) -> Vec<String> {
+    if !axiomata_plugin::manifest::is_id(id) {
+        return Vec::new();
+    }
+    let path = root.join(id).join(ALLOWED);
+    // Only Glut writes the file; a size past what `MAX_ALLOWED` rules fill is not read at every call.
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > ALLOWED_BYTES) {
+        note(&format!("{id}: its allowances are too large to read"));
+        return Vec::new();
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => {
+            note(&format!("{id}: its allowances do not read: {err}"));
+            return Vec::new();
+        }
+    };
+    match serde_json::from_slice::<Vec<String>>(&bytes) {
+        Ok(rules) => rules.into_iter().take(MAX_ALLOWED).collect(),
+        Err(err) => {
+            note(&format!("{id}: its allowances do not read: {err}"));
+            Vec::new()
+        }
+    }
+}
+
+/// Keeps `rules` among plugin `id`'s lasting allowances (the owner's "always" on a card that names it); a rule kept
+/// already stays once. Only for an installed plugin, each rule one the gate reads.
+pub fn keep_allowed(root: &std::path::Path, id: &str, rules: &[String]) -> Result<(), String> {
+    for rule in rules {
+        crate::permissions::Rule::parse(rule)?;
+    }
+    change_allowed(root, id, |kept| {
+        for rule in rules {
+            if !kept.contains(rule) {
+                kept.push(rule.clone());
+            }
+        }
+    })
+}
+
+/// Takes `rule` back from plugin `id`'s lasting allowances; `false` when it kept none such.
+pub fn take_back_allowed(root: &std::path::Path, id: &str, rule: &str) -> Result<bool, String> {
+    let mut taken = false;
+    change_allowed(root, id, |kept| {
+        let before = kept.len();
+        kept.retain(|had| had != rule);
+        taken = kept.len() != before;
+    })?;
+    Ok(taken)
+}
+
+/// Takes back every lasting allowance of plugin `id` (its code changed: an update, a step back): what the owner allowed
+/// the code before holds for it alone. `true` when it kept any.
+pub fn clear_allowed(root: &std::path::Path, id: &str) -> Result<bool, String> {
+    let mut cleared = false;
+    change_allowed(root, id, |kept| {
+        cleared = !kept.is_empty();
+        kept.clear();
+    })?;
+    Ok(cleared)
+}
+
+/// One change of a plugin's allowances at a time in this process: a take-back is never undone by a keep that read the
+/// file before it. (Two windows may still race; each reads the file again at its next call.)
+static ALLOWED_CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn change_allowed(
+    root: &std::path::Path,
+    id: &str,
+    change: impl FnOnce(&mut Vec<String>),
+) -> Result<(), String> {
+    let folder = root.join(id);
+    if !axiomata_plugin::manifest::is_id(id) || !folder.is_dir() {
+        return Err(format!("no plugin {id} is installed"));
+    }
+    let _one = ALLOWED_CHANGE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let mut kept = allowed(root, id);
+    change(&mut kept);
+    if kept.len() > MAX_ALLOWED {
+        return Err(format!("{id} keeps at most {MAX_ALLOWED} allowances"));
+    }
+    let bytes = serde_json::to_vec_pretty(&kept).map_err(|err| err.to_string())?;
+    crate::providers::write_replacing(&folder, &folder.join(ALLOWED), &bytes, 0o600)
+        .map_err(|err| format!("{id}'s allowances were not kept: {err}"))
 }
 
 /// Opens the plugins kept under `root` (`~/.glut/plugins`), with Glut's calls linked.
@@ -357,6 +459,20 @@ pub fn tools(plugins: &Plugins, id: &str) -> Result<(Vec<PluginTool>, Vec<String
         .call::<(), (Vec<Described>,)>(id, TOOLS_HOOK, ())
         .map_err(|err| err.to_string())?;
     Ok(checked(id, described))
+}
+
+/// Plugin `id`'s page as it is now (P3, the owner's `/plugins`): drawn by the owner's screen, never shown to the model.
+/// It runs with no session, as listing tools does — a page reaches neither a command nor a file through Glut. Blocks
+/// for up to the plugin's time limit: call it where a thread may wait.
+pub fn page(plugins: &Plugins, id: &str) -> Result<ui::Page, String> {
+    let _nobody = Session::enter(None);
+    plugins.page(id).map_err(|err| err.to_string())
+}
+
+/// What the owner did on plugin `id`'s page; the page after. As [`page`]: no session, a thread that may wait.
+pub fn handle(plugins: &Plugins, id: &str, event: &ui::Event) -> Result<ui::Page, String> {
+    let _nobody = Session::enter(None);
+    plugins.handle(id, event).map_err(|err| err.to_string())
 }
 
 /// The tools that fit, and a line for each left out.

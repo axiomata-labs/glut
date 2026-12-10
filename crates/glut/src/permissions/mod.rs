@@ -1338,6 +1338,10 @@ pub struct Gate {
     /// The plugin whose call into Glut runs now ([`Gate::running_plugin`]): the network proxy judges on a task of its
     /// own, where [`plugin`] sees nothing — a connection asked about meanwhile is shown as possibly the plugin's.
     running_plugin: Mutex<Option<String>>,
+    /// Where the owner's plugins keep their lasting allowances (`~/.glut/plugins`, [`Gate::with_plugin_allowances`]):
+    /// read at every call of a plugin's into Glut, so one taken back anywhere holds at once. None: a plugin's ask is
+    /// answered this once.
+    plugin_allowances: Mutex<Option<std::path::PathBuf>>,
 }
 
 /// A plugin's call into Glut marked as running ([`Gate::running_plugin`]), until dropped.
@@ -1384,11 +1388,42 @@ impl Gate {
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
             running_plugin: Mutex::new(None),
+            plugin_allowances: Mutex::new(None),
         }
     }
 
+    /// Lets an "always" on a plugin's card keep a lasting allowance for that plugin alone, under `root`
+    /// (`~/.glut/plugins`, [`crate::plugins::keep_allowed`]), and weighs those it keeps at each of its calls.
+    pub fn with_plugin_allowances(&self, root: std::path::PathBuf) {
+        *self
+            .plugin_allowances
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(root);
+    }
+
+    /// Where a plugin's lasting allowances are kept, if this gate weighs them.
+    fn plugin_allowances_root(&self) -> Option<std::path::PathBuf> {
+        self.plugin_allowances
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Plugin `id`'s lasting allowances as rules, read now; one that does not read is left out.
+    fn plugin_rules(&self, id: &str) -> Vec<Rule> {
+        self.plugin_allowances_root()
+            .map(|root| {
+                crate::plugins::allowed(&root, id)
+                    .iter()
+                    .filter_map(|text| Rule::parse(text).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Marks the plugin `id`'s call into Glut as running until the guard drops (plugins step 3): a connection the proxy
-    /// asks about meanwhile names the plugin, and offers no lasting allowance — the plugin's command may have made it.
+    /// asks about meanwhile names the plugin, but neither offers nor weighs a lasting allowance of the plugin's — the
+    /// model's own command, running beside it, may have made it.
     pub fn running_plugin(&self, id: String) -> RunningPlugin<'_> {
         *self
             .running_plugin
@@ -1991,11 +2026,15 @@ impl Gate {
                     }
                 );
                 // A run outside the sandbox is the owner's word each time: an "always" would read as a lasting yes.
-                // A plugin's ask is answered this once (plugins step 3): a lasting rule would hold for the model's own
-                // calls too, in a scope the plugin's command chose.
+                // A plugin's "always" is kept for that plugin alone (plugins step 5), never for the model's own calls;
+                // where the gate keeps none, its ask is answered this once. Only the call's own mark keeps one: a
+                // connection judged on the proxy's task is named after the running plugin, but may be the model's.
                 let from_plugin = self.plugin_of(access);
-                let scopes = if unsandboxed || from_plugin.is_some() {
+                let plugin_root = plugin().and_then(|_| self.plugin_allowances_root());
+                let scopes = if unsandboxed || (from_plugin.is_some() && plugin_root.is_none()) {
                     Vec::new()
+                } else if plugin_root.is_some() {
+                    plugin_scopes(tool, access)
                 } else {
                     scopes(tool, access, keychain.is_some())
                 };
@@ -2011,7 +2050,7 @@ impl Gate {
                     },
                     scopes: scopes.iter().map(|scope| scope.label.clone()).collect(),
                     from: subagent().map(|(_, label)| label),
-                    plugin: from_plugin,
+                    plugin: from_plugin.clone(),
                     keychain: keychain.is_some(),
                     unsandboxed,
                     note,
@@ -2057,13 +2096,28 @@ impl Gate {
                     Answer::AllowAlways | Answer::AllowWithin(_) => {
                         // An index past the last scope (an answer typed elsewhere) takes the narrowest, never more.
                         let scope = within.and_then(|at| scopes.get(at)).or(scopes.first());
-                        reason = match scope {
-                            Some(scope) => {
+                        reason = match (scope, &from_plugin) {
+                            (Some(scope), Some(id)) => format!(
+                                "allowed when asked, from now on for the plugin {id}: {}",
+                                scope.label
+                            ),
+                            (Some(scope), None) => {
                                 format!("allowed when asked, from now on: {}", scope.label)
                             }
-                            None => "allowed when asked, this once".into(),
+                            (None, _) => "allowed when asked, this once".into(),
                         };
-                        if let Some(scope) = scope {
+                        if let (Some(scope), Some(id), Some(root)) =
+                            (scope, &from_plugin, &plugin_root)
+                        {
+                            let texts: Vec<String> = scope
+                                .rules
+                                .iter()
+                                .map(|rule| rule.text().to_owned())
+                                .collect();
+                            if let Err(err) = crate::plugins::keep_allowed(root, id, &texts) {
+                                reason = format!("allowed when asked, this once ({err})");
+                            }
+                        } else if let Some(scope) = scope {
                             self.rules
                                 .lock()
                                 .unwrap_or_else(|poison| poison.into_inner())
@@ -2151,11 +2205,25 @@ impl Gate {
             return Err(format!("not permitted: {reason}"));
         }
         let keychain = self.wants_keychain(access);
+        // A plugin's lasting allowances count beside the allow rules, for its own calls alone (plugins step 5) — never
+        // for a connection judged on the proxy's task while it runs, which may be the model's.
+        let plugin_rules = plugin()
+            .map(|id| self.plugin_rules(&id))
+            .unwrap_or_default();
         let said = {
-            let rules = self
+            let held = self
                 .rules
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
+            let with_plugin;
+            let rules: &RuleSet = if plugin_rules.is_empty() {
+                &held
+            } else {
+                let mut rules = held.clone();
+                rules.allow.extend(plugin_rules);
+                with_plugin = rules;
+                &with_plugin
+            };
             // T74b: the Keychain comes by the owner's word alone — a project's allow rule lets the command run, but
             // not with it open, so then it is asked.
             if keychain.is_some() {
@@ -2566,6 +2634,17 @@ struct Scope {
 /// path, a host or a tool offers exactly itself.
 /// The scopes an "always" may take; `keychain`: the command would get the Keychain (T74b), so never a whole program
 /// (`gh *`) — at most a program and its sub-command.
+/// What a plugin's "always" may keep (plugins step 5): never a heavy command, and no wider than `prog sub *` — its
+/// allowance outlasts the session, and the words of its command may be the model's (a plugin's tool arguments).
+fn plugin_scopes(tool: &str, access: &Access) -> Vec<Scope> {
+    if let Access::Bash { command, .. } = access
+        && (kinds::heavy(&analyze(command)).is_some() || kinds::heavy_in_text(command).is_some())
+    {
+        return Vec::new();
+    }
+    scopes(tool, access, true)
+}
+
 fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
     let one = |text: String| {
         Rule::parse(&text)
@@ -2895,6 +2974,16 @@ mod tests {
         }
     }
 
+    /// Answers yes and keeps the scopes each question offered.
+    struct ScopesSeen(Mutex<Vec<Vec<String>>>);
+
+    impl Asker for ScopesSeen {
+        fn ask<'a>(&'a self, request: &'a AskRequest) -> AnswerFuture<'a> {
+            self.0.lock().unwrap().push(request.scopes.clone());
+            Box::pin(async { Answer::Allow })
+        }
+    }
+
     /// Answers yes and keeps who asked.
     struct Who(Mutex<Vec<Option<String>>>);
 
@@ -3102,6 +3191,11 @@ mod tests {
     async fn a_connection_asked_about_while_a_plugin_s_call_runs_names_the_plugin() {
         let asker = Arc::new(PluginCards(Mutex::new(Vec::new())));
         let gate = Gate::new(rules(&[], &[], &[]), Mode::Default, asker.clone());
+        // Where the gate keeps plugins' allowances too: a connection is never one of them.
+        let root = std::env::temp_dir().join(format!("glut-allowed-net-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("test")).unwrap();
+        gate.with_plugin_allowances(root.clone());
+        crate::plugins::keep_allowed(&root, "test", &["Network(example.com)".to_owned()]).unwrap();
         let host = Access::Network {
             host: "example.com".into(),
         };
@@ -3119,6 +3213,12 @@ mod tests {
         );
         assert_eq!(asked[1].0, None, "the mark goes with the call");
         assert!(asked[1].1 > 0, "the model's own ask offers its scopes");
+        assert_eq!(
+            crate::plugins::allowed(&root, "test"),
+            ["Network(example.com)"],
+            "the plugin's own allowance let no connection through unasked, and none was added"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -3136,6 +3236,103 @@ mod tests {
             super::plugin(),
             None,
             "outside the scope nobody is a plugin"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plugin_s_always_is_kept_for_that_plugin_alone_and_taken_back_at_once() {
+        let root = std::env::temp_dir().join(format!(
+            "glut-allowed-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(root.join("test")).unwrap();
+        let asker = Arc::new(Always(Answer::AllowWithin(1), Mutex::new(0)));
+        let gate = Gate::new(
+            rules(&[], &[], &["Bash(cargo publish *)"]),
+            Mode::Default,
+            asker.clone(),
+        );
+        gate.with_plugin_allowances(root.clone());
+        let asked = || *asker.1.lock().unwrap();
+        let of_plugin = |id: &str, command: &str| {
+            let (id, access, gate) = (id.to_owned(), bash(command), &gate);
+            async move { as_plugin(id, gate.judge("bash", &access)).await }
+        };
+
+        assert!(of_plugin("test", "cargo test --lib").await.is_ok());
+        assert_eq!(asked(), 1);
+        let kept = crate::plugins::allowed(&root, "test");
+        assert!(
+            kept.len() == 1 && kept[0].contains("cargo test"),
+            "{kept:?}"
+        );
+        assert!(
+            gate.granted().is_empty(),
+            "nothing granted to the model's own calls"
+        );
+        assert!(of_plugin("test", "cargo test other").await.is_ok());
+        assert_eq!(asked(), 1, "the plugin's allowance holds");
+        assert!(of_plugin("other", "cargo test other").await.is_ok());
+        assert_eq!(asked(), 2, "another plugin is asked");
+        assert!(
+            crate::plugins::allowed(&root, "other").is_empty(),
+            "a plugin not installed keeps nothing: asked this once"
+        );
+
+        crate::plugins::keep_allowed(&root, "test", &["Bash(cargo *)".to_owned()]).unwrap();
+        assert!(
+            of_plugin("test", "cargo publish").await.is_err(),
+            "a deny rule wins over an allowance"
+        );
+        assert!(crate::plugins::take_back_allowed(&root, "test", &kept[0]).unwrap());
+        assert!(crate::plugins::take_back_allowed(&root, "test", "Bash(cargo *)").unwrap());
+        assert!(of_plugin("test", "cargo test other").await.is_ok());
+        assert_eq!(asked(), 3, "taken back: asked again at once");
+
+        assert!(gate.judge("bash", &bash("cargo test x")).await.is_ok());
+        assert_eq!(asked(), 4, "the model's own command is asked");
+
+        // New code (an update, a step back) takes every allowance the old code was given.
+        crate::plugins::keep_allowed(&root, "test", &["Bash(make test *)".to_owned()]).unwrap();
+        assert!(crate::plugins::clear_allowed(&root, "test").unwrap());
+        assert!(crate::plugins::allowed(&root, "test").is_empty());
+        assert!(
+            !crate::plugins::clear_allowed(&root, "test").unwrap(),
+            "nothing more to take"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_plugin_s_ask_offers_scopes_only_where_its_allowances_are_kept() {
+        let scoped = Arc::new(ScopesSeen(Mutex::new(Vec::new())));
+        let gate_kept = Gate::new(rules(&[], &[], &[]), Mode::Default, scoped.clone());
+        gate_kept.with_plugin_allowances(std::env::temp_dir());
+        let seen = Arc::new(ScopesSeen(Mutex::new(Vec::new())));
+        let gate_once = Gate::new(rules(&[], &[], &[]), Mode::Default, seen.clone());
+        let _ = as_plugin(
+            "test".into(),
+            gate_kept.judge("bash", &bash("cargo test --workspace")),
+        )
+        .await;
+        let _ = as_plugin("test".into(), gate_once.judge("bash", &bash("make test"))).await;
+        let _ = as_plugin(
+            "test".into(),
+            gate_kept.judge("bash", &bash("git push origin main")),
+        )
+        .await;
+        let offered = scoped.0.lock().unwrap().clone();
+        assert!(!offered[0].is_empty());
+        assert!(
+            offered[0].iter().all(|label| label != "cargo *"),
+            "never the whole program: {:?}",
+            offered[0]
+        );
+        assert!(offered[1].is_empty(), "a heavy command is asked each time");
+        assert!(
+            seen.0.lock().unwrap()[0].is_empty(),
+            "nowhere to keep it: this once"
         );
     }
 

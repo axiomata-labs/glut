@@ -1897,7 +1897,15 @@ async fn asked(peer: &Peer, live: &Live, request: &AskRequest) -> Answer {
     if let Some(scope) = always {
         options.push(json!({
             "optionId": "allow-always",
-            "name": format!("Always allow: {}", crate::transcript::clean(&crate::transcript::cut(scope, 200))),
+            // A plugin's "always" is kept for it alone, past this session (plugins step 5).
+            "name": match &request.plugin {
+                Some(plugin) => format!(
+                    "Always allow the plugin {}: {}",
+                    crate::transcript::clean(&crate::transcript::cut(plugin, 64)),
+                    crate::transcript::clean(&crate::transcript::cut(scope, 200))
+                ),
+                None => format!("Always allow: {}", crate::transcript::clean(&crate::transcript::cut(scope, 200))),
+            },
             "kind": "allow_always",
         }));
     }

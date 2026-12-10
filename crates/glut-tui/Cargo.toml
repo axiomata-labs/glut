@@ -60,3 +60,5 @@ tree-sitter-svelte-ng.workspace = true
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain, which a build without the
 # feature would read instead.
 glut = { path = "../glut", features = ["dev-keys"] }
+# The Plugins tab's test makes a release of Glut's test plugin, whose manifest names its hash.
+sha2.workspace = true

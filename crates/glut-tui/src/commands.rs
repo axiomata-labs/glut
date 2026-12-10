@@ -102,7 +102,7 @@ const fn command(
 }
 
 /// Every command, grouped by topic in [`Topic::ALL`]'s order, the most used first inside a topic.
-pub const COMMANDS: [Command; 71] = [
+pub const COMMANDS: [Command; 72] = [
     command(Topic::Session, "clear", "", "start a new session"),
     command(
         Topic::Session,
@@ -381,6 +381,13 @@ pub const COMMANDS: [Command; 71] = [
     ),
     command(
         Topic::Settings,
+        "plugins",
+        "",
+        "the Plugins tab (⌃X P): your plugins, their rights, the allowances their cards were given, their pages — \
+         glut plugin add <owner/repo> installs one",
+    ),
+    command(
+        Topic::Settings,
         "images",
         "inline|blocks|off",
         "how images are drawn: the real one where the terminal can, true-colour half blocks, or their line alone",
@@ -565,7 +572,7 @@ const fn key(topic: Topic, key: &'static str, what: &'static str, command: &'sta
 }
 
 /// Every key Glut has, grouped as [`COMMANDS`] are; a topic without keys shows no heading.
-pub const KEYS: [Key; 46] = [
+pub const KEYS: [Key; 47] = [
     key(
         Topic::Session,
         "⇧⇥",
@@ -631,6 +638,12 @@ pub const KEYS: [Key; 46] = [
         "⌃X R",
         "the Runs tab: every project's plans, when they run next and how they ended",
         "/schedule",
+    ),
+    key(
+        Topic::View,
+        "⌃X P",
+        "the Plugins tab: your plugins, their rights, allowances and pages",
+        "/plugins",
     ),
     key(
         Topic::View,

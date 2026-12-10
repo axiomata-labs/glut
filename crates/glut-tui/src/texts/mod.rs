@@ -124,6 +124,9 @@ glut::catalog! {
         /// stand under each other. It says how long, not "allow" again — the first choice says that (owner,
         /// 2026-11-11), and never "always": the scope ends with the session.
         allow_scope: &'static str,
+        /// A plugin's card (plugins step 5): an "always" kept for that plugin alone, past this session, until
+        /// /plugins takes it back. `{scope}` as in `allow_scope`.
+        allow_scope_plugin: &'static str,
         /// An ask's last choice.
         refuse: &'static str,
         /// Rows of a long target left out: `{n}`.
@@ -2006,6 +2009,56 @@ glut::catalog! {
         schedule_outcome_plan_limit: &'static str,
         /// The Runs tab's keys while its list has them.
         keys_runs: &'static str,
+        /// The Plugins tab without plugins.
+        plugins_none: &'static str,
+        /// While the tab's plugins open.
+        plugins_reading: &'static str,
+        /// A plugin's state: on.
+        plugins_on: &'static str,
+        /// A plugin's state: off.
+        plugins_off: &'static str,
+        /// Who publishes it: `{publisher}`.
+        plugins_from: &'static str,
+        /// The heading over its rights.
+        plugins_rights: &'static str,
+        /// Where it asks for none.
+        plugins_no_rights: &'static str,
+        /// The switch for updating by itself.
+        plugins_auto: &'static str,
+        /// The row that goes one step back: `{version}`.
+        plugins_back: &'static str,
+        /// An update waits: `{version}`.
+        plugins_update_waits: &'static str,
+        /// The heading over its lasting allowances.
+        plugins_allowed: &'static str,
+        /// Where it has none.
+        plugins_allowed_none: &'static str,
+        /// The heading over its page.
+        plugins_page: &'static str,
+        /// While its page is asked for.
+        plugins_page_loading: &'static str,
+        /// Its page failed: `{reason}`.
+        plugins_page_fault: &'static str,
+        /// The heading over its latest log lines.
+        plugins_log: &'static str,
+        /// While an update is looked for: `{id}`.
+        plugins_looking: &'static str,
+        /// While an update installs: `{id}`, `{version}`.
+        plugins_updating: &'static str,
+        /// While a plugin is removed or taken back: `{id}`.
+        plugins_working: &'static str,
+        /// The Plugins tab's keys, its list.
+        keys_plugins: &'static str,
+        /// The Plugins tab's keys, a plugin opened.
+        keys_plugin: &'static str,
+        /// While a page's field is typed into: `{label}`.
+        keys_plugin_field: &'static str,
+        /// Before a plugin is removed: `{id}`.
+        plugins_remove_ask: &'static str,
+        /// Before going one step back: `{version}`.
+        plugins_back_ask: &'static str,
+        /// Before an update that asks for more.
+        plugins_update_ask: &'static str,
         /// `d` on the Runs tab: the question before a plan is deleted.
         runs_delete_ask: &'static str,
         /// The Runs tab's top line while loops run (T60a).
@@ -2845,8 +2898,8 @@ mod tests {
     fn every_language_names_each_tab_and_sort() {
         for lang in Lang::ALL {
             let texts = of(lang);
-            assert_eq!(texts.tab_names.len(), 8, "{}", lang.code());
-            assert_eq!(texts.tab_words.len(), 8, "{}", lang.code());
+            assert_eq!(texts.tab_names.len(), 9, "{}", lang.code());
+            assert_eq!(texts.tab_words.len(), 9, "{}", lang.code());
             assert_eq!(texts.sort_names.len(), 4, "{}", lang.code());
             assert_eq!(texts.key_words.len(), 13, "{}", lang.code());
             assert!(

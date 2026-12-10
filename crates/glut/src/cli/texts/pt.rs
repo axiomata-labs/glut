@@ -223,4 +223,7 @@ pub const TEXTS: Texts = Texts {
     plugin_hook_new: "  · novo: responde a {hook} do Glut",
     plugin_updates_failed: "{n} plugins não puderam ser atualizados.",
     plugin_not_installed: "nenhum plugin {id} está instalado",
+    plugin_allowance_taken: "{id} volta a ser perguntado por {rule}, a partir da sua próxima chamada.",
+    plugin_allowance_none: "{id} não tem nenhuma autorização {rule}",
+    plugin_allowances_cleared: "As suas autorizações foram retiradas: o código novo volta a perguntar.",
 };

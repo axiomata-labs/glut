@@ -234,8 +234,14 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   run there one by one as the model's `bash`/`read_file`/`list_dir` through `perform` — hooks (`"plugin"` in their
   payload), gate, events under `<call>.<n>`, refusals, snapshots, masks — inside `permissions::as_plugin`: the card
   names the plugin (`AskRequest::plugin`; a connection the proxy asks about meanwhile through `Gate::running_plugin`)
-  and offers no scope — an "always" would hold for the model's calls too, in a scope the plugin's command chose —,
-  no second model judges its command, the shell starts it in the run's
+  and its "always" is kept for that plugin alone (`plugins::keep_allowed`, `<id>/glut-allowed.json`, read from disk
+  at each of its calls, matched only inside `as_plugin` — a connection the proxy judges while a plugin runs is named
+  after it but neither keeps nor weighs one, it may be the model's) — never put into the session's rules, where it
+  would hold for the model's calls too. Its scope is never wider than `prog sub *` and never for a heavy command
+  (`plugin_scopes`: the words may be the model's); it holds only in a session the owner sits at
+  (`setup::weigh_plugin_allowances`, never `glut run` or a plan: without it the card offers no scope), and new code — an
+  update, by hand or by itself, a step back — takes all of them (`plugins::clear_allowed`) —, no second model judges
+  its command, the shell starts it in the run's
   folder and carries no `cd` over, a read gets the whole text and a listing bare names. Never answer a plugin's call
   anywhere else; outside a serving run (a library's own toolbox call) every one is refused, and a call whose future
   is dropped is ended (`EndsWith`). Only the owner manages them: `glut plugin` (`cli/plugin.rs`) refuses every change
@@ -246,7 +252,10 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   is newer; one from a folder never updates itself (anything may write there). `glut clean` counts `plugins` and never
   removes one. A right of Glut's (`tool`, `command`, `files`) is read again from disk at every tool call
   (`Call.granted`), so one another Glut took back holds from the next call; a grant and `storage` count from the next
-  start.
+  start. The Plugins tab (`crates/glut-tui/src/plugin_tab.rs`, ⌃X P, `/plugins`) manages them through the same
+  functions as `glut plugin` (`cli::plugin`), on plugins of its own (never `plugins::owners`: a running session's
+  plugin never changes) and on threads of its own; a plugin's page runs with no session (`plugins::page`/`handle`:
+  it reaches nothing through Glut) and is drawn only through `transcript::clean`/`cut` — keep both.
 - **Glut windows talk through Glut alone** (T83, `crates/glut-tui/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes

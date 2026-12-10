@@ -421,6 +421,12 @@ crate::catalog! {
         plugin_updates_failed: &'static str,
         /// No such plugin installed: `{id}`.
         plugin_not_installed: &'static str,
+        /// An allowance of a plugin's taken back: `{id}`, `{rule}`.
+        plugin_allowance_taken: &'static str,
+        /// No such allowance of a plugin's: `{id}`, `{rule}`.
+        plugin_allowance_none: &'static str,
+        /// After an update or a step back took a plugin's allowances.
+        plugin_allowances_cleared: &'static str,
     }
 }
 

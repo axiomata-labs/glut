@@ -216,6 +216,11 @@ pub const TEXTS: Texts = Texts {
              <name> <url> en ajoute un à ~/.glut/mcp.json",
         ),
         (
+            "plugins",
+            "l'onglet Plugins (⌃X P) : tes plugins, leurs droits, les autorisations données sur leurs cartes, leurs \
+             pages — glut plugin add <owner/repo> en installe un",
+        ),
+        (
             "images",
             "comment les images sont dessinées : la vraie où le terminal le peut, des demi-blocs en couleurs \
              vraies, ou leur ligne seule",
@@ -368,6 +373,7 @@ pub const TEXTS: Texts = Texts {
         ("init", "écrire un AGENTS.md"),
         ("gate", "les règles en vigueur"),
         ("mcp", "gérer les serveurs MCP"),
+        ("plugins", "tes plugins"),
         ("images", "comment les images s'affichent"),
         ("links", "liens cliquables ou simples"),
         ("notify", "notifications"),
@@ -433,6 +439,10 @@ pub const TEXTS: Texts = Texts {
             "⌃X R",
             "l'onglet Exécutions : les plans de chaque projet, quand ils tournent la prochaine fois et comment ils ont \
              fini",
+        ),
+        (
+            "⌃X P",
+            "l'onglet Plugins : tes plugins, leurs droits, autorisations et pages",
         ),
         (
             "⌃X ↑",
@@ -539,6 +549,7 @@ pub const TEXTS: Texts = Texts {
     glut_asks_tool: "Glut demande : {tool}",
     allow_once: "autoriser cette fois",
     allow_scope: "cette session : {scope}",
+    allow_scope_plugin: "ce plugin, désormais : {scope}",
     refuse: "refuser",
     more_rows: "… {n} lignes de plus …",
     no_match: "aucun résultat",
@@ -592,6 +603,7 @@ pub const TEXTS: Texts = Texts {
         "Exécutions",
         "Touches",
         "Équipe",
+        "Plugins",
     ],
     meter_context: "Contexte",
     meter_of: "{used} sur {size} ({share} %)",
@@ -701,6 +713,7 @@ pub const TEXTS: Texts = Texts {
         "exécutions",
         "touches",
         "équipe",
+        "plugins",
     ],
     sort_names: &["nom", "plus récents", "moins chers", "plus grande fenêtre"],
     session_unkept: "la session n’a pas pu être gardée : {reason}",
@@ -818,7 +831,8 @@ pub const TEXTS: Texts = Texts {
     steps_set: "un tour fait désormais au plus {n} étapes",
     steps_bad: "/maxsteps prend un nombre de 1 à {most}",
     update_now: "chercher une fois par jour un Glut plus récent : {state} — /update on ou off",
-    update_on: "Glut cherche une fois par jour sur glut-ai.com une version plus récente, et là d'où viennent tes plugins les leurs, et les indique dans le pied",
+    update_on: "Glut cherche une fois par jour sur glut-ai.com une version plus récente, et là d'où viennent tes \
+                plugins les leurs, et les indique dans le pied",
     update_off: "Glut ne cherche plus de version plus récente, ni de mises à jour de tes plugins",
     update_available: "Glut {version} est sorti — mettre à jour avec : {commands}",
     update_current: "ce Glut ({version}) est le plus récent que Glut connaisse",
@@ -1319,8 +1333,10 @@ code",
     setup_provider_prompt: "Fournisseur :",
     cli: &[
         (
-            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only through its gate",
-            "Les plugins du propriétaire dans ~/.glut/plugins : des composants WebAssembly qui proposent des outils au modèle et n'atteignent Glut qu'à travers son Gate",
+            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut \
+             only through its gate",
+            "Les plugins du propriétaire dans ~/.glut/plugins : des composants WebAssembly qui proposent des outils \
+             au modèle et n'atteignent Glut qu'à travers son Gate",
         ),
         (
             "Shows the installed plugins: version, on or off, the rights they hold, an update waiting",
@@ -2338,6 +2354,33 @@ code",
     schedule_outcome_unstarted: "pas lancé",
     schedule_outcome_plan_limit: "limite de l'abonnement atteinte",
     keys_runs: "↑↓ choisir · ⏎ ouvre · r lance maintenant · p met en pause · d supprime · ⎋ retour · ⌃X R masque",
+    plugins_none: "Aucun plugin installé. glut plugin add <owner/repo> en installe un ; ⌃X P revient ici.",
+    plugins_reading: "lecture des plugins …",
+    plugins_on: "activé",
+    plugins_off: "désactivé",
+    plugins_from: "de {publisher}",
+    plugins_rights: "Droits",
+    plugins_no_rights: "Il ne demande aucun droit.",
+    plugins_auto: "se met à jour seul quand une mise à jour ne demande rien de plus",
+    plugins_back: "un pas en arrière : {version}",
+    plugins_update_waits: "↑ mise à jour en attente : {version} — u l'installe",
+    plugins_allowed: "Autorisé sans demander",
+    plugins_allowed_none: "rien — « ce plugin, désormais » sur sa carte ajoute une autorisation ; ⏎ sur l'une la \
+                           retire",
+    plugins_page: "Sa page",
+    plugins_page_loading: "…",
+    plugins_page_fault: "sa page n'a pas pu être affichée : {reason}",
+    plugins_log: "Son journal",
+    plugins_looking: "recherche d'une mise à jour de {id} …",
+    plugins_updating: "installation de {id} {version} …",
+    plugins_working: "{id} …",
+    keys_plugins: "↑↓ choisir · ⏎ ouvre · o activer/désactiver · u mise à jour · d supprime · ⎋ retour · ⌃X P masque",
+    keys_plugin: "↑↓ choisir · ⏎ bascule, appuie ou retire · o activer/désactiver · u mise à jour · d supprime · ⌫ \
+                  retour · ⌃X P masque",
+    keys_plugin_field: "saisie dans {label} · ⏎ la garde · ⎋ l'abandonne",
+    plugins_remove_ask: "supprimer {id} et tout ce qu'il a stocké ? y oui, toute autre touche non",
+    plugins_back_ask: "revenir à {version} ? y oui, toute autre touche non",
+    plugins_update_ask: "installer cette mise à jour ? y oui, toute autre touche non",
     runs_delete_ask: "supprimer le plan {name} et l'historique de ses passages ? y oui, toute autre touche non — ses \
                       sessions restent",
     runs_loops: "↻ {n} boucles tournent tant que Glut est ouvert — l'onglet Agents (⌃X A) les montre",

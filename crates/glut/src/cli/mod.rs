@@ -18,7 +18,7 @@ mod texts;
 pub mod keychain;
 pub mod mcp_servers;
 pub mod models;
-mod plugin;
+pub mod plugin;
 pub mod providers;
 pub mod sandbox;
 pub mod trust;

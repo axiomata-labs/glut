@@ -835,6 +835,8 @@ fn launch_of(plan: &Plan, folder: PathBuf) -> Launch {
     };
     launch.owner_trust = false;
     launch.servers = Servers::OwnerAlone;
+    // A plan runs on its own rules alone: what the owner allowed a plugin at the screen does not hold there.
+    launch.plugin_allowances = false;
     launch.mode_locked = true;
     launch.owner_shell = false;
     launch.projects = false;

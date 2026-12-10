@@ -228,4 +228,7 @@ pub const TEXTS: Texts = Texts {
     plugin_hook_new: "  · neu: Es beantwortet Gluts {hook}",
     plugin_updates_failed: "{n} Plugins ließen sich nicht aktualisieren.",
     plugin_not_installed: "kein Plugin {id} installiert",
+    plugin_allowance_taken: "{id} wird für {rule} wieder gefragt, ab seinem nächsten Aufruf.",
+    plugin_allowance_none: "{id} hat keine Freigabe {rule}",
+    plugin_allowances_cleared: "Seine Freigaben sind zurückgenommen: Der neue Code wird wieder gefragt.",
 };

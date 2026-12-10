@@ -38,6 +38,8 @@ pub struct Launch {
     pub servers: Servers,
     /// Whether the model is offered the tools of the owner's plugins (`~/.glut/plugins`).
     pub plugins: bool,
+    /// Whether the plugins' lasting allowances hold (plugins step 5): never in a run nobody answers, a plan's.
+    pub plugin_allowances: bool,
     /// The skills' folders beside the owner's and the project's; `None` takes the run's default.
     pub skill_dirs: Option<Vec<PathBuf>>,
     /// The web search.
@@ -97,6 +99,7 @@ impl Launch {
             instructions: Instructions::Guides,
             servers: Servers::Owner,
             plugins: true,
+            plugin_allowances: true,
             skill_dirs: None,
             search: Search::Owner,
             engine: EngineChoice::Providers { provider, model },

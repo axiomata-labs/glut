@@ -211,4 +211,7 @@ pub const TEXTS: Texts = Texts {
     plugin_hook_new: "  · 新增：它响应 Glut 的 {hook}",
     plugin_updates_failed: "{n} 个插件无法更新。",
     plugin_not_installed: "未安装插件 {id}",
+    plugin_allowance_taken: "从下一次调用起，{id} 的 {rule} 会再次询问。",
+    plugin_allowance_none: "{id} 没有许可 {rule}",
+    plugin_allowances_cleared: "它的许可已收回：新代码会再次询问。",
 };

@@ -182,6 +182,8 @@ pub enum Tab {
     Runs,
     /// Every key by topic, only to read (T38).
     Keys,
+    /// The owner's plugins: their rights, allowances and pages (plugins step 5).
+    Plugins,
     /// Who is here and what passed between them (#142).
     Team,
 }
@@ -207,6 +209,8 @@ pub enum PanelSpot {
     Todo(usize),
     /// A plan's tile on the Runs tab, by its place in the list.
     Plan(usize),
+    /// A plugin's row on the Plugins tab, by its place in the list.
+    Plugin(usize),
 }
 
 /// What runs in the background besides the screen.
@@ -323,6 +327,8 @@ pub struct App {
     pub project_todos: crate::todos::Todos,
     /// Every plan's timed runs, the Runs tab's (T60b).
     pub runs: crate::runs::Board,
+    /// The Plugins tab (plugins step 5).
+    pub plugin_shelf: crate::plugin_tab::Shelf,
     /// The help box, open (`/help`).
     pub help: Option<crate::helpbox::HelpBox>,
     /// The loop this session ran, ended, as its card says it (T60a): `↻ ended 2/2`.
@@ -716,6 +722,7 @@ impl App {
             todos: Vec::new(),
             project_todos: crate::todos::Todos::default(),
             runs: crate::runs::Board::default(),
+            plugin_shelf: crate::plugin_tab::Shelf::default(),
             loop_ended: None,
             help: None,
             model_pick: None,
@@ -2938,6 +2945,16 @@ impl App {
                 }
             }
             Report::Mcp(step) => self.mcp_step(step),
+            Report::Plugins(step) => {
+                if let Some((said, fault)) = self.plugin_shelf.step(step, &self.reports) {
+                    self.plugin_said(said, fault);
+                }
+                // The tab opened before its plugins did: once they are there, its keys are its own.
+                if self.tab == Tab::Plugins && self.panel_focus && !self.plugin_shelf.keys {
+                    self.plugins_refresh();
+                    self.plugin_shelf.keys = self.plugin_shelf.len() > 0;
+                }
+            }
             Report::Key(step) => self.key_step(step),
             Report::Side(id, came) => self.side_came(id, came),
             Report::Files(found) => {
@@ -3335,6 +3352,9 @@ impl App {
         if self.runs.keys && self.on_runs_key(key) {
             return;
         }
+        if self.plugin_shelf.keys && self.on_plugins_key(key) {
+            return;
+        }
         if self.search.is_some() {
             self.chord = false;
             return self.on_search_key(key);
@@ -3483,6 +3503,8 @@ impl App {
                 KeyCode::Char('r' | 'R') => return self.open_tab(Tab::Runs),
                 // #142: the Team tab.
                 KeyCode::Char('t' | 'T') => return self.open_tab(Tab::Team),
+                // Plugins step 5: the Plugins tab.
+                KeyCode::Char('p' | 'P') => return self.open_tab(Tab::Plugins),
                 KeyCode::Up => return self.start_reading(),
                 KeyCode::Tab => return self.focus_panel(),
                 // Esc only lets the chord go; another key says it is none (T71) instead of vanishing.
@@ -4376,6 +4398,10 @@ impl App {
             "close" => self.pane_request = Some(crate::panes::Request::End(rest.to_owned())),
             "loop" => self.loop_command(rest),
             "schedule" => self.schedule_command(rest),
+            "plugins" => {
+                self.plugin_shelf.retry();
+                self.open_tab(Tab::Plugins)
+            }
             "bg" => match crate::panes::parse_background(rest) {
                 Ok(request) => self.pane_request = Some(request),
                 Err(reason) => self.transcript.note(reason, Tone::Fault),
@@ -4913,6 +4939,62 @@ impl App {
                 self.runs_act(act);
                 true
             }
+        }
+    }
+
+    /// A key while the Plugins tab has them (plugins step 5): ↑↓ (j k) choose, ⏎ opens a plugin and then switches a
+    /// right, updating by itself or a page's switch, presses its button, takes back an allowance or starts typing into
+    /// a field; o switches the plugin on or off, u looks for its update, d removes it once y says yes, ⌫ goes back.
+    /// While a field is typed into, every printable key is its. Any other key gives the keys back and is the input's.
+    fn on_plugins_key(&mut self, key: KeyEvent) -> bool {
+        if self.chord {
+            return false;
+        }
+        let shown = self.panel == Some(true) && self.panel_drawn && self.tab == Tab::Plugins;
+        let typing = self.plugin_shelf.editing.is_some();
+        let plain = key.modifiers.is_empty() || (typing && key.modifiers == KeyModifiers::SHIFT);
+        if !shown || !plain {
+            self.plugin_shelf.keys = false;
+            self.plugin_shelf.editing = None;
+            return false;
+        }
+        // A held key acts once, but for moving and typing: each act changes a plugin or calls it.
+        if key.kind == crossterm::event::KeyEventKind::Repeat
+            && !typing
+            && !matches!(
+                key.code,
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k')
+            )
+        {
+            return true;
+        }
+        self.plugins_refresh();
+        match self.plugin_shelf.key(key.code, &self.reports) {
+            None => {
+                self.plugin_shelf.keys = false;
+                false
+            }
+            Some(None) => true,
+            Some(Some((said, fault))) => {
+                self.plugin_shelf.stale();
+                self.plugin_said(said, fault);
+                true
+            }
+        }
+    }
+
+    /// The Plugins tab's plugins read again where they are not fresh, opened the first time.
+    pub fn plugins_refresh(&mut self) {
+        let home = self.parts.home.clone();
+        self.plugin_shelf.refresh(&home, &self.reports);
+    }
+
+    /// What the Plugins tab says in the stream.
+    fn plugin_said(&mut self, said: String, fault: bool) {
+        if fault {
+            self.transcript.note(said, Tone::Fault);
+        } else {
+            self.say(said);
         }
     }
 
@@ -7289,6 +7371,10 @@ impl App {
                 self.runs.deleting = false;
                 self.runs.running = false;
             }
+            PanelSpot::Plugin(at) => {
+                self.focus_tab();
+                self.plugin_shelf.choose(at);
+            }
         }
     }
 
@@ -8613,6 +8699,8 @@ impl App {
         self.agents_list = None;
         self.project_todos.keys = false;
         self.runs.keys = false;
+        self.plugin_shelf.keys = false;
+        self.plugin_shelf.editing = None;
     }
 
     /// The shown tab's list takes the keys where it has one (Agents, To-dos).
@@ -8628,13 +8716,17 @@ impl App {
             self.runs.refresh(&self.parts.home);
             self.runs.keys = self.runs.len() > 0;
         }
+        if self.tab == Tab::Plugins && !self.plugin_shelf.keys {
+            self.plugins_refresh();
+            self.plugin_shelf.keys = self.plugin_shelf.len() > 0;
+        }
     }
 
     /// A key while the panel has them: ←→ the tabs, Esc back to the input, the rest the tab's — its list's (Agents,
     /// To-dos) or its scrolling. A key with ⌃ or ⌥ goes on as ever, and a key the tab does not use gives the keys back
     /// and is the input's (T71: the owner types on after a tab's key) — false: not taken here.
     fn on_panel_key(&mut self, key: KeyEvent) -> bool {
-        const TABS: [Tab; 8] = [
+        const TABS: [Tab; 9] = [
             Tab::Plan,
             Tab::Gate,
             Tab::Meter,
@@ -8642,6 +8734,7 @@ impl App {
             Tab::Team,
             Tab::Todos,
             Tab::Runs,
+            Tab::Plugins,
             Tab::Keys,
         ];
         if self.panel != Some(true) || !self.panel_drawn {
@@ -8670,6 +8763,8 @@ impl App {
         let page = self.stream_height.saturating_sub(4).max(1);
         // Letters are the input's, a word begun with h or k must not turn the tab: only the arrows move here.
         match key.code {
+            // A field of a plugin's page being typed into keeps its keys: the arrows turn no tab under it.
+            KeyCode::Left | KeyCode::Right if self.plugin_shelf.editing.is_some() => return true,
             KeyCode::Left | KeyCode::Right if key.modifiers.is_empty() => {
                 let at = TABS.iter().position(|tab| *tab == self.tab).unwrap_or(0);
                 let next = if key.code == KeyCode::Left {
@@ -8680,12 +8775,14 @@ impl App {
                 self.agents_list = None;
                 self.project_todos.keys = false;
                 self.runs.keys = false;
+                self.plugin_shelf.keys = false;
                 self.show_tab(TABS[next]);
                 self.key_the_tab();
                 return true;
             }
             // What lies open on the Runs tab closes first: its question, an opened plan (T71's rule for Esc).
             KeyCode::Esc if self.tab == Tab::Runs && self.runs.back() => return true,
+            KeyCode::Esc if self.tab == Tab::Plugins && self.plugin_shelf.back() => return true,
             KeyCode::Esc => {
                 self.leave_panel();
                 return true;
@@ -8716,6 +8813,14 @@ impl App {
                 self.key_the_tab();
                 let taken = self.on_runs_key(key);
                 if !taken || !self.runs.keys {
+                    self.leave_panel();
+                }
+                return taken;
+            }
+            Tab::Plugins => {
+                self.key_the_tab();
+                let taken = self.on_plugins_key(key);
+                if !taken || !self.plugin_shelf.keys {
                     self.leave_panel();
                 }
                 return taken;
@@ -12213,6 +12318,90 @@ pub(crate) mod tests {
                 matches!(&block.kind, crate::transcript::Kind::Note { text, .. } if text == tr!(schedule_usage))
             });
         assert!(said);
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn the_plugins_tab_lists_a_plugin_opens_its_page_and_removes_it_only_after_a_yes() {
+        let (mut app, mut reports) = app();
+        let root = glut::plugins::root(&app.parts.home);
+        let release = app.parts.home.join("release");
+        std::fs::create_dir_all(&release).unwrap();
+        let wasm: &[u8] = include_bytes!("../../glut/tests/plugin.wasm");
+        let sha = {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(wasm))
+        };
+        let manifest = serde_json::json!({
+            "id": "test", "name": "Test", "version": "0.1.0", "app": "glut", "interface": "0.1.0",
+            "description": "Glut's test plugin", "author": "Axiomata", "rights": ["command", "files"],
+            "provides": [glut::plugins::TOOLS_HOOK, glut::plugins::CALL_HOOK], "sha256": sha,
+        });
+        std::fs::write(release.join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(release.join("plugin.wasm"), wasm).unwrap();
+        {
+            let log: glut::plugins::LogSink = Arc::new(|_, _, _| {});
+            let plugins = glut::plugins::open(root.clone(), "en", log).unwrap();
+            let offer = plugins.fetch(&release.display().to_string()).unwrap();
+            plugins.install(offer).unwrap();
+        }
+        let mut next = async || {
+            let report = tokio::time::timeout(std::time::Duration::from_secs(60), reports.recv())
+                .await
+                .expect("the plugins' work came back")
+                .unwrap();
+            assert!(matches!(report, Report::Plugins(_)));
+            report
+        };
+        wide_screen(&mut app);
+        app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        app.on_terminal(key(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert_eq!((app.panel, app.tab), (Some(true), Tab::Plugins));
+        assert!(wide_screen(&mut app).contains("reading the plugins"));
+        let opened = next().await;
+        app.on_report(opened);
+        let screen = wide_screen(&mut app);
+        assert!(
+            app.plugin_shelf.keys && screen.contains("Test 0.1.0 · on"),
+            "{screen}"
+        );
+        // ⏎ opens it: its rows, then its own page, asked for beside the screen.
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        let page = next().await;
+        app.on_report(page);
+        wide_screen(&mut app);
+        // The whole view, past the screen's height.
+        let view: String = app
+            .plugin_shelf
+            .lines(80, 200)
+            .iter()
+            .map(|(_, line)| format!("{line}\n"))
+            .collect();
+        assert!(
+            view.contains("[x] command") && view.contains("Allowed without asking"),
+            "{view}"
+        );
+        assert!(
+            view.contains("Its page") && !view.contains("could not be shown"),
+            "{view}"
+        );
+        // d asks; a no removes nothing, a yes removes it.
+        let answerable = std::time::Duration::from_millis(450);
+        app.on_terminal(key(KeyCode::Char('d'), KeyModifiers::NONE));
+        assert!(wide_screen(&mut app).contains("remove test"));
+        // A key as the question appears is not its answer.
+        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(app.plugin_shelf.asking.is_some() && root.join("test").is_dir());
+        tokio::time::sleep(answerable).await;
+        app.on_terminal(key(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(app.plugin_shelf.asking.is_none() && root.join("test").is_dir());
+        app.on_terminal(key(KeyCode::Char('d'), KeyModifiers::NONE));
+        tokio::time::sleep(answerable).await;
+        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
+        let done = next().await;
+        app.on_report(done);
+        assert!(!root.join("test").exists());
+        assert!(wide_screen(&mut app).contains("No plugins are installed"));
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 

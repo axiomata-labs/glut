@@ -14,13 +14,18 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   snapshot comes first. `glut plugin add owner/repo` installs one after showing what it is and the rights it asks
   for; `list`, `update`, `back`, `remove`, `on`/`off`, `right` and `auto` manage them. Glut looks for their updates
   once a day as it does for its own (`/update off` stops both); one that asks for nothing more installs itself
-  where you allowed it, the footer shows those that wait. `glut clean` counts them.
+  where you allowed it, the footer shows those that wait. `glut clean` counts them. The Plugins tab (⌃X P,
+  `/plugins`) shows each plugin with its rights, updating by itself, one step back, its lasting allowances and its own
+  page; an "always" on a plugin's card holds for that plugin alone, in the sessions you sit at, until the tab takes
+  it back or the plugin's code changes — never wider than `prog sub *`, never for a heavy command.
   For library users: `permissions::Access` has a new variant, `Plugin` — an exhaustive `match` on it needs an arm;
   `permissions::AskRequest` has a new field, `plugin` (a struct literal needs it, `None` for every ask but a plugin's);
   the module `glut::plugins`, `permissions::as_plugin`/`plugin` and `setup::owner_plugins`/`add_plugins` are new.
   `cli::Command` has a new variant, `Plugin` (a `match` over it needs the arm); `plugins::root`, `FOLDER`, `note` and
   the shared host's `Plugins`, `Installed`, `Offer`, `Checked`, `LogSink` re-exported there are new. `glut clean --json`
-  has a new item, `plugins`, before `other`.
+  has a new item, `plugins`, before `other`. `permissions::Gate::with_plugin_allowances`, `setup::weigh_plugin_allowances`,
+  `plugins::{ALLOWED, MAX_ALLOWED, allowed, keep_allowed, take_back_allowed, clear_allowed, page, handle}`, the re-exports
+  `plugins::{Source, ui}` and the module `cli::plugin` (the functions `glut plugin` and the tab share) are new.
 
 ## [0.1.2] — 2026-11-11
 

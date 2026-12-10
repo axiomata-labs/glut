@@ -113,6 +113,8 @@ pub enum Report {
     Side(u64, crate::btw::Came),
     /// What a `/mcp` command came to (T56): a note, a secret to ask for, a sign-in that waits for the browser.
     Mcp(crate::mcp::Step),
+    /// What the Plugins tab's work beside the screen came to (plugins step 5).
+    Plugins(crate::plugin_tab::Step),
     /// What `/provider key` came to (T70): a note, the question after a check that failed, the outcome.
     Key(crate::key::Step),
     /// The walk of the folder for `@` ended: its files, and whether there were more.
@@ -562,6 +564,9 @@ pub async fn build(
     if launch.plugins {
         // What was left out is kept in the plugins' log (`/plugins` shows it), never printed over the screen.
         setup::add_plugins(&mut tools, setup::owner_plugins().await).await;
+        if launch.plugin_allowances {
+            setup::weigh_plugin_allowances(&tools);
+        }
     }
     tools.extend([
         Box::new(tell) as Box<dyn glut::Tool>,

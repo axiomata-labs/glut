@@ -123,60 +123,141 @@ fn run_here(command: PluginCommand) -> ExitCode {
             Ok(())
         }
         PluginCommand::Add { source, yes } => add(&plugins, &source, yes),
-        PluginCommand::Update { id, yes } => update(&plugins, id.as_deref(), yes),
-        PluginCommand::Back { id } => plugins
-            .roll_back(&id)
-            .map(|back| {
-                println!(
-                    "{}",
-                    say!(plugin_back, id = id, version = back.state.current)
-                );
-            })
-            .map_err(|err| err.to_string()),
+        PluginCommand::Update { id, yes } => update(&plugins, &root, id.as_deref(), yes),
+        PluginCommand::Back { id } => say_done(back(&plugins, &root, &id)),
         PluginCommand::Remove { id, yes } => remove(&plugins, &id, yes),
-        PluginCommand::On { id } => plugins
-            .set_enabled(&id, true)
-            .map(|()| println!("{}", say!(plugin_switched_on, id = id)))
-            .map_err(|err| err.to_string()),
-        PluginCommand::Off { id } => plugins
-            .set_enabled(&id, false)
-            .map(|()| println!("{}", say!(plugin_switched_off, id = id)))
-            .map_err(|err| err.to_string()),
-        PluginCommand::Right { id, right, switch } => plugins
-            .set_right(&id, &right, switch.on())
-            .map(|()| {
-                let shown = printable(&right);
-                // A grant reaches a plugin as it is loaded; a right of Glut's taken back is read at every call, the
-                // storage when the plugin is loaded.
-                println!(
-                    "{}",
-                    if switch.on() {
-                        say!(plugin_right_granted, id = id, right = shown)
-                    } else if right == axiomata_plugin::manifest::STORAGE {
-                        say!(plugin_right_taken_later, id = id, right = shown)
-                    } else {
-                        say!(plugin_right_taken, id = id, right = shown)
-                    }
-                );
-            })
-            .map_err(|err| err.to_string()),
-        PluginCommand::Auto { id, switch } => plugins
-            .set_auto_update(&id, switch.on())
-            .map(|()| {
-                println!(
-                    "{}",
-                    if switch.on() {
-                        say!(plugin_auto_on, id = id)
-                    } else {
-                        say!(plugin_auto_off, id = id)
-                    }
-                );
-            })
-            .map_err(|err| err.to_string()),
+        PluginCommand::On { id } => say_done(switch(&plugins, &id, true)),
+        PluginCommand::Off { id } => say_done(switch(&plugins, &id, false)),
+        PluginCommand::Right { id, right, switch } => {
+            say_done(set_right(&plugins, &id, &right, switch.on()))
+        }
+        PluginCommand::Auto { id, switch } => say_done(auto(&plugins, &id, switch.on())),
     });
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => fail(&message),
+    }
+}
+
+/// What a change said, on stdout.
+fn say_done(done: Result<String, String>) -> Result<(), String> {
+    done.map(|said| println!("{said}"))
+}
+
+/// Goes back to the version before (`glut plugin back`, `/plugins`): what to say, or why not.
+pub fn back(plugins: &Plugins, root: &Path, id: &str) -> Result<String, String> {
+    owners_only()?;
+    let back = plugins.roll_back(id).map_err(|err| err.to_string())?;
+    let said = say!(plugin_back, id = id, version = back.state.current);
+    Ok(with_allowances_cleared(said, root, id))
+}
+
+/// A change of a plugin only the owner makes: refused inside Glut's sandbox, whose write-deny on `~/.glut` is the
+/// barrier — the variable a second word, as for `glut plugin`.
+fn owners_only() -> Result<(), String> {
+    if std::env::var_os(crate::tools::shell::SANDBOXED_ENV).is_some() {
+        return Err(say!(plugin_owners_only).to_owned());
+    }
+    Ok(())
+}
+
+/// What a change of a plugin's code said, and that its lasting allowances went with the code they were given for.
+fn with_allowances_cleared(said: String, root: &Path, id: &str) -> String {
+    match plugins::clear_allowed(root, id) {
+        Ok(true) => format!("{said} {}", say!(plugin_allowances_cleared)),
+        Ok(false) => said,
+        Err(err) => format!("{said} ({})", printable(&err)),
+    }
+}
+
+/// Switches a plugin on or off (`glut plugin on|off`, `/plugins`).
+pub fn switch(plugins: &Plugins, id: &str, on: bool) -> Result<String, String> {
+    owners_only()?;
+    plugins.set_enabled(id, on).map_err(|err| err.to_string())?;
+    Ok(if on {
+        say!(plugin_switched_on, id = id)
+    } else {
+        say!(plugin_switched_off, id = id)
+    })
+}
+
+/// Grants or takes back one of a plugin's rights (`glut plugin right`, `/plugins`).
+pub fn set_right(plugins: &Plugins, id: &str, right: &str, on: bool) -> Result<String, String> {
+    owners_only()?;
+    plugins
+        .set_right(id, right, on)
+        .map_err(|err| err.to_string())?;
+    let shown = printable(right);
+    // A grant reaches a plugin as it is loaded; a right of Glut's taken back is read at every call, the storage when
+    // the plugin is loaded.
+    Ok(if on {
+        say!(plugin_right_granted, id = id, right = shown)
+    } else if right == axiomata_plugin::manifest::STORAGE {
+        say!(plugin_right_taken_later, id = id, right = shown)
+    } else {
+        say!(plugin_right_taken, id = id, right = shown)
+    })
+}
+
+/// Lets a plugin update itself, or not (`glut plugin auto`, `/plugins`).
+pub fn auto(plugins: &Plugins, id: &str, on: bool) -> Result<String, String> {
+    owners_only()?;
+    plugins
+        .set_auto_update(id, on)
+        .map_err(|err| err.to_string())?;
+    Ok(if on {
+        say!(plugin_auto_on, id = id)
+    } else {
+        say!(plugin_auto_off, id = id)
+    })
+}
+
+/// Removes a plugin with everything it stored, the owner's yes given (`glut plugin remove`, `/plugins`).
+pub fn remove_now(plugins: &Plugins, id: &str) -> Result<String, String> {
+    owners_only()?;
+    plugins.remove(id).map_err(|err| err.to_string())?;
+    Ok(say!(plugin_removed, id = id))
+}
+
+/// Installs an update the owner said yes to (`yes`), or one that asks for nothing more (`glut plugin update`,
+/// `/plugins`); the plugin's lasting allowances go with the code they were given for.
+pub fn update_now(
+    plugins: &Plugins,
+    root: &Path,
+    offer: Offer,
+    yes: bool,
+) -> Result<String, String> {
+    owners_only()?;
+    if offer.asks_more() && !yes {
+        return Err(asks_more().to_owned());
+    }
+    let id = offer.manifest.id.clone();
+    let installed = plugins.install(offer).map_err(|err| err.to_string())?;
+    let said = say!(plugin_updated, id = id, version = installed.state.current);
+    Ok(with_allowances_cleared(said, root, &id))
+}
+
+/// That a plugin has no newer release (`glut plugin update`, `/plugins`).
+pub fn up_to_date(id: &str, version: &impl std::fmt::Display) -> String {
+    say!(plugin_up_to_date, id = id, version = version)
+}
+
+/// That an update asks for more than the installed version.
+pub fn asks_more() -> &'static str {
+    say!(plugin_asks_more)
+}
+
+/// Takes back one of a plugin's lasting allowances (`/plugins`): from its next call into Glut on, in every window.
+pub fn take_back_allowance(root: &Path, id: &str, rule: &str) -> Result<String, String> {
+    owners_only()?;
+    if plugins::take_back_allowed(root, id, rule)? {
+        Ok(say!(
+            plugin_allowance_taken,
+            id = id,
+            rule = printable(rule)
+        ))
+    } else {
+        Err(say!(plugin_allowance_none, id = id, rule = printable(rule)))
     }
 }
 
@@ -252,7 +333,8 @@ fn publisher(plugin: &Installed) -> String {
     shown_publisher(&plugin.state.source)
 }
 
-fn shown_publisher(source: &axiomata_plugin::Source) -> String {
+/// Who publishes a plugin from `source`, as the owner reads it (`glut plugin`, `/plugins`).
+pub fn shown_publisher(source: &axiomata_plugin::Source) -> String {
     match source {
         _ if source.is_ours() => "Axiomata".to_owned(),
         axiomata_plugin::Source::Folder { path } => {
@@ -265,58 +347,64 @@ fn shown_publisher(source: &axiomata_plugin::Source) -> String {
     }
 }
 
-/// What the offer is and asks for, before the owner's word.
-fn show_offer(offer: &Offer) {
+/// What the offer is and asks for, before the owner's word, a line each (`glut plugin`, `/plugins`).
+pub fn offer_lines(offer: &Offer) -> Vec<String> {
+    let mut lines = Vec::new();
     let manifest = &offer.manifest;
     let publisher = shown_publisher(&offer.source);
-    println!(
-        "{}",
-        say!(
-            plugin_offer,
-            name = printable(&manifest.name),
-            id = manifest.id,
-            version = manifest.version,
-            publisher = publisher
-        )
-    );
+    lines.push(say!(
+        plugin_offer,
+        name = printable(&manifest.name),
+        id = manifest.id,
+        version = manifest.version,
+        publisher = publisher
+    ));
     if let Some(replaces) = &offer.replaces {
-        println!("{}", say!(plugin_offer_replaces, version = replaces));
+        lines.push(say!(plugin_offer_replaces, version = replaces));
         if &manifest.version <= replaces {
-            println!("{}", say!(plugin_not_newer, version = replaces));
+            lines.push(say!(plugin_not_newer, version = replaces));
         }
     }
     let description = manifest.description_in(crate::lang::current().code());
     if !description.trim().is_empty() {
-        println!("  {}", printable(description));
+        lines.push(format!("  {}", printable(description)));
     }
     if manifest.rights.is_empty() {
-        println!("{}", say!(plugin_asks_nothing));
+        lines.push(say!(plugin_asks_nothing).to_owned());
     } else {
-        println!("{}", say!(plugin_asks));
+        lines.push(say!(plugin_asks).to_owned());
         for right in &manifest.rights {
             let new = offer.replaces.is_some() && offer.new_rights.contains(right);
             let line = right_line(right);
             if new {
-                println!("{}", say!(plugin_right_new, line = line));
+                lines.push(say!(plugin_right_new, line = line));
             } else {
-                println!("  · {line}");
+                lines.push(format!("  · {line}"));
             }
         }
     }
     // Every reason an update asks for more is shown: the owner's yes is to what they read.
     for hook in &offer.new_hooks {
         if offer.replaces.is_some() {
-            println!("{}", say!(plugin_hook_new, hook = printable(hook)));
+            lines.push(say!(plugin_hook_new, hook = printable(hook)));
         }
     }
     let memory = manifest.memory_bytes() / (1024 * 1024);
     if offer.more_memory || memory > axiomata_plugin::manifest::DEFAULT_MEMORY_MIB as usize {
-        println!("{}", say!(plugin_memory, mib = memory));
+        lines.push(say!(plugin_memory, mib = memory));
+    }
+    lines
+}
+
+/// [`offer_lines`] on stdout.
+fn show_offer(offer: &Offer) {
+    for line in offer_lines(offer) {
+        println!("{line}");
     }
 }
 
 /// One right in the owner's words.
-fn right_line(right: &str) -> String {
+pub fn right_line(right: &str) -> String {
     match right {
         plugins::TOOL => say!(right_tool).to_owned(),
         plugins::COMMAND => say!(right_command).to_owned(),
@@ -393,7 +481,7 @@ fn show_tools(plugins: &Plugins, id: &str) {
     }
 }
 
-fn update(plugins: &Plugins, id: Option<&str>, yes: bool) -> Result<(), String> {
+fn update(plugins: &Plugins, root: &Path, id: Option<&str>, yes: bool) -> Result<(), String> {
     let ids: Vec<String> = match id {
         Some(id) => vec![id.to_owned()],
         None => plugins
@@ -407,11 +495,11 @@ fn update(plugins: &Plugins, id: Option<&str>, yes: bool) -> Result<(), String> 
             println!("{}", say!(plugins_none));
             Ok(())
         }
-        [id] => update_one(plugins, id, yes),
+        [id] => update_one(plugins, root, id, yes),
         _ => {
             let mut failed = 0;
             for id in &ids {
-                if let Err(err) = update_one(plugins, id, yes) {
+                if let Err(err) = update_one(plugins, root, id, yes) {
                     eprintln!("glut plugin: {id}: {}", printable(&err));
                     failed += 1;
                 }
@@ -426,25 +514,18 @@ fn update(plugins: &Plugins, id: Option<&str>, yes: bool) -> Result<(), String> 
 }
 
 /// One plugin's update: installed at once where it asks for nothing more, after the owner's yes otherwise.
-fn update_one(plugins: &Plugins, id: &str, yes: bool) -> Result<(), String> {
+fn update_one(plugins: &Plugins, root: &Path, id: &str, yes: bool) -> Result<(), String> {
     let Some(offer) = plugins.check(id).map_err(|err| err.to_string())? else {
         let current = plugins.installed(id).map_err(|err| err.to_string())?;
-        println!(
-            "{}",
-            say!(plugin_up_to_date, id = id, version = current.state.current)
-        );
+        println!("{}", up_to_date(id, &current.state.current));
         return Ok(());
     };
     if offer.asks_more() {
         show_offer(&offer);
-        println!("{}", say!(plugin_asks_more));
+        println!("{}", asks_more());
         agreed(say!(plugin_update_ask), yes)?;
     }
-    let installed = plugins.install(offer).map_err(|err| err.to_string())?;
-    println!(
-        "{}",
-        say!(plugin_updated, id = id, version = installed.state.current)
-    );
+    println!("{}", update_now(plugins, root, offer, true)?);
     show_tools(plugins, id);
     Ok(())
 }
@@ -455,8 +536,7 @@ fn remove(plugins: &Plugins, id: &str, yes: bool) -> Result<(), String> {
         return Err(say!(plugin_not_installed, id = printable(id)));
     }
     agreed(&say!(plugin_remove_ask, id = id), yes)?;
-    plugins.remove(id).map_err(|err| err.to_string())?;
-    println!("{}", say!(plugin_removed, id = id));
+    println!("{}", remove_now(plugins, id)?);
     Ok(())
 }
 
@@ -488,7 +568,13 @@ mod tests {
         for name in ["plugin.json", "plugin.wasm"] {
             std::fs::copy(newer.join(name), first.join(name)).unwrap();
         }
-        update_one(&plugins, "test", false).unwrap();
+        let root = dir.join("plugins");
+        plugins::keep_allowed(&root, "test", &["Bash(make test *)".to_owned()]).unwrap();
+        update_one(&plugins, &root, "test", false).unwrap();
+        assert!(
+            plugins::allowed(&root, "test").is_empty(),
+            "what the old code was allowed goes with it"
+        );
         assert_eq!(
             plugins.installed("test").unwrap().state.current.to_string(),
             "0.2.0",
@@ -525,15 +611,22 @@ mod tests {
             std::fs::copy(newer.join(name), first.join(name)).unwrap();
         }
         // No terminal in a test and no --yes: nobody said yes, nothing changes.
+        let root = dir.join("plugins");
         assert_eq!(
-            update_one(&plugins, "test", false),
+            update_one(&plugins, &root, "test", false),
             Err(say!(plugin_needs_yes).to_owned())
+        );
+        // Nor where the TUI would install it without the owner's yes.
+        let offer = plugins.check("test").unwrap().expect("an update");
+        assert_eq!(
+            update_now(&plugins, &root, offer, false),
+            Err(asks_more().to_owned())
         );
         assert_eq!(
             plugins.installed("test").unwrap().state.current.to_string(),
             "0.1.0"
         );
-        update_one(&plugins, "test", true).unwrap();
+        update_one(&plugins, &root, "test", true).unwrap();
         assert_eq!(
             plugins.installed("test").unwrap().state.current.to_string(),
             "0.2.0"

@@ -215,6 +215,11 @@ pub const TEXTS: Texts = Texts {
              <url> trägt einen in ~/.glut/mcp.json ein",
         ),
         (
+            "plugins",
+            "der Reiter Plugins (⌃X P): deine Plugins, ihre Rechte, die Freigaben ihrer Karten, ihre Seiten — glut \
+             plugin add <owner/repo> installiert eins",
+        ),
+        (
             "images",
             "wie Bilder gezeichnet werden: das echte Bild, wo das Terminal es kann, Halbblöcke in Echtfarbe, oder \
              nur ihre Zeile",
@@ -253,7 +258,9 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "ide",
-            "dein Editor neben Glut (Neovim mit glut.nvim, VS Code oder eine JetBrains-IDE mit Gluts Plugin): mit welchem Glut verbunden ist und welche passen — Glut kennt dort die aktive Datei und die Markierung und zeigt Änderungen als Diff; /ide on verbindet, /ide off trennt",
+            "dein Editor neben Glut (Neovim mit glut.nvim, VS Code oder eine JetBrains-IDE mit Gluts Plugin): mit \
+             welchem Glut verbunden ist und welche passen — Glut kennt dort die aktive Datei und die Markierung und \
+             zeigt Änderungen als Diff; /ide on verbindet, /ide off trennt",
         ),
         (
             "clean",
@@ -365,6 +372,7 @@ pub const TEXTS: Texts = Texts {
         ("init", "AGENTS.md schreiben"),
         ("gate", "die geltenden Regeln"),
         ("mcp", "MCP-Server verwalten"),
+        ("plugins", "deine Plugins"),
         ("images", "wie Bilder gezeichnet werden"),
         ("links", "Links klickbar oder schlicht"),
         ("notify", "Benachrichtigungen"),
@@ -429,6 +437,10 @@ pub const TEXTS: Texts = Texts {
         (
             "⌃X R",
             "der Reiter Läufe: die Zeitpläne jedes Projekts, wann sie als Nächstes laufen und wie sie endeten",
+        ),
+        (
+            "⌃X P",
+            "der Reiter Plugins: deine Plugins, ihre Rechte, Freigaben und Seiten",
         ),
         (
             "⌃X ↑",
@@ -535,6 +547,7 @@ pub const TEXTS: Texts = Texts {
     glut_asks_tool: "Glut fragt: {tool}",
     allow_once: "dieses eine Mal erlauben",
     allow_scope: "diese Session: {scope}",
+    allow_scope_plugin: "dieses Plugin, ab jetzt: {scope}",
     refuse: "ablehnen",
     more_rows: "… {n} weitere Zeilen …",
     no_match: "kein Treffer",
@@ -580,7 +593,7 @@ pub const TEXTS: Texts = Texts {
     not_usable: "{detail} · hier nicht nutzbar",
     nothing_matches: "nichts passt",
     tab_names: &[
-        "Plan", "Gate", "Messung", "Agenten", "To-dos", "Läufe", "Tasten", "Team",
+        "Plan", "Gate", "Messung", "Agenten", "To-dos", "Läufe", "Tasten", "Team", "Plugins",
     ],
     meter_context: "Kontext",
     meter_of: "{used} von {size} ({share} %)",
@@ -682,7 +695,7 @@ pub const TEXTS: Texts = Texts {
     review_comment: "Kommentar (⏎ schickt ihn mit deiner nächsten Nachricht)",
     review_keys: "↑↓ Hunk · ←→ Datei · a annehmen · r verwerfen · c kommentieren · v geprüft · s Turn/Session · ⎋",
     tab_words: &[
-        "Plan", "Gate", "Messung", "Agenten", "To-dos", "Läufe", "Tasten", "Team",
+        "Plan", "Gate", "Messung", "Agenten", "To-dos", "Läufe", "Tasten", "Team", "Plugins",
     ],
     sort_names: &["Name", "neueste", "günstigste", "größtes Fenster"],
     session_unkept: "die Session konnte nicht gespeichert werden: {reason}",
@@ -799,7 +812,8 @@ pub const TEXTS: Texts = Texts {
     steps_set: "ein Turn macht ab jetzt höchstens {n} Schritte",
     steps_bad: "/maxsteps nimmt eine Zahl von 1 bis {most}",
     update_now: "einmal am Tag nach einem neueren Glut schauen: {state} — /update on oder off",
-    update_on: "Glut schaut einmal am Tag bei glut-ai.com nach einer neueren Version, und dort, woher deine Plugins kommen, nach ihren, und zeigt sie im Fuß",
+    update_on: "Glut schaut einmal am Tag bei glut-ai.com nach einer neueren Version, und dort, woher deine Plugins \
+                kommen, nach ihren, und zeigt sie im Fuß",
     update_off: "Glut schaut nicht mehr nach einer neueren Version, noch nach Updates deiner Plugins",
     update_available: "Glut {version} ist da — aktualisieren mit: {commands}",
     update_current: "dieses Glut ({version}) ist das neueste, das Glut kennt",
@@ -1298,8 +1312,10 @@ einen",
     setup_provider_prompt: "Provider:",
     cli: &[
         (
-            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only through its gate",
-            "Die Plugins des Owners in ~/.glut/plugins: WebAssembly-Komponenten, die dem Modell Werkzeuge anbieten und Glut nur durch sein Gate erreichen",
+            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut \
+             only through its gate",
+            "Die Plugins des Owners in ~/.glut/plugins: WebAssembly-Komponenten, die dem Modell Werkzeuge anbieten \
+             und Glut nur durch sein Gate erreichen",
         ),
         (
             "Shows the installed plugins: version, on or off, the rights they hold, an update waiting",
@@ -1307,11 +1323,13 @@ einen",
         ),
         (
             "Installs a plugin from a release — owner/repo on GitHub, the address of a release's plugin.json, or a folder — after showing what it is and the rights it asks for",
-            "Installiert ein Plugin aus einem Release — owner/repo auf GitHub, die Adresse der plugin.json eines Releases oder ein Ordner —, nachdem es gezeigt hat, was es ist und welche Rechte es verlangt",
+            "Installiert ein Plugin aus einem Release — owner/repo auf GitHub, die Adresse der plugin.json eines \
+             Releases oder ein Ordner —, nachdem es gezeigt hat, was es ist und welche Rechte es verlangt",
         ),
         (
             "Looks for a newer release of one plugin, or of every one, and installs it — asking first where it wants more than the installed version",
-            "Sucht ein neueres Release eines Plugins oder aller und installiert es — fragt vorher, wo es mehr will als die installierte Version",
+            "Sucht ein neueres Release eines Plugins oder aller und installiert es — fragt vorher, wo es mehr will \
+             als die installierte Version",
         ),
         (
             "Goes back to the version before, and forward again with a second call",
@@ -2311,6 +2329,34 @@ einen",
     schedule_outcome_unstarted: "nicht gestartet",
     schedule_outcome_plan_limit: "Abo-Limit erreicht",
     keys_runs: "↑↓ wählen · ⏎ öffnet · r läuft jetzt · p hält an · d löscht · ⎋ zurück · ⌃X R blendet aus",
+    plugins_none: "Keine Plugins installiert. glut plugin add <owner/repo> installiert eins; ⌃X P kommt hierher \
+                   zurück.",
+    plugins_reading: "lese die Plugins …",
+    plugins_on: "an",
+    plugins_off: "aus",
+    plugins_from: "von {publisher}",
+    plugins_rights: "Rechte",
+    plugins_no_rights: "Es verlangt kein Recht.",
+    plugins_auto: "aktualisiert sich selbst, wenn ein Update nichts mehr verlangt",
+    plugins_back: "einen Schritt zurück: {version}",
+    plugins_update_waits: "↑ Update wartet: {version} — u installiert es",
+    plugins_allowed: "Ohne Frage erlaubt",
+    plugins_allowed_none: "nichts — „dieses Plugin, ab jetzt“ auf seiner Karte fügt eine Freigabe hinzu; ⏎ auf einer \
+                           nimmt sie zurück",
+    plugins_page: "Seine Seite",
+    plugins_page_loading: "…",
+    plugins_page_fault: "seine Seite ließ sich nicht zeigen: {reason}",
+    plugins_log: "Sein Protokoll",
+    plugins_looking: "suche ein Update für {id} …",
+    plugins_updating: "installiere {id} {version} …",
+    plugins_working: "{id} …",
+    keys_plugins: "↑↓ wählen · ⏎ öffnet · o an/aus · u Update · d entfernt · ⎋ zurück · ⌃X P blendet aus",
+    keys_plugin: "↑↓ wählen · ⏎ schaltet, drückt oder nimmt zurück · o an/aus · u Update · d entfernt · ⌫ zurück · ⌃X \
+                  P blendet aus",
+    keys_plugin_field: "Eingabe in {label} · ⏎ behält sie · ⎋ verwirft sie",
+    plugins_remove_ask: "{id} entfernen, samt allem, was es gespeichert hat? y ja, jede andere Taste nein",
+    plugins_back_ask: "zurück auf {version}? y ja, jede andere Taste nein",
+    plugins_update_ask: "dieses Update installieren? y ja, jede andere Taste nein",
     runs_delete_ask: "Plan {name} und die Liste seiner Läufe löschen? y ja, jede andere Taste nein — seine Sessions \
                       bleiben",
     runs_loops: "↻ {n} Schleifen laufen, solange Glut offen ist — der Reiter Agenten (⌃X A) zeigt sie",
@@ -2426,7 +2472,8 @@ einen",
     ide_connected: "mit {ide} verbunden — woran du dort arbeitest, geht mit deinen Nachrichten mit",
     ide_rename_here: "diese Umbenennung ändert mehr Dateien, als der Editor als Diffs zeigt — beantworte sie in Glut",
     ide_rename_own: "deine eigenen Änderungen im Diff einer Umbenennung werden nicht übernommen: sie ersetzt den alten Namen oder nichts",
-    ide_none: "kein Editor zum Verbinden: starte Neovim mit glut.nvim, VS Code oder eine JetBrains-IDE mit Gluts Plugin in diesem Ordner",
+    ide_none: "kein Editor zum Verbinden: starte Neovim mit glut.nvim, VS Code oder eine JetBrains-IDE mit Gluts \
+               Plugin in diesem Ordner",
     ide_failed: "{ide} hat nicht geantwortet: {reason}",
     ide_off: "vom Editor getrennt, für diese Session",
     ide_now: "mit {ide} verbunden · /ide off trennt",

@@ -216,6 +216,11 @@ pub const TEXTS: Texts = Texts {
              aggiunge uno a ~/.glut/mcp.json",
         ),
         (
+            "plugins",
+            "la scheda Plugin (⌃X P): i tuoi plugin, i loro diritti, le autorizzazioni date sulle loro schede, le \
+             loro pagine — glut plugin add <owner/repo> ne installa uno",
+        ),
+        (
             "images",
             "come vengono disegnate le immagini: quella vera dove il terminale può, mezzi blocchi a colori reali, o \
              solo la loro riga",
@@ -367,6 +372,7 @@ pub const TEXTS: Texts = Texts {
         ("init", "scrivi un AGENTS.md"),
         ("gate", "le regole in vigore"),
         ("mcp", "gestisci i server MCP"),
+        ("plugins", "i tuoi plugin"),
         ("images", "come si disegnano le immagini"),
         ("links", "link cliccabili o semplici"),
         ("notify", "notifiche"),
@@ -431,6 +437,10 @@ pub const TEXTS: Texts = Texts {
         (
             "⌃X R",
             "la scheda Esecuzioni: i piani di ogni progetto, quando girano la prossima volta e come sono finiti",
+        ),
+        (
+            "⌃X P",
+            "la scheda Plugin: i tuoi plugin, i loro diritti, autorizzazioni e pagine",
         ),
         (
             "⌃X ↑",
@@ -537,6 +547,7 @@ pub const TEXTS: Texts = Texts {
     glut_asks_tool: "Glut chiede: {tool}",
     allow_once: "consenti questa volta",
     allow_scope: "questa sessione: {scope}",
+    allow_scope_plugin: "questo plugin, d'ora in poi: {scope}",
     refuse: "rifiuta",
     more_rows: "… altre {n} righe …",
     no_match: "nessun risultato",
@@ -590,6 +601,7 @@ pub const TEXTS: Texts = Texts {
         "Esecuzioni",
         "Tasti",
         "Squadra",
+        "Plugin",
     ],
     meter_context: "Contesto",
     meter_of: "{used} di {size} ({share}%)",
@@ -699,6 +711,7 @@ pub const TEXTS: Texts = Texts {
         "esecuzioni",
         "tasti",
         "squadra",
+        "plugin",
     ],
     sort_names: &[
         "nome",
@@ -1314,8 +1327,10 @@ usi e rinomine",
     setup_provider_prompt: "Provider:",
     cli: &[
         (
-            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only through its gate",
-            "I plugin del proprietario in ~/.glut/plugins: componenti WebAssembly che offrono strumenti al modello e raggiungono Glut solo attraverso il suo Gate",
+            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut \
+             only through its gate",
+            "I plugin del proprietario in ~/.glut/plugins: componenti WebAssembly che offrono strumenti al modello e \
+             raggiungono Glut solo attraverso il suo Gate",
         ),
         (
             "Shows the installed plugins: version, on or off, the rights they hold, an update waiting",
@@ -2320,6 +2335,33 @@ usi e rinomine",
     schedule_outcome_unstarted: "non avviato",
     schedule_outcome_plan_limit: "limite del piano raggiunto",
     keys_runs: "↑↓ scegli · ⏎ apre · r esegue ora · p mette in pausa · d elimina · ⎋ indietro · ⌃X R nasconde",
+    plugins_none: "Nessun plugin installato. glut plugin add <owner/repo> ne installa uno; ⌃X P torna qui.",
+    plugins_reading: "lettura dei plugin …",
+    plugins_on: "attivo",
+    plugins_off: "disattivato",
+    plugins_from: "da {publisher}",
+    plugins_rights: "Diritti",
+    plugins_no_rights: "Non chiede alcun diritto.",
+    plugins_auto: "si aggiorna da solo quando un aggiornamento non chiede nulla di più",
+    plugins_back: "un passo indietro: {version}",
+    plugins_update_waits: "↑ aggiornamento in attesa: {version} — u lo installa",
+    plugins_allowed: "Permesso senza chiedere",
+    plugins_allowed_none: "niente — «questo plugin, d'ora in poi» sulla sua scheda aggiunge un'autorizzazione; ⏎ su \
+                           una la revoca",
+    plugins_page: "La sua pagina",
+    plugins_page_loading: "…",
+    plugins_page_fault: "la sua pagina non si è potuta mostrare: {reason}",
+    plugins_log: "Il suo registro",
+    plugins_looking: "cerco un aggiornamento di {id} …",
+    plugins_updating: "installo {id} {version} …",
+    plugins_working: "{id} …",
+    keys_plugins: "↑↓ scegli · ⏎ apre · o attiva/disattiva · u aggiorna · d rimuove · ⎋ indietro · ⌃X P nasconde",
+    keys_plugin: "↑↓ scegli · ⏎ commuta, preme o revoca · o attiva/disattiva · u aggiorna · d rimuove · ⌫ indietro · \
+                  ⌃X P nasconde",
+    keys_plugin_field: "scrivo in {label} · ⏎ la tiene · ⎋ la scarta",
+    plugins_remove_ask: "rimuovere {id} e tutto ciò che ha salvato? y sì, qualsiasi altro tasto no",
+    plugins_back_ask: "tornare a {version}? y sì, qualsiasi altro tasto no",
+    plugins_update_ask: "installare questo aggiornamento? y sì, qualsiasi altro tasto no",
     runs_delete_ask: "eliminare il piano {name} e il registro delle sue esecuzioni? y sì, qualsiasi altro tasto no — \
                       le sue sessioni restano",
     runs_loops: "↻ {n} cicli girano finché Glut è aperto — la scheda Agenti (⌃X A) li mostra",

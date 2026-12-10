@@ -111,6 +111,15 @@ pub async fn owner_plugins() -> Option<Arc<axiomata_plugin::Plugins>> {
 /// run starts, for the whole run (P4). Returns a line for each tool or plugin left out and why, kept in the plugins'
 /// log too ([`crate::plugins::log`]) — `glut run` prints them, the terminal UI leaves its screen alone. A separate step
 /// rather than an [`Extras`] field, so a host that builds its extras by name (Axiomata) is not changed.
+/// Lets the gate of `tools` keep and weigh the plugins' lasting allowances (plugins step 5): an "always" on a plugin's
+/// card holds for that plugin alone, in every later session of the owner's. Only for a session the owner sits at —
+/// never `glut run`, a plan or another run nobody answers, whose rules are their own alone.
+pub fn weigh_plugin_allowances(tools: &Toolbox) {
+    if let (Some(gate), Ok(home)) = (tools.gate(), crate::permissions::settings::home_dir()) {
+        gate.with_plugin_allowances(crate::plugins::root(&home));
+    }
+}
+
 pub async fn add_plugins(
     tools: &mut Toolbox,
     plugins: Option<Arc<axiomata_plugin::Plugins>>,

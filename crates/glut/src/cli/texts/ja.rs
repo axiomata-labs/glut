@@ -212,4 +212,7 @@ pub const TEXTS: Texts = Texts {
     plugin_hook_new: "  · 新規: Glut の {hook} に応答します",
     plugin_updates_failed: "{n} 個のプラグインを更新できませんでした。",
     plugin_not_installed: "プラグイン {id} はインストールされていません",
+    plugin_allowance_taken: "{id} は次の呼び出しから {rule} について再び確認されます。",
+    plugin_allowance_none: "{id} に許可 {rule} はありません",
+    plugin_allowances_cleared: "許可は取り消されました: 新しいコードは再び確認されます。",
 };

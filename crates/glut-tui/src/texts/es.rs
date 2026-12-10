@@ -213,6 +213,11 @@ pub const TEXTS: Texts = Texts {
              <url> añade uno a ~/.glut/mcp.json",
         ),
         (
+            "plugins",
+            "la pestaña Plugins (⌃X P): tus plugins, sus derechos, las autorizaciones dadas en sus tarjetas, sus \
+             páginas — glut plugin add <owner/repo> instala uno",
+        ),
+        (
             "images",
             "cómo se dibujan las imágenes: la real donde el terminal puede, medios bloques en color real, o solo su \
              línea",
@@ -362,6 +367,7 @@ pub const TEXTS: Texts = Texts {
         ("init", "escribir un AGENTS.md"),
         ("gate", "las reglas vigentes"),
         ("mcp", "gestionar servidores MCP"),
+        ("plugins", "tus plugins"),
         ("images", "cómo se dibujan las imágenes"),
         ("links", "enlaces clicables o simples"),
         ("notify", "notificaciones"),
@@ -426,6 +432,10 @@ pub const TEXTS: Texts = Texts {
         (
             "⌃X R",
             "la pestaña Ejecuciones: los planes de cada proyecto, cuándo se ejecutan la próxima vez y cómo terminaron",
+        ),
+        (
+            "⌃X P",
+            "la pestaña Plugins: tus plugins, sus derechos, autorizaciones y páginas",
         ),
         (
             "⌃X ↑",
@@ -525,6 +535,7 @@ pub const TEXTS: Texts = Texts {
     glut_asks_tool: "Glut pregunta: {tool}",
     allow_once: "permitir esta vez",
     allow_scope: "esta sesión: {scope}",
+    allow_scope_plugin: "este plugin, desde ahora: {scope}",
     refuse: "rechazar",
     more_rows: "… {n} filas más …",
     no_match: "sin coincidencias",
@@ -577,6 +588,7 @@ pub const TEXTS: Texts = Texts {
         "Ejecuciones",
         "Teclas",
         "Equipo",
+        "Plugins",
     ],
     meter_context: "Contexto",
     meter_of: "{used} de {size} ({share} %)",
@@ -686,6 +698,7 @@ pub const TEXTS: Texts = Texts {
         "ejecuciones",
         "teclas",
         "equipo",
+        "plugins",
     ],
     sort_names: &[
         "nombre",
@@ -806,7 +819,8 @@ pub const TEXTS: Texts = Texts {
     steps_set: "un turno da desde ahora como máximo {n} pasos",
     steps_bad: "/maxsteps toma un número de 1 a {most}",
     update_now: "buscar una vez al día un Glut más nuevo: {state} — /update on u off",
-    update_on: "Glut busca una vez al día en glut-ai.com una versión más nueva, y de donde vienen tus plugins las suyas, y las muestra en el pie",
+    update_on: "Glut busca una vez al día en glut-ai.com una versión más nueva, y de donde vienen tus plugins las \
+                suyas, y las muestra en el pie",
     update_off: "Glut ya no busca una versión más nueva, ni actualizaciones de tus plugins",
     update_available: "Glut {version} ya está disponible — actualiza con: {commands}",
     update_current: "este Glut ({version}) es el más nuevo que Glut conoce",
@@ -1298,8 +1312,10 @@ definiciones, usos y renombres",
     setup_provider_prompt: "Proveedor:",
     cli: &[
         (
-            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut only through its gate",
-            "Los plugins del propietario en ~/.glut/plugins: componentes WebAssembly que ofrecen herramientas al modelo y solo llegan a Glut a través de su Gate",
+            "The owner's plugins in ~/.glut/plugins: WebAssembly components that offer the model tools and reach Glut \
+             only through its gate",
+            "Los plugins del propietario en ~/.glut/plugins: componentes WebAssembly que ofrecen herramientas al \
+             modelo y solo llegan a Glut a través de su Gate",
         ),
         (
             "Shows the installed plugins: version, on or off, the rights they hold, an update waiting",
@@ -2304,6 +2320,33 @@ definiciones, usos y renombres",
     schedule_outcome_unstarted: "no iniciado",
     schedule_outcome_plan_limit: "límite del plan alcanzado",
     keys_runs: "↑↓ elegir · ⏎ abre · r ejecuta ahora · p pausa · d elimina · ⎋ volver · ⌃X R oculta",
+    plugins_none: "No hay plugins instalados. glut plugin add <owner/repo> instala uno; ⌃X P vuelve aquí.",
+    plugins_reading: "leyendo los plugins …",
+    plugins_on: "activado",
+    plugins_off: "desactivado",
+    plugins_from: "de {publisher}",
+    plugins_rights: "Derechos",
+    plugins_no_rights: "No pide ningún derecho.",
+    plugins_auto: "se actualiza solo cuando una actualización no pide nada más",
+    plugins_back: "un paso atrás: {version}",
+    plugins_update_waits: "↑ actualización pendiente: {version} — u la instala",
+    plugins_allowed: "Permitido sin preguntar",
+    plugins_allowed_none: "nada — «este plugin, desde ahora» en su tarjeta añade una autorización; ⏎ sobre una la \
+                           retira",
+    plugins_page: "Su página",
+    plugins_page_loading: "…",
+    plugins_page_fault: "no se pudo mostrar su página: {reason}",
+    plugins_log: "Su registro",
+    plugins_looking: "buscando una actualización de {id} …",
+    plugins_updating: "instalando {id} {version} …",
+    plugins_working: "{id} …",
+    keys_plugins: "↑↓ elegir · ⏎ abre · o activar/desactivar · u actualizar · d elimina · ⎋ atrás · ⌃X P oculta",
+    keys_plugin: "↑↓ elegir · ⏎ cambia, pulsa o retira · o activar/desactivar · u actualizar · d elimina · ⌫ atrás · \
+                  ⌃X P oculta",
+    keys_plugin_field: "escribiendo en {label} · ⏎ la guarda · ⎋ la descarta",
+    plugins_remove_ask: "¿eliminar {id} y todo lo que ha guardado? y sí, cualquier otra tecla no",
+    plugins_back_ask: "¿volver a {version}? y sí, cualquier otra tecla no",
+    plugins_update_ask: "¿instalar esta actualización? y sí, cualquier otra tecla no",
     runs_delete_ask: "¿eliminar el plan {name} y su registro de ejecuciones? y sí, cualquier otra tecla no — sus \
                       sesiones se quedan",
     runs_loops: "↻ {n} bucles se ejecutan mientras Glut está abierto — la pestaña Agentes (⌃X A) los muestra",

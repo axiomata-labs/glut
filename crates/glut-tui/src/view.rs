@@ -1517,7 +1517,12 @@ fn draw_ask(frame: &mut Frame, app: &App, area: Rect, rows: AskRows) {
         Span::raw(tr!(allow_once)),
     ]));
     // The scope stands where the language puts it, in bold.
-    let allow_scope = crate::texts::t().allow_scope;
+    // A plugin's "always" holds for it alone and lasts until /plugins takes it back (plugins step 5).
+    let allow_scope = if open.request.plugin.is_some() {
+        crate::texts::t().allow_scope_plugin
+    } else {
+        crate::texts::t().allow_scope
+    };
     let (before, after) = allow_scope
         .split_once("{scope}")
         .unwrap_or((allow_scope, ""));
@@ -2066,6 +2071,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         (Tab::Team, names[7]),
         (Tab::Todos, todos_title.as_str()),
         (Tab::Runs, names[5]),
+        (Tab::Plugins, names[8]),
         (Tab::Keys, names[6]),
     ];
     let title = tab_titles(&tabs, app.tab, usize::from(area.width.saturating_sub(1)));
@@ -2216,6 +2222,24 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         {
             if let Some(plan) = plan {
                 spots.push((lines.len(), crate::app::PanelSpot::Plan(plan)));
+            }
+            lines.push(line);
+        }
+        app.panel_spots.extend(row_spots(inner, spots));
+        lines.push(Line::default());
+        lines.extend(keys);
+        frame.render_widget(Paragraph::new(lines).block(block), area);
+        return;
+    }
+    if app.tab == Tab::Plugins {
+        lines.push(Line::default());
+        app.plugins_refresh();
+        let keys = panel_keys(app, width);
+        let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 3);
+        let mut spots = Vec::new();
+        for (plugin, line) in app.plugin_shelf.lines(width + 1, room) {
+            if let Some(plugin) = plugin {
+                spots.push((lines.len(), crate::app::PanelSpot::Plugin(plugin)));
             }
             lines.push(line);
         }
@@ -2552,6 +2576,23 @@ fn panel_keys(app: &App, width: usize) -> Vec<Line<'static>> {
         )
     } else if app.tab == Tab::Runs && app.runs.keys {
         format!("{tabs}{}", tr!(keys_runs))
+    } else if app.tab == Tab::Plugins && app.plugin_shelf.editing.is_some() {
+        tr!(
+            keys_plugin_field,
+            label = app.plugin_shelf.editing_label().unwrap_or_default()
+        )
+    } else if let Some(question) = app
+        .plugin_shelf
+        .question()
+        .filter(|_| app.tab == Tab::Plugins)
+    {
+        question
+    } else if app.tab == Tab::Plugins && app.plugin_shelf.keys {
+        if app.plugin_shelf.opened.is_some() {
+            format!("{tabs}{}", tr!(keys_plugin))
+        } else {
+            format!("{tabs}{}", tr!(keys_plugins))
+        }
     } else if app.panel_focus {
         tr!(keys_focus).to_owned()
     } else {
@@ -2564,6 +2605,7 @@ fn panel_keys(app: &App, width: usize) -> Vec<Line<'static>> {
             (Tab::Team, "⌃X T", names[7]),
             (Tab::Todos, "⌃Y", names[4]),
             (Tab::Runs, "⌃X R", names[5]),
+            (Tab::Plugins, "⌃X P", names[8]),
             (Tab::Keys, "⌃K", names[6]),
         ]
         .iter()
