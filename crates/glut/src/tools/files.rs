@@ -549,8 +549,12 @@ impl Tool for FileTool {
         } = context;
         let places = self.places.clone();
         let kind = self.kind;
+        // A plugin reads through the same locate and guard, and gets the text and the names alone (plugins step 3).
+        let plain = crate::permissions::plugin().is_some();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || match kind {
+                Kind::Read if plain => read_plain(&places, parse(arguments)?),
+                Kind::List if plain => names(&places, parse(arguments)?),
                 Kind::Read => read(&places, parse(arguments)?, &report),
                 Kind::Write => write(&places, parse(arguments)?),
                 Kind::Edit => edit(&places, parse(arguments)?),
@@ -683,6 +687,20 @@ fn read(places: &Places, args: ReadArgs, report: &super::Report) -> Result<Strin
         ));
     }
     Ok(out)
+}
+
+/// The whole text of `path` for a plugin, through the same places and guard as [`read`] — no numbers, no image.
+fn read_plain(places: &Places, args: ReadArgs) -> Result<String, String> {
+    let at = places.locate(&args.path)?;
+    guard_resolved(&at.root, &at.inside, &PRIVATE_DIRS, &[])?;
+    let (root, path) = (&at.root, at.inside.as_str());
+    if crate::images::is_image_name(path) {
+        return Err(format!("{path} is an image, not text"));
+    }
+    let disk = read_text(root, path, MAX_READ_BYTES)
+        .map_err(describe)?
+        .content;
+    Ok(held(places, root, path).unwrap_or(disk))
 }
 
 #[derive(Deserialize)]
@@ -865,6 +883,27 @@ fn list(places: &Places, args: ListArgs) -> Result<String, String> {
         return Ok("(empty folder)".into());
     }
     Ok(out.join("\n"))
+}
+
+/// The names in a folder for a plugin, a folder's ending in `/`, as a JSON list (a name may hold a line break): every
+/// one, or none where the folder holds more than Glut lists.
+fn names(places: &Places, args: ListArgs) -> Result<String, String> {
+    let at = places.locate(&args.path)?;
+    guard_resolved(&at.root, &at.inside, &PRIVATE_DIRS, &[])?;
+    let listing = list_dir(&at.root, &at.inside).map_err(describe)?;
+    if listing.truncated {
+        return Err(format!("{} holds more entries than Glut lists", args.path));
+    }
+    let mut names: Vec<String> = listing
+        .entries
+        .into_iter()
+        .map(|entry| match entry.kind {
+            EntryKind::Dir => format!("{}/", entry.name),
+            _ => entry.name,
+        })
+        .collect();
+    names.sort();
+    Ok(Value::from(names).to_string())
 }
 
 #[derive(Deserialize)]

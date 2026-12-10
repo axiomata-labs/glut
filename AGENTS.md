@@ -230,7 +230,15 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   does not judge. The toolbox gets the owner's plugins only through `setup::add_plugins` (`plugins::owners`, one
   engine per process, opened only where `~/.glut/plugins` exists), never in an arena (the contained gate refuses them
   too) or a helper's copy (`Launch::plugins`). A plugin's log and what was left out go to `plugins::log`, never to
-  the terminal the UI owns.
+  the terminal the UI owns. Its calls into Glut go back to the run (`plugins::serving`, `run.rs` `run_plugin`) and
+  run there one by one as the model's `bash`/`read_file`/`list_dir` through `perform` — hooks (`"plugin"` in their
+  payload), gate, events under `<call>.<n>`, refusals, snapshots, masks — inside `permissions::as_plugin`: the card
+  names the plugin (`AskRequest::plugin`; a connection the proxy asks about meanwhile through `Gate::running_plugin`)
+  and offers no scope — an "always" would hold for the model's calls too, in a scope the plugin's command chose —,
+  no second model judges its command, the shell starts it in the run's
+  folder and carries no `cd` over, a read gets the whole text and a listing bare names. Never answer a plugin's call
+  anywhere else; outside a serving run (a library's own toolbox call) every one is refused, and a call whose future
+  is dropped is ended (`EndsWith`).
 - **Glut windows talk through Glut alone** (T83, `crates/glut-tui/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes

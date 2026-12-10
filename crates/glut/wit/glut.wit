@@ -29,8 +29,11 @@ interface hooks {
 
 /// Commands through Glut's gate, in Glut's sandbox, in the session's working folder. Needs the right `command`.
 interface command {
-    /// Runs `command` in the session's shell and returns its output with its exit status, as the model would see
-    /// it. The gate judges it as it judges the model's own commands — the owner may be asked, and may refuse.
+    /// Runs `command` in the session's working folder and returns its output with its exit status, as the model
+    /// would see it: Glut's compact form of a known tool's output, values that look like secrets masked, and Glut's
+    /// notes in brackets — parse it with care. The gate judges it as it judges the model's own commands — the owner
+    /// may be asked (this once: an allowance never outlasts the answer), and may refuse; the time the owner takes
+    /// counts against the call's time in Glut. A `cd` holds for this command alone.
     run: func(command: string) -> result<string, string>;
 }
 

@@ -418,6 +418,7 @@ pub const TEXTS: Texts = Texts {
     projects_pick: "/projects 选择一个",
     scroll_more: "↓ 还有 {n} 行",
     agent_asks_tool: "{name} 请求：{tool}",
+    plugin_asks_tool: "插件 {name} 请求：{tool}",
     glut_asks_tool: "Glut 请求：{tool}",
     allow_once: "仅允许这一次",
     allow_scope: "本会话：{scope}",

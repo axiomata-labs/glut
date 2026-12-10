@@ -933,6 +933,20 @@ tokio::task_local! {
     /// What a named agent may call (TUI T37a): its `tools`, narrowing the gate for its own calls only, on top of
     /// every narrowing of the run — task-local for the same reason as [`SUBAGENT`].
     static AGENT_NARROWING: Option<Arc<Narrowing>>;
+    /// The plugin whose call into Glut runs (plugins step 3): its asks name it ([`AskRequest::plugin`]), no second
+    /// model judges its commands, and they start in the run's folder. Task-local like [`SUBAGENT`]; the network
+    /// proxy judges a connection on a task of its own and sees it as the run's.
+    static PLUGIN: String;
+}
+
+/// Runs `future` as the plugin `id`'s call into Glut: a command, a read.
+pub async fn as_plugin<F: Future>(id: String, future: F) -> F::Output {
+    PLUGIN.scope(id, future).await
+}
+
+/// The plugin whose call into Glut the current future runs, if any.
+pub fn plugin() -> Option<String> {
+    PLUGIN.try_with(Clone::clone).ok()
 }
 
 /// Runs `future` as the subagent of the `task` call `id`, labelled `label`: its judgements are its own
@@ -1001,6 +1015,9 @@ pub struct AskRequest {
     pub scopes: Vec<String>,
     /// The subagent that asks, by its task as the parent labelled it (TUI T40); `None`: the run itself.
     pub from: Option<String>,
+    /// The plugin whose command or read this is (plugins step 3), by its id; `None`: the model's own call. Shown as
+    /// such: the owner answers a plugin, not the model.
+    pub plugin: Option<String>,
     /// The command would run with the Keychain open (T74): a listed program, the Keychain shut to every other.
     pub keychain: bool,
     /// The command asks to run outside the sandbox: the operating system holds nothing back. Shown as such, and only
@@ -1318,6 +1335,18 @@ pub struct Gate {
     /// Its commands write their own folder alone ([`crate::sandbox::Confinement`]): a heavy one that reaches no further
     /// ([`kinds::reaches_out`]) runs.
     confined: std::sync::atomic::AtomicBool,
+    /// The plugin whose call into Glut runs now ([`Gate::running_plugin`]): the network proxy judges on a task of its
+    /// own, where [`plugin`] sees nothing — a connection asked about meanwhile is shown as possibly the plugin's.
+    running_plugin: Mutex<Option<String>>,
+}
+
+/// A plugin's call into Glut marked as running ([`Gate::running_plugin`]), until dropped.
+pub struct RunningPlugin<'a>(&'a Mutex<Option<String>>);
+
+impl Drop for RunningPlugin<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
 }
 
 /// One `allowed-tools` list and who declared it: only the calls these rules name are judged as usual, everything
@@ -1354,7 +1383,33 @@ impl Gate {
             judge_failed: Mutex::new(None),
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
+            running_plugin: Mutex::new(None),
         }
+    }
+
+    /// Marks the plugin `id`'s call into Glut as running until the guard drops (plugins step 3): a connection the proxy
+    /// asks about meanwhile names the plugin, and offers no lasting allowance — the plugin's command may have made it.
+    pub fn running_plugin(&self, id: String) -> RunningPlugin<'_> {
+        *self
+            .running_plugin
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(id);
+        RunningPlugin(&self.running_plugin)
+    }
+
+    /// The plugin an ask about `access` is from: the call's own, or — for a connection, judged on the proxy's task —
+    /// the one whose call runs now.
+    fn plugin_of(&self, access: &Access) -> Option<String> {
+        plugin().or_else(|| {
+            matches!(access, Access::Network { .. })
+                .then(|| {
+                    self.running_plugin
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .clone()
+                })
+                .flatten()
+        })
     }
 
     /// The second model that judges what only the mode would ask about (T52), or none. Another judge than the last
@@ -1768,6 +1823,7 @@ impl Gate {
             target: target.to_owned(),
             scopes,
             from: subagent().map(|(_, label)| label),
+            plugin: plugin(),
             keychain: false,
             unsandboxed: false,
             note: None,
@@ -1902,8 +1958,11 @@ impl Gate {
         // T52: what only the mode would ask about, a second model may find only reading — then it runs as a listed
         // reader does, in the sandbox; else its word goes beside the question.
         let mut note = None;
+        // A plugin's command is the plugin's word, not the model's: no second model reads it for the owner (audit of
+        // plugins step 1).
         if verdict == Verdict::Ask
             && judgeable
+            && plugin().is_none()
             && let Access::Bash {
                 command, folder, ..
             } = access
@@ -1932,7 +1991,10 @@ impl Gate {
                     }
                 );
                 // A run outside the sandbox is the owner's word each time: an "always" would read as a lasting yes.
-                let scopes = if unsandboxed {
+                // A plugin's ask is answered this once (plugins step 3): a lasting rule would hold for the model's own
+                // calls too, in a scope the plugin's command chose.
+                let from_plugin = self.plugin_of(access);
+                let scopes = if unsandboxed || from_plugin.is_some() {
                     Vec::new()
                 } else {
                     scopes(tool, access, keychain.is_some())
@@ -1949,6 +2011,7 @@ impl Gate {
                     },
                     scopes: scopes.iter().map(|scope| scope.label.clone()).collect(),
                     from: subagent().map(|(_, label)| label),
+                    plugin: from_plugin,
                     keychain: keychain.is_some(),
                     unsandboxed,
                     note,
@@ -3020,6 +3083,60 @@ mod tests {
             self.0.lock().unwrap().push(request.note.clone());
             Box::pin(async { Answer::Allow })
         }
+    }
+
+    /// Answers yes and keeps each ask's plugin and how many scopes it offered.
+    struct PluginCards(Mutex<Vec<(Option<String>, usize)>>);
+
+    impl Asker for PluginCards {
+        fn ask<'a>(&'a self, request: &'a AskRequest) -> AnswerFuture<'a> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((request.plugin.clone(), request.scopes.len()));
+            Box::pin(async { Answer::Allow })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_asked_about_while_a_plugin_s_call_runs_names_the_plugin() {
+        let asker = Arc::new(PluginCards(Mutex::new(Vec::new())));
+        let gate = Gate::new(rules(&[], &[], &[]), Mode::Default, asker.clone());
+        let host = Access::Network {
+            host: "example.com".into(),
+        };
+        {
+            let _running = gate.running_plugin("test".into());
+            let _ = gate.judge("web", &host).await;
+        }
+        let _ = gate.judge("web", &host).await;
+        let asked = asker.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert_eq!(
+            asked[0],
+            (Some("test".to_owned()), 0),
+            "named, this once only"
+        );
+        assert_eq!(asked[1].0, None, "the mark goes with the call");
+        assert!(asked[1].1 > 0, "the model's own ask offers its scopes");
+    }
+
+    #[tokio::test]
+    async fn a_plugin_s_command_is_never_judged_by_the_second_model_and_its_card_names_it() {
+        let looped = "for f in *.md; do grep -c x \"$f\"; done";
+        let asker = Arc::new(Notes(Mutex::new(Vec::new())));
+        let gate = Gate::new(rules(&[], &[], &[]), Mode::Default, asker.clone());
+        let judge = Arc::new(Reads(vec![looped], Mutex::new(0)));
+        gate.set_judge(Some(judge.clone()));
+        let judged = as_plugin("test".into(), gate.judge("bash", &bash(looped))).await;
+        assert!(judged.is_ok(), "asked and allowed");
+        assert_eq!(*judge.1.lock().unwrap(), 0, "the judge was not asked");
+        assert_eq!(asker.0.lock().unwrap().len(), 1, "the owner was");
+        assert_eq!(
+            super::plugin(),
+            None,
+            "outside the scope nobody is a plugin"
+        );
     }
 
     #[tokio::test]

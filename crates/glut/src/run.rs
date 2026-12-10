@@ -1269,6 +1269,14 @@ const STUCK_POLLS: u32 = 8;
 /// How long building a named agent's own model may take (T37a): its provider's model list is fetched for it.
 const MODEL_BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// A hook's payload with the plugin whose call it is, if any (plugins step 3).
+fn named_plugin(mut payload: Value, plugin: Option<&str>) -> Value {
+    if let Some(plugin) = plugin {
+        payload["plugin"] = Value::from(plugin);
+    }
+    payload
+}
+
 /// Commands that only read, by their first word — what needs no snapshot before it runs (`date` in every step of a
 /// skill must not record the folder each time). Anything else, a redirection, a nested shell or what the lexer cannot
 /// read counts as a change.
@@ -2131,9 +2139,10 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         while let Some((call, step)) = calls.next() {
             let answered = match step {
                 Step::Answered(text) => Ok(text),
-                Step::Stopped(ok, text, refused) => {
-                    self.perform_after(&call, ok, text, refused, 0, sink).await
-                }
+                Step::Stopped(ok, text, refused) => self
+                    .perform_after(&call, ok, text, refused, 0, sink)
+                    .await
+                    .map(|(_, text)| text),
                 Step::Runs(at) => {
                     let (refused, outcome) = outcomes[at]
                         .take()
@@ -2142,6 +2151,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                     let (ok, text) = self.task_answer(outcome);
                     self.perform_after(&call, ok, text, refused, from_subagent, sink)
                         .await
+                        .map(|(_, text)| text)
                 }
             };
             let ended = match answered {
@@ -2426,8 +2436,18 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         call: &ToolCall,
         sink: &mut dyn EventSink,
     ) -> Result<String, FinishReason> {
+        self.perform_judged(call, sink).await.map(|(_, text)| text)
+    }
+
+    /// [`Self::perform`] with whether the call succeeded beside its text — a plugin hears it as such, never read off
+    /// the text, which a command may begin with `error: ` itself.
+    async fn perform_judged(
+        &mut self,
+        call: &ToolCall,
+        sink: &mut dyn EventSink,
+    ) -> Result<(bool, String), FinishReason> {
         if let Some(text) = self.perform_before(call, sink).await? {
-            return Ok(text);
+            return Ok((false, text));
         }
         let (ok, output) = self.execute(call, sink).await?;
         if ok && asks_back(call) {
@@ -2461,11 +2481,16 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         }
         // HS7, D3/B2: the owner's hooks may block a call before anything runs — they never let one through,
         // the gate stays the only decider.
+        // A plugin's command or read names the plugin beside Claude's fields (plugins step 3).
+        let plugin = crate::permissions::plugin();
         let payload = || {
-            json!({
-                "tool_name": &call.function.name,
-                "tool_input": hooks::tool_input(&call.function.arguments),
-            })
+            named_plugin(
+                json!({
+                    "tool_name": &call.function.name,
+                    "tool_input": hooks::tool_input(&call.function.arguments),
+                }),
+                plugin.as_deref(),
+            )
         };
         let before = self
             .hooks
@@ -2535,7 +2560,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         mut refused: Vec<Refusal>,
         from_subagent: u32,
         sink: &mut dyn EventSink,
-    ) -> Result<String, FinishReason> {
+    ) -> Result<(bool, String), FinishReason> {
         let turn = self.turns;
         // T37b: a maker skill loaded mid-run brings `glut_file` from the next model call on.
         if ok && self.depth == 0 && call.function.name == crate::skills::tool::NAME {
@@ -2603,12 +2628,16 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         // HS7, D3: PostToolUse after the tool ran, whatever it answered; a block replaces what the model gets
         // with the reason — the `ToolResult` above keeps what the tool really answered, and the `Hook` event
         // beside it says that a hook blocked.
+        let plugin = crate::permissions::plugin();
         let payload = || {
-            json!({
-                "tool_name": &call.function.name,
-                "tool_input": hooks::tool_input(&call.function.arguments),
-                "tool_response": output.chars().take(EVENT_RESULT_CHARS).collect::<String>(),
-            })
+            named_plugin(
+                json!({
+                    "tool_name": &call.function.name,
+                    "tool_input": hooks::tool_input(&call.function.arguments),
+                    "tool_response": output.chars().take(EVENT_RESULT_CHARS).collect::<String>(),
+                }),
+                plugin.as_deref(),
+            )
         };
         let after = self
             .hooks
@@ -2621,9 +2650,12 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             )
             .await?;
         Ok(if after.blocked {
-            format!("error: {}", refusal(after, "a hook refused this result"))
+            (
+                false,
+                format!("error: {}", refusal(after, "a hook refused this result")),
+            )
         } else {
-            output
+            (ok, output)
         })
     }
 
@@ -2885,6 +2917,9 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 ));
             }
             return Ok(self.run_code(call, sink).await);
+        }
+        if let Some(Access::Plugin { .. }) = self.tools.access_of(name, &call.function.arguments) {
+            return Box::pin(self.run_plugin(call, sink)).await;
         }
         self.chain = None;
         // T40: beside other subagents a write holds its path, and one after another's write since this run's read
@@ -3667,6 +3702,90 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             // The script may have ended meanwhile (an error elsewhere): nobody left to hear the answer.
             let _ = request.reply.send(answer);
         }
+    }
+
+    /// A plugin's tool (plugins step 3): called through the toolbox like any other — the gate's word on the tool
+    /// first —, while the plugin's calls into Glut come back here and run one after another on the path of the model's
+    /// own ([`Self::plugin_request`]), their events under `<call>.<n>`. `Err` when the run ended meanwhile; the
+    /// plugin's next call into Glut then finds no run.
+    async fn run_plugin(
+        &mut self,
+        call: &ToolCall,
+        sink: &mut dyn EventSink,
+    ) -> Result<(bool, String), FinishReason> {
+        self.chain = None;
+        // One at a time: a plugin's call into Glut waits for its answer.
+        let (requests, mut asked) = tokio::sync::mpsc::channel(1);
+        let (tools, stop, cancel, deadline) = (self.tools, self.stop, self.cancel, self.deadline);
+        let called = crate::plugins::serving(
+            requests,
+            tools.call_reporting(&call.function.name, &call.function.arguments, stop),
+        );
+        let mut called = std::pin::pin!(called);
+        let mut calls = 0u32;
+        loop {
+            tokio::select! {
+                called = &mut called => return Ok((called.ok, called.text)),
+                Some(request) = asked.recv() => {
+                    // The gate's word on the plugin's tool itself is the call's, not its first call into Glut's.
+                    if calls == 0 && let Some(gate) = tools.gate() {
+                        for judged in gate.take_log() {
+                            sink.emit(Event::permission(self.turns, &call.id, &judged));
+                        }
+                    }
+                    calls += 1;
+                    let id = format!("{}.{calls}", call.id);
+                    let crate::plugins::Request { plugin, asked, reply } = request;
+                    let answer = self.plugin_request(id, plugin, asked, sink).await?;
+                    // The plugin's call may have ended meanwhile (its limit): nobody left to hear the answer.
+                    let _ = reply.send(answer);
+                }
+                () = tokio::time::sleep_until(deadline) => return Err(FinishReason::Timeout),
+                () = cancel.cancelled() => return Err(FinishReason::Cancelled),
+            }
+        }
+    }
+
+    /// One call of a plugin into Glut, run as the model's `bash`, `read_file` or `list_dir` would be — the hooks, the
+    /// gate (its card naming the plugin, no second model), the events, the refusals, the snapshot, the masks —, as the
+    /// plugin's ([`crate::permissions::as_plugin`]): a command starts in the run's folder, a read gets the whole text.
+    async fn plugin_request(
+        &mut self,
+        id: String,
+        plugin: String,
+        asked: crate::plugins::Asked,
+        sink: &mut dyn EventSink,
+    ) -> Result<Result<String, String>, FinishReason> {
+        use crate::plugins::Asked;
+        let (name, arguments) = match asked {
+            Asked::Run(command) => ("bash", json!({ "command": command })),
+            Asked::Read(path) => ("read_file", json!({ "path": path })),
+            Asked::Names(path) => ("list_dir", json!({ "path": path })),
+        };
+        let call = ToolCall {
+            id,
+            kind: "function".into(),
+            function: crate::model::FunctionCall {
+                name: name.to_owned(),
+                arguments: arguments.to_string(),
+            },
+        };
+        sink.emit(Event::tool_call(
+            self.turns,
+            &call.id,
+            name,
+            &call.function.arguments,
+        ));
+        let tools = self.tools;
+        let _running = tools.gate().map(|gate| gate.running_plugin(plugin.clone()));
+        let (ok, text) =
+            crate::permissions::as_plugin(plugin, Box::pin(self.perform_judged(&call, sink)))
+                .await?;
+        Ok(if ok {
+            Ok(text)
+        } else {
+            Err(text.strip_prefix("error: ").unwrap_or(&text).to_owned())
+        })
     }
 
     /// One call from a script: refused for what a script may not start (another script, a subagent), answered from
@@ -8997,5 +9116,292 @@ mod tests {
         for dir in [root, work, vault] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Asks recorded and allowed: the tool, the target and the plugin of each.
+    #[derive(Default)]
+    struct PluginAsks(Mutex<Vec<PluginAsk>>);
+
+    /// One ask a [`PluginAsks`] kept: the tool, the target, the plugin and how many scopes it offered.
+    type PluginAsk = (String, String, Option<String>, usize);
+
+    impl crate::permissions::Asker for PluginAsks {
+        fn ask<'a>(
+            &'a self,
+            request: &'a crate::permissions::AskRequest,
+        ) -> crate::permissions::AnswerFuture<'a> {
+            self.0.lock().unwrap().push((
+                request.tool.clone(),
+                request.target.clone(),
+                request.plugin.clone(),
+                request.scopes.len(),
+            ));
+            // "Always", where the card offers it: a plugin's must add no rule.
+            Box::pin(async { crate::permissions::Answer::AllowAlways })
+        }
+    }
+
+    /// A folder with `notes.txt` and `sub/`, its shell and file tools, the test plugin's tools and a gate in `mode`
+    /// that asks `asker`.
+    fn plugin_box(
+        tag: &str,
+        mode: Mode,
+        asker: Arc<dyn crate::permissions::Asker>,
+    ) -> (PathBuf, Toolbox) {
+        let dir = crate::plugins::testing::scratch(&format!("run-{tag}"))
+            .canonicalize()
+            .unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "eins\nzwei\n").unwrap();
+        let options = ShellOptions {
+            shell: PathBuf::from("/bin/bash"),
+            profile: false,
+            ambient: std::env::vars_os()
+                .filter(|(key, _)| key == "PATH" || key == "HOME")
+                .collect(),
+            sandbox: None,
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: Default::default(),
+        };
+        let plugins = Arc::new(crate::plugins::testing::installed(
+            tag,
+            &[
+                crate::plugins::TOOL,
+                crate::plugins::COMMAND,
+                crate::plugins::FILES,
+            ],
+        ));
+        let mut tools = Toolbox::new();
+        tools.extend(crate::tools::shell::shell_tools(&dir, options).unwrap());
+        let files = crate::tools::files::file_tools(
+            &dir,
+            crate::tools::files::SkillRoots::default(),
+            tools.folders().clone(),
+            crate::editor::Editor::default(),
+        )
+        .unwrap();
+        tools.extend(files);
+        tools.extend(crate::plugins::offered(&plugins).0);
+        tools.set_gate(Arc::new(crate::permissions::Gate::new(
+            crate::permissions::RuleSet::default(),
+            mode,
+            asker,
+        )));
+        (dir, tools)
+    }
+
+    /// The model's run of `replies` over `tools` in `dir`: what the model saw last, and the events.
+    async fn plugin_run(
+        dir: &Path,
+        tools: &Toolbox,
+        replies: Vec<Reply>,
+    ) -> (Vec<Message>, Vec<Event>) {
+        let model = Script::new(replies.into_iter().chain([text("done")]).map(Ok).collect());
+        let mut events = Vec::new();
+        run(
+            &RunConfig::new(dir),
+            &model,
+            tools,
+            "go",
+            &mut events,
+            &Cancel::new(),
+        )
+        .await;
+        let seen = model.seen.lock().unwrap().last().unwrap().clone();
+        (seen, events)
+    }
+
+    /// The tool result the model got for `id`.
+    fn result_of(seen: &[Message], id: &str) -> String {
+        seen.iter()
+            .find(|message| message.tool_call_id.as_deref() == Some(id))
+            .and_then(|message| message.content.clone())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_s_command_and_read_go_the_model_s_way_and_the_card_names_the_plugin() {
+        let asks = Arc::new(PluginAsks::default());
+        let (dir, tools) = plugin_box("way", Mode::Default, asks.clone());
+        let (seen, events) = plugin_run(
+            &dir,
+            &tools,
+            vec![
+                calls(&[(
+                    "c1",
+                    "plugin__test__run",
+                    r#"{"command":"touch made.txt && echo ran"}"#,
+                )]),
+                calls(&[("c2", "plugin__test__peek", r#"{"path":"notes.txt"}"#)]),
+            ],
+        )
+        .await;
+        assert!(result_of(&seen, "c1").contains("ran"), "{seen:?}");
+        assert!(dir.join("made.txt").exists());
+        // The read is the file's text, not the model's numbered lines.
+        assert_eq!(result_of(&seen, "c2").trim_end(), "eins\nzwei");
+        let asked = asks.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].0, "bash");
+        assert_eq!(
+            asked[0].2.as_deref(),
+            Some("test"),
+            "the card names the plugin"
+        );
+        assert_eq!(asked[0].3, 0, "and offers it this once only");
+        assert!(
+            tools.gate().unwrap().granted().is_empty(),
+            "an \"always\" adds no rule the model's commands would share"
+        );
+        // Its calls are events of their own under the plugin's call, judged like the model's.
+        let call = |id: &str| {
+            events.iter().find_map(|event| match event {
+                Event::ToolCall { id: at, name, .. } if at == id => Some(name.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(call("c1.1").as_deref(), Some("bash"));
+        assert_eq!(call("c2.1").as_deref(), Some("read_file"));
+        let judged = |at: &str| -> Vec<String> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Permission { id, tool, .. } if id == at => Some(tool.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            judged("c1"),
+            ["plugin__test__run"],
+            "the tool's own judgement is the call's"
+        );
+        assert_eq!(judged("c1.1"), ["bash"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_hears_whether_its_command_succeeded_not_what_its_text_begins_with() {
+        let (dir, tools) = plugin_box("said", Mode::Auto, Arc::new(PluginAsks::default()));
+        let (seen, events) = plugin_run(
+            &dir,
+            &tools,
+            vec![calls(&[(
+                "c1",
+                "plugin__test__run",
+                r#"{"command":"echo 'error: not really'"}"#,
+            )])],
+        )
+        .await;
+        assert!(
+            result_of(&seen, "c1").contains("error: not really"),
+            "{seen:?}"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ToolResult { id, ok: true, .. } if id == "c1"
+        )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_s_call_of_a_plugin_tool_reaches_glut_the_same_way() {
+        let (dir, tools) = plugin_box("script", Mode::Auto, Arc::new(PluginAsks::default()));
+        let code = json!({
+            "code": "return await tools['plugin__test__run']({command: 'echo from-script'})"
+        })
+        .to_string();
+        let (seen, events) = plugin_run(
+            &dir,
+            &tools,
+            vec![calls(&[("c1", crate::codemode::NAME, code.as_str())])],
+        )
+        .await;
+        assert!(result_of(&seen, "c1").contains("from-script"), "{seen:?}");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ToolCall { id, name, .. } if id == "c1.1.1" && name == "bash"
+        )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_s_command_starts_in_the_run_s_folder_and_moves_no_command_of_the_model_s() {
+        let (dir, tools) = plugin_box("cd", Mode::Auto, Arc::new(PluginAsks::default()));
+        let (seen, _) = plugin_run(
+            &dir,
+            &tools,
+            vec![
+                calls(&[("c1", "bash", r#"{"command":"cd sub"}"#)]),
+                calls(&[("c2", "plugin__test__run", r#"{"command":"pwd; cd sub"}"#)]),
+                calls(&[("c3", "plugin__test__run", r#"{"command":"pwd"}"#)]),
+                calls(&[("c4", "bash", r#"{"command":"pwd"}"#)]),
+            ],
+        )
+        .await;
+        let top = dir.display().to_string();
+        for id in ["c2", "c3"] {
+            assert_eq!(result_of(&seen, id).trim_end(), top, "{id}: {seen:?}");
+        }
+        assert!(
+            result_of(&seen, "c4").trim_end().ends_with("/sub"),
+            "the model's shell stays where it went: {seen:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_lists_folders_the_model_s_way_until_its_limit() {
+        let (dir, tools) = plugin_box("names", Mode::Default, Arc::new(PluginAsks::default()));
+        let (seen, events) = plugin_run(
+            &dir,
+            &tools,
+            vec![calls(&[("c1", "plugin__test__pester", r#"{"path":"."}"#)])],
+        )
+        .await;
+        let most = crate::plugins::MAX_CALLS_INTO_GLUT;
+        assert!(
+            result_of(&seen, "c1").contains(&format!("{most} times, then:")),
+            "every listing answered: {seen:?}"
+        );
+        let listed = events
+            .iter()
+            .filter(|event| matches!(event, Event::ToolCall { name, .. } if name == "list_dir"))
+            .count();
+        assert_eq!(listed, most as usize);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hook_sees_the_plugin_whose_call_it_is() {
+        let payload = json!({"tool_name": "bash"});
+        assert_eq!(named_plugin(payload.clone(), None), payload);
+        assert_eq!(named_plugin(payload, Some("test"))["plugin"], "test");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn in_plan_mode_a_plugin_s_change_is_refused() {
+        let asks = Arc::new(PluginAsks::default());
+        let (dir, tools) = plugin_box("plan", Mode::Plan, asks.clone());
+        let (seen, events) = plugin_run(
+            &dir,
+            &tools,
+            vec![calls(&[(
+                "c1",
+                "plugin__test__run",
+                r#"{"command":"touch made.txt"}"#,
+            )])],
+        )
+        .await;
+        assert!(!dir.join("made.txt").exists());
+        assert!(asks.0.lock().unwrap().is_empty(), "plan mode asks nobody");
+        assert!(result_of(&seen, "c1").contains("not permitted"), "{seen:?}");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Permission { id, allowed: false, .. } if id == "c1.1"
+        )));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

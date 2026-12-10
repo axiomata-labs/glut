@@ -114,6 +114,8 @@ glut::catalog! {
         scroll_more: &'static str,
         /// An ask's frame from a subagent: `{name}` it, `{tool}` the tool.
         agent_asks_tool: &'static str,
+        /// An ask's frame for a plugin's command or read: `{name}` the plugin's id, `{tool}` the tool.
+        plugin_asks_tool: &'static str,
         /// An ask's frame: `{tool}` the tool.
         glut_asks_tool: &'static str,
         /// An ask's first choice.

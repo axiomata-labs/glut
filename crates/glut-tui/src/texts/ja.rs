@@ -477,6 +477,7 @@ pub const TEXTS: Texts = Texts {
     projects_pick: "/projects で選ぶ",
     scroll_more: "↓ あと {n} 行",
     agent_asks_tool: "{name} の確認: {tool}",
+    plugin_asks_tool: "プラグイン {name} の確認: {tool}",
     glut_asks_tool: "Glut の確認: {tool}",
     allow_once: "今回だけ許可",
     allow_scope: "このセッション: {scope}",

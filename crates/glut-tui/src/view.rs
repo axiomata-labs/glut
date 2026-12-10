@@ -1442,9 +1442,18 @@ fn draw_ask(frame: &mut Frame, app: &App, area: Rect, rows: AskRows) {
         .borders(Borders::ALL)
         .border_style(theme::glow())
         .title(Span::styled(
-            match &open.request.from {
+            match (&open.request.plugin, &open.request.from) {
+                // Plugins step 3: a plugin's command or read says whose it is — the owner answers the plugin.
+                (Some(plugin), _) => format!(
+                    " ⬡ {} · {mode} ",
+                    tr!(
+                        plugin_asks_tool,
+                        name = crate::transcript::cut(&crate::transcript::clean(plugin), 40),
+                        tool = crate::transcript::clean(&open.request.tool)
+                    )
+                ),
                 // T40: beside others a subagent's ask says whose it is.
-                Some(from) => format!(
+                (None, Some(from)) => format!(
                     " ⬡ {} · {mode} ",
                     tr!(
                         agent_asks_tool,
@@ -1452,7 +1461,7 @@ fn draw_ask(frame: &mut Frame, app: &App, area: Rect, rows: AskRows) {
                         tool = crate::transcript::clean(&open.request.tool)
                     )
                 ),
-                None => format!(
+                (None, None) => format!(
                     " {} · {mode} ",
                     tr!(
                         glut_asks_tool,

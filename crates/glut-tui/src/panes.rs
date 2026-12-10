@@ -6817,6 +6817,7 @@ mod tests {
             target: "rm -rf target".into(),
             scopes: Vec::new(),
             from: None,
+            plugin: None,
             keychain: false,
             unsandboxed: false,
             note: None,

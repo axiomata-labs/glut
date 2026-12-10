@@ -641,6 +641,10 @@ impl Session {
     /// The folder the next command starts in, and a note when it had to go back to the run's folder because the one it
     /// was in has gone (deleted by a command or a job).
     fn start_dir(&self) -> (PathBuf, Option<String>) {
+        // A plugin's command starts in the run's folder, wherever the model's last one left the shell (plugins step 3).
+        if crate::permissions::plugin().is_some() {
+            return (self.root.clone(), None);
+        }
         let mut cwd = self.cwd.lock().unwrap_or_else(|poison| poison.into_inner());
         if cwd.is_dir() {
             return (cwd.clone(), None);
@@ -956,6 +960,10 @@ impl Session {
     /// Takes the folder a command ended in as the next command's, if it lies inside the run's folder; otherwise
     /// returns to the run's folder and says so. No note (the command ended with `exit`) keeps the folder as it was.
     fn carry_folder(&self, note: &Path) -> Option<String> {
+        // A plugin's `cd` moves no command of the model's.
+        if crate::permissions::plugin().is_some() {
+            return None;
+        }
         // Empty: made for the Linux sandbox's mount, never written (the command ended with `exit`).
         let ended = std::fs::read(note).ok().filter(|ended| !ended.is_empty())?;
         let ended = PathBuf::from(std::ffi::OsStr::from_bytes(
@@ -1484,6 +1492,9 @@ impl Tool for Bash {
     }
 
     fn here(&self) -> Option<PathBuf> {
+        if crate::permissions::plugin().is_some() {
+            return Some(self.0.root.clone());
+        }
         let cwd = self
             .0
             .cwd

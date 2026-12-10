@@ -1945,12 +1945,18 @@ fn ask_card(live: &Live, request: &AskRequest) -> Value {
             crate::transcript::clean(&crate::transcript::cut(from, 200))
         );
     }
+    // Plugins step 3: the owner answers a plugin, not the model.
+    if let Some(plugin) = &request.plugin {
+        said = format!(
+            "{said}\n(asked by the plugin {})",
+            crate::transcript::clean(&crate::transcript::cut(plugin, 200))
+        );
+    }
     if let Some(note) = &request.note {
         said = format!("{said}\n{}", crate::transcript::clean(note));
     }
-    let about = request
-        .from
-        .is_none()
+    // A subagent's or a plugin's question is about no call of the model's own.
+    let about = (request.from.is_none() && request.plugin.is_none())
         .then(|| {
             live.pending
                 .lock()

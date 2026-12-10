@@ -511,10 +511,14 @@ impl Tool for Offered {
     fn call(&self, arguments: Value, context: CallContext) -> ToolFuture<'_> {
         let plugins = Arc::clone(&self.plugins);
         let (id, tool) = (self.tool.plugin.clone(), self.tool.tool.clone());
-        let host: Arc<dyn Host> = Arc::new(NoCallsYet {
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let host: Arc<dyn Host> = Arc::new(Through {
+            requests: SERVING.try_with(Clone::clone).ok(),
             stop: Arc::clone(&context.stop),
+            ended: Arc::clone(&ended),
         });
         Box::pin(async move {
+            let _ended = EndsWith(ended);
             let mut answer = tokio::task::spawn_blocking(move || {
                 call_tool(&plugins, host, &id, &tool, &arguments)
             });
@@ -536,24 +540,97 @@ impl Tool for Offered {
     }
 }
 
-/// The session a plugin's call reaches until Glut takes its commands and files (plans step 3): every call refused,
-/// a stop seen.
-struct NoCallsYet {
-    stop: StopFlag,
+/// What a plugin asks of the run its tool call belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// A command, through the gate and the sandbox, as `bash`.
+    Run(String),
+    /// A file's whole text, through the guard and the read rules, as `read_file`.
+    Read(String),
+    /// A folder's names, as `list_dir`: a JSON list of strings.
+    Names(String),
 }
 
-impl Host for NoCallsYet {
-    fn run(&self, _: &str, _: &str) -> Result<String, String> {
-        Err("Glut does not run a plugin's commands yet".to_owned())
+/// One call of a plugin into Glut, for the run to answer on its own path ([`serving`]).
+#[derive(Debug)]
+pub struct Request {
+    /// The plugin's id.
+    pub plugin: String,
+    pub asked: Asked,
+    /// The answer as the tool gave it, or why not (without the toolbox's `error: `).
+    pub reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+}
+
+tokio::task_local! {
+    /// Where a plugin's calls into Glut go while the run's toolbox call runs its tool ([`serving`]).
+    static SERVING: tokio::sync::mpsc::Sender<Request>;
+}
+
+/// Runs `future` — the toolbox's call of a plugin's tool — with the plugin's calls into Glut sent to `requests`: the
+/// run answers each on the path of the model's own calls (the hooks, the gate, the events, the refusals, the
+/// snapshots, the masks). Outside it, every call into Glut is refused.
+pub async fn serving<F: Future>(
+    requests: tokio::sync::mpsc::Sender<Request>,
+    future: F,
+) -> F::Output {
+    SERVING.scope(requests, future).await
+}
+
+/// Why a call into Glut found no run to answer it.
+const ENDED: &str = "the run ended";
+
+/// The run a plugin's tool call belongs to, as its calls into Glut reach it.
+struct Through {
+    /// `None` where the toolbox was called outside a run that serves ([`serving`]): a library's own call.
+    requests: Option<tokio::sync::mpsc::Sender<Request>>,
+    stop: StopFlag,
+    /// Set once the tool call's future is gone (its pane closed, the run ended): the run's stop never comes then.
+    ended: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Through {
+    /// Hands `asked` to the run and waits for its answer, on the plugin's thread.
+    fn ask(&self, plugin: &str, asked: Asked) -> Result<String, String> {
+        let Some(requests) = &self.requests else {
+            return Err("Glut takes no calls of a plugin outside a run".to_owned());
+        };
+        if self.stopped() {
+            return Err(ENDED.to_owned());
+        }
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        requests
+            .blocking_send(Request {
+                plugin: plugin.to_owned(),
+                asked,
+                reply,
+            })
+            .map_err(|_| ENDED.to_owned())?;
+        answer.blocking_recv().map_err(|_| ENDED.to_owned())?
     }
-    fn read(&self, _: &str, _: &str) -> Result<String, String> {
-        Err("Glut does not read files for a plugin yet".to_owned())
+}
+
+impl Host for Through {
+    fn run(&self, plugin: &str, command: &str) -> Result<String, String> {
+        self.ask(plugin, Asked::Run(command.to_owned()))
     }
-    fn names(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
-        Err("Glut does not list folders for a plugin yet".to_owned())
+    fn read(&self, plugin: &str, path: &str) -> Result<String, String> {
+        self.ask(plugin, Asked::Read(path.to_owned()))
+    }
+    fn names(&self, plugin: &str, path: &str) -> Result<Vec<String>, String> {
+        let listed = self.ask(plugin, Asked::Names(path.to_owned()))?;
+        serde_json::from_str(&listed).map_err(|_| format!("Glut could not list {path}"))
     }
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.stop.load(Ordering::SeqCst) || self.ended.load(Ordering::SeqCst)
+    }
+}
+
+/// Sets its flag when dropped: with the tool call's future, however it ends.
+struct EndsWith(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for EndsWith {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
@@ -578,16 +655,15 @@ impl Drop for Session {
     }
 }
 
+/// The test plugin installed, for the tests of this module and of the run.
 #[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
+pub(crate) mod testing {
     use super::*;
 
     /// The plugin of these tests (`tests/plugin.wasm`, built by `tests/plugin/build.sh`).
-    const PLUGIN: &[u8] = include_bytes!("../tests/plugin.wasm");
+    pub(crate) const PLUGIN: &[u8] = include_bytes!("../tests/plugin.wasm");
 
-    fn scratch(tag: &str) -> PathBuf {
+    pub(crate) fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "glut-plugins-{tag}-{}-{}",
             std::process::id(),
@@ -597,13 +673,13 @@ mod tests {
         dir
     }
 
-    fn sha256(bytes: &[u8]) -> String {
+    pub(crate) fn sha256(bytes: &[u8]) -> String {
         use sha2::Digest;
         format!("{:x}", sha2::Sha256::digest(bytes))
     }
 
     /// The test plugin installed from a release folder with `rights`.
-    fn installed(tag: &str, rights: &[&str]) -> Plugins {
+    pub(crate) fn installed(tag: &str, rights: &[&str]) -> Plugins {
         let dir = scratch(tag);
         let release = dir.join("release");
         std::fs::create_dir_all(&release).unwrap();
@@ -629,6 +705,14 @@ mod tests {
         plugins.install(offer).expect("installed");
         plugins
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::testing::*;
+    use super::*;
 
     /// A session that answers every call and notes what it was asked.
     #[derive(Default)]
@@ -931,13 +1015,13 @@ mod tests {
                 .await,
             (true, "hallo".to_owned())
         );
-        // Until Glut takes a plugin's commands (step 3), the plugin is told so, and nothing runs.
+        // A toolbox called outside a run that serves takes none of a plugin's calls into Glut.
         let (ok, text) = tools
             .call("plugin__test__run", r#"{"command":"touch x"}"#)
             .await;
         assert!(!ok);
         assert!(
-            text.contains("does not run a plugin's commands yet"),
+            text.contains("no calls of a plugin outside a run"),
             "{text}"
         );
     }
@@ -955,6 +1039,31 @@ mod tests {
             .call("plugin__test__echo", r#"{"text":"hallo"}"#)
             .await;
         assert!(!ok, "a guessed name stays refused");
+    }
+
+    #[test]
+    fn a_call_whose_future_is_gone_reaches_no_run_again() {
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (requests, _asked) = tokio::sync::mpsc::channel(1);
+        let host = Through {
+            requests: Some(requests),
+            stop: StopFlag::default(),
+            ended: Arc::clone(&ended),
+        };
+        assert!(!host.stopped());
+        drop(EndsWith(ended));
+        assert!(host.stopped(), "a pane closed under the call is a stop");
+        assert_eq!(host.run("test", "ls"), Err(ENDED.to_owned()));
+
+        // A run gone before the plugin noticed: its call finds nobody to hear it.
+        let (requests, asked) = tokio::sync::mpsc::channel(1);
+        drop(asked);
+        let host = Through {
+            requests: Some(requests),
+            stop: StopFlag::default(),
+            ended: Arc::default(),
+        };
+        assert_eq!(host.read("test", "a.txt"), Err(ENDED.to_owned()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

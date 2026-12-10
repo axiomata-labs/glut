@@ -535,6 +535,7 @@ pub const TEXTS: Texts = Texts {
     projects_pick: "/projects en choisit un",
     scroll_more: "↓ {n} de plus",
     agent_asks_tool: "{name} demande : {tool}",
+    plugin_asks_tool: "Le plugin {name} demande : {tool}",
     glut_asks_tool: "Glut demande : {tool}",
     allow_once: "autoriser cette fois",
     allow_scope: "cette session : {scope}",
