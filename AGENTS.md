@@ -21,10 +21,10 @@ so in the changelog when one changes.
 
 ## Rules
 
-- **Glut depends on nothing of Axiomata's** but `axiomata-files` (`../Axiomata-Foundation`, the guarded file service):
-  no `axiomata-core`, no Tauri. The manifest names it by its GitHub repository; the local `.cargo/config.toml` (not
-  checked in) patches that to `../Axiomata-Foundation`, and Axiomata's root manifest does the same — one copy of its
-  types in either tree. What Axiomata adds comes in as plain values or a trait the caller implements.
+- **Glut depends on nothing of Axiomata's** but `axiomata-files` (`../Axiomata-Foundation`, the guarded file service)
+  and `axiomata-plugin` (the plugin host the Axiomata apps share): no `axiomata-core`, no Tauri. The manifest names
+  them by their GitHub repository; the local `.cargo/config.toml` (not checked in) patches that to
+  `../Axiomata-Foundation`, and Axiomata's root manifest does the same — one copy of their types in either tree. What Axiomata adds comes in as plain values or a trait the caller implements.
 - **A new Glut setting starts here** — `~/.glut/settings.json` (the owner's only; a project's `.glut/` is read with
   care), a `glut run` flag or frontmatter; Axiomata's settings only pass a value on top.
 - Runtime data: `~/.glut/` (settings, mcp.json, runs, snapshots, lean.jsonl).
@@ -215,6 +215,16 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   `glut-tui/src/form.rs`): an `elicitation/create` goes through the call's `Gate::fill` to the asker — never to the
   model, declined where nobody is there; a form whose field reads like a secret is declined unshown. A server's own
   request is never an answer, whatever its id; keep the `method` check first on every transport path.
+- **A plugin is a WebAssembly component that reaches Glut only through its gate** (`crates/glut/src/plugins.rs`,
+  `wit/glut.wit`, glut-notes/plans/glut-plugins.md): the shared host `axiomata-plugin` runs it fresh per call with no
+  file, network or variable of its own; Glut adds tools for the model (right `tool`) and calls into Glut (`command`,
+  `files`, each needing the right named like its interface, checked again at every call). A call into Glut reaches
+  only the session whose tool call runs the plugin (`plugins::CALL`, set by `call_tool` and emptied by `tools`), is
+  bounded per tool call (`MAX_CALLS_INTO_GLUT`, `MAX_TIME_IN_GLUT`, sizes in and out — refused whole, never cut) and
+  runs off the plugin's clock. Everything a plugin says — descriptions, every string and key of a schema, results —
+  is its own words: cleaned, quoted (T89) after parsing, masked like any tool's result. Only the owner installs;
+  `~/.glut/plugins` holds machine code Glut loads into its own process, so no command writes it
+  (`sandbox::GLUT_STATE`).
 - **Glut windows talk through Glut alone** (T83, `crates/glut-tui/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes

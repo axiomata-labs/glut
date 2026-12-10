@@ -362,7 +362,7 @@ fn glut_state(glut: &Path, root: &Path) -> Vec<PathBuf> {
 }
 
 /// The parts of `~/.glut` that hold what Glut runs with: settings, servers, keys, trust, switches, extensions.
-const GLUT_STATE: [&str; 21] = [
+const GLUT_STATE: [&str; 22] = [
     "settings.json",
     "settings.local.json",
     "mcp.json",
@@ -384,6 +384,8 @@ const GLUT_STATE: [&str; 21] = [
     "sessions.d",
     "ide",
     "schedules",
+    // A plugin's state and machine code (its checksum beside it): what Glut loads into its own process.
+    "plugins",
 ];
 
 /// [`secrets`] with the second home handed in.
@@ -929,6 +931,8 @@ mod tests {
         assert!(
             parts.contains(&glut.join("settings.json"))
                 && parts.contains(&glut.join("credentials.json"))
+                && parts.contains(&glut.join("plugins")),
+            "the plugins' machine code is Glut's to write alone"
         );
     }
 

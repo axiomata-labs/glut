@@ -19,6 +19,9 @@ dev-keys = []
 [dependencies]
 # The guarded file service the file tools go through, shared with the other Axiomata apps (Axiomata-Foundation).
 axiomata-files.workspace = true
+# Plugins as WebAssembly components, the host Hauch shares (glut-notes/plans/glut-plugins.md): Glut's world in
+# `wit/glut.wit`, its calls into Glut judged by the gate.
+axiomata-plugin.workspace = true
 # HTTPS for remote model APIs (OpenRouter); rustls rather than the platform stack, like the rest of the tree would
 # want it. Its own roots and the system's too (T56, `rustls-tls-native-roots`): a company's GitLab or proxy signed by
 # an authority of its own, which the Mac's keychain trusts, is reached like any other host — for every connection.

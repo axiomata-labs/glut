@@ -35,6 +35,7 @@ pub mod model;
 pub mod oauth;
 pub mod permissions;
 pub mod planning;
+pub mod plugins;
 pub mod project;
 pub mod prompt;
 pub mod providers;

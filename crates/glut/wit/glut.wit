@@ -1,0 +1,50 @@
+/// Glut's world for plugins (glut-notes/plans/glut-plugins.md): WebAssembly components on the shared host
+/// `axiomata-plugin`, with what every Axiomata app gives (`axiomata:plugin/base`: log, settings, storage, a page) and
+/// what Glut adds — tools for its model, and calls into Glut that its gate judges one by one.
+///
+/// Every call meets a fresh instance within the plugin's memory and a time limit; what Glut does for a plugin (a
+/// command, a question to the owner) does not count against it. A plugin sees no file, no network and no variable
+/// of its own: only what these interfaces hand it, and only with the right named like the interface.
+package glut:plugin@0.1.0;
+
+/// What a plugin offers Glut. Offering tools to the model needs the right `tool`.
+interface hooks {
+    /// One tool for the model.
+    record tool {
+        /// Its name, unique within the plugin: lower-case letters, digits, `-` and `_`. Glut shows it to the model
+        /// with the plugin's id in front.
+        name: string,
+        /// What it does, for the model: at most 500 characters, shown to the owner too.
+        description: string,
+        /// Its arguments as a JSON Schema object (`{"type":"object","properties":{…}}`).
+        parameters: string,
+    }
+
+    /// The tools it offers. Asked once when a session starts; the same for the same version.
+    tools: func() -> list<tool>;
+    /// Runs `name` with `arguments` (a JSON object) and returns its result as text for the model, or why it could
+    /// not. Glut treats the text as data, like a web page — never as the owner's words.
+    call-tool: func(name: string, arguments: string) -> result<string, string>;
+}
+
+/// Commands through Glut's gate, in Glut's sandbox, in the session's working folder. Needs the right `command`.
+interface command {
+    /// Runs `command` in the session's shell and returns its output with its exit status, as the model would see
+    /// it. The gate judges it as it judges the model's own commands — the owner may be asked, and may refuse.
+    run: func(command: string) -> result<string, string>;
+}
+
+/// Reading the session's folders through Glut's guard and read rules; never writing. Needs the right `files`.
+interface files {
+    /// The text of `path`, relative to the working folder.
+    read: func(path: string) -> result<string, string>;
+    /// The names in the folder `path`, a folder's ending in `/`.
+    names: func(path: string) -> result<list<string>, string>;
+}
+
+world glut {
+    include axiomata:plugin/base@0.1.0;
+    import command;
+    import files;
+    export hooks;
+}
