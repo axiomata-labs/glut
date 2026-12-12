@@ -3758,7 +3758,11 @@ impl<'a, M: ChatModel> Loop<'a, M> {
     ) -> Result<Result<String, String>, FinishReason> {
         use crate::plugins::Asked;
         let (name, arguments) = match asked {
-            Asked::Run(command) => ("bash", json!({ "command": command })),
+            // The shell clamps the time limit as it clamps the model's.
+            Asked::Run(command, None) => ("bash", json!({ "command": command })),
+            Asked::Run(command, Some(secs)) => {
+                ("bash", json!({ "command": command, "timeout_secs": secs }))
+            }
             Asked::Read(path) => ("read_file", json!({ "path": path })),
             Asked::Names(path) => ("list_dir", json!({ "path": path })),
         };
@@ -9303,6 +9307,36 @@ mod tests {
             event,
             Event::ToolResult { id, ok: true, .. } if id == "c1"
         )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_s_time_limit_reaches_its_command() {
+        let (dir, tools) = plugin_box("brief", Mode::Auto, Arc::new(PluginAsks::default()));
+        let started = std::time::Instant::now();
+        let (seen, events) = plugin_run(
+            &dir,
+            &tools,
+            vec![calls(&[(
+                "c1",
+                "plugin__test__brief",
+                r#"{"command":"sleep 30"}"#,
+            )])],
+        )
+        .await;
+        assert!(
+            result_of(&seen, "c1").contains("timed out after 1 s"),
+            "{seen:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::ToolCall { id, name, arguments, .. }
+                    if id == "c1.1" && name == "bash" && arguments.contains("\"timeout_secs\":1")
+            )),
+            "{events:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

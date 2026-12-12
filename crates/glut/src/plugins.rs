@@ -91,11 +91,12 @@ pub fn app() -> App {
 
 /// What a plugin's calls into Glut reach: the session whose tool call runs it. Each method runs on the plugin's
 /// thread and may block — for the owner's answer, for a command — within Glut's own limits; [`call_tool`] bounds
-/// how often and how long in all. An implementation checks again that the plugin still holds the right before it
-/// acts: the plugin's view of its rights was taken when its call began.
+/// how often and how long in all, and reads the plugin's rights again from the owner's state before each.
 pub trait Host: Send + Sync {
-    /// Runs `command` through the session's gate and sandbox for the plugin `plugin`, and returns its output.
-    fn run(&self, plugin: &str, command: &str) -> Result<String, String>;
+    /// Runs `command` through the session's gate and sandbox for the plugin `plugin`, within `timeout_secs` (the
+    /// model's default where `None`, clamped as the model's are), and returns its output.
+    fn run(&self, plugin: &str, command: &str, timeout_secs: Option<u32>)
+    -> Result<String, String>;
     /// The text of `path` in the session's folders, through the guard and the read rules.
     fn read(&self, plugin: &str, path: &str) -> Result<String, String>;
     /// The names in the folder `path`, a folder's ending in `/`.
@@ -110,8 +111,11 @@ pub trait Host: Send + Sync {
 struct Call {
     host: Arc<dyn Host>,
     /// The rights the owner's state granted as the tool call began, read from disk: a right taken back from another
-    /// Glut (`glut plugin right … off`) holds from the next tool call, though this process loaded the plugin before.
+    /// Glut (`glut plugin right … off`) holds, though this process loaded the plugin before.
     granted: Vec<String>,
+    /// Where the owner's state is read again before each call into Glut: a right taken back during a long tool call
+    /// holds from its next call into Glut. None in tests that hand the rights alone.
+    plugins: Option<Arc<Plugins>>,
     calls: u32,
     spent: Duration,
 }
@@ -132,8 +136,10 @@ pub fn root(home: &std::path::Path) -> PathBuf {
 }
 
 /// The file in a plugin's folder that keeps the owner's lasting allowances for it (plugins step 5): rules as an allow
-/// list writes them (`Bash(cargo test *)`), matched only for this plugin's calls into Glut — never the model's. It
-/// goes with the plugin (`glut plugin remove`); the sandbox keeps `~/.glut` from every command's writes.
+/// list writes them (`Bash(cargo test *)`), matched only for this plugin's calls into Glut — never the model's — and
+/// bound to the code they were given for (its manifest's SHA-256): other code, however it came (an update by hand or
+/// by itself, a step back, an `add` over it), finds none. It goes with the plugin (`glut plugin remove`); the sandbox
+/// keeps `~/.glut` from every command's writes.
 pub const ALLOWED: &str = "glut-allowed.json";
 
 /// The most allowances one plugin keeps: each is weighed at every call of the plugin's into Glut.
@@ -141,12 +147,44 @@ pub const MAX_ALLOWED: usize = 64;
 /// The most bytes a plugin's allowances file is read with: `MAX_ALLOWED` rules of a command's length and more.
 const ALLOWED_BYTES: u64 = 256 * 1024;
 
-/// The owner's lasting allowances for plugin `id` under `root`, oldest first: none where it keeps none, or the file
-/// does not read (noted in the plugins' log — an allowance is never guessed).
+/// What a plugin's allowances file holds: the code they were given for, and the rules.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Allowances {
+    code: String,
+    rules: Vec<String>,
+}
+
+/// The SHA-256 of plugin `id`'s current code, as its installed manifest names it (the host checked the code against
+/// it at the install); none where it does not read.
+fn current_code(root: &std::path::Path, id: &str) -> Option<String> {
+    let folder = root.join(id);
+    let small = |path: PathBuf| -> Option<Value> {
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > ALLOWED_BYTES {
+            return None;
+        }
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    };
+    let state = small(folder.join("state.json"))?;
+    let current = state.get("current")?.as_str()?;
+    // A version is a folder's name: only one that reads as a version, never `..`.
+    axiomata_plugin::semver::Version::parse(current).ok()?;
+    let manifest = small(folder.join("versions").join(current).join("plugin.json"))?;
+    let sha = manifest.get("sha256")?.as_str()?;
+    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| sha.to_ascii_lowercase())
+}
+
+/// The owner's lasting allowances for plugin `id` under `root`, oldest first: none where it keeps none, where they
+/// were given for other code than its current, or where the file does not read (noted in the plugins' log — an
+/// allowance is never guessed).
 pub fn allowed(root: &std::path::Path, id: &str) -> Vec<String> {
     if !axiomata_plugin::manifest::is_id(id) {
         return Vec::new();
     }
+    let Some(code) = current_code(root, id) else {
+        return Vec::new();
+    };
     let path = root.join(id).join(ALLOWED);
     // Only Glut writes the file; a size past what `MAX_ALLOWED` rules fill is not read at every call.
     if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > ALLOWED_BYTES) {
@@ -161,8 +199,9 @@ pub fn allowed(root: &std::path::Path, id: &str) -> Vec<String> {
             return Vec::new();
         }
     };
-    match serde_json::from_slice::<Vec<String>>(&bytes) {
-        Ok(rules) => rules.into_iter().take(MAX_ALLOWED).collect(),
+    match serde_json::from_slice::<Allowances>(&bytes) {
+        Ok(kept) if kept.code == code => kept.rules.into_iter().take(MAX_ALLOWED).collect(),
+        Ok(_) => Vec::new(),
         Err(err) => {
             note(&format!("{id}: its allowances do not read: {err}"));
             Vec::new()
@@ -199,12 +238,19 @@ pub fn take_back_allowed(root: &std::path::Path, id: &str, rule: &str) -> Result
 /// Takes back every lasting allowance of plugin `id` (its code changed: an update, a step back): what the owner allowed
 /// the code before holds for it alone. `true` when it kept any.
 pub fn clear_allowed(root: &std::path::Path, id: &str) -> Result<bool, String> {
-    let mut cleared = false;
-    change_allowed(root, id, |kept| {
-        cleared = !kept.is_empty();
-        kept.clear();
-    })?;
-    Ok(cleared)
+    // Read as written, whatever code it was bound to: after an update none holds any more, yet the owner is told
+    // that the ones kept went.
+    let path = root.join(id).join(ALLOWED);
+    let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= ALLOWED_BYTES);
+    let had = small
+        && std::fs::read(&path).ok().is_some_and(|bytes| {
+            serde_json::from_slice::<Allowances>(&bytes)
+                .map(|kept| kept.rules)
+                .or_else(|_| serde_json::from_slice::<Vec<String>>(&bytes))
+                .is_ok_and(|rules| !rules.is_empty())
+        });
+    change_allowed(root, id, Vec::clear)?;
+    Ok(had)
 }
 
 /// One change of a plugin's allowances at a time in this process: a take-back is never undone by a keep that read the
@@ -223,12 +269,14 @@ fn change_allowed(
     let _one = ALLOWED_CHANGE
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    let code = current_code(root, id).ok_or_else(|| format!("{id}'s code does not read"))?;
     let mut kept = allowed(root, id);
     change(&mut kept);
     if kept.len() > MAX_ALLOWED {
         return Err(format!("{id} keeps at most {MAX_ALLOWED} allowances"));
     }
-    let bytes = serde_json::to_vec_pretty(&kept).map_err(|err| err.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&Allowances { code, rules: kept })
+        .map_err(|err| err.to_string())?;
     crate::providers::write_replacing(&folder, &folder.join(ALLOWED), &bytes, 0o600)
         .map_err(|err| format!("{id}'s allowances were not kept: {err}"))
 }
@@ -304,10 +352,12 @@ fn link(linker: &mut Linker<Plugged>) -> wasmtime::Result<()> {
     let mut command = linker.instance(&format!("{PACKAGE}/command@{version}"))?;
     command.func_wrap(
         "run",
-        |mut store: StoreContextMut<'_, Plugged>, (line,): (String,)| {
+        |mut store: StoreContextMut<'_, Plugged>, (line, timeout): (String, Option<u32>)| {
             Ok((fits(&line, MAX_COMMAND_BYTES, "command").and_then(|()| {
-                into_glut(&mut store, COMMAND, |host, id| host.run(id, &line))
-                    .and_then(|text| answer(text, String::len))
+                into_glut(&mut store, COMMAND, |host, id, left| {
+                    host.run(id, &line, within(timeout, left))
+                })
+                .and_then(|text| answer_fits(text, String::len))
             }),))
         },
     )?;
@@ -316,8 +366,8 @@ fn link(linker: &mut Linker<Plugged>) -> wasmtime::Result<()> {
         "read",
         |mut store: StoreContextMut<'_, Plugged>, (path,): (String,)| {
             Ok((fits(&path, MAX_PATH_BYTES, "path").and_then(|()| {
-                into_glut(&mut store, FILES, |host, id| host.read(id, &path))
-                    .and_then(|text| answer(text, String::len))
+                into_glut(&mut store, FILES, |host, id, _| host.read(id, &path))
+                    .and_then(|text| answer_fits(text, String::len))
             }),))
         },
     )?;
@@ -325,13 +375,15 @@ fn link(linker: &mut Linker<Plugged>) -> wasmtime::Result<()> {
         "names",
         |mut store: StoreContextMut<'_, Plugged>, (path,): (String,)| {
             Ok((fits(&path, MAX_PATH_BYTES, "path").and_then(|()| {
-                into_glut(&mut store, FILES, |host, id| host.names(id, &path)).and_then(|names| {
-                    if names.len() > MAX_NAMES {
-                        Err(format!("more than {MAX_NAMES} names"))
-                    } else {
-                        answer(names, |names| names.iter().map(String::len).sum())
-                    }
-                })
+                into_glut(&mut store, FILES, |host, id, _| host.names(id, &path)).and_then(
+                    |names| {
+                        if names.len() > MAX_NAMES {
+                            Err(format!("more than {MAX_NAMES} names"))
+                        } else {
+                            answer_fits(names, |names| names.iter().map(String::len).sum())
+                        }
+                    },
+                )
             }),))
         },
     )?;
@@ -348,7 +400,7 @@ fn fits(text: &str, limit: usize, what: &str) -> Result<(), String> {
 }
 
 /// Refuses an answer over [`MAX_ANSWER_BYTES`] whole.
-fn answer<T>(value: T, bytes: impl Fn(&T) -> usize) -> Result<T, String> {
+fn answer_fits<T>(value: T, bytes: impl Fn(&T) -> usize) -> Result<T, String> {
     if bytes(&value) > MAX_ANSWER_BYTES {
         Err(format!("the answer is over {MAX_ANSWER_BYTES} bytes"))
     } else {
@@ -356,22 +408,38 @@ fn answer<T>(value: T, bytes: impl Fn(&T) -> usize) -> Result<T, String> {
     }
 }
 
+/// A command's time limit as the plugin asked for it, no longer than the call's time in Glut has left: the limit is
+/// weighed before each call into Glut, so the last one must not run far past it.
+fn within(asked: Option<u32>, left: Duration) -> Option<u32> {
+    let left = u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1);
+    let asked = asked.unwrap_or(crate::tools::shell::DEFAULT_TIMEOUT.as_secs() as u32);
+    Some(asked.min(left))
+}
+
 /// One call into Glut: refused without its right (the owner may have taken it back since the install), outside a
-/// session's tool call, after the run stopped or past the call's limits; run off the plugin's clock otherwise.
+/// session's tool call, after the run stopped or past the call's limits; run off the plugin's clock otherwise. The
+/// call is handed the time it has left.
 fn into_glut<R>(
     store: &mut StoreContextMut<'_, Plugged>,
     right: &str,
-    call: impl FnOnce(&dyn Host, &str) -> Result<R, String>,
+    call: impl FnOnce(&dyn Host, &str, Duration) -> Result<R, String>,
 ) -> Result<R, String> {
     if !store.data().granted(right) {
         return Err(format!("not granted: {right}"));
     }
+    let id = store.data().id().to_owned();
     let host = CALL.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(call) = slot.as_mut() else {
             return Err("Glut runs no tool call of this plugin now".to_owned());
         };
-        if !call.granted.iter().any(|had| had == right) {
+        let still = |plugins: &Arc<Plugins>| {
+            plugins.installed(&id).is_ok_and(|now| {
+                now.state.enabled && now.state.granted.iter().any(|had| had == right)
+            })
+        };
+        if !call.granted.iter().any(|had| had == right) || !call.plugins.as_ref().is_none_or(still)
+        {
             return Err(format!("not granted: {right}"));
         }
         if call.calls >= MAX_CALLS_INTO_GLUT {
@@ -389,11 +457,11 @@ fn into_glut<R>(
             return Err("the run was stopped".to_owned());
         }
         call.calls += 1;
-        Ok(Arc::clone(&call.host))
+        Ok((Arc::clone(&call.host), MAX_TIME_IN_GLUT - call.spent))
     })?;
-    let id = store.data().id().to_owned();
+    let (host, left) = host;
     let began = Instant::now();
-    let result = Plugged::off_the_clock(store, || call(host.as_ref(), &id));
+    let result = Plugged::off_the_clock(store, || call(host.as_ref(), &id, left));
     CALL.with(|slot| {
         if let Some(call) = slot.borrow_mut().as_mut() {
             call.spent += began.elapsed();
@@ -454,7 +522,7 @@ pub fn tools(plugins: &Plugins, id: &str) -> Result<(Vec<PluginTool>, Vec<String
     if !offers_tools(plugins, id)? {
         return Ok((Vec::new(), Vec::new()));
     }
-    let _nobody = Session::enter(None);
+    let _nobody = Session::nobody();
     let (described,) = plugins
         .call::<(), (Vec<Described>,)>(id, TOOLS_HOOK, ())
         .map_err(|err| err.to_string())?;
@@ -465,28 +533,32 @@ pub fn tools(plugins: &Plugins, id: &str) -> Result<(Vec<PluginTool>, Vec<String
 /// It runs with no session, as listing tools does — a page reaches neither a command nor a file through Glut. Blocks
 /// for up to the plugin's time limit: call it where a thread may wait.
 pub fn page(plugins: &Plugins, id: &str) -> Result<ui::Page, String> {
-    let _nobody = Session::enter(None);
+    let _nobody = Session::nobody();
     plugins.page(id).map_err(|err| err.to_string())
 }
 
 /// What the owner did on plugin `id`'s page; the page after. As [`page`]: no session, a thread that may wait.
 pub fn handle(plugins: &Plugins, id: &str, event: &ui::Event) -> Result<ui::Page, String> {
-    let _nobody = Session::enter(None);
+    let _nobody = Session::nobody();
     plugins.handle(id, event).map_err(|err| err.to_string())
 }
 
 /// The tools that fit, and a line for each left out.
-fn checked(id: &str, described: Vec<Described>) -> (Vec<PluginTool>, Vec<String>) {
+fn checked(id: &str, mut described: Vec<Described>) -> (Vec<PluginTool>, Vec<String>) {
     let mut tools: Vec<PluginTool> = Vec::new();
     let mut left_out = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
+    // A plugin may hand over a list far past what is offered: only a few past the most are looked at, the rest is
+    // one line — the work below is Glut's own, which no limit of the plugin's bounds.
+    let looked_at = 2 * MAX_TOOLS;
+    let beyond = described.len().saturating_sub(looked_at);
+    described.truncate(looked_at);
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut sent = 0;
     for tool in described {
         let shown: String = crate::planning::unforged(crate::permissions::printable(
             &tool.name.chars().take(MAX_SHOWN_NAME).collect::<String>(),
         ));
-        let twice = seen.contains(&tool.name);
-        seen.push(tool.name.clone());
+        let twice = !seen.insert(tool.name.clone());
         // A plugin's own words, never Glut's (T89), and nothing in them the owner cannot see: quoted and cleaned
         // after parsing, so a mark written as a JSON escape is quoted too.
         let description = crate::planning::unforged(plain(&tool.description));
@@ -531,6 +603,9 @@ fn checked(id: &str, described: Vec<Described>) -> (Vec<PluginTool>, Vec<String>
             parameters: parameters.unwrap_or_default(),
         });
     }
+    if beyond > 0 {
+        left_out.push(format!("{beyond} more tools: more than {MAX_TOOLS} tools"));
+    }
     (tools, left_out)
 }
 
@@ -567,7 +642,7 @@ fn unforged_value(value: Value) -> Value {
 /// thread may wait (`spawn_blocking`), never on a runtime's worker. The answer is the plugin's own words: it goes
 /// into the conversation through the same masks and quoting as every tool's result.
 pub fn call_tool(
-    plugins: &Plugins,
+    plugins: &Arc<Plugins>,
     host: Arc<dyn Host>,
     id: &str,
     tool: &str,
@@ -576,7 +651,7 @@ pub fn call_tool(
     let Some(granted) = granted_if_offering(plugins, id)? else {
         return Err(format!("the plugin {id} offers no tools now"));
     };
-    let _session = Session::enter(Some((host, granted)));
+    let _session = Session::calling(host, granted, Arc::clone(plugins));
     let (answer,) = plugins
         .call::<(String, String), (Result<String, String>,)>(
             id,
@@ -584,7 +659,11 @@ pub fn call_tool(
             (tool.to_owned(), arguments.to_string()),
         )
         .map_err(|err| err.to_string())?;
-    answer
+    // The plugin's own answer stays within what Glut hands back in one piece: the loop bounds what the model reads,
+    // but the events, the journal and the result store would keep it whole.
+    answer.and_then(|text| {
+        answer_fits(text, String::len).map_err(|err| format!("the plugin's answer: {err}"))
+    })
 }
 
 /// The tools of every enabled plugin that offers some, as the run's toolbox holds them, and a line for each tool or
@@ -678,8 +757,8 @@ impl Tool for Offered {
 /// What a plugin asks of the run its tool call belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// A command, through the gate and the sandbox, as `bash`.
-    Run(String),
+    /// A command, through the gate and the sandbox, as `bash` — with its time limit in seconds, if the plugin set one.
+    Run(String, Option<u32>),
     /// A file's whole text, through the guard and the read rules, as `read_file`.
     Read(String),
     /// A folder's names, as `list_dir`: a JSON list of strings.
@@ -745,8 +824,13 @@ impl Through {
 }
 
 impl Host for Through {
-    fn run(&self, plugin: &str, command: &str) -> Result<String, String> {
-        self.ask(plugin, Asked::Run(command.to_owned()))
+    fn run(
+        &self,
+        plugin: &str,
+        command: &str,
+        timeout_secs: Option<u32>,
+    ) -> Result<String, String> {
+        self.ask(plugin, Asked::Run(command.to_owned(), timeout_secs))
     }
     fn read(&self, plugin: &str, path: &str) -> Result<String, String> {
         self.ask(plugin, Asked::Read(path.to_owned()))
@@ -773,13 +857,35 @@ impl Drop for EndsWith {
 struct Session(Option<Call>);
 
 impl Session {
+    /// No session: what runs now (listing tools, a page) reaches no run.
+    fn nobody() -> Self {
+        Self::replace(None)
+    }
+
+    /// A session with rights handed in and never read again: for tests alone (it would be fail-open elsewhere).
+    #[cfg(test)]
     fn enter(host: Option<(Arc<dyn Host>, Vec<String>)>) -> Self {
-        let call = host.map(|(host, granted)| Call {
+        Self::replace(host.map(|(host, granted)| Call {
             host,
             granted,
+            plugins: None,
             calls: 0,
             spent: Duration::ZERO,
-        });
+        }))
+    }
+
+    /// A tool call's session, whose rights are read again from `plugins` before each call into Glut.
+    fn calling(host: Arc<dyn Host>, granted: Vec<String>, plugins: Arc<Plugins>) -> Self {
+        Self::replace(Some(Call {
+            host,
+            granted,
+            plugins: Some(plugins),
+            calls: 0,
+            spent: Duration::ZERO,
+        }))
+    }
+
+    fn replace(call: Option<Call>) -> Self {
         Self(CALL.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), call)))
     }
 }
@@ -795,6 +901,16 @@ impl Drop for Session {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
+
+    /// A plugin folder under `root` as the host leaves one, for tests of the allowances alone: a state naming its
+    /// current version and that version's manifest with the SHA-256 of its code.
+    pub(crate) fn as_installed(root: &std::path::Path, id: &str) {
+        let version = root.join(id).join("versions").join("0.1.0");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(root.join(id).join("state.json"), r#"{"current":"0.1.0"}"#).unwrap();
+        let manifest = serde_json::json!({ "sha256": "ab".repeat(32) });
+        std::fs::write(version.join("plugin.json"), manifest.to_string()).unwrap();
+    }
 
     /// The plugin of these tests (`tests/plugin.wasm`, built by `tests/plugin/build.sh`).
     pub(crate) const PLUGIN: &[u8] = include_bytes!("../tests/plugin.wasm");
@@ -866,7 +982,7 @@ mod tests {
     struct Noted(Mutex<Vec<String>>, std::sync::atomic::AtomicBool);
 
     impl Host for Noted {
-        fn run(&self, plugin: &str, command: &str) -> Result<String, String> {
+        fn run(&self, plugin: &str, command: &str, _: Option<u32>) -> Result<String, String> {
             self.0
                 .lock()
                 .unwrap()
@@ -887,7 +1003,7 @@ mod tests {
 
     #[test]
     fn a_plugin_s_tools_are_offered_under_its_name_and_answer() {
-        let plugins = installed("offer", &[TOOL, COMMAND, FILES]);
+        let plugins = Arc::new(installed("offer", &[TOOL, COMMAND, FILES]));
         let (tools, left_out) = tools(&plugins, "test").expect("its tools");
         assert!(left_out.is_empty(), "{left_out:?}");
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
@@ -896,6 +1012,7 @@ mod tests {
             [
                 "plugin__test__echo",
                 "plugin__test__run",
+                "plugin__test__brief",
                 "plugin__test__peek",
                 "plugin__test__pester"
             ]
@@ -915,13 +1032,13 @@ mod tests {
 
     #[test]
     fn without_the_right_tool_a_plugin_offers_none() {
-        let plugins = installed("no-tool", &[COMMAND, FILES]);
+        let plugins = Arc::new(installed("no-tool", &[COMMAND, FILES]));
         assert_eq!(tools(&plugins, "test"), Ok((Vec::new(), Vec::new())));
     }
 
     #[test]
     fn a_call_into_glut_reaches_the_calling_session_only_with_its_right() {
-        let plugins = installed("into", &[TOOL, COMMAND, FILES]);
+        let plugins = Arc::new(installed("into", &[TOOL, COMMAND, FILES]));
         let host = Arc::new(Noted::default());
         let run = |tool: &str, arguments: Value| {
             call_tool(&plugins, host.clone(), "test", tool, &arguments)
@@ -1015,6 +1132,31 @@ mod tests {
             .collect();
         let (tools, left_out) = checked("p", many);
         assert_eq!((tools.len(), left_out.len()), (MAX_TOOLS, 2));
+        // A flood is looked at only so far, the rest one line — Glut's own work stays small.
+        let flood: Vec<Described> = (0..200_000)
+            .map(|n| tool(&format!("t{n}"), "x", schema))
+            .collect();
+        let started = Instant::now();
+        let (tools, left_out) = checked("p", flood);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!((tools.len(), left_out.len()), (MAX_TOOLS, MAX_TOOLS + 1));
+        assert_eq!(
+            left_out.last().unwrap(),
+            &format!(
+                "{} more tools: more than {MAX_TOOLS} tools",
+                200_000 - 2 * MAX_TOOLS
+            )
+        );
+    }
+
+    #[test]
+    fn a_command_s_time_limit_ends_with_the_call_s_time_in_glut() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(within(None, minutes(15)), Some(120));
+        assert_eq!(within(Some(600), minutes(15)), Some(600));
+        assert_eq!(within(Some(600), minutes(2)), Some(120));
+        assert_eq!(within(None, Duration::from_secs(30)), Some(30));
+        assert_eq!(within(Some(5), Duration::ZERO), Some(1));
     }
 
     #[test]
@@ -1073,7 +1215,7 @@ mod tests {
 
     #[test]
     fn a_tool_call_that_keeps_glut_busy_is_refused_at_its_limit() {
-        let plugins = installed("pester", &[TOOL, COMMAND, FILES]);
+        let plugins = Arc::new(installed("pester", &[TOOL, COMMAND, FILES]));
         let host = Arc::new(Noted::default());
         let said = call_tool(
             &plugins,
@@ -1091,8 +1233,38 @@ mod tests {
     }
 
     #[test]
+    fn a_right_taken_back_during_a_tool_call_holds_from_its_next_call_into_glut() {
+        /// Takes `files` back from the plugin as it answers its third listing.
+        struct TakesBack(Arc<Plugins>, std::sync::atomic::AtomicU32);
+        impl Host for TakesBack {
+            fn run(&self, _: &str, _: &str, _: Option<u32>) -> Result<String, String> {
+                Err("no command here".into())
+            }
+            fn read(&self, _: &str, _: &str) -> Result<String, String> {
+                Err("no file here".into())
+            }
+            fn names(&self, plugin: &str, _: &str) -> Result<Vec<String>, String> {
+                if self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+                    self.0.set_right(plugin, FILES, false).expect("taken back");
+                }
+                Ok(Vec::new())
+            }
+        }
+        let plugins = Arc::new(installed("midway", &[TOOL, COMMAND, FILES]));
+        let host = Arc::new(TakesBack(Arc::clone(&plugins), Default::default()));
+        let said = call_tool(
+            &plugins,
+            host,
+            "test",
+            "pester",
+            &serde_json::json!({"path": "."}),
+        );
+        assert_eq!(said, Err("3 times, then: not granted: files".into()));
+    }
+
+    #[test]
     fn a_stopped_run_and_a_right_taken_back_end_a_plugin_s_reach() {
-        let plugins = installed("stopped", &[TOOL, COMMAND, FILES]);
+        let plugins = Arc::new(installed("stopped", &[TOOL, COMMAND, FILES]));
         let host = Arc::new(Noted::default());
         host.1.store(true, std::sync::atomic::Ordering::SeqCst);
         let said = call_tool(
@@ -1127,8 +1299,8 @@ mod tests {
             ),
             Err(format!("the command is over {MAX_COMMAND_BYTES} bytes"))
         );
-        assert!(answer("x".repeat(MAX_ANSWER_BYTES + 1), String::len).is_err());
-        assert!(answer("x".repeat(MAX_ANSWER_BYTES), String::len).is_ok());
+        assert!(answer_fits("x".repeat(MAX_ANSWER_BYTES + 1), String::len).is_err());
+        assert!(answer_fits("x".repeat(MAX_ANSWER_BYTES), String::len).is_ok());
     }
 
     /// The test plugin's tools in a toolbox whose gate is in `mode`, with `deny` rules and nobody to ask.
@@ -1155,6 +1327,7 @@ mod tests {
             [
                 "plugin__test__echo",
                 "plugin__test__run",
+                "plugin__test__brief",
                 "plugin__test__peek",
                 "plugin__test__pester"
             ]
@@ -1195,7 +1368,7 @@ mod tests {
     fn a_right_another_glut_takes_back_holds_from_the_next_tool_call() {
         let dir = scratch("other");
         let release = release(&dir, "0.1.0", &[TOOL, COMMAND, FILES]);
-        let here = opened(&dir);
+        let here = Arc::new(opened(&dir));
         here.install(here.fetch(&release.display().to_string()).unwrap())
             .unwrap();
         let host = Arc::new(Noted::default());
@@ -1226,7 +1399,7 @@ mod tests {
         assert!(!host.stopped());
         drop(EndsWith(ended));
         assert!(host.stopped(), "a pane closed under the call is a stop");
-        assert_eq!(host.run("test", "ls"), Err(ENDED.to_owned()));
+        assert_eq!(host.run("test", "ls", None), Err(ENDED.to_owned()));
 
         // A run gone before the plugin noticed: its call finds nobody to hear it.
         let (requests, asked) = tokio::sync::mpsc::channel(1);

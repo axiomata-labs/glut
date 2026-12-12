@@ -218,6 +218,7 @@ pub const TEXTS: Texts = Texts {
     plugin_tools_unlisted: "Seine Werkzeuge ließen sich nicht auflisten: {reason}",
     plugin_up_to_date: "{id} ist aktuell ({version}).",
     plugin_asks_more: "Dieses Update verlangt mehr als die installierte Version.",
+    plugin_folder_update: "Dieses Update kommt aus einem Ordner: sein Code wird nur mit deinem Ja installiert.",
     plugin_update_ask: "Update installieren? [y/N] ",
     plugin_updated: "{id} ist jetzt auf {version}. Schon offene Glut-Fenster nutzen es ab ihrem nächsten Start.",
     plugin_remove_ask: "{id} entfernen, samt allem, was es gespeichert hat? [y/N] ",
@@ -231,4 +232,5 @@ pub const TEXTS: Texts = Texts {
     plugin_allowance_taken: "{id} wird für {rule} wieder gefragt, ab seinem nächsten Aufruf.",
     plugin_allowance_none: "{id} hat keine Freigabe {rule}",
     plugin_allowances_cleared: "Seine Freigaben sind zurückgenommen: Der neue Code wird wieder gefragt.",
+    plugin_wit_written: "Die Schnittstelle für Plugins dieses Glut liegt in {folder}.",
 };

@@ -1195,6 +1195,14 @@ pub const TEXTS: Texts = Texts {
             "允许插件自行安装不要求更多权限的更新 — 或不允许",
         ),
         (
+            "Writes the interface a plugin for Glut is built against into a folder: glut.wit and deps/axiomata-plugin/plugin.wit, the newest this Glut speaks",
+            "将构建 Glut 插件所依据的接口写入文件夹：glut.wit 和 deps/axiomata-plugin/plugin.wit，即此 Glut 使用的最新版本",
+        ),
+        (
+            "The folder, made where it is missing",
+            "文件夹，不存在时会创建",
+        ),
+        (
             "owner/repo, an address, or a folder",
             "owner/repo、地址或文件夹",
         ),

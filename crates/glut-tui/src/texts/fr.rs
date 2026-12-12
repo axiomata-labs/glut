@@ -1375,6 +1375,14 @@ code",
             "Laisse un plugin installer seul une mise à jour qui ne demande rien de plus — ou non",
         ),
         (
+            "Writes the interface a plugin for Glut is built against into a folder: glut.wit and deps/axiomata-plugin/plugin.wit, the newest this Glut speaks",
+            "Écrit dans un dossier l’interface contre laquelle un plugin pour Glut est construit : glut.wit et deps/axiomata-plugin/plugin.wit, la plus récente que parle ce Glut",
+        ),
+        (
+            "The folder, made where it is missing",
+            "Le dossier, créé s’il manque",
+        ),
+        (
             "owner/repo, an address, or a folder",
             "owner/repo, une adresse ou un dossier",
         ),

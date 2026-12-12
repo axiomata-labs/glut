@@ -1356,6 +1356,14 @@ einen",
             "Lässt ein Plugin ein Update selbst installieren, wenn es nicht mehr verlangt — oder nicht",
         ),
         (
+            "Writes the interface a plugin for Glut is built against into a folder: glut.wit and deps/axiomata-plugin/plugin.wit, the newest this Glut speaks",
+            "Schreibt die Schnittstelle, gegen die ein Plugin für Glut gebaut wird, in einen Ordner: glut.wit und deps/axiomata-plugin/plugin.wit, die neueste, die dieses Glut spricht",
+        ),
+        (
+            "The folder, made where it is missing",
+            "Der Ordner, angelegt, wo er fehlt",
+        ),
+        (
             "owner/repo, an address, or a folder",
             "owner/repo, eine Adresse oder ein Ordner",
         ),

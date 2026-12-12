@@ -1369,6 +1369,14 @@ usi e rinomine",
             "Lascia che un plugin installi da solo un aggiornamento che non chiede nulla di più — o no",
         ),
         (
+            "Writes the interface a plugin for Glut is built against into a folder: glut.wit and deps/axiomata-plugin/plugin.wit, the newest this Glut speaks",
+            "Scrive in una cartella l’interfaccia su cui si costruisce un plugin per Glut: glut.wit e deps/axiomata-plugin/plugin.wit, la più recente che parla questo Glut",
+        ),
+        (
+            "The folder, made where it is missing",
+            "La cartella, creata se manca",
+        ),
+        (
             "owner/repo, an address, or a folder",
             "owner/repo, un indirizzo o una cartella",
         ),

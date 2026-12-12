@@ -323,14 +323,15 @@ impl Shelf {
                             .unwrap_or_default();
                         Some((glut::cli::plugin::up_to_date(&id, &version), false))
                     }
-                    Ok(Some(offer)) if !offer.asks_more() => {
+                    Ok(Some(offer)) if !glut::cli::plugin::needs_yes(&offer) => {
                         self.install(*offer, false, reports);
                         None
                     }
                     // A question already open is never swapped under the owner's finger: this one is said instead.
-                    Ok(Some(_)) if self.asking.is_some() => {
-                        Some((format!("{id}: {}", glut::cli::plugin::asks_more()), false))
-                    }
+                    Ok(Some(offer)) if self.asking.is_some() => Some((
+                        format!("{id}: {}", glut::cli::plugin::why_yes(&offer)),
+                        false,
+                    )),
                     Ok(Some(offer)) => {
                         // Its reasons stand where the owner reads them: the plugin opened.
                         let at = self
@@ -759,7 +760,7 @@ impl Shelf {
             for line in glut::cli::plugin::offer_lines(offer) {
                 plain(&mut lines, &line, Style::default());
             }
-            plain(&mut lines, glut::cli::plugin::asks_more(), theme::glow());
+            plain(&mut lines, glut::cli::plugin::why_yes(offer), theme::glow());
         }
         // Counted as `items` lists them, so the cursor's number and its row agree.
         let mut item = 0;

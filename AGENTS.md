@@ -239,14 +239,18 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   after it but neither keeps nor weighs one, it may be the model's) — never put into the session's rules, where it
   would hold for the model's calls too. Its scope is never wider than `prog sub *` and never for a heavy command
   (`plugin_scopes`: the words may be the model's); it holds only in a session the owner sits at
-  (`setup::weigh_plugin_allowances`, never `glut run` or a plan: without it the card offers no scope), and new code — an
-  update, by hand or by itself, a step back — takes all of them (`plugins::clear_allowed`) —, no second model judges
-  its command, the shell starts it in the run's
-  folder and carries no `cd` over, a read gets the whole text and a listing bare names. Never answer a plugin's call
+  (`setup::weigh_plugin_allowances`, never `glut run` or a plan: without it the card offers no scope), and they are
+  bound to the code they were given for (the manifest's SHA-256 in the file: other code, however it came, finds none;
+  `clear_allowed` after an update only tidies) —, no second model judges its command, the shell starts it in the
+  run's folder with the time limit the plugin asked for (clamped as the model's `timeout_secs`, and to what the call's
+  time in Glut has left) and carries no `cd` over, a read gets the whole text and a listing bare names; its rights are
+  read again from the owner's state before each call into Glut. Never answer a plugin's call
   anywhere else; outside a serving run (a library's own toolbox call) every one is refused, and a call whose future
   is dropped is ended (`EndsWith`). Only the owner manages them: `glut plugin` (`cli/plugin.rs`) refuses every change
-  under `GLUT_SANDBOXED` (the sandbox's write-deny on `~/.glut` is the barrier, the variable a second word), shows every
-  reason an update asks for more before the owner's yes — typed on a terminal or `--yes`, never piped input — and runs
+  under `GLUT_SANDBOXED` (the sandbox's write-deny on `~/.glut` is the barrier, the variable a second word; `wit`
+  only writes the interface's fixed text into the folder named, through no link inside it, and runs there too), shows every
+  reason an update asks for more before the owner's yes (one from a folder always waits for it: a project's command
+  may have written it) — typed on a terminal or `--yes`, never piped input — and runs
   on a thread of its own (the shared host's client blocks). The TUI looks for updates once a day beside Glut's own
   (`version::plugins_auto`, the same `/update` word) on an engine and a thread of its own, the manifest alone until one
   is newer; one from a folder never updates itself (anything may write there). `glut clean` counts `plugins` and never
@@ -325,7 +329,9 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   `planning::unforged`, with no tool, and only after a take.
 - **What a command *is* decides beside the rules** (TUI1e, `crates/glut/src/permissions/kinds.rs`): a command whose
   every part is a listed reader (`ls`, `grep`, `sed -n 1,9p`, `git status`, …) runs in every mode like `read_file`;
-  in `auto` everything sandboxed runs but a `kinds::heavy` one (`rm -rf`, `git push`, `sudo`, …). A new reader needs
+  in `auto` everything sandboxed runs but a `kinds::heavy` one (`rm -rf`, `git push`, `sudo`, Glut's own owner
+  commands — `glut plugin|mcp|providers|keychain|trust|sandbox|schedule|clean` past their readers (`clean` alone
+  cleans; `--dry-run` with options only reads) —, …). A new reader needs
   every option that writes or runs something refused (`find -exec`, `rg --pre`, `sort -o`, `git diff --output`). `xargs`
   (#169) runs only `XARGS_READERS` — programs no handed word can make write — behind options that only split its
   input, and only after parts that list names out of paths they show (`kinds::names_shown`: no file's contents, no

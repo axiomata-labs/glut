@@ -613,6 +613,9 @@ pub fn heavy_in_text(command: &str) -> Option<&'static str> {
     ]) {
         return Some("a command it hides may delete or change the system");
     }
+    if named(&["glut"]) && named(&GLUT_OWNERS) {
+        return Some("a command it hides may change what only the owner decides in Glut");
+    }
     if named(&["git"])
         && named(&[
             "push",
@@ -721,6 +724,7 @@ fn heavy_words(words: &[String]) -> Option<&'static str> {
             Some("it changes the system")
         }
         "git" => heavy_git(words),
+        "glut" => heavy_glut(args),
         "gh" if args
             .iter()
             .any(|arg| matches!(arg.as_str(), "delete" | "merge" | "release")) =>
@@ -729,6 +733,40 @@ fn heavy_words(words: &[String]) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// Glut's own commands that change what the owner alone decides: plugins (code with rights), MCP servers (run outside
+/// the sandbox), providers and keys, the trust of a folder, the sandbox's switches, plans. Where a command runs without
+/// the sandbox, `~/.glut` is no longer write-denied, so the gate is the barrier: never let one through unasked. Their
+/// readers stay ordinary (`list`, `wit`, `show`, `status`, help).
+const GLUT_OWNERS: [&str; 8] = [
+    "plugin",
+    "mcp",
+    "providers",
+    "keychain",
+    "trust",
+    "sandbox",
+    "schedule",
+    "clean",
+];
+
+fn heavy_glut(args: &[String]) -> Option<&'static str> {
+    let at = args
+        .iter()
+        .position(|arg| GLUT_OWNERS.contains(&arg.as_str()))?;
+    let reading = match args.get(at + 1).map(String::as_str) {
+        // `glut clean` alone cleans; only its dry run reads — options alone, no `keep` after them.
+        _ if args[at] == "clean" => {
+            let rest = &args[at + 1..];
+            rest.iter().any(|arg| arg == "--dry-run") && rest.iter().all(|arg| arg.starts_with('-'))
+        }
+        None => true,
+        Some(next) => matches!(
+            next,
+            "list" | "wit" | "show" | "status" | "catalog" | "help" | "-h" | "--help"
+        ),
+    };
+    (!reading).then_some("it changes what only the owner decides in Glut")
 }
 
 fn heavy_git(words: &[String]) -> Option<&'static str> {
@@ -935,6 +973,7 @@ mod tests {
         assert!(heavy_in_text("$(echo x) rm -rf y").is_some());
         assert!(heavy_in_text("eval \"git push origin\"").is_some());
         assert!(heavy_in_text("X=$(date) cargo build").is_none());
+        assert!(heavy_in_text("$(echo glut) plugin add x/y --yes").is_some());
     }
 
     #[test]
@@ -957,6 +996,13 @@ mod tests {
             "killall Finder",
             "find . -exec rm -rf {} +",
             "rsync -a --delete a/ b/",
+            "glut plugin add someone/thing --yes",
+            "glut --lang de plugin right test command on",
+            "/usr/local/bin/glut mcp add x -- npx y",
+            "glut trust add",
+            "glut providers add openrouter",
+            "glut clean",
+            "glut clean --dry-run keep snapshots 1d",
         ] {
             assert!(heavy(&analyze(command)).is_some(), "{command}");
         }
@@ -969,6 +1015,11 @@ mod tests {
             "git checkout main",
             "npm install",
             "mkdir -p x",
+            "glut plugin list",
+            "glut plugin wit wit",
+            "glut run --model x \"fix the plugin\"",
+            "glut sandbox show",
+            "glut clean --dry-run",
         ] {
             assert_eq!(heavy(&analyze(command)), None, "{command}");
         }

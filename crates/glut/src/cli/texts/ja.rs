@@ -202,6 +202,7 @@ pub const TEXTS: Texts = Texts {
     plugin_tools_unlisted: "ツールを一覧できませんでした: {reason}",
     plugin_up_to_date: "{id} は最新です ({version})。",
     plugin_asks_more: "この更新はインストール済みのバージョンより多くを求めています。",
+    plugin_folder_update: "この更新はフォルダーから来ています。そのコードはあなたの承認があるときだけインストールされます。",
     plugin_update_ask: "更新をインストールしますか？ [y/N] ",
     plugin_updated: "{id} は {version} になりました。すでに開いている Glut ウィンドウでは次回の起動から使われます。",
     plugin_remove_ask: "{id} と保存したものすべてを削除しますか？ [y/N] ",
@@ -215,4 +216,5 @@ pub const TEXTS: Texts = Texts {
     plugin_allowance_taken: "{id} は次の呼び出しから {rule} について再び確認されます。",
     plugin_allowance_none: "{id} に許可 {rule} はありません",
     plugin_allowances_cleared: "許可は取り消されました: 新しいコードは再び確認されます。",
+    plugin_wit_written: "この Glut のプラグイン用インターフェースを {folder} に書き出しました。",
 };

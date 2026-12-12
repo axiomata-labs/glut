@@ -208,6 +208,7 @@ pub const TEXTS: Texts = Texts {
     plugin_tools_unlisted: "Its tools could not be listed: {reason}",
     plugin_up_to_date: "{id} is up to date ({version}).",
     plugin_asks_more: "This update asks for more than the installed version.",
+    plugin_folder_update: "This update comes from a folder: its code is installed only with your yes.",
     plugin_update_ask: "Install the update? [y/N] ",
     plugin_updated: "{id} is now at {version}. Glut windows already open use it from their next start.",
     plugin_remove_ask: "Remove {id} and everything it stored? [y/N] ",
@@ -221,4 +222,5 @@ pub const TEXTS: Texts = Texts {
     plugin_allowance_taken: "{id} is asked again for {rule}, from its next call on.",
     plugin_allowance_none: "{id} keeps no allowance {rule}",
     plugin_allowances_cleared: "Its allowances were taken back: the new code is asked again.",
+    plugin_wit_written: "The interface for plugins of this Glut is in {folder}.",
 };

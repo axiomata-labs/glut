@@ -33,8 +33,9 @@ interface command {
     /// would see it: Glut's compact form of a known tool's output, values that look like secrets masked, and Glut's
     /// notes in brackets — parse it with care. The gate judges it as it judges the model's own commands — the owner
     /// may be asked (this once: an allowance never outlasts the answer), and may refuse; the time the owner takes
-    /// counts against the call's time in Glut. A `cd` holds for this command alone.
-    run: func(command: string) -> result<string, string>;
+    /// counts against the call's time in Glut. A `cd` holds for this command alone. `timeout-secs` bounds it as the
+    /// model's `timeout_secs` does: 120 s where none, at most 600 s; a command over it is killed with its children.
+    run: func(command: string, timeout-secs: option<u32>) -> result<string, string>;
 }
 
 /// Reading the session's folders through Glut's guard and read rules; never writing. Needs the right `files`.

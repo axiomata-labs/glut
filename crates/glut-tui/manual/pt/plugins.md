@@ -10,3 +10,5 @@ Um plugin aberto (⏎) mostra quem o publica e o que faz, e depois linhas que o 
 - a página do plugin: ⏎ alterna um interruptor, carrega num botão, percorre uma escolha ou escreve num campo (⏎ guarda, ⎋ descarta)
 
 o ativa ou desativa o plugin, u procura a sua atualização (uma que pede mais mostra porquê e espera y), d remove-o com tudo o que guardou quando dizes y. Um «sempre» no cartão de um plugin diz «este plugin, a partir de agora»: vale só para esse plugin, em cada sessão em que estás (não em glut run nem num plano), até o retirares aqui ou o código do plugin mudar — nunca para os comandos do modelo, nunca mais largo que um subcomando, nunca para um comando pesado. O que o separador instala, as sessões já abertas veem a partir do próximo início. A instalação faz-se na shell: glut plugin add <owner/repo>.
+
+Um primeiro: glut plugin add axiomata-labs/glut-test-summary corre os testes do projeto através do Glut e dá ao modelo só o que falhou, cada falha com o seu ficheiro e a sua linha. Para escrever o teu, parte do modelo axiomata-labs/axiomata-plugin-template (a sua pasta glut/); glut plugin wit <folder> escreve a interface que este Glut fala.

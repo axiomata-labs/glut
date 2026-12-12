@@ -2685,6 +2685,9 @@ fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
                 return Vec::new();
             }
             let mut out: Vec<Scope> = Vec::new();
+            // Whether the exact command could not be kept: then a wider scope that reads like it (`rm *` for the
+            // command `rm *`) is never offered — the owner would take it for this command alone.
+            let mut inexact = false;
             // Tier by tier, each part at its widest reach no wider than the tier: `cargo fmt, cargo test *`.
             let widest = if keychain { 1 } else { 2 };
             for tier in 0..=widest {
@@ -2692,6 +2695,16 @@ fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
                     .iter()
                     .filter_map(|reaches| reaches.iter().rfind(|reach| reach.tier() <= tier))
                     .collect();
+                // A tier some part reaches nothing in (its exact command no rule can write: `'tests::x'`) is no
+                // scope — offered, it would keep less than its label says, or nothing. Before any scope the next
+                // tier is tried (`cargo test *`, labelled so); after one the offer ends.
+                if reaches.len() != per_part.len() {
+                    if out.is_empty() {
+                        inexact = true;
+                        continue;
+                    }
+                    return out;
+                }
                 reaches.dedup();
                 let Some(rules) = reaches
                     .iter()
@@ -2705,6 +2718,9 @@ fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
                     .map(|reach| reach.label())
                     .collect::<Vec<_>>()
                     .join(", ");
+                if inexact && label == command.trim() {
+                    continue;
+                }
                 if out.last().is_none_or(|last| last.label != label) {
                     out.push(Scope { label, rules });
                 }
@@ -3193,7 +3209,7 @@ mod tests {
         let gate = Gate::new(rules(&[], &[], &[]), Mode::Default, asker.clone());
         // Where the gate keeps plugins' allowances too: a connection is never one of them.
         let root = std::env::temp_dir().join(format!("glut-allowed-net-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("test")).unwrap();
+        crate::plugins::testing::as_installed(&root, "test");
         gate.with_plugin_allowances(root.clone());
         crate::plugins::keep_allowed(&root, "test", &["Network(example.com)".to_owned()]).unwrap();
         let host = Access::Network {
@@ -3246,7 +3262,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
-        std::fs::create_dir_all(root.join("test")).unwrap();
+        crate::plugins::testing::as_installed(&root, "test");
         let asker = Arc::new(Always(Answer::AllowWithin(1), Mutex::new(0)));
         let gate = Gate::new(
             rules(&[], &[], &["Bash(cargo publish *)"]),
@@ -3301,6 +3317,19 @@ mod tests {
             !crate::plugins::clear_allowed(&root, "test").unwrap(),
             "nothing more to take"
         );
+
+        // However other code came (an `add` over it, a crash before the clear), what was given the old holds not.
+        crate::plugins::keep_allowed(&root, "test", &["Bash(make test *)".to_owned()]).unwrap();
+        let file = root.join("test").join(crate::plugins::ALLOWED);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let current: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let code = current["code"].as_str().unwrap().to_owned();
+        assert_eq!(code.len(), 64, "{text}");
+        std::fs::write(&file, text.replace(&code, &"0".repeat(64))).unwrap();
+        assert!(crate::plugins::allowed(&root, "test").is_empty());
+        // An unbound list, as an earlier build wrote it, holds nothing either.
+        std::fs::write(&file, r#"["Bash(make test *)"]"#).unwrap();
+        assert!(crate::plugins::allowed(&root, "test").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4209,6 +4238,13 @@ mod tests {
         );
         assert!(labels("FOO=1 make").is_empty());
         assert!(labels("echo $(x)").is_empty());
+        // test-summary's command with a filter: no scope offered that keeps nothing.
+        let filtered = labels("cargo test --workspace --no-fail-fast 'tests::x'");
+        assert_eq!(filtered.first().map(String::as_str), Some("cargo test *"));
+        assert!(
+            filtered.iter().all(|label| !label.is_empty()),
+            "{filtered:?}"
+        );
         assert!(
             labels("sudo make").is_empty(),
             "a wrapper would reach every program after it"

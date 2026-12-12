@@ -1347,6 +1347,14 @@ usos e renomeações",
             "Deixa um plugin instalar sozinho uma atualização que não pede nada mais — ou não",
         ),
         (
+            "Writes the interface a plugin for Glut is built against into a folder: glut.wit and deps/axiomata-plugin/plugin.wit, the newest this Glut speaks",
+            "Escreve numa pasta a interface com que se constrói um plugin para o Glut: glut.wit e deps/axiomata-plugin/plugin.wit, a mais recente que este Glut fala",
+        ),
+        (
+            "The folder, made where it is missing",
+            "A pasta, criada onde falta",
+        ),
+        (
             "owner/repo, an address, or a folder",
             "owner/repo, um endereço ou uma pasta",
         ),

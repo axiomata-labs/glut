@@ -10,3 +10,5 @@
 - 插件自己的页面：⏎ 切换开关、按下按钮、轮换选项或在字段中输入（⏎ 保留，⎋ 放弃）
 
 o 开启或关闭插件，u 查找更新（要求更多的更新会说明原因并等待 y），d 在你答 y 后删除它及其保存的所有内容。插件卡片上的“总是”表示“此插件，从现在起”：只对该插件有效，在你在场的每个会话中（glut run 和计划除外），直到你在这里收回或插件的代码改变 — 绝不适用于模型自己的命令，绝不宽于一个子命令，绝不用于危险命令。选项卡安装的内容，正在运行的会话从下次启动起可见。安装在 shell 中进行：glut plugin add <owner/repo>。
+
+第一个：glut plugin add axiomata-labs/glut-test-summary 通过 Glut 运行项目的测试，只把失败的部分交给模型，每个失败都附带文件和行号。要自己编写，从模板 axiomata-labs/axiomata-plugin-template（其 glut/ 文件夹）开始；glut plugin wit <folder> 写出此 Glut 使用的接口。

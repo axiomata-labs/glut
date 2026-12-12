@@ -220,6 +220,7 @@ pub const TEXTS: Texts = Texts {
     plugin_tools_unlisted: "Impossible de lister ses outils : {reason}",
     plugin_up_to_date: "{id} est à jour ({version}).",
     plugin_asks_more: "Cette mise à jour demande plus que la version installée.",
+    plugin_folder_update: "Cette mise à jour vient d'un dossier : son code n'est installé qu'avec ton accord.",
     plugin_update_ask: "Installer la mise à jour ? [y/N] ",
     plugin_updated: "{id} est maintenant en {version}. Les fenêtres Glut déjà ouvertes l'utilisent dès leur prochain démarrage.",
     plugin_remove_ask: "Supprimer {id} et tout ce qu'il a stocké ? [y/N] ",
@@ -233,4 +234,5 @@ pub const TEXTS: Texts = Texts {
     plugin_allowance_taken: "{id} est de nouveau interrogé pour {rule}, dès son prochain appel.",
     plugin_allowance_none: "{id} n'a aucune autorisation {rule}",
     plugin_allowances_cleared: "Ses autorisations ont été retirées : le nouveau code est de nouveau demandé.",
+    plugin_wit_written: "L’interface des plugins de ce Glut est dans {folder}.",
 };

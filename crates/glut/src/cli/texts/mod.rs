@@ -401,6 +401,7 @@ crate::catalog! {
         plugin_up_to_date: &'static str,
         /// An update that asks for more.
         plugin_asks_more: &'static str,
+        plugin_folder_update: &'static str,
         /// The question before such an update.
         plugin_update_ask: &'static str,
         /// Updated: `{id}`, `{version}`.
@@ -427,6 +428,8 @@ crate::catalog! {
         plugin_allowance_none: &'static str,
         /// After an update or a step back took a plugin's allowances.
         plugin_allowances_cleared: &'static str,
+        /// `glut plugin wit` wrote the interface into `{folder}`.
+        plugin_wit_written: &'static str,
     }
 }
 

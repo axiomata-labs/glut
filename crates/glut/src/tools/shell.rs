@@ -46,7 +46,7 @@ const KEYCHAIN_GIT: [(&str, &str); 3] = [
     ("GIT_CONFIG_VALUE_0", "explicit"),
 ];
 /// A command's time limit when the model names none.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest time limit the model may ask for.
 const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long writing the profile snapshot may take; a profile that hangs (a prompt waiting for input) is given up.

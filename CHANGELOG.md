@@ -26,6 +26,20 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   has a new item, `plugins`, before `other`. `permissions::Gate::with_plugin_allowances`, `setup::weigh_plugin_allowances`,
   `plugins::{ALLOWED, MAX_ALLOWED, allowed, keep_allowed, take_back_allowed, clear_allowed, page, handle}`, the re-exports
   `plugins::{Source, ui}` and the module `cli::plugin` (the functions `glut plugin` and the tab share) are new.
+  A plugin's command may name its time limit (`command.run(command, timeout-secs)`, 120 s where none, at most 600 s,
+  as the model's); `glut plugin wit <folder>` writes the interface a plugin is built against. The first plugin,
+  `axiomata-labs/glut-test-summary`, runs a project's tests through Glut and hands the model only what failed; the
+  template `axiomata-labs/axiomata-plugin-template` has a folder `glut/`. `plugins::Host::run` and `plugins::Asked::Run`
+  carry the time limit (`Option<u32>`); a plugin built against the interface before it must be built again.
+  `plugins::call_tool` takes the plugins as `&Arc<Plugins>` (it reads a plugin's rights again before each call into
+  Glut). Lasting allowances are bound to the plugin's code: a file an earlier build wrote holds none. An update from
+  a folder always asks first.
+
+### Changed
+
+- Glut's own commands that change what only the owner decides — `glut plugin`, `mcp`, `providers`, `keychain`,
+  `trust`, `sandbox`, `schedule` and `clean` past their readers (`list`, `show`, `wit`, help, `clean --dry-run`) — are
+  heavy: asked in `auto` too, and a plugin's "always" never reaches them.
 
 ## [0.1.2] — 2026-11-11
 

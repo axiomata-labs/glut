@@ -1271,6 +1271,14 @@ pub const TEXTS: Texts = Texts {
             "それ以上を求めない更新をプラグインが自分でインストールすることを許可します — またはしません",
         ),
         (
+            "Writes the interface a plugin for Glut is built against into a folder: glut.wit and deps/axiomata-plugin/plugin.wit, the newest this Glut speaks",
+            "Glut 用プラグインのビルドに使うインターフェースをフォルダに書き出します: glut.wit と deps/axiomata-plugin/plugin.wit、この Glut が話す最新のもの",
+        ),
+        (
+            "The folder, made where it is missing",
+            "フォルダ。なければ作成します",
+        ),
+        (
             "owner/repo, an address, or a folder",
             "owner/repo、アドレス、またはフォルダー",
         ),

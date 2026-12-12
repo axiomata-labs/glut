@@ -68,6 +68,12 @@ pub enum PluginCommand {
         /// on or off.
         switch: Switch,
     },
+    /// Writes the interface a plugin for Glut is built against into a folder: glut.wit and
+    /// deps/axiomata-plugin/plugin.wit, the newest this Glut speaks.
+    Wit {
+        /// The folder, made where it is missing.
+        folder: std::path::PathBuf,
+    },
     /// Lets a plugin install an update by itself where the update asks for nothing more — or not.
     Auto {
         /// The plugin's id.
@@ -96,12 +102,53 @@ pub fn run(command: PluginCommand) -> ExitCode {
     off_runtime(move || run_here(command)).unwrap_or_else(|| ExitCode::from(1))
 }
 
+/// Writes Glut's world and the shared base it includes into `folder`, as `wit-bindgen` reads a folder of them. A link
+/// on the way inside the folder is refused: in a project a model may have planted one to make this overwrite a file
+/// elsewhere.
+fn write_wit(folder: &std::path::Path) -> std::io::Result<()> {
+    let deps = folder.join("deps");
+    let base = deps.join("axiomata-plugin");
+    let files = [
+        (folder.join("glut.wit"), plugins::WIT),
+        (base.join("plugin.wit"), axiomata_plugin::WIT),
+    ];
+    let linked = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    };
+    for path in [&deps, &base]
+        .into_iter()
+        .chain(files.iter().map(|(path, _)| path))
+    {
+        if linked(path) {
+            return Err(std::io::Error::other(format!(
+                "{} is a link",
+                path.display()
+            )));
+        }
+    }
+    std::fs::create_dir_all(&base)?;
+    for (path, text) in files {
+        std::fs::write(path, text)?;
+    }
+    Ok(())
+}
+
 /// `work` on a thread of its own, outside any async runtime; `None` if it panicked.
 fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     std::thread::spawn(work).join().ok()
 }
 
 fn run_here(command: PluginCommand) -> ExitCode {
+    // The interface is Glut's own text: no plugin, no engine, nothing of the owner's is touched.
+    if let PluginCommand::Wit { folder } = &command {
+        return match write_wit(folder) {
+            Ok(()) => {
+                println!("{}", say!(plugin_wit_written, folder = folder.display()));
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&format!("{}: {err}", folder.display())),
+        };
+    }
     let home = match crate::permissions::settings::home_dir() {
         Ok(home) => home,
         Err(err) => return fail(&err.to_string()),
@@ -132,6 +179,7 @@ fn run_here(command: PluginCommand) -> ExitCode {
             say_done(set_right(&plugins, &id, &right, switch.on()))
         }
         PluginCommand::Auto { id, switch } => say_done(auto(&plugins, &id, switch.on())),
+        PluginCommand::Wit { .. } => unreachable!("written before the plugins open"),
     });
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -219,7 +267,13 @@ pub fn remove_now(plugins: &Plugins, id: &str) -> Result<String, String> {
     Ok(say!(plugin_removed, id = id))
 }
 
-/// Installs an update the owner said yes to (`yes`), or one that asks for nothing more (`glut plugin update`,
+/// Whether an update waits for the owner's yes: it asks for more, or it comes from a folder — where a project's
+/// commands, a model's among them, may have written the new code.
+pub fn needs_yes(offer: &Offer) -> bool {
+    offer.asks_more() || matches!(offer.source, axiomata_plugin::Source::Folder { .. })
+}
+
+/// Installs an update the owner said yes to (`yes`), or one that needs none ([`needs_yes`]; `glut plugin update`,
 /// `/plugins`); the plugin's lasting allowances go with the code they were given for.
 pub fn update_now(
     plugins: &Plugins,
@@ -228,8 +282,8 @@ pub fn update_now(
     yes: bool,
 ) -> Result<String, String> {
     owners_only()?;
-    if offer.asks_more() && !yes {
-        return Err(asks_more().to_owned());
+    if needs_yes(&offer) && !yes {
+        return Err(why_yes(&offer).to_owned());
     }
     let id = offer.manifest.id.clone();
     let installed = plugins.install(offer).map_err(|err| err.to_string())?;
@@ -245,6 +299,15 @@ pub fn up_to_date(id: &str, version: &impl std::fmt::Display) -> String {
 /// That an update asks for more than the installed version.
 pub fn asks_more() -> &'static str {
     say!(plugin_asks_more)
+}
+
+/// Why an update waits for the owner's yes ([`needs_yes`]).
+pub fn why_yes(offer: &Offer) -> &'static str {
+    if offer.asks_more() {
+        asks_more()
+    } else {
+        say!(plugin_folder_update)
+    }
 }
 
 /// Takes back one of a plugin's lasting allowances (`/plugins`): from its next call into Glut on, in every window.
@@ -520,9 +583,9 @@ fn update_one(plugins: &Plugins, root: &Path, id: &str, yes: bool) -> Result<(),
         println!("{}", up_to_date(id, &current.state.current));
         return Ok(());
     };
-    if offer.asks_more() {
+    if needs_yes(&offer) {
         show_offer(&offer);
-        println!("{}", asks_more());
+        println!("{}", why_yes(&offer));
         agreed(say!(plugin_update_ask), yes)?;
     }
     println!("{}", update_now(plugins, root, offer, true)?);
@@ -549,6 +612,35 @@ mod tests {
     const ALL: &[&str] = &[plugins::TOOL, plugins::COMMAND, plugins::FILES];
 
     #[test]
+    fn the_interface_is_written_as_wit_bindgen_reads_it() {
+        let dir = scratch("wit").join("wit");
+        write_wit(&dir).unwrap();
+        // Writing again over an older copy replaces it.
+        write_wit(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("glut.wit")).unwrap(),
+            plugins::WIT
+        );
+        let base = std::fs::read_to_string(dir.join("deps/axiomata-plugin/plugin.wit")).unwrap();
+        assert_eq!(base, axiomata_plugin::WIT);
+        assert!(
+            plugins::WIT.contains("include axiomata:plugin/base@0.1.0")
+                && base.contains("package axiomata:plugin@0.1.0")
+        );
+        // A link planted where a file goes is never written through.
+        #[cfg(unix)]
+        {
+            let elsewhere = dir.parent().unwrap().join("elsewhere.txt");
+            std::fs::write(&elsewhere, "mine").unwrap();
+            std::fs::remove_file(dir.join("glut.wit")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.join("glut.wit")).unwrap();
+            assert!(write_wit(&dir).is_err());
+            assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "mine");
+        }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
     fn the_owner_adds_updates_takes_back_and_removes_a_plugin() {
         let dir = scratch("cli");
         let plugins = opened(&dir);
@@ -570,7 +662,12 @@ mod tests {
         }
         let root = dir.join("plugins");
         plugins::keep_allowed(&root, "test", &["Bash(make test *)".to_owned()]).unwrap();
-        update_one(&plugins, &root, "test", false).unwrap();
+        // From a folder: never without the owner's yes, even where it asks for nothing more.
+        assert_eq!(
+            update_one(&plugins, &root, "test", false),
+            Err(say!(plugin_needs_yes).to_owned())
+        );
+        update_one(&plugins, &root, "test", true).unwrap();
         assert!(
             plugins::allowed(&root, "test").is_empty(),
             "what the old code was allowed goes with it"

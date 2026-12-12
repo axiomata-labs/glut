@@ -201,6 +201,7 @@ pub const TEXTS: Texts = Texts {
     plugin_tools_unlisted: "无法列出它的工具：{reason}",
     plugin_up_to_date: "{id} 已是最新 ({version})。",
     plugin_asks_more: "此更新要求的比已安装版本更多。",
+    plugin_folder_update: "此更新来自一个文件夹：只有你同意，才会安装它的代码。",
     plugin_update_ask: "安装更新？[y/N] ",
     plugin_updated: "{id} 现在是 {version}。已打开的 Glut 窗口在下次启动时使用它。",
     plugin_remove_ask: "删除 {id} 及其保存的所有内容？[y/N] ",
@@ -214,4 +215,5 @@ pub const TEXTS: Texts = Texts {
     plugin_allowance_taken: "从下一次调用起，{id} 的 {rule} 会再次询问。",
     plugin_allowance_none: "{id} 没有许可 {rule}",
     plugin_allowances_cleared: "它的许可已收回：新代码会再次询问。",
+    plugin_wit_written: "此 Glut 的插件接口已写入 {folder}。",
 };

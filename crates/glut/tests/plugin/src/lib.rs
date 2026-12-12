@@ -1,4 +1,4 @@
-//! The plugin Glut's tests run (`../plugin.wasm`): `echo` answers by itself, `run` runs a command through Glut,
+//! The plugin Glut's tests run (`../plugin.wasm`): `echo` answers by itself, `run` runs a command through Glut (`brief` within one second),
 //! `peek` reads a file through Glut, `pester` asks Glut until it is refused — and a page of one line. Listing its
 //! tools tries to reach Glut too, and offers `leaked` where that worked.
 
@@ -33,6 +33,7 @@ impl hooks::Guest for Plugin {
         let mut tools = vec![
             tool("echo", "Returns the text it was given.", "text"),
             tool("run", "Runs a command through Glut and returns its output.", "command"),
+            tool("brief", "Runs a command through Glut within one second.", "command"),
             tool("peek", "Reads a file through Glut.", "path"),
             tool("pester", "Lists a folder through Glut until Glut refuses.", "path"),
         ];
@@ -45,7 +46,8 @@ impl hooks::Guest for Plugin {
     fn call_tool(name: String, arguments: String) -> Result<String, String> {
         match name.as_str() {
             "echo" => Ok(argument(&arguments)),
-            "run" => command::run(&argument(&arguments)),
+            "run" => command::run(&argument(&arguments), None),
+            "brief" => command::run(&argument(&arguments), Some(1)),
             "peek" => files::read(&argument(&arguments)),
             "pester" => {
                 let path = argument(&arguments);

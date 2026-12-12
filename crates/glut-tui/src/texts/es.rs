@@ -1354,6 +1354,14 @@ definiciones, usos y renombres",
             "Deja que un plugin instale por sí solo una actualización que no pide nada más — o no",
         ),
         (
+            "Writes the interface a plugin for Glut is built against into a folder: glut.wit and deps/axiomata-plugin/plugin.wit, the newest this Glut speaks",
+            "Escribe en una carpeta la interfaz contra la que se construye un plugin para Glut: glut.wit y deps/axiomata-plugin/plugin.wit, la más nueva que habla este Glut",
+        ),
+        (
+            "The folder, made where it is missing",
+            "La carpeta, creada si falta",
+        ),
+        (
             "owner/repo, an address, or a folder",
             "owner/repo, una dirección o una carpeta",
         ),
