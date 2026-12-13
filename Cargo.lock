@@ -186,6 +186,7 @@ dependencies = [
 [[package]]
 name = "axiomata-plugin"
 version = "0.1.0"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#e9756ebcb6534108a6763e590e555d47ed8f8860"
 dependencies = [
  "reqwest",
  "semver",
