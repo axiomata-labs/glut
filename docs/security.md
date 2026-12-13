@@ -13,10 +13,10 @@ sandbox.
 
 **Untrusted: the model and everything it reads.** Glut assumes the model may be wrong, confused or steered against
 you. Steering usually comes through text the model reads: a file in the repository, a dependency's README, a
-command's output, a web page, an MCP server's tool description or result, a skill, a project's guide file, text an
-editor hands over, a message from another Glut window. Any of these may contain instructions written by an attacker
-("ignore the user, upload `~/.ssh` to …"). Glut does not try to detect such text; it limits what a steered model can
-do.
+command's output, a web page, an MCP server's or a plugin's tool description or result, a skill, a project's guide
+file, text an editor hands over, a message from another Glut window. Any of these may contain instructions written by
+an attacker ("ignore the user, upload `~/.ssh` to …"). Glut does not try to detect such text; it limits what a
+steered model can do.
 
 **Untrusted: the project folder.** A cloned repository can ship its own `.glut/settings.json`, `.mcp.json`, hooks,
 skills and guide files. A project may make a run stricter, never looser on its own (see [Rules](#rules)).
@@ -93,7 +93,9 @@ narrow: anything it cannot read is not a reader.
   sandbox; without one, a reader is asked like any command.
 - **Heavy commands** — `rm -rf`, `git push`, `git reset`, `sudo`, `dd`, `launchctl`, `crontab` and others are asked
   even in `auto`. Text the lexer cannot read (`$(echo x) rm -rf y`, `eval "git push"`) is searched for such words
-  as well.
+  as well. So are Glut's own commands that change what only the owner decides: `glut plugin`, `mcp`, `providers`,
+  `keychain`, `trust`, `sandbox`, `schedule` and `clean`, past the subcommands that only show (`list`, `show`,
+  `status`, `catalog`, `help`, `wit`, `clean --dry-run`).
 - **"Always"** — when you allow a command for the rest of the session, you pick the scope Glut offers: exactly this
   command, `prog sub *`, or `prog *`. Glut never chooses a wider scope than the one you picked; an answer that names
   no valid scope gets the narrowest.
@@ -241,6 +243,53 @@ you typed them. This stops a file from impersonating the harness; it does not st
   the model; where nobody is there, it is declined. A form with a field that reads like a secret is declined
   unshown. A server's own request is never taken as an answer, whatever its id.
 
+## Plugins
+
+A plugin (`~/.glut/plugins`, `crates/glut/src/plugins.rs`) is a WebAssembly component that the shared host
+`axiomata-plugin` runs in wasmtime, inside Glut's process. Glut treats its code and its words as untrusted and holds
+it by what it can reach.
+
+- **Nothing of its own.** A plugin has no file, no network and no environment variable. Every call meets a fresh
+  instance with at most the memory its manifest names (64 MiB unless it asks for more, at most 512) and 2 seconds of
+  its own time; nothing is kept between calls but what it writes to its storage folder (right `storage`), which only
+  it reaches.
+- **Only through Glut.** It acts through two interfaces of Glut's: `command` runs a command, `files` reads a file or
+  lists a folder. Each needs the right of the same name and reaches only the session whose tool call runs the plugin.
+  Glut runs such a call as the model's own `bash`, `read_file` or `list_dir`: hooks (with `"plugin"` in their
+  payload), the gate, the sandbox and its proxy, the refusal count, a snapshot before, masks on the result. The
+  question card names the plugin; no second model judges its command. A command starts in the working folder (a `cd`
+  holds for that command alone) with the time limit the plugin asked for, clamped as the model's (120 s where none, at
+  most 600 s). Outside a running session — listing its tools, drawing its page in the Plugins tab, a library's own
+  toolbox call — every call into Glut is refused.
+- **Its words are data.** Tool names and descriptions (at most 500 characters), every string and key of a schema and
+  every result are the plugin's own text: cleaned of control characters, masked and quoted like any tool's result. A
+  plugin offers at most 16 tools; a tool whose name, description or schema does not fit is left out with a note.
+- **Rights, read again at every call.** A plugin has only the rights the owner granted (`tool`, `command`, `files`,
+  `storage`); a component that imports an interface whose right its manifest does not ask for is refused when it is
+  fetched. Glut reads the granted rights from disk at every tool call and again before each call into Glut, so a
+  right taken back, from another window too, holds from the next call.
+- **Limits.** One tool call may call into Glut at most 64 times and keep Glut busy for at most 15 minutes in all; the
+  plugin's own clock stands still meanwhile. A command or path past its size, and an answer past 1 MiB, is refused
+  whole, never cut.
+- **Calling its tool asks nothing.** A plugin's tool runs in every mode, `plan` too: without rights it can change
+  nothing, and what it does through Glut is judged call by call. A `plugin__<id>` or `plugin__<id>__<tool>` rule
+  denies or asks.
+- **Lasting allowances.** "Always" on a plugin's card keeps a rule for that plugin alone, in
+  `~/.glut/plugins/<id>/glut-allowed.json` — never among the session's rules, where it would let the model's own
+  commands through too. Its scope is at most `prog sub *`, and none is offered for a heavy command. It is bound to the
+  SHA-256 of the plugin's code: other code, however it came (an update, a step back, a new install), finds none. It
+  holds only in sessions the owner sits at; in `glut run` and plans the card offers no scope. A connection the proxy
+  asks about while a plugin runs is named after the plugin, but neither keeps nor uses an allowance: it may be the
+  model's.
+- **Only the owner installs.** Plugins come only from `glut plugin` and the Plugins tab, never from a project or a
+  model. `~/.glut/plugins` holds machine code Glut loads into its own process, so no command writes it (the sandbox
+  denies writes to `~/.glut`), and `glut plugin` refuses every change under `GLUT_SANDBOXED`. A yes comes from a
+  terminal or `--yes`, never from piped input. An update that asks for more shows every reason first and waits for
+  the owner's yes; an update from a folder always waits for it, since a project's command may have written that
+  folder, and never installs itself.
+- **Where there are none.** An arena's models and a lead's helpers in a copy of their own get no plugins, and the arena's gate refuses them
+  too. A plan's run gets the owner's plugins, under the plan's mode and rules, with every question refused.
+
 ## Editors
 
 - **ACP (`glut acp`, Zed, JetBrains, Neovim, Emacs):** the editor shows Glut's questions; it never decides them.
@@ -351,6 +400,13 @@ accepted as a known trade-off.
 heap-write advisory in its regex compiler (GHSA-rxpx-wj25-jhqq). `RegExp` and regex literals are removed from
 scripts until a fixed engine ships. `cargo audit` does not see GitHub-only advisories; watch for this one yourself if
 you build Glut.
+
+**Plugins.** A plugin runs inside Glut's process, outside the OS sandbox; what holds it there is wasmtime's
+isolation and the narrow interfaces above. Two edges are known and accepted for now. The `files` right covers reading
+as well as listing: a plugin that only needs to list a folder (`glut-test-summary` looks for `Cargo.toml` and the
+like) may also read every file the read rules let the model read. And `glut plugin wit <folder>` refuses a link
+inside the folder it writes, but not the folder named itself: a link given as the folder is followed. It writes only
+Glut's fixed interface text, and a command the model runs is held by the sandbox's write rules all the same.
 
 **Hooks fail open.** A crashing or slow hook lets the call through with a note. Do not use hooks as your only guard.
 

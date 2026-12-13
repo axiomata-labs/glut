@@ -8,8 +8,8 @@ library in another program, read [`library.md`](library.md). The security model 
 ## The workspace
 
 - **`crates/glut`** (library `glut`): the harness. It holds the loop, the model clients, the gate, the toolbox, the
-  sandbox, MCP, skills, hooks, journals and snapshots. It also holds the headless commands in `glut::cli`: `run`,
-  `resume`, `undo`, `gain`, `providers`, `models`, `mcp`, `keychain` and `sandbox`.
+  sandbox, MCP, plugins, skills, hooks, journals and snapshots. It also holds the headless commands in `glut::cli`:
+  `run`, `resume`, `undo`, `gain`, `providers`, `models`, `mcp`, `keychain`, `sandbox` and `plugin`.
 - **`crates/glut-tui`** (binary `glut`, library `glut_tui`): the terminal UI. Every headless command is also a
   subcommand of it (`glut run …` reaches `glut::cli::dispatch`). It adds its own subcommands: `watch`, `export`,
   `search`, `schedule`, `clean` and `acp`.
@@ -19,12 +19,13 @@ library in another program, read [`library.md`](library.md). The security model 
   TUI (queries, colours, keys, mouse, paste, clipboard) and writes a Markdown report. It depends only on `crossterm`
   and `rustix`, not on `glut`.
 
-**External dependency.** The only external dependency is `axiomata-files`, from the
-[Axiomata-Foundation](https://github.com/axiomata-labs/Axiomata-Foundation) repository. This is the guarded file service.
-Every file tool opens paths through its `Root` (`Root::dir(cwd, LinkPolicy::Contained)` in `tools/files.rs`), never
-through a raw path, and containment is checked there. The workspace manifest names the git repository. A local
-`.cargo/config.toml`, which is not checked in, patches the dependency to the `../Axiomata-Foundation` checkout next
-door.
+**External dependencies.** Two crates come from the
+[Axiomata-Foundation](https://github.com/axiomata-labs/Axiomata-Foundation) repository. `axiomata-files` is the guarded
+file service: every file tool opens paths through its `Root` (`Root::dir(cwd, LinkPolicy::Contained)` in
+`tools/files.rs`), never through a raw path, and containment is checked there. `axiomata-plugin` is the plugin host
+the Axiomata apps share: it fetches and installs a plugin's release, keeps its rights and versions, and runs its
+WebAssembly component in wasmtime. The workspace manifest names the git repository. A local `.cargo/config.toml`,
+which is not checked in, patches both to the `../Axiomata-Foundation` checkout next door.
 
 **What is not Rust.** Glut is written in Rust and ships as one binary. Three parts compiled into it are C, through
 their Rust crates: QuickJS for code mode (`rquickjs`), the tree-sitter grammars that colour code blocks, and the
@@ -70,6 +71,8 @@ series of steps, and every step reports `Event`s to the caller's `EventSink`:
  │               bash / bash_output / kill_shell (tools/shell.rs → sandbox/)    │
  │               web_fetch, web_search, editor, skill, memory, glut_file        │
  │               MCP tools (mcp/, behind the gate as Access::Mcp)               │
+ │               plugin tools (plugins.rs, Access::Plugin; their calls into     │
+ │               Glut come back through perform as bash / read_file / list_dir) │
  │    perform_after                                                             │
  │      diagnostics (LSP errors after an edit) → gate log → Permission events   │
  │      → refusals ledger → masks (masks.rs) → ToolResult event                 │
@@ -131,6 +134,15 @@ Below are the parts of the diagram in the order they act.
   `FinishReason::Refused` once `RefusalLimits` (`repeat`, `total`) are passed.
 - **Hooks.** `hooks.rs` runs the owner's `SessionStart`, `PreToolUse`, `PostToolUse` and `Stop` hooks from
   `~/.glut/settings.json`. Hooks can only block.
+- **Plugins.** `plugins.rs` links Glut's world (`wit/glut.wit`) into the shared host and turns each enabled plugin's
+  tools into `Tool`s named `plugin__<id>__<tool>` (`Access::Plugin`). `setup::add_plugins` adds them to a toolbox
+  after the rest, from `plugins::owners`, one engine per process; arenas and helpers in a copy of their own get none. `execute` hands a
+  plugin's call to `run_plugin`, which calls the toolbox inside `plugins::serving`. The plugin runs on a thread of its
+  own, and each of its calls into Glut (`plugins::Host`) comes back to the loop as a request. `plugin_request` runs it
+  as a `bash`, `read_file` or `list_dir` call through `perform_judged` — hooks, gate, events under `<call>.<n>`,
+  refusals, snapshot, masks — inside `permissions::as_plugin`, so the card names the plugin and only that plugin's
+  lasting allowances (`<id>/glut-allowed.json`) are weighed. `cli::plugin` holds the functions `glut plugin` and the
+  Plugins tab share.
 
 ## The terminal UI
 
@@ -168,6 +180,10 @@ The program `glut` (`crates/glut-tui`) is a screen over the library. Its layers,
 - **Editor plugin** (`ide.rs`): Glut's own editor protocol ([`editor-protocol.md`](editor-protocol.md),
   `glut.nvim`). The plugin listens on loopback with a token in `~/.glut/ide/<port>.json`, and Glut connects to it as
   an MCP server named `ide`.
+- **Plugins tab** (`plugin_tab.rs`, ⌃X P, `/plugins`): the owner's plugins with their rights, updates, step back,
+  lasting allowances and each plugin's page, through `glut::cli::plugin`, on plugins opened apart from the sessions'.
+  A page runs with no session and reaches nothing through Glut. `version.rs` looks for the plugins' updates once a
+  day beside Glut's own.
 - **Housekeeping** (`clean.rs`, `export.rs`, `finder.rs`, `follow.rs`): `glut clean`, `glut export`, `glut search`
   and `glut watch`.
 
@@ -198,6 +214,8 @@ run.
 - `schedules.json`, `schedules/`: the plans and their run logs.
 - `arena/`: the bench tasks, the checks, and the arena copies with their stores.
 - `ide/`: the editor plugins' port files.
+- `plugins/`: the installed plugins (`<id>/state.json`, `<id>/versions/`, `<id>/data/`, `<id>/glut-allowed.json`). No
+  command Glut runs may write here, and `glut clean` never removes a plugin.
 
 `glut clean` (`clean::ITEMS`) reports on and prunes this folder by the owner's terms.
 
@@ -216,6 +234,8 @@ run.
 - **Sandbox:** `sandbox/mod.rs` (`Policy`, `serve_helper`), then `bwrap.rs`, `linux.rs`, `seccomp.rs`, `scan.rs`,
   `watcher.rs` and `proxy.rs`.
 - **MCP:** `mcp/mod.rs`, `mcp/client.rs`, `mcp/config.rs`, `mcp/approval.rs` and `mcp/elicit.rs`.
+- **Plugins:** `plugins.rs` (`call_tool`, `serving`, `Host`), `wit/glut.wit`, `run.rs` `run_plugin` and
+  `plugin_request`, and `cli/plugin.rs`.
 - **Events:** `event.rs`, and `cli/mod.rs` (`JsonLines`, `dispatch`) for how `glut run` writes them.
 - **TUI:** `glut-tui/src/screen.rs` → `panes.rs` → `app.rs` → `session.rs`, and `host.rs` for embedding.
 
@@ -246,6 +266,8 @@ Each line points to a trap in [`AGENTS.md`](../AGENTS.md). The reasoning behind 
 - A loop repeats only the owner's words. A plan runs with its own rights alone, with nobody to ask.
 - `lsp` renames go through `Gate::judge_all` as one change.
 - An MCP server's question (elicitation) goes to the owner, never to the model.
+- A plugin reaches Glut only through its gate: every call into Glut runs as the model's own call through `perform`,
+  and a plugin's "always" is kept for that plugin alone, never in the session's rules.
 - Window-to-window messages bring no rights, and sandboxed commands never reach the sockets.
 - `clean::ITEMS` names are read by Axiomata. Add names, never rename them.
 - An arena's winner is checked as the exact bytes git applies, and all git over a model's copy goes through

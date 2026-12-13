@@ -34,6 +34,7 @@ a Glut whose home is moved keep their launchd and systemd files in that home, ap
 - [clean.json](#cleanjson)
 - [prefs.json](#prefsjson)
 - [schedules.json](#schedulesjson)
+- [Plugins](#plugins)
 - [Skills](#skills)
 - [Agents and roles](#agents-and-roles)
 - [Command files](#command-files)
@@ -65,6 +66,7 @@ Files you configure:
 | `~/.glut/clean.json` | How long Glut keeps its data | `glut clean keep`, `/clean keep` |
 | `~/.glut/prefs.json` | Terminal UI preferences | Slash commands (see the section) |
 | `~/.glut/schedules.json` | Plans that run while Glut is closed | `glut schedule`, `/schedule` |
+| `~/.glut/plugins/` | Installed plugins: code, rights, storage, lasting allowances | `glut plugin`, `/plugins` |
 | `~/.glut/skills/`, `<project>/.glut/skills/` | Skills (`<name>/SKILL.md`) | You, or the `make-skill` skill |
 | `~/.glut/agents/`, `<project>/.glut/agents/` | Named agents (`<name>.md`) | You, or the `make-agent` skill |
 | `~/.glut/commands/`, `<project>/.glut/commands/` | Slash command files for `glut run` | You |
@@ -139,7 +141,7 @@ may be at most 256 KiB and hold at most 1,000 rules.
 | `loop.maxUsd` | number > 0 | 5 | Most a loop's session may cost, in USD | `/loop budget` |
 | `loop.maxTokens` | integer 1–10⁹ | 5,000,000 | Most tokens a loop on a subscription may use | `/loop tokens` |
 | `nudge` | boolean | `true` | Ask the model once to go on when it stops with its task list open | `/nudge` |
-| `updateCheck` | boolean | `true` | Once a day the terminal UI reads the newest version's number from `https://glut-ai.com/latest.txt` and shows a newer one in the footer; never in a plan, a loop's round, `glut run`, `glut acp` or the arena | `/update` |
+| `updateCheck` | boolean | `true` | Once a day the terminal UI reads the newest version's number from `https://glut-ai.com/latest.txt` and shows a newer one in the footer, and looks for your plugins' updates; never in a plan, a loop's round, `glut run`, `glut acp` or the arena | `/update` |
 | `lsp` | boolean | `true` | Language servers: errors after an edit and the `lsp` tool | `/lsp` |
 | `maxTurns` | integer 1–1000 | 100 | Most model turns a run (or a turn of the UI) takes | `/maxsteps` |
 
@@ -193,11 +195,16 @@ through `plan`, `default`, `build` and `auto`. `glut run` uses `--permission-mod
 | `WebSearch` | Glut's `web_search` tool |
 | `mcp__mail` | Every tool of the MCP server `mail` |
 | `mcp__mail__send` | The tool `send` of the MCP server `mail` (no pattern allowed) |
+| `plugin__test-summary` | Every tool of the plugin `test-summary` (small letters, no pattern) |
+| `plugin__test-summary__run` | The tool `run` of the plugin `test-summary` |
 | `task`, `grep`, `memory`, … | A Glut tool by its own name |
 
 In paths, `*` stays within one folder and `**` crosses folders; on macOS they ignore case. A command rule is matched
 against every part of a chain (`a && b`) and against what wrappers run. A command that writes a file is also held
 against the `Edit` rules for that file. Names are case-sensitive: `bash(rm:*)` is refused as a typo of `Bash`.
+
+A plugin's tool runs in every mode, `plan` too, unless a `plugin__…` rule denies or asks about it. What the plugin
+then does through Glut is judged as the model's own: its commands by the `Bash` rules, its reads by the `Read` rules.
 
 The same syntax is used by `glut run --allow/--ask/--deny`, `glut schedule add --allow/--deny`, the
 `allowed-tools` of skills and command files and the `tools` of agents.
@@ -576,7 +583,7 @@ know are kept as they are.
 | `motion` | string | `full` | `full`, `calm` or `off` | `/motion` |
 | `steps` | integer | settings, else 100 | Most steps a turn takes | `/maxsteps` |
 | `nudge` | boolean | settings, else `true` | Ask the model once to go on | `/nudge` |
-| `updateCheck` | boolean | settings, else `true` | Look once a day for a newer Glut | `/update` |
+| `updateCheck` | boolean | settings, else `true` | Look once a day for a newer Glut and your plugins' updates | `/update` |
 | `lsp` | boolean | settings, else `true` | Language servers serve the turns | `/lsp` |
 | `reader` | boolean | `false` | Screen reader mode | `/reader`, `glut --reader` |
 | `theme` | string | `glut` | `glut` or an app theme's name | `/theme` |
@@ -638,6 +645,71 @@ timer (in `$XDG_CONFIG_HOME/systemd/user`, else `~/.config/systemd/user`) on Lin
 `--days` takes `mo`–`su` (`mo-fr`, `sa,su`); `--every` takes `30m`, `2h`, `1d` (10 minutes to a week). `--mode`
 takes `ask` (stored as `default`), `build`, `plan`, `dont_ask` or `auto`. A plan's run reads only your
 `~/.glut/` settings and `mcp.json`, never the project's, and the folder counts as untrusted.
+
+## Plugins
+
+A plugin is a WebAssembly component that offers the model tools of its own. It has no file, no network and no
+variable of its own: it reaches your project only by asking Glut to run a command or read a file, and Glut judges each
+of those as it judges the model's own (see [the security model](security.md#plugins)). Plugins live in
+`~/.glut/plugins`. Only you install and change them, with `glut plugin` or in the Plugins tab of the terminal UI
+(`/plugins`, ⌃X P); a command Glut runs is refused every change, and the sandbox keeps the folder from its writes.
+
+```sh
+glut plugin add axiomata-labs/glut-test-summary   # owner/repo on GitHub, a release's plugin.json, or a folder
+glut plugin list
+```
+
+`glut plugin add` fetches the release, checks the component against the SHA-256 its `plugin.json` names, and shows
+what the plugin is, the rights it asks for and its tools before you say yes, and the memory per call where it wants
+more than 64 MiB. Installing grants the rights shown. A plugin may ask for these:
+
+| Right | What it lets the plugin do |
+|---|---|
+| `tool` | Offer tools to the model, named `plugin__<id>__<tool>` |
+| `command` | Run a command through the gate and the sandbox, in the session's working folder |
+| `files` | Read a file or list a folder of the session's folders, through the guard and the read rules |
+| `storage` | Keep data in a folder of its own, `<id>/data/` |
+
+| Command | What it does |
+|---|---|
+| `glut plugin list` | The installed plugins: version, on or off, rights, an update waiting, the version one step back |
+| `glut plugin add <source>` | Install from `owner/repo`, the address of a release's `plugin.json`, or a folder |
+| `glut plugin update [id]` | Install a newer release of one plugin, or of every one; asks first where it wants more |
+| `glut plugin back <id>` | Go to the version before; a second call goes forward again |
+| `glut plugin remove <id>` | Remove a plugin with everything it stored |
+| `glut plugin on\|off <id>` | Offer its tools from the next session on, or run nothing of it |
+| `glut plugin right <id> <right> on\|off` | Give or take back one of the rights it asks for |
+| `glut plugin auto <id> on\|off` | Let an update that asks for nothing more install itself |
+| `glut plugin wit <folder>` | Write the interface a plugin is built against (`glut.wit` and the shared base) |
+
+`add` and `remove` ask on the terminal, and so does `update` where the new version wants more or comes from a folder;
+`--yes` says yes in the command. Without a terminal and without `--yes` nothing changes: piped input is not taken as
+an answer. A Glut window already open sees an installed, updated,
+switched or removed plugin at its next start. A right of Glut's (`tool`, `command`, `files`) taken back holds from the
+plugin's next call, in open windows too; a right given and `storage` count from the next start.
+
+**Updates.** Once a day the terminal UI looks for newer releases of your plugins beside Glut's own; `updateCheck`
+(`/update off`) stops both. An update that asks for no new right installs itself where `glut plugin auto` allowed it;
+the others wait in the footer and in `glut plugin list` until you run `glut plugin update`. A plugin installed from a
+folder never updates itself, and an update from a folder always asks first.
+
+**Rules and allowances.** A `plugin__<id>` or `plugin__<id>__<tool>` rule under [permissions](#permissions) denies or
+asks about a plugin's tools. A question about a plugin's command names the plugin, and "always" there keeps a lasting
+allowance for that plugin alone, in `<id>/glut-allowed.json` — never in `settings.json`, never for the model's own
+commands. It holds in the sessions you sit at (not in `glut run` or a plan) until the Plugins tab takes it back or the
+plugin's code changes. A hook's payload for a plugin's command or read carries the plugin's id in `"plugin"`.
+
+What `~/.glut/plugins` holds:
+
+| Path in `~/.glut/plugins/` | What it is |
+|---|---|
+| `<id>/state.json` | Its source, current and previous version, rights granted, on or off, updating by itself |
+| `<id>/versions/<version>/` | Manifest, component and machine code of the current and the previous version |
+| `<id>/data/` | The plugin's storage |
+| `<id>/glut-allowed.json` | Its lasting allowances, bound to the SHA-256 of the code they were given for |
+
+`glut clean` counts the plugins and never removes one. To write a plugin, start from the template
+`axiomata-labs/axiomata-plugin-template` (its folder `glut/`) and `glut plugin wit`.
 
 ## Skills
 
@@ -867,6 +939,7 @@ refused, so name what the run may do with `--allow` or `--permission-mode`.
 | `glut providers list\|catalog\|add\|remove\|default\|key\|login\|logout\|route\|test` | Manage providers |
 | `glut models list\|refresh` | The providers' models, with window, price and reasoning |
 | `glut mcp list\|login\|logout\|add\|remove` | Manage MCP servers |
+| `glut plugin list\|add\|update\|back\|remove\|on\|off\|right\|auto\|wit` | Manage plugins; see [Plugins](#plugins) |
 | `glut keychain list\|add\|remove\|open\|close` | The Keychain for commands (macOS) |
 | `glut sandbox show\|git\|required` | Sandbox state and switches |
 | `glut schedule add\|list\|run\|pause\|resume\|remove` | Plans that run while Glut is closed |

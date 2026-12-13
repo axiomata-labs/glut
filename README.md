@@ -41,7 +41,7 @@ Ollama or LM Studio, and two dozen more. It reads and edits your project, runs y
 every step in a terminal UI made for long sessions: several agents side by side, an arena that pits models against
 each other, plans that run while you sleep, and your editor at hand.
 
-> **Status: 0.1.2, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
+> **Status: 0.2.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
 > containers. Expect rough edges, and please [report them](https://github.com/axiomata-labs/glut/issues).
 
 ## Why Glut
@@ -63,9 +63,13 @@ each other, plans that run while you sleep, and your editor at hand.
 - **Built for long work.** It compacts its own context ahead of time, never cuts a tool's output (the whole stays in
   a store the model can page through), snapshots your files before every change (`/steps` puts them back, `/rewind`
   the conversation with them), and resumes a run that was lost midway.
+- **Plugins in WebAssembly.** Tools for the model that run in a sandbox of their own and reach your project only
+  through the gate and the OS sandbox, with the rights you grant them: `glut plugin add owner/repo` shows what a
+  plugin asks for first. The first one, [test-summary](https://github.com/axiomata-labs/glut-test-summary), runs your
+  tests and hands the model only what failed.
 - **Your editor, not instead of it.** Neovim, VS Code and JetBrains plugins, and the Agent Client Protocol for Zed and
   others: diffs open in your editor, your answer there is Glut's answer.
-- **One program, nothing else.** Written in Rust, a single binary under 50 MB with everything above inside — no
+- **One program, nothing else.** Written in Rust, a single binary under 60 MB with everything above inside — no
   Node, no Python, no runtime to install.
 - **Eight languages.** English, German, French, Italian, Spanish, Chinese, Japanese and Portuguese — the whole
   interface and the manual.
@@ -136,7 +140,7 @@ key, `/help <command>` opens its page. A walk through the first session:
 |---|---|
 | [Getting started](docs/getting-started.md) | the first session, modes, the screen |
 | [Manual](crates/glut-tui/manual/en/) | every command, one page each — also in Glut with `/help` |
-| [Configuration](docs/configuration.md) | `~/.glut/` and `.glut/`: settings, providers, MCP, hooks, skills, agents |
+| [Configuration](docs/configuration.md) | `~/.glut/` and `.glut/`: settings, providers, MCP, plugins, hooks, skills, agents |
 | [Security model](docs/security.md) | what the gate and the sandbox hold back, and what they do not |
 | [Architecture](docs/architecture.md) | how a turn runs, the crates, where to start reading |
 | [Glut as a library](docs/library.md) | embedding the loop in your own program; `glut run`'s JSON events |

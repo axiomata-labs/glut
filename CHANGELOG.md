@@ -5,9 +5,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-14
+
 ### Added
 
-- **Plugins (in progress)**: the tools of WebAssembly plugins in `~/.glut/plugins` are offered to the model as
+- **Plugins**: the tools of WebAssembly plugins in `~/.glut/plugins` are offered to the model as
   `plugin__<id>__<tool>`, called without a question in every mode — a rule `plugin__<id>` (or one tool) denies or
   asks. What a plugin does through Glut — a command, reading a file or a folder — goes the way of the model's own: the
   gate judges it (its question names the plugin), the sandbox holds it, hooks see it, the refusals count it, a
@@ -40,6 +42,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - Glut's own commands that change what only the owner decides — `glut plugin`, `mcp`, `providers`, `keychain`,
   `trust`, `sandbox`, `schedule` and `clean` past their readers (`list`, `show`, `wit`, help, `clean --dry-run`) — are
   heavy: asked in `auto` too, and a plugin's "always" never reaches them.
+- Commands never read `~/.lohe` (where Lohe keeps its keys), and nothing writes a project's `.lohe/` — the file tools,
+  the shell's guard and the sandbox refuse it as they refuse `.axiomata/`.
+- The release binary grew from under 50 to about 52 MB with the WebAssembly runtime inside; a release now takes a
+  program under 60 MB.
 
 ## [0.1.2] — 2026-11-11
 
@@ -132,6 +138,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.2.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.0
 [0.1.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.1.2
 [0.1.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.1.1
 [0.1.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.1.0

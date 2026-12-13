@@ -78,7 +78,7 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
   [Cursor](https://cursor.com/docs/agent/security/run-modes))
 - **Ecosystem.** Plugins, marketplaces and many hook events in Claude Code, Cursor, opencode and Goose; pi's
   TypeScript extensions, deep enough to add plan mode or subagents; Aider's repo map and leaderboards; Crush's and
-  opencode's breadth of install channels.
+  opencode's breadth of install channels. Glut's WebAssembly plugins are new: one published so far, no marketplace.
 - **A Claude plan.** Claude Code uses a Claude Pro or Max plan; pi offers the sign-in too and warns that it is billed
   as extra usage. Anthropic does not permit third-party tools to offer a Claude.ai login, so Glut uses Anthropic's API
   with a key (and a ChatGPT plan by sign-in).
@@ -88,7 +88,7 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 ### Licence and how it installs
 
-- **Glut**: MIT or Apache-2.0. One Rust program, under 50 MB with everything inside; no Node, no Python. Install
+- **Glut**: MIT or Apache-2.0. One Rust program, under 60 MB with everything inside; no Node, no Python. Install
   script, Homebrew, `cargo install`. ([install](install.md))
 - **Claude Code**: proprietary ("All rights reserved"); the public repository holds plugins and documentation. A
   native binary; npm only as a way to fetch it.
@@ -261,8 +261,9 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 - **Glut**: plugins for Neovim, VS Code and JetBrains — the change shows as a diff in the editor, your answer there is
   Glut's —, and the Agent Client Protocol; a language server's errors after every edit and an `lsp` tool (rename as
-  one change); MCP over stdio and HTTP with OAuth and forms; skills, agents, commands, hooks that veto.
-  ([editor protocol](editor-protocol.md))
+  one change); MCP over stdio and HTTP with OAuth and forms; WebAssembly plugins that add tools and run commands and
+  reads only through Glut's gate and sandbox; skills, agents, commands, hooks that veto.
+  ([editor protocol](editor-protocol.md), [plugins](security.md#plugins))
 - **Claude Code**: VS Code and JetBrains; ACP through Zed's adapter; language servers by plugins; MCP with OAuth; 33
   hook events; skills, plugins. ([IDEs](https://code.claude.com/docs/en/ide-integrations),
   [code intelligence](https://code.claude.com/docs/en/plugins/code-intelligence))

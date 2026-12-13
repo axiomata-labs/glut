@@ -1,6 +1,6 @@
 # A tag `vX.Y.Z` makes a release: the program for macOS (arm64, x86_64) and Linux (x86_64, arm64; static, musl), each
 # packed with the licences and the README, their SHA-256 checksums, the install script, and the notes of that version
-# from CHANGELOG.md. A program of 50 MB or more fails the release (the site and the README say "under 50 MB"). Once
+# from CHANGELOG.md. A program of 60 MB or more fails the release (the site and the README say "under 60 MB"). Once
 # the release stands, the Homebrew tap's formula is written anew — where the secret HOMEBREW_TAP_TOKEN (a token that
 # may push to axiomata-labs/homebrew-tap) is set; without it that step is skipped with a note.
 #
@@ -22,8 +22,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The largest program a release takes, in bytes: under 50 MB.
-  MOST_BYTES: "50000000"
+  # The largest program a release takes, in bytes: under 60 MB (52.5 MB for macOS arm64 at 0.2.0, with the
+  # WebAssembly runtime the plugins need).
+  MOST_BYTES: "60000000"
   # The released program without its symbol tables (a static Linux build: 48 MB with them, 37 without); a local
   # build keeps them for its backtraces.
   CARGO_PROFILE_RELEASE_STRIP: "symbols"
@@ -102,7 +103,7 @@ jobs:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: cargo build --release --locked -p glut-tui --target "${{ matrix.target }}"
-      - name: under 50 MB, and it runs
+      - name: under 60 MB, and it runs
         working-directory: glut
         run: |
           program="target/${{ matrix.target }}/release/glut"

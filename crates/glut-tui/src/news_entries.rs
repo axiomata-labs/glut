@@ -1,0 +1,247 @@
+//! Every release's highlights as plain data, with no dependency: the terminal UI shows them (`news.rs`) and the
+//! website's News page is built from the same file (`crates/xtask/src/site/news.rs` takes it in by its path) — one
+//! text for both, written once per release.
+
+/// One release's highlights.
+pub struct Entry {
+    pub version: &'static str,
+    pub en: &'static [&'static str],
+    pub de: &'static [&'static str],
+    pub fr: &'static [&'static str],
+    pub it: &'static [&'static str],
+    pub es: &'static [&'static str],
+    pub zh: &'static [&'static str],
+    pub ja: &'static [&'static str],
+    pub pt: &'static [&'static str],
+}
+
+/// Every release's highlights, newest first.
+pub const NEWS: &[Entry] = &[
+    Entry {
+        version: "0.2.0",
+        en: &[
+            "Plugins: tools for the model in WebAssembly. `glut plugin add owner/repo` installs one after showing the \
+             rights it asks for.",
+            "What a plugin does in your project — a command, a file read — goes through the gate and the sandbox like \
+             the model's own; an \"always\" on its card holds for that plugin alone.",
+            "The Plugins tab (⌃X P, `/plugins`): each plugin's rights, its updates, one step back and its own page of \
+             settings.",
+            "The first plugin, `axiomata-labs/glut-test-summary`, runs your tests and hands the model only what \
+             failed; the template `axiomata-labs/axiomata-plugin-template` starts your own.",
+            "Glut's own commands that change your setup (`glut plugin`, `mcp`, `providers`, …) are asked in `auto` \
+             too.",
+        ],
+        de: &[
+            "Plugins: Werkzeuge für das Modell in WebAssembly. `glut plugin add owner/repo` installiert eines, nachdem \
+             es gezeigt hat, welche Rechte es verlangt.",
+            "Was ein Plugin in deinem Projekt tut — ein Befehl, eine gelesene Datei —, geht wie beim Modell selbst \
+             durch Gluts Gate und die Sandbox; ein „immer“ auf seiner Karte gilt nur für dieses Plugin.",
+            "Der Reiter Plugins (⌃X P, `/plugins`): die Rechte jedes Plugins, seine Updates, ein Schritt zurück und \
+             seine eigene Seite mit Einstellungen.",
+            "Das erste Plugin, `axiomata-labs/glut-test-summary`, lässt deine Tests laufen und gibt dem Modell nur, \
+             was fehlschlug; mit der Vorlage `axiomata-labs/axiomata-plugin-template` baust du dein eigenes.",
+            "Glut-Befehle, die deine Einrichtung ändern (`glut plugin`, `mcp`, `providers`, …), werden auch in \
+             `auto` gefragt.",
+        ],
+        fr: &[
+            "Les plugins : des outils pour le modèle en WebAssembly. `glut plugin add owner/repo` en installe un après \
+             avoir montré les droits qu'il demande.",
+            "Ce qu'un plugin fait dans ton projet — une commande, un fichier lu — passe par le portail et le bac à \
+             sable comme pour le modèle lui-même ; un « toujours » sur sa carte ne vaut que pour ce plugin.",
+            "L'onglet Plugins (⌃X P, `/plugins`) : les droits de chaque plugin, ses mises à jour, un pas en arrière et \
+             sa propre page de réglages.",
+            "Le premier plugin, `axiomata-labs/glut-test-summary`, lance tes tests et ne donne au modèle que ce qui a \
+             échoué ; le gabarit `axiomata-labs/axiomata-plugin-template` lance le tien.",
+            "Les commandes de Glut qui changent ta configuration (`glut plugin`, `mcp`, `providers`, …) sont \
+             demandées aussi en `auto`.",
+        ],
+        it: &[
+            "Plugin: strumenti per il modello in WebAssembly. `glut plugin add owner/repo` ne installa uno dopo aver \
+             mostrato i diritti che chiede.",
+            "Ciò che un plugin fa nel tuo progetto — un comando, un file letto — passa dal cancello e dalla sandbox \
+             come per il modello stesso; un «sempre» sulla sua scheda vale solo per quel plugin.",
+            "La scheda Plugin (⌃X P, `/plugins`): i diritti di ogni plugin, i suoi aggiornamenti, un passo indietro e \
+             la sua pagina di impostazioni.",
+            "Il primo plugin, `axiomata-labs/glut-test-summary`, esegue i tuoi test e dà al modello solo ciò che è \
+             fallito; il template `axiomata-labs/axiomata-plugin-template` avvia il tuo.",
+            "I comandi di Glut che cambiano la tua configurazione (`glut plugin`, `mcp`, `providers`, …) vengono \
+             chiesti anche in `auto`.",
+        ],
+        es: &[
+            "Plugins: herramientas para el modelo en WebAssembly. `glut plugin add owner/repo` instala uno después de \
+             mostrar los derechos que pide.",
+            "Lo que un plugin hace en tu proyecto — un comando, un archivo leído — pasa por la puerta y el sandbox \
+             como lo del propio modelo; un «siempre» en su tarjeta vale solo para ese plugin.",
+            "La pestaña Plugins (⌃X P, `/plugins`): los derechos de cada plugin, sus actualizaciones, un paso atrás y \
+             su propia página de ajustes.",
+            "El primer plugin, `axiomata-labs/glut-test-summary`, ejecuta tus pruebas y da al modelo solo lo que \
+             falló; la plantilla `axiomata-labs/axiomata-plugin-template` empieza el tuyo.",
+            "Los comandos de Glut que cambian tu configuración (`glut plugin`, `mcp`, `providers`, …) también se \
+             preguntan en `auto`.",
+        ],
+        zh: &[
+            "插件：在 WebAssembly 中为模型提供工具。`glut plugin add owner/repo` 会先展示它要求的权限，再安装。",
+            "插件在你的项目中所做的事——一条命令、一次读取文件——都像模型自己的操作一样经过 Glut 的关卡和沙箱；其卡片上的“始终”只对该插件有效。",
+            "插件标签页（⌃X P，`/plugins`）：每个插件的权限、更新、退回一步以及它自己的设置页。",
+            "第一个插件 `axiomata-labs/glut-test-summary` 运行你的测试，只把失败的部分交给模型；用模板 \
+             `axiomata-labs/axiomata-plugin-template` 开始编写你自己的插件。",
+            "会更改你配置的 Glut 命令（`glut plugin`、`mcp`、`providers` 等）在 `auto` 模式下也会询问。",
+        ],
+        ja: &[
+            "プラグイン：WebAssembly で動くモデル用のツールです。`glut plugin add owner/repo` は、求める権限を示してからインストールします。",
+            "プラグインがプロジェクトで行うこと（コマンド、ファイルの読み取り）は、モデル自身と同じくゲートとサンドボックスを通ります。カード上の「常に」はそのプラグインだけに有効です。",
+            "プラグインタブ（⌃X P、`/plugins`）：各プラグインの権限、更新、一つ前に戻す操作、専用の設定ページ。",
+            "最初のプラグイン `axiomata-labs/glut-test-summary` はテストを実行し、失敗したものだけをモデルに渡します。テンプレート \
+             `axiomata-labs/axiomata-plugin-template` で自作を始められます。",
+            "設定を変える Glut のコマンド（`glut plugin`、`mcp`、`providers` など）は `auto` でも確認されます。",
+        ],
+        pt: &[
+            "Plugins: ferramentas para o modelo em WebAssembly. `glut plugin add owner/repo` instala um depois de \
+             mostrar os direitos que ele pede.",
+            "O que um plugin faz no seu projeto — um comando, um arquivo lido — passa pelo portão e pelo sandbox como \
+             o que o próprio modelo faz; um «sempre» no cartão dele vale só para esse plugin.",
+            "A aba Plugins (⌃X P, `/plugins`): os direitos de cada plugin, suas atualizações, um passo atrás e a \
+             própria página de ajustes.",
+            "O primeiro plugin, `axiomata-labs/glut-test-summary`, roda seus testes e entrega ao modelo só o que \
+             falhou; o template `axiomata-labs/axiomata-plugin-template` começa o seu.",
+            "Os comandos do Glut que mudam sua configuração (`glut plugin`, `mcp`, `providers`, …) também são \
+             perguntados em `auto`.",
+        ],
+    },
+    Entry {
+        version: "0.1.2",
+        en: &[
+            "A question reads at a glance: what Glut asks about stands apart and in bold, the mode in the card's \
+             title.",
+            "Under it Glut says why it asks — \"it deletes recursively\", a rule of yours — where that is more than \
+             the mode.",
+            "The choices say how long they hold: `this session: git push *`, one under the other, so you see how far \
+             each reaches.",
+            "On Ubuntu the install script names the one AppArmor step the sandbox needs.",
+        ],
+        de: &[
+            "Eine Frage ist auf einen Blick zu lesen: Worum es geht, steht frei und fett, der Modus im Titel der \
+             Karte.",
+            "Darunter sagt Glut, warum es fragt — „it deletes recursively“, eine deiner Regeln —, wo das mehr ist als \
+             der Modus.",
+            "Die Auswahl sagt, wie lange sie gilt: `diese Session: git push *`, eine unter der anderen — so siehst du, \
+             wie weit jede reicht.",
+            "Unter Ubuntu nennt das Installationsskript den einen AppArmor-Schritt, den die Sandbox braucht.",
+        ],
+        fr: &[
+            "Une question se lit d'un coup d'œil : ce que Glut demande est à part et en gras, le mode dans le titre de \
+             la carte.",
+            "En dessous, Glut dit pourquoi il demande — « it deletes recursively », une de vos règles — quand c'est \
+             plus que le mode.",
+            "Les choix disent combien de temps ils valent : `cette session : git push *`, l'un sous l'autre, pour voir \
+             jusqu'où va chacun.",
+            "Sous Ubuntu, le script d'installation indique la seule étape AppArmor dont le bac à sable a besoin.",
+        ],
+        it: &[
+            "Una domanda si legge a colpo d'occhio: ciò che Glut chiede sta a parte e in grassetto, la modalità nel \
+             titolo della scheda.",
+            "Sotto, Glut dice perché chiede — «it deletes recursively», una tua regola — quando è più della modalità.",
+            "Le scelte dicono quanto valgono: `questa sessione: git push *`, una sotto l'altra, così vedi fin dove \
+             arriva ciascuna.",
+            "Su Ubuntu lo script di installazione indica l'unico passo AppArmor che serve alla sandbox.",
+        ],
+        es: &[
+            "Una pregunta se lee de un vistazo: lo que Glut pregunta va aparte y en negrita, el modo en el título de \
+             la tarjeta.",
+            "Debajo, Glut dice por qué pregunta — «it deletes recursively», una regla tuya — cuando es más que el \
+             modo.",
+            "Las opciones dicen cuánto duran: `esta sesión: git push *`, una bajo la otra, para ver hasta dónde llega \
+             cada una.",
+            "En Ubuntu, el script de instalación indica el único paso de AppArmor que necesita el sandbox.",
+        ],
+        zh: &[
+            "提问一目了然：Glut 要问的内容单独加粗显示，模式写在卡片标题里。",
+            "下方说明为什么要问——“it deletes recursively”、你的某条规则——只要原因不仅仅是模式。",
+            "选项写明有效多久：`本会话：git push *`，上下对齐，一眼看出各自的范围。",
+            "在 Ubuntu 上，安装脚本会给出沙箱所需的那一步 AppArmor 设置。",
+        ],
+        ja: &[
+            "質問がひと目で読めます。Glut が尋ねる内容は独立して太字で、モードはカードのタイトルに表示されます。",
+            "その下に、なぜ尋ねるのかを示します（「it deletes recursively」やあなたのルールなど）。理由がモードだけの場合は表示しません。",
+            "選択肢は有効期間を示します：`このセッション: git push *`。縦に並ぶので、それぞれの範囲がすぐわかります。",
+            "Ubuntu では、サンドボックスに必要な AppArmor の手順をインストールスクリプトが示します。",
+        ],
+        pt: &[
+            "Uma pergunta lê-se num relance: o que o Glut pergunta fica à parte e em negrito, o modo no título do \
+             cartão.",
+            "Por baixo, o Glut diz porque pergunta — «it deletes recursively», uma regra tua — quando é mais do que o \
+             modo.",
+            "As opções dizem quanto tempo valem: `esta sessão: git push *`, uma sob a outra, para veres até onde vai \
+             cada uma.",
+            "No Ubuntu, o script de instalação indica o único passo de AppArmor de que a sandbox precisa.",
+        ],
+    },
+    Entry {
+        version: "0.1.1",
+        en: &[
+            "Agents work together: they see who else works and where (⌃X T, the Team tab), ask each other and get the \
+             answer back.",
+            "A lead starts a small team of helpers — each in the sandbox, none with more rights than its lead — and \
+             takes their work over with `take_work`, judged like its own edits.",
+            "Fewer questions: `xargs` over listed files counts as reading.",
+            "Glut shows in the footer when a newer version is out (`/update`), and once what is new (`/news`).",
+        ],
+        de: &[
+            "Agenten arbeiten zusammen: Sie sehen, wer sonst arbeitet und wo (⌃X T, Reiter Team), fragen einander und \
+             bekommen die Antwort zurück.",
+            "Eine Leitung startet ein kleines Team von Helfern — jeder in der Sandbox, keiner mit mehr Rechten als die \
+             Leitung — und übernimmt ihre Arbeit mit `take_work`, geprüft wie eigene Änderungen.",
+            "Weniger Rückfragen: `xargs` über aufgezählte Dateien gilt als Lesen.",
+            "Glut zeigt im Fuß, wenn eine neuere Version da ist (`/update`), und einmal, was neu ist (`/news`).",
+        ],
+        fr: &[
+            "Les agents travaillent ensemble : ils voient qui d'autre travaille et où (⌃X T, l'onglet Équipe), se \
+             sollicitent et reçoivent la réponse.",
+            "Un meneur lance une petite équipe d'aides — chacune dans le bac à sable, aucune avec plus de droits que \
+             lui — et reprend leur travail avec `take_work`, jugé comme ses propres modifications.",
+            "Moins de questions : `xargs` sur des fichiers listés compte comme une lecture.",
+            "Glut indique dans le pied quand une nouvelle version est sortie (`/update`), et une fois ce qui est neuf \
+             (`/news`).",
+        ],
+        it: &[
+            "Gli agenti lavorano insieme: vedono chi altro lavora e dove (⌃X T, la scheda Team), si chiedono aiuto e \
+             ricevono la risposta.",
+            "Un capo avvia una piccola squadra di aiutanti — ognuno nella sandbox, nessuno con più diritti del capo — \
+             e \
+             ne prende il lavoro con `take_work`, giudicato come le proprie modifiche.",
+            "Meno domande: `xargs` su file elencati conta come lettura.",
+            "Glut mostra nel piè di pagina quando c'è una versione più nuova (`/update`), e una volta le novità \
+             (`/news`).",
+        ],
+        es: &[
+            "Los agentes trabajan juntos: ven quién más trabaja y dónde (⌃X T, la pestaña Equipo), se piden ayuda y \
+             reciben la respuesta.",
+            "Un líder inicia un pequeño equipo de ayudantes — cada uno en el sandbox, ninguno con más derechos que el \
+             líder — y toma su trabajo con `take_work`, juzgado como sus propios cambios.",
+            "Menos preguntas: `xargs` sobre archivos listados cuenta como lectura.",
+            "Glut muestra en el pie cuando hay una versión más nueva (`/update`), y una vez lo que es nuevo (`/news`).",
+        ],
+        zh: &[
+            "智能体协同工作：它们能看到还有谁在工作、在哪里工作（⌃X T，团队标签页），互相请求并收到回答。",
+            "负责人可以启动一个小助手团队——每个都在沙盒中，权限都不超过负责人——并用 `take_work` 接收它们的成果，像自己的修改一样接受审查。",
+            "更少的询问：对列出的文件使用 `xargs` 算作读取。",
+            "有新版本时 Glut 会在底栏提示（`/update`），并展示一次新内容（`/news`）。",
+        ],
+        ja: &[
+            "エージェントが協力します。ほかに誰がどこで作業しているかが見え（⌃X T、チームタブ）、互いに依頼して答えを受け取れます。",
+            "リーダーは小さなヘルパーチームを起動できます。各ヘルパーはサンドボックス内で動き、リーダー以上の権限は持ちません。成果は \
+             `take_work` で取り込み、自分の編集と同じように審査されます。",
+            "確認が減りました：列挙したファイルへの `xargs` は読み取りとして扱われます。",
+            "新しいバージョンが出るとフッターに表示され（`/update`）、新機能を一度だけ紹介します（`/news`）。",
+        ],
+        pt: &[
+            "Os agentes trabalham juntos: veem quem mais trabalha e onde (⌃X T, a aba Equipe), pedem ajuda uns aos \
+             outros e recebem a resposta.",
+            "Um líder inicia uma pequena equipe de ajudantes — cada um no sandbox, nenhum com mais direitos que o \
+             líder \
+             — e traz o trabalho deles com `take_work`, julgado como as próprias edições.",
+            "Menos perguntas: `xargs` sobre arquivos listados conta como leitura.",
+            "O Glut mostra no rodapé quando há uma versão mais nova (`/update`), e uma vez o que há de novo (`/news`).",
+        ],
+    },
+];

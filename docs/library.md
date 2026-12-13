@@ -5,7 +5,7 @@ it runs the tool-calling loop and reports every step as an `Event`. The program 
 This page covers what another program needs in order to do the same. The crate structure is described in
 [`architecture.md`](architecture.md), and the security model in [`security.md`](security.md).
 
-This page describes the code as it stands. The crate is at version `0.1.2`, and its API is not stable yet.
+This page describes the code as it stands. The crate is at version `0.2.0`, and its API is not stable yet.
 
 ## Adding the dependency
 
@@ -13,19 +13,20 @@ This page describes the code as it stands. The crate is at version `0.1.2`, and 
 
 ```toml
 [dependencies]
-glut = "0.1"
+glut = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde_json = "1"
 ```
 
-`glut` depends on `axiomata-files`, the guarded file service from the
-[Axiomata-Foundation](https://github.com/axiomata-labs/Axiomata-Foundation) repository, also on crates.io. A tree
-that has a checkout of the Foundation beside it can patch it to that checkout, so there is only one copy of its
-types:
+`glut` depends on `axiomata-files`, the guarded file service, and `axiomata-plugin`, the plugin host the Axiomata
+apps share — both from the [Axiomata-Foundation](https://github.com/axiomata-labs/Axiomata-Foundation) repository,
+also on crates.io. A tree that has a checkout of the Foundation beside it can patch them to that checkout, so there
+is only one copy of their types:
 
 ```toml
 [patch.crates-io]
 axiomata-files = { path = "../Axiomata-Foundation/crates/axiomata-files" }
+axiomata-plugin = { path = "../Axiomata-Foundation/crates/axiomata-plugin" }
 ```
 
 Feature `dev-keys` makes macOS builds read `~/.glut/credentials.json` too. Without it, only the Keychain is used. Leave
@@ -68,8 +69,8 @@ On other systems the call does nothing. `glut-tui`'s `main.rs` does exactly this
 - From `error`: `HarnessError`, a failure of the run itself (not of a tool).
 
 Most modules are public as well. The ones an embedder uses most are `setup`, `providers`, `permissions`, `tools`,
-`mcp`, `skills`, `agents`, `journal`, `results`, `snapshot`, `sandbox` and `cli`. The modules `lsp`, `refusals` and
-`task` are private, and so is `diagnostics` apart from the two re-exported types.
+`mcp`, `plugins`, `skills`, `agents`, `journal`, `results`, `snapshot`, `sandbox` and `cli`. The modules `lsp`,
+`refusals` and `task` are private, and so is `diagnostics` apart from the two re-exported types.
 
 ### Entry points
 
@@ -168,7 +169,8 @@ pub trait Tool: Send + Sync {
   as `error: <text>`.
 - `access` is what the gate judges. Choose the `Access` variant honestly: `Read { path }`, `Edit { path }`,
   `Bash { … }`, `Network { host }`, `Mcp { server, tool }`, `Own`, `Memory`, `GlutFile`, `Agent`, `Pane`, or `Other`
-  (known to the rules only by the tool's name).
+  (known to the rules only by the tool's name). `Plugin { plugin, tool }` belongs to a plugin's tools. An exhaustive
+  `match` on `Access` needs an arm for it.
 - `CallContext` carries the run's `stop` flag, the `gate`, and a `report` for images and chain parts.
 - `here()` is for a tool that keeps a current folder between calls, as the shell does. It returns the folder the next
   call starts in. When `Toolbox::extend` or `set_gate` finds such a tool, the toolbox tells the gate (crate-internal
@@ -214,6 +216,31 @@ stderr/stdin. Never let a model answer an `AskRequest`. An `MCP` form (`fill`) i
 
 `Gate::set_judge(Some(Arc<dyn Judge>))` adds a second model. It may only declare a sandboxed command a reader
 (`permissions::Judge`, see `classifier.rs`).
+
+`AskRequest::plugin` names the plugin whose command or read is asked about, and is `None` for every other ask (a
+struct literal needs the field). Show it: the owner answers a plugin there, not the model.
+
+### Plugins
+
+The module `plugins` puts the owner's WebAssembly plugins from `~/.glut/plugins` into a toolbox. It re-exports the
+shared host's types (`Plugins`, `Installed`, `Offer`, `Checked`, `LogSink`, `Source`, `ui`) and holds Glut's world
+(`WIT`), the rights (`TOOL`, `COMMAND`, `FILES`) and `root(home)`, the plugins' folder below a home.
+
+- `setup::owner_plugins().await` opens the owner's plugins, one engine per process (`plugins::owners`); it is `None`
+  where `~/.glut/plugins` does not exist. `setup::add_plugins(&mut tools, plugins).await` adds their tools after the
+  rest and returns a line for each tool or plugin left out, and why.
+- `setup::weigh_plugin_allowances(&tools)` lets the gate keep and weigh each plugin's lasting allowances
+  (`Gate::with_plugin_allowances`, `<id>/glut-allowed.json`). Call it only for a session a person sits at, never for
+  an unattended run.
+- A plugin's tool reports `Access::Plugin { plugin, tool }`, is named `plugin__<id>__<tool>` and runs in every mode
+  unless a `plugin__<id>` or `plugin__<id>__<tool>` rule denies or asks. Its calls into Glut are answered only inside
+  `run`, `run_continuing` or `resume`: the loop runs each as the model's own `bash`, `read_file` or `list_dir`, inside
+  `permissions::as_plugin` (`permissions::plugin()` says whose it is), with events under the id `<call>.<n>`. A
+  toolbox call outside a run gets every call into Glut refused.
+- `plugins::{allowed, keep_allowed, take_back_allowed, clear_allowed}` read and change a plugin's lasting allowances,
+  `plugins::page` and `handle` draw and drive its own page, and `plugins::log` returns the plugins' latest log lines.
+- `cli::Command::Plugin` is `glut plugin`; `cli::plugin` holds the functions it shares with the terminal UI's Plugins
+  tab (`back`, `switch`, …). A `match` over `cli::Command` needs the arm.
 
 ### Events
 
@@ -360,7 +387,7 @@ async fn run_once() -> Result<std::process::ExitCode, Box<dyn std::error::Error>
 To continue the conversation, call `run_continuing` with the returned `Vec<Message>`. For the owner's full setup (the
 settings files, skills, MCP servers, hooks, web search), follow the `run` path of `glut::cli` in
 `crates/glut/src/cli/mod.rs`: `build_gate`, `skills::Catalog::load`, `mcp::config::load` with
-`mcp::approval::permitted`, `setup::prepare` and `setup::toolbox`.
+`mcp::approval::permitted`, `setup::prepare`, `setup::toolbox` and `setup::add_plugins`.
 
 ## The event stream
 

@@ -101,10 +101,27 @@ leaves git's hooks and the like alone, and reaches the network only through Glut
 `⌃K` lists every key, `/` every command, `/help <command>` opens its page. `/language` switches among the eight
 languages; `--reader` (or `/reader`) is a mode for screen readers.
 
+## 7. A plugin
+
+Plugins add tools for the model. They are WebAssembly and reach your project only through Glut: what one runs or
+reads goes through the gate and the sandbox like the model's own commands. The first one runs your tests and hands the
+model only what failed:
+
+```sh
+glut plugin add axiomata-labs/glut-test-summary
+```
+
+Before it installs, Glut shows what the plugin is and the rights it asks for — here `tool`, `files`, `command` and
+`storage` — and waits for your yes. The next session offers its tool. When it runs the tests, the card names the
+plugin; "always" there holds for that plugin alone. `⌃X P` (or `/plugins`) opens the Plugins tab: each plugin's
+rights, its updates, its allowances and its own page.
+
 ## Where next
 
 - More agents: `⌃X 2` splits a second pane, `/bg` starts an agent in the background, `/send` writes to another pane.
 - `/arena` gives one task to several models and lets you take the best result.
 - `/loop` repeats a task until it is done; `/schedule` runs one while Glut is closed.
 - `/mcp`, `/skill`, `/role` and [configuration](configuration.md) for tools, skills and agents of your own.
+- `glut plugin` and the Plugins tab for [plugins](configuration.md#plugins), and how the
+  [security model](security.md#plugins) holds them.
 - [Editor plugins](editor-protocol.md) for Neovim, VS Code and JetBrains.
