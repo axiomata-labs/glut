@@ -125,8 +125,10 @@ the selection you work on and shows Glut's edits as the editor's own diffs, whic
   [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=axiomata-labs.glut) or
   [Open VSX](https://open-vsx.org/extension/axiomata-labs/glut), or `code --install-extension axiomata-labs.glut`.
   `⌥⌘G` (`Ctrl+Alt+G`) opens Glut and goes back to your file.
-- **JetBrains IDEs** (IntelliJ IDEA, PyCharm, … from 2026.1): Settings ▸ Plugins ▸ Marketplace, search *Glut*, or the
-  [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/37327-glut). `⌥⌘G` (`Ctrl+Alt+G`) as in VS Code.
+- **JetBrains IDEs** (IntelliJ IDEA, PyCharm, … from 2026.1):
+  [glut-jetbrains](https://github.com/axiomata-labs/glut-jetbrains) — Settings ▸ Plugins ▸ Marketplace, search
+  *Glut*, once JetBrains has reviewed it; till then built from its source, as its README says.
+  `⌥⌘G` (`Ctrl+Alt+G`) as in VS Code.
   Set Settings ▸ Tools ▸ Terminal ▸ Line height to 1.0, or Glut's frames show gaps.
 - **Neovim** (0.11 or later): [glut.nvim](https://github.com/axiomata-labs/glut.nvim), with lazy.nvim:
 
