@@ -306,7 +306,10 @@ impl Shelf {
                     .as_mut()
                     .filter(|shown| shown.id == id && shown.asked == asked)
                 {
+                    // The plugin's answer says what holds now: what was typed went with the event (a value kept
+                    // or refused), so the fields show the page's own values again.
                     shown.page = Some(page);
+                    shown.fields.clear();
                 }
                 self.clamp();
                 None
@@ -495,7 +498,8 @@ impl Shelf {
         self.reload_page(None, reports);
     }
 
-    /// The opened page asked for again, after `event` if one: what was typed into it goes with the old page.
+    /// The opened page asked for again, after `event` if one: what was typed into it goes with the event, and the
+    /// new page's values replace it once the answer comes.
     fn reload_page(&mut self, event: Option<ui::Event>, reports: &mpsc::UnboundedSender<Report>) {
         self.asks += 1;
         let asked = self.asks;
@@ -1327,6 +1331,34 @@ mod tests {
         };
         shelf.step(newer, &reports);
         assert!(matches!(shelf.page.as_ref().unwrap().page, Some(Err(_))));
+    }
+
+    #[test]
+    fn the_plugins_answer_replaces_what_was_typed() {
+        // The owner typed 0, then "Back to the defaults": the plugin kept 600 and its page says so, not the 0.
+        let (reports, _) = mpsc::unbounded_channel();
+        let mut shelf = Shelf {
+            page: Some(PageShown {
+                id: "test".into(),
+                asked: 3,
+                page: Some(Ok(page())),
+                fields: HashMap::from([("cmd".to_owned(), "0".to_owned())]),
+            }),
+            ..Shelf::default()
+        };
+        let answer = Step::Page {
+            id: "test".into(),
+            asked: 3,
+            page: Ok(page()),
+        };
+        shelf.step(answer, &reports);
+        let shown = shelf.page.as_ref().unwrap();
+        assert!(shown.fields.is_empty());
+        let page = shown.page.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(
+            fields_of(page, &shown.fields),
+            fields_of(page, &HashMap::new())
+        );
     }
 
     #[test]
