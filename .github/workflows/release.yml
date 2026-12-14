@@ -22,9 +22,12 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The largest program a release takes, in bytes: under 60 MB (52.5 MB for macOS arm64 at 0.2.0, with the
-  # WebAssembly runtime the plugins need).
+  # The largest program a release takes, in bytes: under 60 MB. The WebAssembly runtime the plugins need took 0.2.0
+  # past it without link-time optimisation (Linux x86_64 60.6 MB); with it, macOS arm64 went from 52.5 to 43.0 MB.
   MOST_BYTES: "60000000"
+  # One optimisation across every crate, dead code left out: smaller, never slower, only the release's build longer.
+  CARGO_PROFILE_RELEASE_LTO: "fat"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
   # The released program without its symbol tables (a static Linux build: 48 MB with them, 37 without); a local
   # build keeps them for its backtraces.
   CARGO_PROFILE_RELEASE_STRIP: "symbols"
@@ -72,7 +75,8 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Link-time optimisation over one codegen unit makes the build much longer than the plain one.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
