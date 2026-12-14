@@ -24,8 +24,14 @@
 <h2 id="links">Links to other sites</h2>
 <p>Links to GitHub and others take you to their sites, where their privacy policies apply.</p>
 <h2 id="glut">The program Glut</h2>
-<p>Glut itself sends nothing to the provider of these pages. It talks only to the model providers you set up and the
-  services you allow it; what it sends there is governed by their terms.</p>
+<p>Glut talks to the model providers you set up and the services you allow it; what it sends there is governed by
+  their terms. At most once a day it reads the newest version's number from these pages (<code>latest.txt</code>);
+  that request lands in the web server's logs like any page view (see above) and carries nothing else of yours. It
+  asks GitHub whether your Glut plugins have newer versions. <code>/update off</code> turns both off.</p>
+<h2 id="editor">The editor plugins</h2>
+<p>The plugins for VS Code, JetBrains IDEs and Neovim collect nothing and send nothing over the network: they talk only
+  to Glut on your own machine (through <code>127.0.0.1</code>). Where you get them from a marketplace (Visual Studio
+  Marketplace, Open VSX, JetBrains Marketplace), its privacy policy applies there.</p>
 <h2 id="rights">Your rights</h2>
 <p>You have the right of access, rectification, erasure, restriction, portability and objection (Art. 15–21 GDPR), and
   you may complain to a data protection authority, such as

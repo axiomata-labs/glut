@@ -24,8 +24,15 @@
 <h2 id="links">Links zu anderen Seiten</h2>
 <p>Links zu GitHub und anderen führen dich zu deren Angeboten; dort gelten deren Datenschutzerklärungen.</p>
 <h2 id="glut">Das Programm Glut</h2>
-<p>Glut selbst sendet nichts an den Anbieter dieser Seiten. Es spricht nur mit den Modell-Anbietern, die du einrichtest,
-  und mit den Diensten, die du ihm erlaubst; was dabei übertragen wird, regeln deren Bedingungen.</p>
+<p>Glut spricht mit den Modell-Anbietern, die du einrichtest, und mit den Diensten, die du ihm erlaubst; was dabei
+  übertragen wird, regeln deren Bedingungen. Höchstens einmal am Tag liest Glut von diesen Seiten die Nummer der
+  neuesten Version (<code>latest.txt</code>); diese Abfrage landet wie jeder Seitenaufruf im Protokoll des Webservers
+  (siehe oben) und enthält sonst nichts von dir. Ob es neue Versionen deiner Glut-Plugins gibt, fragt es bei GitHub
+  nach. Mit <code>/update off</code> schaltest du beides ab.</p>
+<h2 id="editor">Die Editor-Plugins</h2>
+<p>Die Plugins für VS Code, JetBrains-IDEs und Neovim erfassen nichts und senden nichts ins Netz: Sie sprechen nur
+  mit Glut auf deinem eigenen Rechner (über <code>127.0.0.1</code>). Lädst du sie aus einem Marktplatz (Visual Studio
+  Marketplace, Open VSX, JetBrains Marketplace), gelten dort dessen Datenschutzerklärungen.</p>
 <h2 id="rechte">Deine Rechte</h2>
 <p>Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung, Datenübertragbarkeit und
   Widerspruch (Art. 15–21 DSGVO), und du kannst dich bei einer Datenschutz-Aufsichtsbehörde beschweren, etwa beim

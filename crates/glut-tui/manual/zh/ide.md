@@ -1,5 +1,7 @@
 Glut 旁边的编辑器：装了 glut.nvim 插件的 Neovim、VS Code（以及 Cursor、Windsurf），或装有 Glut 自己插件的 JetBrains IDE。
 
+获取方式：在 VS Code 及其衍生版中安装 Axiomata Labs 的扩展「Glut」（Visual Studio Marketplace 或 Open VSX：axiomata-labs.glut）；在 JetBrains IDE 中打开 Settings ▸ Plugins ▸ Marketplace 搜索「Glut」；Neovim 用 github.com/axiomata-labs/glut.nvim。
+
 /ide — Glut 连着哪个编辑器，哪些合适
 /ide on — 连接（有多个合适时会询问）
 /ide off — 在本次会话中断开

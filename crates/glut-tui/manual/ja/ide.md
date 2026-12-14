@@ -1,5 +1,7 @@
 Glut の隣のエディター：プラグイン glut.nvim を入れた Neovim、VS Code（Cursor、Windsurf も）、または Glut 独自のプラグインを入れた JetBrains IDE。
 
+入手先：VS Code とその派生では Axiomata Labs の拡張機能「Glut」（Visual Studio Marketplace または Open VSX：axiomata-labs.glut）、JetBrains IDE では Settings ▸ Plugins ▸ Marketplace で「Glut」、Neovim では github.com/axiomata-labs/glut.nvim。
+
 /ide — Glut がどのエディターに接続しているか、どれが合うか
 /ide on — 接続（複数合うときは尋ねる）
 /ide off — このセッションで切断

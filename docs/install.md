@@ -108,6 +108,11 @@ Linux above. WSL1 has no namespaces, so the sandbox needs WSL2 (`wsl --set-versi
 - VS Code reaches Glut in WSL through its WSL remote; a JetBrains IDE on Windows only with WSL's mirrored networking.
 - A native Windows build, with a sandbox of Windows' own, is planned.
 
+## Your editor
+
+The plugins for VS Code (and its forks), JetBrains IDEs and Neovim come from their own marketplaces; how to install
+each is in [Getting started](getting-started.md#8-your-editor).
+
 ## Checking it
 
 ```sh

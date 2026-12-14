@@ -1,5 +1,7 @@
 Dein Editor neben Glut: Neovim mit dem Plugin glut.nvim, VS Code (auch Cursor, Windsurf) oder eine JetBrains-IDE mit Gluts eigenem Plugin.
 
+Wo es sie gibt: in VS Code und seinen Ablegern die Erweiterung „Glut“ von Axiomata Labs (Visual Studio Marketplace oder Open VSX: axiomata-labs.glut), in einer JetBrains-IDE Settings ▸ Plugins ▸ Marketplace, „Glut“; für Neovim github.com/axiomata-labs/glut.nvim.
+
 /ide — mit welchem Editor Glut verbunden ist, und welche passen
 /ide on — verbinden (fragt, wenn mehrere passen)
 /ide off — für diese Session trennen

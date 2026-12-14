@@ -116,6 +116,28 @@ Before it installs, Glut shows what the plugin is and the rights it asks for —
 plugin; "always" there holds for that plugin alone. `⌃X P` (or `/plugins`) opens the Plugins tab: each plugin's
 rights, its updates, its allowances and its own page.
 
+## 8. Your editor
+
+Glut runs beside your editor: in its terminal, or in any terminal in the same folder. A plugin tells Glut the file and
+the selection you work on and shows Glut's edits as the editor's own diffs, which you may change before you answer.
+
+- **VS Code** and its forks (VSCodium, Cursor, Windsurf): install *Glut* by Axiomata Labs from the
+  [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=axiomata-labs.glut) or
+  [Open VSX](https://open-vsx.org/extension/axiomata-labs/glut), or `code --install-extension axiomata-labs.glut`.
+  `⌥⌘G` (`Ctrl+Alt+G`) opens Glut and goes back to your file.
+- **JetBrains IDEs** (IntelliJ IDEA, PyCharm, … from 2026.1): Settings ▸ Plugins ▸ Marketplace, search *Glut*, or the
+  [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/37327-glut). `⌥⌘G` (`Ctrl+Alt+G`) as in VS Code.
+  Set Settings ▸ Tools ▸ Terminal ▸ Line height to 1.0, or Glut's frames show gaps.
+- **Neovim** (0.11 or later): [glut.nvim](https://github.com/axiomata-labs/glut.nvim), with lazy.nvim:
+
+  ```lua
+  { "axiomata-labs/glut.nvim", config = function() require("glut").setup() end }
+  ```
+
+Glut connects by itself as it starts where one editor fits; `/ide` shows which, and "⧉" in the footer says it is
+connected. The plugins collect nothing and talk only to Glut, on your own machine. Zed and other editors with the
+Agent Client Protocol start Glut as `glut acp`.
+
 ## Where next
 
 - More agents: `⌃X 2` splits a second pane, `/bg` starts an agent in the background, `/send` writes to another pane.
@@ -124,4 +146,4 @@ rights, its updates, its allowances and its own page.
 - `/mcp`, `/skill`, `/role` and [configuration](configuration.md) for tools, skills and agents of your own.
 - `glut plugin` and the Plugins tab for [plugins](configuration.md#plugins), and how the
   [security model](security.md#plugins) holds them.
-- [Editor plugins](editor-protocol.md) for Neovim, VS Code and JetBrains.
+- The [editor protocol](editor-protocol.md), for a plugin of your own.
