@@ -16,9 +16,12 @@ use crate::host::Signal;
 use crate::input::Input;
 use crate::picker::{Facts, Item, Pick, Picker};
 use crate::prefs::{self, Prefs};
+pub(crate) use crate::said::parse_tokens;
 use crate::select::{self, Copied, Point, Selection};
+pub(crate) use crate::session::reason;
 use crate::session::{self, Engine, Parts, Report};
 use crate::store::Session;
+pub use crate::tell::Sender;
 use crate::transcript::{Thinking, Tone, Transcript};
 
 /// How long a second Ctrl+C has to come to quit.
@@ -39,27 +42,6 @@ type Read = (
 
 /// The most messages of other panes' models held in one pane for the owner's Enter (T36c).
 pub const MOST_HELD: usize = 5;
-
-/// What a pane's model could do when it wrote to another pane (T36c): a message waiting for a turn's end goes on only
-/// if the receiving pane is still no wider than this by then.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Sender {
-    pub looseness: u8,
-    pub granted: Vec<String>,
-    /// The rules of its pane's role; `None` without one.
-    pub role: Option<Vec<String>>,
-}
-
-impl Sender {
-    /// A sender that may do nothing (T83): what a message of another window without its rights counts as.
-    pub fn nothing() -> Self {
-        Sender {
-            looseness: 0,
-            granted: Vec::new(),
-            role: Some(Vec::new()),
-        }
-    }
-}
 
 /// When a message from another pane is taken (T36b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -915,7 +897,7 @@ impl App {
             thinking: self.transcript.thinking,
             ..Transcript::default()
         };
-        session.transcript(&mut self.transcript);
+        self.transcript.replay(&session);
         let when = session
             .updated
             .with_timezone(&chrono::Local)
@@ -5734,7 +5716,7 @@ impl App {
             thinking: self.transcript.thinking,
             ..Transcript::default()
         };
-        self.session.transcript(&mut self.transcript);
+        self.transcript.replay(&self.session);
         self.selection = None;
         self.search = None;
         self.queue.clear();
@@ -9418,29 +9400,6 @@ fn model_detail(model: &models::ModelInfo, plan: bool) -> String {
     parts.join(" · ")
 }
 
-/// The largest window `/context` takes: far above any model's today, a stop for a slip of the finger.
-const MAX_WINDOW: u32 = 64 * 1024 * 1024;
-
-/// A token count as the owner types it: `65536`, `64k`, `1.5M` — digits and one point, a k or an M.
-pub(crate) fn parse_tokens(text: &str) -> Option<u32> {
-    let text = text.trim().to_lowercase();
-    let (number, factor) = match text.strip_suffix('k') {
-        Some(number) => (number, 1024.0),
-        None => match text.strip_suffix('m') {
-            Some(number) => (number, 1024.0 * 1024.0),
-            None => (text.as_str(), 1.0),
-        },
-    };
-    let plain = !number.is_empty()
-        && number.chars().all(|c| c.is_ascii_digit() || c == '.')
-        && number.chars().filter(|c| *c == '.').count() <= 1;
-    if !plain {
-        return None;
-    }
-    let tokens = (number.parse::<f64>().ok()? * factor).round();
-    (tokens >= 1.0 && tokens <= f64::from(MAX_WINDOW)).then_some(tokens as u32)
-}
-
 /// What `/secrets` changed, as the model is told it with the owner's next message (T58).
 #[derive(Debug, Clone, Copy)]
 enum Told {
@@ -9477,19 +9436,6 @@ fn waits(name: &str, rest: &str) -> bool {
         name,
         "compact" | "clear" | "handoff" | "resume" | "init" | "skill"
     ) || (name == "context" && !rest.is_empty())
-}
-
-/// A finish reason in words.
-pub(crate) fn reason(reason: FinishReason) -> &'static str {
-    match reason {
-        FinishReason::Answered => tr!(ended_answered),
-        FinishReason::MaxTurns => tr!(ended_steps),
-        FinishReason::Timeout => tr!(ended_time),
-        FinishReason::Cancelled => tr!(stopped),
-        FinishReason::Failed => tr!(ended_failed),
-        FinishReason::Refused => tr!(ended_refused),
-        FinishReason::Budget => tr!(ended_budget),
-    }
 }
 
 /// How long the providers' ids read for a completion stand before they are read again.

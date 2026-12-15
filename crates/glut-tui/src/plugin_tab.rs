@@ -20,6 +20,7 @@ use ratatui::text::{Line, Span};
 use tokio::sync::mpsc;
 
 use crate::session::Report;
+pub use crate::session::Step;
 use crate::theme;
 use crate::transcript::{clean, cut, wrap};
 
@@ -32,29 +33,6 @@ const INDENT: usize = 2;
 /// How long a question stands before a key may answer it: a key pressed for something else as it appeared is not
 /// its answer.
 const ANSWERABLE_AFTER: Duration = Duration::from_millis(400);
-
-/// What the work beside the screen came to.
-pub enum Step {
-    /// The tab's own plugins opened, or why not.
-    Opened(Result<Arc<Plugins>, String>),
-    /// A plugin's page as it is now, or after what the owner did on it; `asked` numbers the request, so an older
-    /// answer arriving late never replaces a newer one.
-    Page {
-        id: String,
-        asked: u64,
-        page: Result<ui::Page, String>,
-    },
-    /// A look for an update: none, one, or why not.
-    Looked {
-        id: String,
-        offer: Result<Option<Box<Offer>>, String>,
-    },
-    /// A change of plugin `id` done beside the screen: what to say, or why not.
-    Done {
-        id: String,
-        said: Result<String, String>,
-    },
-}
 
 /// A question the next key answers, about the plugin it names — never another one the list moved under it: `y` says
 /// yes, any other key no.

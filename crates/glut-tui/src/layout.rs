@@ -194,6 +194,31 @@ pub fn forget(home: &Path, cwd: &Path) {
     let _ = std::fs::remove_file(path(home, cwd));
 }
 
+/// The most panes on the screen (T36f): the main one and six beside it, two rows of three.
+pub const MOST: usize = 7;
+
+/// The main pane's share of the width, in percent: where it starts, how far `⌃X {`/`⌃X }` move it, its bounds.
+pub const SHARE: u16 = 50;
+
+pub const SHARE_STEP: i16 = 5;
+
+pub const SHARE_LEAST: u16 = 20;
+
+pub const SHARE_MOST: u16 = 80;
+
+/// Whether `word` can name a background agent: lower-case letters, digits and dashes, a letter first — never a pane's
+/// number.
+pub fn is_name(word: &str) -> bool {
+    // `/send` and `/bg` read these words as their own.
+    const RESERVED: [&str; 4] = ["plan", "here", "tree", "as"];
+    !RESERVED.contains(&word)
+        && word.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && word.len() <= 32
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

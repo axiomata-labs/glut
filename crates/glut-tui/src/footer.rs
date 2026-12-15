@@ -4,9 +4,9 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
+pub use crate::choices::{Separators, lenient};
 use crate::theme;
 
 /// Powerline's arrow after a segment (U+E0B0, a private-use glyph only patched fonts and some terminals draw).
@@ -17,49 +17,9 @@ const ARROW_LEFT: &str = "\u{e0b2}";
 /// meet, pointed only at its inner end, toward the middle of the line (the owner's prompt, Powerlevel10k).
 const ROUND_LEFT: &str = "\u{e0b6}";
 const ROUND_RIGHT: &str = "\u{e0b4}";
-/// Powerline's branch glyph (U+E0A0); the plain footer has Unicode's own branch sign.
-const BRANCH_POWERLINE: &str = "\u{e0a0}";
-const BRANCH_PLAIN: &str = "⎇";
 /// The share of where the run compacts from which the context glows, and from which it is the fault colour.
 const CONTEXT_HEED: f64 = 0.8;
 const CONTEXT_FAULT: f64 = 0.95;
-
-/// How the segments are joined (`/footer`, kept in `prefs.json`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Separators {
-    Powerline,
-    Plain,
-}
-
-impl Separators {
-    pub fn label(self) -> &'static str {
-        match self {
-            Separators::Powerline => "powerline",
-            Separators::Plain => "plain",
-        }
-    }
-
-    pub fn branch_sign(self) -> &'static str {
-        match self {
-            Separators::Powerline => BRANCH_POWERLINE,
-            Separators::Plain => BRANCH_PLAIN,
-        }
-    }
-}
-
-/// A kept choice as `prefs.json` holds it, leniently: a value this Glut does not know (a hand's typo, a later Glut's
-/// word) is no choice, rather than a file whose every other pref is lost.
-///
-/// # Errors
-///
-/// Never for a value; only what the reader itself fails at.
-pub fn lenient<'de, D: serde::Deserializer<'de>>(
-    reader: D,
-) -> Result<Option<Separators>, D::Error> {
-    let value = Option::<serde_json::Value>::deserialize(reader)?;
-    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
-}
 
 /// The separators for a terminal that names itself so, and the terminal they were chosen for: no program can ask a
 /// font for its glyphs, but Ghostty, WezTerm and kitty draw Powerline's themselves whatever the font.

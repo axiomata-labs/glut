@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
+pub use crate::choices::Drawing;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use tokio::sync::mpsc::UnboundedSender;
@@ -148,37 +149,6 @@ pub fn open(path: &Path) -> Result<(), String> {
     // Waited for beside the screen: no process left behind, no frame held up.
     std::thread::spawn(move || child.wait());
     Ok(())
-}
-
-/// How images are drawn (T46, `/images`, kept in `prefs.json`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Drawing {
-    /// The real image, where the terminal speaks a graphics protocol; half blocks elsewhere.
-    Inline,
-    /// True-colour half blocks, everywhere.
-    Blocks,
-    /// The image's line alone.
-    Off,
-}
-
-impl Drawing {
-    pub fn parse(word: &str) -> Option<Drawing> {
-        match word {
-            "inline" => Some(Drawing::Inline),
-            "blocks" => Some(Drawing::Blocks),
-            "off" => Some(Drawing::Off),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Drawing::Inline => "inline",
-            Drawing::Blocks => "blocks",
-            Drawing::Off => "off",
-        }
-    }
 }
 
 /// The way chosen, as its number: 0 inline, 1 blocks, 2 off.

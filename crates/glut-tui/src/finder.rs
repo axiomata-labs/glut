@@ -295,6 +295,11 @@ pub fn project_of(cwd: &Path) -> String {
     ))
 }
 
+/// A character in lower case, one for one.
+pub fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

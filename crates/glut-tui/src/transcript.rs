@@ -6,10 +6,15 @@
 //! keeps a stream of its own that the owner opens as a view; a subagent's subagents are tiles in that stream.
 
 use glut::Event;
+use glut::model::Role;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
+use crate::store::Session;
+pub use crate::text::{
+    Thinking, Tone, clean, cut, glut_note, hides, text_width, tokens_short, wrap,
+};
 use crate::theme;
 
 /// The tool that starts a subagent.
@@ -212,31 +217,6 @@ fn innermost(event: &Event) -> &Event {
     }
 }
 
-/// How much of the model's thinking the stream shows (T8; `/thinking`, Ctrl+T).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Thinking {
-    /// None of it.
-    Off,
-    /// One line per block; a click opens one.
-    #[default]
-    Folded,
-    /// Every block open; a click folds one.
-    Open,
-}
-
-/// A note's colour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Quiet,
-    Fault,
-    Fine,
-    /// Worth a look, no fault: in Glut's orange (T42, a guide grown too large).
-    Heed,
-    /// From the pane or agent of this number (T84): in its hue.
-    Pane(u8),
-}
-
 /// A block and its wrapped lines for the width they were made for.
 #[derive(Debug, Clone)]
 pub struct Block {
@@ -319,6 +299,63 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// `session`'s stream as it was: the owner's messages, the answers, a line for each tool call with its result.
+    pub fn replay(&mut self, session: &Session) {
+        for message in &session.conversation {
+            match message.role {
+                Role::User => {
+                    if let Some(text) = &message.content {
+                        self.push(Kind::Owner(text.clone()));
+                        // Its images under the words, as they stood when it was sent (T46).
+                        for image in &message.images {
+                            self.push(Kind::Picture(image.clone()));
+                        }
+                    }
+                }
+                Role::Assistant => {
+                    if let Some(text) = message
+                        .content
+                        .as_deref()
+                        .filter(|text| !text.trim().is_empty())
+                    {
+                        self.push(Kind::Answer {
+                            text: text.to_owned(),
+                            streaming: false,
+                        });
+                    }
+                    for call in &message.tool_calls {
+                        self.take(&glut::Event::ToolCall {
+                            turn: 0,
+                            id: call.id.clone(),
+                            name: call.function.name.clone(),
+                            arguments: call.function.arguments.clone(),
+                        });
+                    }
+                }
+                Role::Tool => {
+                    if let Some(id) = &message.tool_call_id {
+                        let output = message.content.clone().unwrap_or_default();
+                        self.take(&glut::Event::ToolResult {
+                            turn: 0,
+                            id: id.clone(),
+                            name: String::new(),
+                            // A failed call's result says so in the loop's own words (AGENTS.md: the `error: `
+                            // prefix): read back, it fails again rather than standing as done.
+                            ok: !output.starts_with("error: "),
+                            output,
+                            truncated: false,
+                        });
+                        // The images it showed, under it (T46).
+                        self.show_pictures(id, &message.images);
+                    }
+                }
+                Role::System => {}
+            }
+        }
+        // A call whose answer the conversation does not hold was cut off — a subagent's tile too.
+        self.settle();
+    }
+
     /// The images a tool's answer showed (T46), under its call — once, when the turn's conversation is back. Returns
     /// where they went in and how many: blocks after them moved on by that many.
     pub fn show_pictures(
@@ -839,25 +876,6 @@ fn target_of(arguments: &str) -> String {
     cut(&line, 160)
 }
 
-/// `text` cut to `max` cells, with an ellipsis when it was longer.
-pub(crate) fn cut(text: &str, max: usize) -> String {
-    if text.width() <= max {
-        return text.to_owned();
-    }
-    let mut short = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let cells = cell_width(c);
-        if used + cells + 1 > max {
-            break;
-        }
-        short.push(c);
-        used += cells;
-    }
-    short.push('…');
-    short
-}
-
 /// A block as lines of the screen's width.
 fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
     let width = usize::from(width.max(8));
@@ -1146,178 +1164,6 @@ fn tile(agent: &Agent, width: usize, lines: &mut Vec<Line<'static>>) {
         Span::styled(hint, theme::quiet()),
         Span::styled(" ─╯", style),
     ]));
-}
-
-/// A count as people read it: 840, 1.2k.
-pub(crate) fn tokens_short(count: usize) -> String {
-    if count < 1000 {
-        count.to_string()
-    } else {
-        format!("{}k", glut::lang::decimal(count as f64 / 1000.0, 1))
-    }
-}
-
-/// `text` broken into rows of at most `width` cells: at spaces where it can (the spaces at a break dropped), inside a
-/// word where it must. What a model or a tool sent is shown, never obeyed: control characters become spaces, and
-/// characters that turn or hide text (bidi overrides, zero-width marks) are left out — an asked command must read as
-/// it would run.
-pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut rows = Vec::new();
-    for line in clean(text).split('\n') {
-        let mut row = String::new();
-        let mut used = 0;
-        // After a break the spaces that caused it are dropped; a line's own indentation is kept.
-        let mut broke = false;
-        for part in parts(line) {
-            let part_width: usize = part.chars().map(cell_width).sum();
-            if part.starts_with(' ') {
-                if broke && used == 0 {
-                    continue;
-                }
-                if used + part_width > width {
-                    rows.push(std::mem::take(&mut row).trim_end().to_owned());
-                    used = 0;
-                    broke = true;
-                    continue;
-                }
-                row.push_str(part);
-                used += part_width;
-                continue;
-            }
-            if used + part_width > width && used > 0 {
-                rows.push(std::mem::take(&mut row).trim_end().to_owned());
-                used = 0;
-                broke = true;
-            }
-            for c in part.chars() {
-                let cells = cell_width(c);
-                if used + cells > width && used > 0 {
-                    rows.push(std::mem::take(&mut row));
-                    used = 0;
-                    broke = true;
-                }
-                row.push(c);
-                used += cells;
-            }
-        }
-        rows.push(row);
-    }
-    rows
-}
-
-/// `text` as it may reach the terminal: control characters (but the line break) as spaces, characters that reorder or
-/// hide text left out.
-pub fn clean(text: &str) -> String {
-    text.chars()
-        .filter(|c| !hides(*c))
-        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
-        .collect()
-}
-
-/// Bidi controls and zero-width characters: they make what is shown differ from what is there.
-pub(crate) fn hides(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{feff}'
-            // T74b: drawn as nothing too, or as a blank — a 🔑 card's command shows every character it holds.
-            | '\u{00ad}'
-            | '\u{034f}'
-            | '\u{061c}'
-            | '\u{115f}'
-            | '\u{1160}'
-            | '\u{180e}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{2800}'
-            | '\u{3164}'
-            | '\u{ffa0}'
-            | '\u{e0000}'..='\u{e007f}'
-    )
-}
-
-/// A text's cells on the terminal: a Chinese or Japanese character takes two.
-pub(crate) fn text_width(text: &str) -> usize {
-    text.chars().map(cell_width).sum()
-}
-
-/// A character's cells.
-fn cell_width(c: char) -> usize {
-    c.width().unwrap_or(0)
-}
-
-/// `line` as runs of spaces and runs of everything else, in order — a run of Chinese or Japanese parted where a row
-/// may break inside it (`linebreak::between`).
-fn parts(line: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut in_space = None;
-    let mut last = None;
-    for (at, c) in line.char_indices() {
-        let space = c == ' ';
-        let breaks = !space
-            && in_space == Some(false)
-            && last.is_some_and(|before| crate::linebreak::between(before, c));
-        if in_space.is_some_and(|was| was != space) || breaks {
-            parts.push(&line[start..at]);
-            start = at;
-        }
-        in_space = Some(space);
-        last = Some(c);
-    }
-    if start < line.len() {
-        parts.push(&line[start..]);
-    }
-    parts
-}
-
-/// What Glut itself says of a step of the run, as a line in the stream: a summary made, a word to the model, an
-/// error, a mode left — shared with an editor's session (T64b), which says the same.
-pub fn glut_note(event: &Event) -> Option<(String, Tone)> {
-    Some(match event {
-        Event::Compacted {
-            before_tokens,
-            after_tokens,
-            prepared,
-            ..
-        } => (
-            format!(
-                "{}{}",
-                tr!(
-                    compacted_tokens,
-                    before = before_tokens / 1000,
-                    after = after_tokens / 1000
-                ),
-                if *prepared {
-                    tr!(compacted_prepared)
-                } else {
-                    ""
-                }
-            ),
-            Tone::Quiet,
-        ),
-        // Glut spoke to the model in its own words (T73): a quiet line, so the owner knows why it went on.
-        Event::Nudged { kind, .. } => (
-            match kind {
-                glut::NudgeKind::Reminder => tr!(nudged_reminder),
-                glut::NudgeKind::NoList => tr!(nudged_no_list),
-                glut::NudgeKind::Pressed => tr!(nudged_pressed),
-                glut::NudgeKind::OpenItems => tr!(nudged_open),
-                glut::NudgeKind::Announced => tr!(nudged_announced),
-                glut::NudgeKind::Repeated => tr!(nudged_repeated),
-                glut::NudgeKind::Reading => tr!(nudged_reading),
-            }
-            .to_owned(),
-            Tone::Quiet,
-        ),
-        Event::Error { message } => (message.clone(), Tone::Fault),
-        Event::ModeChanged { mode, .. } => (tr!(mode_now, mode = mode).to_string(), Tone::Fine),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -1697,5 +1543,57 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_kept_conversation_comes_back_as_the_stream_it_was() {
+        let call: glut::ToolCall = serde_json::from_value(serde_json::json!({
+            "id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a.rs\"}"}
+        }))
+        .unwrap();
+        let mut answer = glut::Message::user("");
+        answer.role = glut::model::Role::Assistant;
+        answer.content = Some("Let me look.".into());
+        answer.tool_calls = vec![call];
+        let mut result = glut::Message::user("fn main() {}");
+        result.role = glut::model::Role::Tool;
+        result.tool_call_id = Some("c1".into());
+        let failed_call: glut::ToolCall = serde_json::from_value(serde_json::json!({
+            "id": "c2", "type": "function", "function": {"name": "task", "arguments": "{\"description\":\"x\"}"}
+        }))
+        .unwrap();
+        let mut again = glut::Message::user("");
+        again.role = glut::model::Role::Assistant;
+        again.tool_calls = vec![failed_call];
+        let mut failed =
+            glut::Message::user("error: the subagent stopped without answering: Timeout");
+        failed.role = glut::model::Role::Tool;
+        failed.tool_call_id = Some("c2".into());
+        let mut session = Session::new(std::path::Path::new("/w"), "p", "m");
+        session.conversation = vec![
+            glut::Message::user("Look at a.rs"),
+            answer,
+            result,
+            again,
+            failed,
+        ];
+        let mut transcript = Transcript::default();
+        transcript.replay(&session);
+        let kinds: Vec<&str> = transcript
+            .blocks
+            .iter()
+            .map(|block| match &block.kind {
+                Kind::Owner(_) => "owner",
+                Kind::Answer { .. } => "answer",
+                Kind::Tool {
+                    state: ToolState::Done,
+                    ..
+                } => "tool done",
+                Kind::Agent(agent) if agent.state == ToolState::Failed => "agent failed",
+                _ => "other",
+            })
+            .collect();
+        // A result in the loop's words of failure comes back failed, not done.
+        assert_eq!(kinds, ["owner", "answer", "tool done", "agent failed"]);
     }
 }

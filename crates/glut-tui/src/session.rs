@@ -1756,6 +1756,69 @@ pub fn for_tests() -> (Parts, Engine) {
     (parts, engine)
 }
 
+/// A piece of a side question's answer, or its end.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Came {
+    Text(String),
+    Thinking(String),
+    Done(Result<Answered, String>),
+}
+
+/// How a side question's call ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answered {
+    pub usage: Usage,
+    /// The whole text, for a model that did not stream it.
+    pub text: Option<String>,
+    /// The model called a tool (or wrote one in its raw markup): dropped, never run.
+    pub wanted_tools: bool,
+}
+
+/// What a review covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Since before the latest turn that changed files.
+    Turn,
+    /// Since before the session's first turn that changed files.
+    Session,
+}
+
+/// What the work beside the screen came to.
+pub enum Step {
+    /// The tab's own plugins opened, or why not.
+    Opened(Result<Arc<glut::plugins::Plugins>, String>),
+    /// A plugin's page as it is now, or after what the owner did on it; `asked` numbers the request, so an older
+    /// answer arriving late never replaces a newer one.
+    Page {
+        id: String,
+        asked: u64,
+        page: Result<glut::plugins::ui::Page, String>,
+    },
+    /// A look for an update: none, one, or why not.
+    Looked {
+        id: String,
+        offer: Result<Option<Box<glut::plugins::Offer>>, String>,
+    },
+    /// A change of plugin `id` done beside the screen: what to say, or why not.
+    Done {
+        id: String,
+        said: Result<String, String>,
+    },
+}
+
+/// A finish reason in words.
+pub fn reason(reason: FinishReason) -> &'static str {
+    match reason {
+        FinishReason::Answered => tr!(ended_answered),
+        FinishReason::MaxTurns => tr!(ended_steps),
+        FinishReason::Timeout => tr!(ended_time),
+        FinishReason::Cancelled => tr!(stopped),
+        FinishReason::Failed => tr!(ended_failed),
+        FinishReason::Refused => tr!(ended_refused),
+        FinishReason::Budget => tr!(ended_budget),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

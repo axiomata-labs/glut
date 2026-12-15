@@ -13,6 +13,7 @@ use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 
 use crate::session::Report;
+pub use crate::session::{Answered, Came};
 use crate::transcript::{Block, Kind, Tone, Transcript};
 
 /// How much of the turn under way the question carries, its newest part.
@@ -209,24 +210,6 @@ fn stood(state: crate::transcript::ToolState) -> &'static str {
         ToolState::Failed => "failed",
         ToolState::Refused => "refused",
     }
-}
-
-/// A piece of a side question's answer, or its end.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Came {
-    Text(String),
-    Thinking(String),
-    Done(Result<Answered, String>),
-}
-
-/// How a side question's call ended.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Answered {
-    pub usage: Usage,
-    /// The whole text, for a model that did not stream it.
-    pub text: Option<String>,
-    /// The model called a tool (or wrote one in its raw markup): dropped, never run.
-    pub wanted_tools: bool,
 }
 
 /// A side question on its way: dropping it ends its call.

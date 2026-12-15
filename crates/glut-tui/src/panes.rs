@@ -12,11 +12,10 @@ use tokio::sync::mpsc;
 
 use crate::app::App;
 use crate::host::{Host, Launch, Servers};
+pub use crate::layout::{MOST, SHARE, SHARE_LEAST, SHARE_MOST, SHARE_STEP, is_name};
 use crate::session::{self, Report};
 use crate::transcript::Tone;
 
-/// The most panes on the screen (T36f): the main one and six beside it, two rows of three.
-pub const MOST: usize = 7;
 /// How many messages models send each other without the owner's word before the next waits for it (T36c).
 pub const MOST_CHAIN: u32 = 6;
 /// The most askers waiting to hear that a turn ended (T83, Q8).
@@ -31,11 +30,6 @@ const ARMED: Duration = Duration::from_secs(10);
 /// The narrowest and the lowest a pane is let be beside the main one: below, the right side shows its panes as tabs.
 const PANE_MIN_COLUMNS: u16 = 40;
 const PANE_MIN_ROWS: u16 = 8;
-/// The main pane's share of the width, in percent: where it starts, how far `⌃X {`/`⌃X }` move it, its bounds.
-pub const SHARE: u16 = 50;
-pub const SHARE_STEP: i16 = 5;
-pub const SHARE_LEAST: u16 = 20;
-pub const SHARE_MOST: u16 = 80;
 
 /// How the panes stand (T36f): the main one — the pane Glut started with, or the one `/swap` put there — on the left at
 /// full height, the others on the right in a grid of at most two rows: one at full height, two above each other, then
@@ -515,19 +509,6 @@ pub fn parse_background(rest: &str) -> Result<Request, String> {
         place,
         sure: false,
     })
-}
-
-/// Whether `word` can name a background agent: lower-case letters, digits and dashes, a letter first — never a pane's
-/// number.
-pub(crate) fn is_name(word: &str) -> bool {
-    // `/send` and `/bg` read these words as their own.
-    const RESERVED: [&str; 4] = ["plan", "here", "tree", "as"];
-    !RESERVED.contains(&word)
-        && word.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && word.len() <= 32
-        && word
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// `/split`'s words: `resume`, where — `here`, or `tree` with an optional branch name — and `as <role>`. A new pane

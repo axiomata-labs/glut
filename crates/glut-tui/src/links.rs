@@ -10,32 +10,11 @@ use std::io::{self, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use crate::choices::Links;
 use crossterm::{cursor, queue, style};
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
-use serde::{Deserialize, Serialize};
-
-/// How links are shown (`/links`, kept in `prefs.json`); none kept: clickable where the terminal is known to speak
-/// OSC 8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Links {
-    /// The text is the link (OSC 8).
-    Clickable,
-    /// The URL after the text, as before.
-    Plain,
-}
-
-impl Links {
-    pub fn parse(word: &str) -> Option<Links> {
-        match word {
-            "clickable" | "osc8" => Some(Links::Clickable),
-            "plain" => Some(Links::Plain),
-            _ => None,
-        }
-    }
-}
 
 /// The most links one session marks: one mark is one of 255 colour numbers.
 const MOST: usize = 255;

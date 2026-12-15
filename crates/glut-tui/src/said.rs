@@ -658,3 +658,26 @@ fn shown_route(shown: &glut::providers::routing::Shown) -> String {
     }
     lines.join("\n")
 }
+
+/// The largest window `/context` takes: far above any model's today, a stop for a slip of the finger.
+const MAX_WINDOW: u32 = 64 * 1024 * 1024;
+
+/// A token count as the owner types it: `65536`, `64k`, `1.5M` — digits and one point, a k or an M.
+pub fn parse_tokens(text: &str) -> Option<u32> {
+    let text = text.trim().to_lowercase();
+    let (number, factor) = match text.strip_suffix('k') {
+        Some(number) => (number, 1024.0),
+        None => match text.strip_suffix('m') {
+            Some(number) => (number, 1024.0 * 1024.0),
+            None => (text.as_str(), 1.0),
+        },
+    };
+    let plain = !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && number.chars().filter(|c| *c == '.').count() <= 1;
+    if !plain {
+        return None;
+    }
+    let tokens = (number.parse::<f64>().ok()? * factor).round();
+    (tokens >= 1.0 && tokens <= f64::from(MAX_WINDOW)).then_some(tokens as u32)
+}

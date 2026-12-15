@@ -8,10 +8,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use glut::Message;
-use glut::model::Role;
 use serde::{Deserialize, Serialize};
-
-use crate::transcript::{Kind, Transcript};
 
 /// The folder of the sessions, below `~/.glut`.
 const DIR: &str = "sessions";
@@ -302,63 +299,6 @@ impl Session {
         }
         out
     }
-
-    /// The stream as it was: the owner's messages, the answers, a line for each tool call with its result.
-    pub fn transcript(&self, transcript: &mut Transcript) {
-        for message in &self.conversation {
-            match message.role {
-                Role::User => {
-                    if let Some(text) = &message.content {
-                        transcript.push(Kind::Owner(text.clone()));
-                        // Its images under the words, as they stood when it was sent (T46).
-                        for image in &message.images {
-                            transcript.push(Kind::Picture(image.clone()));
-                        }
-                    }
-                }
-                Role::Assistant => {
-                    if let Some(text) = message
-                        .content
-                        .as_deref()
-                        .filter(|text| !text.trim().is_empty())
-                    {
-                        transcript.push(Kind::Answer {
-                            text: text.to_owned(),
-                            streaming: false,
-                        });
-                    }
-                    for call in &message.tool_calls {
-                        transcript.take(&glut::Event::ToolCall {
-                            turn: 0,
-                            id: call.id.clone(),
-                            name: call.function.name.clone(),
-                            arguments: call.function.arguments.clone(),
-                        });
-                    }
-                }
-                Role::Tool => {
-                    if let Some(id) = &message.tool_call_id {
-                        let output = message.content.clone().unwrap_or_default();
-                        transcript.take(&glut::Event::ToolResult {
-                            turn: 0,
-                            id: id.clone(),
-                            name: String::new(),
-                            // A failed call's result says so in the loop's own words (AGENTS.md: the `error: `
-                            // prefix): read back, it fails again rather than standing as done.
-                            ok: !output.starts_with("error: "),
-                            output,
-                            truncated: false,
-                        });
-                        // The images it showed, under it (T46).
-                        transcript.show_pictures(id, &message.images);
-                    }
-                }
-                Role::System => {}
-            }
-        }
-        // A call whose answer the conversation does not hold was cut off — a subagent's tile too.
-        transcript.settle();
-    }
 }
 
 /// How much of a session file holds its head: its id, folder, title and times come first, as [`Session`] lists them.
@@ -438,7 +378,6 @@ pub fn results_dir(home: &Path, id: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::ToolState;
 
     #[test]
     fn a_deleted_session_takes_the_images_no_one_else_holds() {
@@ -572,50 +511,5 @@ mod tests {
         );
         assert_eq!(head_of("{\"id\":\"x\"}"), None);
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn a_kept_conversation_comes_back_as_the_stream_it_was() {
-        let call: glut::ToolCall = serde_json::from_value(serde_json::json!({
-            "id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a.rs\"}"}
-        }))
-        .unwrap();
-        let mut answer = Message::user("");
-        answer.role = Role::Assistant;
-        answer.content = Some("Let me look.".into());
-        answer.tool_calls = vec![call];
-        let mut result = Message::user("fn main() {}");
-        result.role = Role::Tool;
-        result.tool_call_id = Some("c1".into());
-        let failed_call: glut::ToolCall = serde_json::from_value(serde_json::json!({
-            "id": "c2", "type": "function", "function": {"name": "task", "arguments": "{\"description\":\"x\"}"}
-        }))
-        .unwrap();
-        let mut again = Message::user("");
-        again.role = Role::Assistant;
-        again.tool_calls = vec![failed_call];
-        let mut failed = Message::user("error: the subagent stopped without answering: Timeout");
-        failed.role = Role::Tool;
-        failed.tool_call_id = Some("c2".into());
-        let mut session = Session::new(Path::new("/w"), "p", "m");
-        session.conversation = vec![Message::user("Look at a.rs"), answer, result, again, failed];
-        let mut transcript = Transcript::default();
-        session.transcript(&mut transcript);
-        let kinds: Vec<&str> = transcript
-            .blocks
-            .iter()
-            .map(|block| match &block.kind {
-                Kind::Owner(_) => "owner",
-                Kind::Answer { .. } => "answer",
-                Kind::Tool {
-                    state: ToolState::Done,
-                    ..
-                } => "tool done",
-                Kind::Agent(agent) if agent.state == ToolState::Failed => "agent failed",
-                _ => "other",
-            })
-            .collect();
-        // A result in the loop's words of failure comes back failed, not done.
-        assert_eq!(kinds, ["owner", "answer", "tool done", "agent failed"]);
     }
 }

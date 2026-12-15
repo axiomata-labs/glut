@@ -10,16 +10,8 @@ use std::hash::{Hash, Hasher};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+pub use crate::session::Scope;
 use crate::theme;
-
-/// What a review covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    /// Since before the latest turn that changed files.
-    Turn,
-    /// Since before the session's first turn that changed files.
-    Session,
-}
 
 /// One line of a hunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

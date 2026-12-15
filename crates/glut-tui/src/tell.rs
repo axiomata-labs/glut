@@ -541,6 +541,27 @@ impl Tool for Tell {
     }
 }
 
+/// What a pane's model could do when it wrote to another pane (T36c): a message waiting for a turn's end goes on only
+/// if the receiving pane is still no wider than this by then.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Sender {
+    pub looseness: u8,
+    pub granted: Vec<String>,
+    /// The rules of its pane's role; `None` without one.
+    pub role: Option<Vec<String>>,
+}
+
+impl Sender {
+    /// A sender that may do nothing (T83): what a message of another window without its rights counts as.
+    pub fn nothing() -> Self {
+        Sender {
+            looseness: 0,
+            granted: Vec::new(),
+            role: Some(Vec::new()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

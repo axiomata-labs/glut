@@ -5,6 +5,7 @@
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
+pub(crate) use crate::finder::lower;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthChar;
 
@@ -147,11 +148,6 @@ pub fn matches(query: &str, lines: &[String]) -> Vec<(usize, usize, usize)> {
         }
     }
     found
-}
-
-/// A character in lower case, one for one.
-pub(crate) fn lower(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
 }
 
 /// How the text reached the clipboard.

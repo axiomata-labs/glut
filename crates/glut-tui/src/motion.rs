@@ -8,37 +8,8 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+pub use crate::choices::Motion;
 use ratatui::buffer::Buffer;
-use serde::{Deserialize, Serialize};
-
-/// How much the screen moves (`/motion`, kept in `prefs.json`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Motion {
-    #[default]
-    Full,
-    Calm,
-    Off,
-}
-
-impl Motion {
-    pub fn parse(word: &str) -> Option<Motion> {
-        match word {
-            "full" => Some(Motion::Full),
-            "calm" => Some(Motion::Calm),
-            "off" => Some(Motion::Off),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Motion::Full => "full",
-            Motion::Calm => "calm",
-            Motion::Off => "off",
-        }
-    }
-}
 
 /// Nothing moves on its own: the motion chosen, the reader mode or the system's "Reduce motion".
 static STILL: AtomicBool = AtomicBool::new(false);
