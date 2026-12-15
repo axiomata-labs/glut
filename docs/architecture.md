@@ -13,6 +13,9 @@ library in another program, read [`library.md`](library.md). The security model 
 - **`crates/glut-tui`** (binary `glut`, library `glut_tui`): the terminal UI. Every headless command is also a
   subcommand of it (`glut run …` reaches `glut::cli::dispatch`). It adds its own subcommands: `watch`, `export`,
   `search`, `schedule`, `clean` and `acp`.
+- **`crates/glut-app`** (library `glut_app`): what every surface shares — a session's turns and questions
+  (`session.rs`, `host.rs`), the store, the text commands (`said.rs`), the messages between agents and windows, the
+  catalog of words (`texts/`). The terminal UI, `glut acp` and the window build on it; nothing of the terminal is in it.
 - **`crates/xtask`** (binary `xtask`, never published): the website (`site build|check|serve`) and its recordings
   (`record <scene>`), built from the repository's own files.
 - **`crates/glut-probe`** (binary `glut-probe`): a standalone tool that measures what a terminal offers a full-screen
@@ -237,7 +240,8 @@ run.
 - **Plugins:** `plugins.rs` (`call_tool`, `serving`, `Host`), `wit/glut.wit`, `run.rs` `run_plugin` and
   `plugin_request`, and `cli/plugin.rs`.
 - **Events:** `event.rs`, and `cli/mod.rs` (`JsonLines`, `dispatch`) for how `glut run` writes them.
-- **TUI:** `glut-tui/src/screen.rs` → `panes.rs` → `app.rs` → `session.rs`, and `host.rs` for embedding.
+- **TUI:** `glut-tui/src/screen.rs` → `panes.rs` → `app.rs` → `glut-app/src/session.rs`, and `glut-app/src/host.rs`
+  for embedding.
 
 ## Key invariants
 

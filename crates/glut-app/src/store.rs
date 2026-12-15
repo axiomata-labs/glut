@@ -115,7 +115,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn dir(home: &Path) -> PathBuf {
+    pub fn dir(home: &Path) -> PathBuf {
         home.join(glut::providers::DIR).join(DIR)
     }
 
@@ -325,7 +325,7 @@ fn head_of(text: &str) -> Option<Head> {
     })
 }
 
-pub(crate) fn read(path: &Path) -> Result<Session, String> {
+pub fn read(path: &Path) -> Result<Session, String> {
     let file = glut::providers::open_no_follow(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => "no such session".to_owned(),
         _ => format!("{}: {err}", path.display()),

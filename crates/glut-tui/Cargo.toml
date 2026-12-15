@@ -19,10 +19,12 @@ doc = false
 
 [features]
 # T87: see the glut crate's feature of the same name.
-dev-keys = ["glut/dev-keys"]
+dev-keys = ["glut/dev-keys", "glut-app/dev-keys"]
 
 [dependencies]
 glut = { version = "0.2.0", path = "../glut" }
+# What every surface shares: sessions, turns, questions, the store, the words.
+glut-app = { version = "0.2.0", path = "../glut-app" }
 # The folder's files for the `@` finder, walked as the file tools walk them (`.gitignore` kept).
 axiomata-files.workspace = true
 # An owner's `!cmd` in a process group of its own, stopped as a whole (as Glut's shell tool does).
@@ -30,7 +32,7 @@ rustix = { workspace = true, features = ["process", "event"] }
 # Layout and widgets (T2); the stream itself is our own model.
 ratatui.workspace = true
 crossterm.workspace = true
-# Unix sockets: Glut windows on this machine talk to each other (T83, `sessions.rs`).
+# `net` for the tests of the windows' sockets (T83, `glut-app`'s `sessions.rs`); `io-std` for `glut acp`'s stdin.
 tokio = { workspace = true, features = ["net", "io-std"] }
 clap.workspace = true
 serde.workspace = true
@@ -39,8 +41,8 @@ chrono.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls", "rustls-tls-native-roots"] }
 serde_json.workspace = true
 unicode-width.workspace = true
-# `html` for `/export`'s page (T54): its writer and escaping, one small crate of the same authors more.
-pulldown-cmark = { workspace = true, features = ["html"] }
+# Markdown in the stream (`markdown.rs`); `/export`'s page is `glut-app`'s.
+pulldown-cmark.workspace = true
 tree-sitter.workspace = true
 tree-sitter-highlight.workspace = true
 tree-sitter-rust.workspace = true
@@ -60,5 +62,6 @@ tree-sitter-svelte-ng.workspace = true
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain, which a build without the
 # feature would read instead.
 glut = { path = "../glut", features = ["dev-keys"] }
+glut-app = { path = "../glut-app", features = ["dev-keys", "testing"] }
 # The Plugins tab's test makes a release of Glut's test plugin, whose manifest names its hash.
 sha2.workspace = true

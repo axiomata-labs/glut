@@ -2682,12 +2682,12 @@ pub fn forced() -> Option<Lang> {
         .then(glut::lang::current)
 }
 
-/// The language a session starts in, set as the one read now: see [`resolve`]. The system is asked once a run.
+/// The language a session starts in, set as the one read now: see `resolve`. The system is asked once a run.
 pub fn apply(kept: Option<&str>, host: Option<Lang>) {
     static DETECTED: std::sync::OnceLock<Lang> = std::sync::OnceLock::new();
     // A test reads English unless it sets another itself: never the language of the machine it runs on.
     let detect = || {
-        if cfg!(test) {
+        if cfg!(any(test, feature = "testing")) {
             Lang::En
         } else {
             *DETECTED.get_or_init(glut::lang::detect)
@@ -2733,27 +2733,32 @@ pub fn t() -> &'static Texts {
 
 /// A text in the language read now — with `name = value` pairs, its placeholders filled. A debug build checks that
 /// the names given are the text's own: a name misspelt would show as `{name}`.
+#[macro_export]
 macro_rules! tr {
     ($field:ident) => {{
         let text: &'static str = $crate::texts::t().$field;
-        debug_assert!(glut::lang::placeholders(text).is_empty(), "{}: placeholders not filled", stringify!($field));
+        debug_assert!(
+            $crate::__glut::lang::placeholders(text).is_empty(),
+            "{}: placeholders not filled",
+            stringify!($field)
+        );
         text
     }};
     ($field:ident, $($name:ident = $value:expr),+ $(,)?) => {{
         let text: &'static str = $crate::texts::t().$field;
         debug_assert_eq!(
-            glut::lang::placeholders(text),
+            $crate::__glut::lang::placeholders(text),
             [$(stringify!($name)),+].into_iter().collect::<std::collections::BTreeSet<_>>(),
             "{}",
             stringify!($field)
         );
-        glut::lang::fill(text, &[$((stringify!($name), &$value as &dyn std::fmt::Display)),+])
+        $crate::__glut::lang::fill(text, &[$((stringify!($name), &$value as &dyn std::fmt::Display)),+])
     }};
 }
 
 /// What a translation must keep of its English source, for the tests of every catalog.
-#[cfg(test)]
-pub(crate) mod check {
+#[cfg(any(test, feature = "testing"))]
+pub mod check {
     /// The field's own words, which no language translates (T48's glossary).
     const KEPT: [&str; 11] = [
         "Gate", "Pane", "Skill", "Hook", "MCP", "Token", "Worktree", "Commit", "Glut", "Wache",

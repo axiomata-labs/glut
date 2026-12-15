@@ -1147,6 +1147,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "glut-app"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "glut",
+ "pulldown-cmark",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tokio",
+ "unicode-width",
+]
+
+[[package]]
 name = "glut-probe"
 version = "0.1.0"
 dependencies = [
@@ -1163,6 +1177,7 @@ dependencies = [
  "clap",
  "crossterm",
  "glut",
+ "glut-app",
  "pulldown-cmark",
  "ratatui",
  "reqwest",

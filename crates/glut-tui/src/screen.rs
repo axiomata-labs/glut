@@ -157,7 +157,7 @@ async fn run_switching(
             return (std::process::ExitCode::from(1), None);
         }
     };
-    linked(HostLink(reports.clone()));
+    linked(HostLink::new(reports.clone()));
     let mut app = App::new(parts, engine, reports);
     // T64c: the owner's editor, where one fits — the window's first pane alone.
     app.ide_start();

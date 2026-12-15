@@ -1492,7 +1492,7 @@ pub fn write_handoff(
 
 /// The conversation as a readable text for the handoff: who said what, each tool call on a line, each result cut
 /// short — its newest `room` characters.
-pub(crate) fn as_text(conversation: &[Message], room: usize) -> String {
+pub fn as_text(conversation: &[Message], room: usize) -> String {
     let piece = |text: &str| {
         let count = text.chars().count();
         let mut kept: String = text.chars().take(HANDOFF_PIECE_CHARS).collect();
@@ -1534,7 +1534,7 @@ pub(crate) fn as_text(conversation: &[Message], room: usize) -> String {
 
 /// Whether a model's answer is tool calls in its raw markup (DeepSeek's `<｜DSML｜invoke …>`, `<function_calls>`)
 /// rather than text: a line that opens such a tag. A handoff that only mentions one in its prose stays one.
-pub(crate) fn calls_tools(text: &str) -> bool {
+pub fn calls_tools(text: &str) -> bool {
     text.lines().map(str::trim_start).any(|line| {
         [
             "<｜DSML｜",
@@ -1674,11 +1674,11 @@ fn beside(
 }
 
 /// The test sessions' homes made so far in this process.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 static TEST_HOMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A session that talks to nothing, for the screen's tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn for_tests() -> (Parts, Engine) {
     /// Swallows the events of a test session.
     struct Nowhere;

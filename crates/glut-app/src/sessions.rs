@@ -5,7 +5,7 @@
 //! `tell`.
 //!
 //! One request per connection, one JSON line each way. What the screen does with a message — at once, after the turn,
-//! held for the owner's Enter — is the screen's to decide ([`crate::panes::Panes::on_incoming`]); this module only
+//! held for the owner's Enter — is the screen's to decide (the TUI's `Panes::on_incoming`); this module only
 //! carries it.
 
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ const MOST_FIELD: usize = 80;
 /// How often a window looks which others are there, for `tell`'s description and `/sessions`.
 pub const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// The longest path a card carries (#142): a tree's top, a file changed — and how many files changed one seat
-/// carries, the newest: a card stays far below [`MOST_LINE`] with every seat full.
+/// carries, the newest: a card stays far below `MOST_LINE` with every seat full.
 pub const MOST_PATH: usize = 512;
 pub const MOST_PATHS: usize = 16;
 /// The longest name a window may be given.
@@ -430,7 +430,7 @@ fn checked(mut card: Card) -> Option<Card> {
     Some(card)
 }
 
-/// A branch's name as a card carries it (#142): printable, without spaces, at most [`MOST_FIELD`] characters; `None`
+/// A branch's name as a card carries it (#142): printable, without spaces, at most `MOST_FIELD` characters; `None`
 /// for one that is empty after that.
 pub fn branch_field(branch: &str) -> Option<String> {
     let word: String = glut::permissions::printable(branch)
@@ -501,7 +501,7 @@ fn same_owner(stream: &UnixStream) -> Result<(), String> {
     }
 }
 
-/// One line from `stream`, at most [`MOST_LINE`] bytes.
+/// One line from `stream`, at most `MOST_LINE` bytes.
 async fn read_line(stream: &mut UnixStream) -> Result<String, String> {
     let mut line = String::new();
     BufReader::new(stream.take(MOST_LINE + 1))
@@ -615,8 +615,8 @@ fn fresh_name(base: &str, taken: &[String]) -> String {
 }
 
 /// Another window for a test, named `name`, beside `link`: it answers who it is and hands on every message it takes.
-#[cfg(test)]
-pub(crate) fn fake_window(link: &Link, name: &str) -> mpsc::UnboundedReceiver<Letter> {
+#[cfg(any(test, feature = "testing"))]
+pub fn fake_window(link: &Link, name: &str) -> mpsc::UnboundedReceiver<Letter> {
     let listener = UnixListener::bind(link.dir.join(format!("{name}.sock"))).unwrap();
     let (incoming, mut asked) = mpsc::channel(4);
     let (letters, taken) = mpsc::unbounded_channel();

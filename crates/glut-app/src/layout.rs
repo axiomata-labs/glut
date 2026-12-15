@@ -161,7 +161,7 @@ fn path(home: &Path, cwd: &Path) -> PathBuf {
         .join(format!("{}.json", glut::project::project_key(cwd)))
 }
 
-/// The layout kept for `cwd`, if there is a sound one: read through no link, no more than [`MAX_BYTES`].
+/// The layout kept for `cwd`, if there is a sound one: read through no link, no more than `MAX_BYTES`.
 pub fn load(home: &Path, cwd: &Path) -> Option<Layout> {
     let file = glut::providers::open_no_follow(&path(home, cwd)).ok()?;
     let meta = file.metadata().ok()?;

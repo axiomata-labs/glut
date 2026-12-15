@@ -441,7 +441,7 @@ These are the kinds of events, with their fields:
 
 Fields marked `?` are left out when empty. A TUI session's event log (`~/.glut/sessions/<id>.events.jsonl`, which
 `glut watch` follows) carries these events too, one JSON line each, with the time in `at` and the owner's messages
-between them (`crates/glut-tui/src/log.rs`).
+between them (`crates/glut-app/src/log.rs`).
 
 ## Hosts: passing values in
 
@@ -468,7 +468,7 @@ Glut takes nothing from its host's internals. A host such as Axiomata-OS passes 
 The terminal UI can be embedded too. `glut_tui::run(launch, host, open, linked)` takes the terminal for one session.
 It is built as a `glut_tui::Launch` says, and the host takes part through the `glut_tui::Host` trait (`configure`,
 `before_turn`, `ask`, `fill`, `event`, `state`, `kept`, …; every method has a default). See
-`crates/glut-tui/src/host.rs`.
+`crates/glut-app/src/host.rs`.
 
 Public items in `glut` are used by Axiomata-OS. If you change one, run Axiomata's gate as well (see
 [`AGENTS.md`](../AGENTS.md)).

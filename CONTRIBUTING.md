@@ -66,7 +66,7 @@ Please also:
 - **Keep the style.** Lines of at most 120 characters; rustdoc on every public item; comments say *why*, not *what*;
   no commented-out code.
 - **Translate what you add.** Every text the interface shows exists in all eight languages
-  (`crates/glut-tui/src/texts/`), and every command has a manual page in each (`crates/glut-tui/manual/<lang>/`).
+  (`crates/glut-app/src/texts/`), and every command has a manual page in each (`crates/glut-tui/manual/<lang>/`).
   If you cannot write a language, write English in its place and say so — the tests check that no key is missing.
 - **A new setting** needs a command or a view in the interface; a file in `~/.glut` is only where it is kept.
 

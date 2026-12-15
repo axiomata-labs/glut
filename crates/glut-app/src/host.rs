@@ -55,7 +55,7 @@ pub struct Launch {
     /// Whether the owner's `!cmd` and `!!cmd` run: a host that keeps the app's keys in reach of the folder says no.
     pub owner_shell: bool,
     /// Whether a turn under way is left as it is when the terminal closes (SIGHUP) or the process is ended
-    /// (SIGTERM), so its journal stays for the next start to go on from ([`crate::Open::lost_turn`]); otherwise it
+    /// (SIGTERM), so its journal stays for the next start to go on from (the TUI's `Open::lost_turn`); otherwise it
     /// is called off.
     pub keep_lost_turns: bool,
     /// Where the session's event log goes (TUI8d), which `glut watch` follows. [`Log::Sessions`] writes none when
@@ -240,7 +240,7 @@ pub trait Host: Send + Sync + 'static {
         Ok(())
     }
 
-    /// A lost run [`Open::lost_turn`](crate::Open::lost_turn) named could not go on, and why: its journal is the
+    /// A lost run the TUI's `Open::lost_turn` named could not go on, and why: its journal is the
     /// host's to give up.
     fn not_resumed(&self, run: &str, reason: &str) {
         let _ = (run, reason);
@@ -318,11 +318,18 @@ pub enum Signal {
     Note(String),
 }
 
-/// The host's way to the screen, handed to [`crate::run`]'s `linked` once the session is built.
+/// The host's way to the screen, handed to the TUI's `run`'s `linked` once the session is built.
 #[derive(Clone)]
-pub struct HostLink(pub(crate) mpsc::UnboundedSender<Report>);
+pub struct HostLink(mpsc::UnboundedSender<Report>);
 
 impl HostLink {
+    /// The link over the screen's own channel — for the screen alone. The sender stays inside: a host only ever sends
+    /// a [`Signal`], never another of the screen's reports (a message between agents, a take of a helper's work).
+    #[doc(hidden)]
+    pub fn new(reports: mpsc::UnboundedSender<Report>) -> Self {
+        HostLink(reports)
+    }
+
     /// Tells the screen `signal`; `false` once the screen is gone.
     pub fn send(&self, signal: Signal) -> bool {
         self.0.send(Report::Host(signal)).is_ok()

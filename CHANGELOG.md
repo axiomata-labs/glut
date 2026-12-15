@@ -5,6 +5,15 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+### Changed
+
+- **A crate of its own for what every surface shares**: `glut-app` holds what the terminal UI, an editor's session and
+  the coming window have in common — a session's turns and questions, the store, the text commands, the messages between
+  agents and windows, the catalog of words. Glut does nothing differently. For library users: `glut_tui::host` and
+  `glut_tui::log` are `glut_app`'s modules now, re-exported under the same paths, so `glut_tui::Launch` and the rest
+  stay where they were. `glut_app` is public API like `glut`'s: its items stay stable and a change is named here.
+  Publishing order on crates.io: `glut`, `glut-app`, `glut-tui`.
+
 ### Fixed
 
 - **An answer cut off at the output limit no longer counts as finished**: when a model stops because it reached its

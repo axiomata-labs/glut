@@ -14,6 +14,9 @@ subagents and journals that let a lost run resume.
   stdout, `glut resume|undo|gain|providers|models`).
 - `crates/glut-tui` — the program `glut`: the terminal UI, and the headless commands as its subcommands (T43: `axh`
   is gone, and so is `~/.axh` — everything is `~/.glut` / `.glut`).
+- `crates/glut-app` — what every surface shares (glut-notes/plans/glut-gui.md G14): a session's turns and questions
+  (`session.rs`, `host.rs`), the store, the text commands (`said.rs`), messages between agents and windows, the
+  catalog of words (`texts/`). Nothing of the terminal goes in here: what a screen draws stays in its own crate.
 - `crates/xtask` — the website, the recordings and the deploy (`cargo run -p xtask -- site build|check|serve|deploy`).
 
 Glut grew inside a larger project, Axiomata, which still builds Glut as a library: keep public items stable, and say
@@ -142,18 +145,19 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   kept off the list, `$` only the loop's own variable, nothing written, nested or protected, no Read rule) and only where
   the mode alone would ask — never past a rule, a heavy kind, the Keychain or plan mode. Widen that filter only with
   an audit: the judge sees text the model wrote and can be talked round.
-- **An editor shows Glut's questions, it never decides them** (T64, `crates/glut-tui/src/acp/`, `glut acp`): the
-  Agent Client Protocol's permission answer is only Glut's ask answered elsewhere — anything but allow refuses, and
-  "always" is the narrowest scope; Glut never writes through the editor's `fs/*` nor runs its `terminal/*` (they would
-  run past the sandbox, the gate and the snapshots), nor uses the MCP servers it names. It reads an open tab through
+- **An editor shows Glut's questions, it never decides them** (T64, `crates/glut-tui/src/acp/`, `glut acp`): the Agent
+  Client Protocol's permission answer is only Glut's ask answered elsewhere — anything but allow refuses, and "always"
+  is the narrowest scope; Glut never writes through the editor's `fs/*` nor runs its `terminal/*` (they would run past
+  the sandbox, the gate and the snapshots), nor uses the MCP servers it names. It reads an open tab through
   `fs/read_text_file` (`glut::editor`) only for a path `Root::resolve` itself takes, with no link on any level, after
-  the gate and the guard — never widen that: the containment check lives in `axiomata-files`, and the editor opens
-  any path it is handed. A file whose tab holds unsaved changes is not changed. A new kind of update must not carry anything the
-  transcript would not show. Its pickers (`acp/options.rs`) take only values they offered; its slash commands
+  the gate and the guard — never widen that: the containment check lives in `axiomata-files`, and the editor opens any
+  path it is handed. A file whose tab holds unsaved changes is not changed. A new kind of update must not carry anything
+  the transcript would not show. Its pickers (`acp/options.rs`) take only values they offered; its slash commands
   (`acp/commands.rs`) run only from a lone text block of the editor's prompt — never from an attachment, a tool result
-  or the model — and share their logic with the TUI through `said.rs`: change a command there, not twice. Glut speaks
-  each editor's protocol version whole (v1 or, once built, v2), never a mix; what v1 alone has is marked `v1 only`.
-- **An editor plugin tells, Glut decides** (T64c, `crates/glut-tui/src/ide.rs`, `docs/editor-protocol.md`,
+  or the model — and share their logic with the TUI through `glut-app`'s `said.rs`: change a command there, not twice.
+  Glut speaks each editor's protocol version whole (v1 or, once built, v2), never a mix; what v1 alone has is marked `v1
+  only`.
+- **An editor plugin tells, Glut decides** (T64c, `crates/glut-app/src/ide.rs`, `docs/editor-protocol.md`,
   `glut.nvim`): the plugin listens on loopback behind a token in `~/.glut/ide/<port>.json`; Glut sends the token only
   after `lsof` shows the file's own process listening, and never through a proxy. What the editor says goes into the
   owner's message only for a file in the run's folders no read rule or read-deny path holds back (judged on the real
@@ -169,7 +173,7 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   event, a journal or the model.
 - **The TUI never lets a key answer a question it did not show** (`crates/glut-tui/src/app.rs` `on_ask_key`): plain
   keys only, no repeat, nothing in the first 400 ms; a turn that ends drops its open card; an ask shows the head and
-  the tail of a long target. Model and tool text goes through `transcript::wrap`/`clean` (control characters as
+  the tail of a long target. Model and tool text goes through `text::wrap`/`clean` (`glut-app`; control characters as
   spaces, bidi and zero-width characters out) before it reaches the terminal.
 - **Anthropic's thinking blocks are signed** (PV3, `crates/glut/src/anthropic.rs`): they travel in
   `Message::reasoning_details` exactly as the API sent them and go back unchanged — a block edited, cut or merged is
@@ -185,7 +189,7 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   `glut run --folder`, `/folder add` and an editor's workspace folders the owner said yes to in its dialog (T64b) add
   one, after `folders::check` — never a model, a skill or a project. One `Folders` per toolbox is shared by the file tools, the gate, the shell's sandbox and the snapshots: a new place that
   resolves a run's file path must ask it too (`Folders::place`/`full_path`), or it treats such a path as outside.
-- **A loop repeats the owner's words, never more** (T60a, `crates/glut-tui/src/looping.rs`): a round sends the task
+- **A loop repeats the owner's words, never more** (T60a, `crates/glut-app/src/looping.rs`): a round sends the task
   `/loop` was given, a command only of `looping::COMMANDS`; its agent takes the pane's mode, granted rules and folders,
   and its asks wait for the owner like any. `end_loop` is a screen tool like `tell`: offered by `RunConfig::loop_tool`
   at depth 0 only, never from a script.
@@ -259,37 +263,36 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   start. The Plugins tab (`crates/glut-tui/src/plugin_tab.rs`, ⌃X P, `/plugins`) manages them through the same
   functions as `glut plugin` (`cli::plugin`), on plugins of its own (never `plugins::owners`: a running session's
   plugin never changes) and on threads of its own; a plugin's page runs with no session (`plugins::page`/`handle`:
-  it reaches nothing through Glut) and is drawn only through `transcript::clean`/`cut` — keep both.
-- **Glut windows talk through Glut alone** (T83, `crates/glut-tui/src/sessions.rs`): a socket per window under
+  it reaches nothing through Glut) and is drawn only through `text::clean`/`cut` (`glut-app`) — keep both.
+- **Glut windows talk through Glut alone** (T83, `crates/glut-app/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes
   from the receiving pane's mode, and every one is wrapped (`tell::wrapped_session`) as no word of this window's owner.
-- **Glut keeps the books of requests, never a model** (#142, `crates/glut-tui/src/requests.rs`, `who.rs`): `tell`
-  with `answer` marks the message `request="<token>"` in the wrapping's opening tag (only Glut writes it; `<` in the
-  text is escaped); the turn that starts from it sets `App::answering`, and `Panes::on_report` takes that token
-  *before* the app handles `Done` (which may start the next request) and sends `outcome.answer` back — only the
-  token's own pane (`Requests::take(token, pane)`). An answer may start a turn in the asker whatever its mode (the asker
-  asked, as a subagent's result returns; the turn runs on the asker's rights), outside `MOST_CHAIN` and whatever the
-  asker was granted since (each request is answered once; the requests count) — keep the request itself under the "no
-  wider" rule of `tell`. Between windows a request travels by a random `nonce`, never the asker's count; an `answers`
-  letter is taken only for an open nonce. Every way a request can end unanswered
-  (Esc, `/clear`, a hook's refusal, an unfinished turn before it, a closed pane, a window whose process ended, an
-  hour) must answer the asker through `Unanswered` — a new path that drops a request must too. `who`'s facts are
-  Glut's; a model's `doing` line is bounded (`who::doing_line`) and shown as its words; an arena's member is
-  `contain`ed (neither tool offered). Overlaps (`Panes::tell_overlaps`) reach the model only through
-  `RunConfig::notes` (`Parts::glut_notes`), which the run takes as `[glut]` lines with the rest unforged — never through
-  the owner's inbox; a card's `tree` and `changed` paths are compared, never shown to a model. Only `write_file`/`edit_file` count as a
-  change of a file (a command's writes, `glut_file`, an `lsp` rename do not yet): the tree-and-branch hint covers those. A
-  lead's helpers (`crates/glut-tui/src/helpers.rs`, `Panes::ask_helpers`/`start_helper`/`take_work`) get the lead's
-  mode, granted rules and folders, narrower by their role — never more; only a pane the owner started leads
-  (`tell::Link::may_lead`: no helper, no arena member), never in plan or ask mode, past `BACKGROUND_ASKED` only with
-  the owner's word, and none past `MOST_CHAIN` (the answers are never held, so the chain ends a lead and its helpers
-  starting each other). A helper's copy is an arena clone (`clone_for_arena` + `mirror`), its work taken only through
-  `worktree::apply` — never a merge of the model's branch, never reading its git folder — on the base pinned when the
-  copy was made, every file first judged by the gate as an `Edit` of the lead's folder (`take_preview`, then
-  `judge_all`, a snapshot before), none outside that folder; the copy's commands never read the lead's repository
-  (`Toolbox::hide`, the read-deny of a confinement without the rest). A lead that plays a role has helpers playing it;
-  a loop's pane leads none.
+- **Glut keeps the books of requests, never a model** (#142, `crates/glut-tui/src/requests.rs`, `glut-app`'s `who.rs`):
+  `tell` with `answer` marks the message `request="<token>"` in the wrapping's opening tag (only Glut writes it; `<` in
+  the text is escaped); the turn that starts from it sets `App::answering`, and `Panes::on_report` takes that token
+  *before* the app handles `Done` (which may start the next request) and sends `outcome.answer` back — only the token's
+  own pane (`Requests::take(token, pane)`). An answer may start a turn in the asker whatever its mode (the asker asked,
+  as a subagent's result returns; the turn runs on the asker's rights), outside `MOST_CHAIN` and whatever the asker was
+  granted since (each request is answered once; the requests count) — keep the request itself under the "no wider" rule
+  of `tell`. Between windows a request travels by a random `nonce`, never the asker's count; an `answers` letter is
+  taken only for an open nonce. Every way a request can end unanswered (Esc, `/clear`, a hook's refusal, an unfinished
+  turn before it, a closed pane, a window whose process ended, an hour) must answer the asker through `Unanswered` — a
+  new path that drops a request must too. `who`'s facts are Glut's; a model's `doing` line is bounded
+  (`who::doing_line`) and shown as its words; an arena's member is `contain`ed (neither tool offered). Overlaps
+  (`Panes::tell_overlaps`) reach the model only through `RunConfig::notes` (`Parts::glut_notes`), which the run takes as
+  `[glut]` lines with the rest unforged — never through the owner's inbox; a card's `tree` and `changed` paths are
+  compared, never shown to a model. Only `write_file`/`edit_file` count as a change of a file (a command's writes,
+  `glut_file`, an `lsp` rename do not yet): the tree-and-branch hint covers those. A lead's helpers
+  (`crates/glut-app/src/helpers.rs`, `Panes::ask_helpers`/`start_helper`/`take_work`) get the lead's mode, granted rules
+  and folders, narrower by their role — never more; only a pane the owner started leads (`tell::Link::may_lead`: no
+  helper, no arena member), never in plan or ask mode, past `BACKGROUND_ASKED` only with the owner's word, and none past
+  `MOST_CHAIN` (the answers are never held, so the chain ends a lead and its helpers starting each other). A helper's
+  copy is an arena clone (`clone_for_arena` + `mirror`), its work taken only through `worktree::apply` — never a merge
+  of the model's branch, never reading its git folder — on the base pinned when the copy was made, every file first
+  judged by the gate as an `Edit` of the lead's folder (`take_preview`, then `judge_all`, a snapshot before), none
+  outside that folder; the copy's commands never read the lead's repository (`Toolbox::hide`, the read-deny of a
+  confinement without the rest). A lead that plays a role has helpers playing it; a loop's pane leads none.
 - **Glut looks for a newer Glut, it never updates itself** (#158/#159, `crates/glut-tui/src/version.rs`, `news.rs`):
   only `glut` on its own (`version::on_its_own`, never a host embedding it), at most once a day (the attempt kept
   before it is made) from `glut-ai.com/latest.txt` — only an `x.y.z` from there reaches the screen —, never in a plan,

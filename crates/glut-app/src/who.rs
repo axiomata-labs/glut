@@ -3,7 +3,7 @@
 //! (role, model, mode, folder, branch, busy or free) and the line each set for what it works on. With `doing` the
 //! model sets its own line, which the others see as its words, never as a fact of Glut's.
 //!
-//! The facts are the screen's ([`crate::panes::Panes`] fills [`crate::tell::Link`] before each turn); no model writes
+//! The facts are the screen's (the TUI's `Panes` fills [`crate::tell::Link`] before each turn); no model writes
 //! one. Reading the list changes nothing anywhere, so it is never asked.
 
 use std::sync::Arc;

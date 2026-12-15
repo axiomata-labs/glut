@@ -55,6 +55,11 @@ jobs:
             echo "::error::the tag says $version, crates/glut-tui/Cargo.toml says $manifest"
             exit 1
           fi
+          shared="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/glut-app/Cargo.toml | head -1)"
+          if [ "$version" != "$shared" ]; then
+            echo "::error::the tag says $version, crates/glut-app/Cargo.toml says $shared"
+            exit 1
+          fi
           grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section [$version]"; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"

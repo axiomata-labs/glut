@@ -50,12 +50,12 @@ impl Mark {
 
 /// The message of pane `from`'s model as the other pane's model gets it: wrapped, every `<` in the text written
 /// `&lt;` — no mark in it can close the wrapping or open a forged one, in any spelling.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn wrapped(from: u8, text: &str) -> String {
     wrapped_marked(from, text, Mark::Plain)
 }
 
-/// [`wrapped`], the wrapping marked a request or an answer (#142).
+/// `wrapped`, the wrapping marked a request or an answer (#142).
 pub fn wrapped_marked(from: u8, text: &str, mark: Mark) -> String {
     // Nor does it speak as Glut (T89).
     let text = glut::planning::unforged(text.replace('<', "&lt;"));
@@ -115,12 +115,12 @@ pub fn request_of(message: &str) -> Option<u32> {
 
 /// A message from another Glut window (T83) as this window's model gets it: wrapped like a pane's, its sender by its
 /// address, `by` the owner there or its model — neither the owner's word here.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn wrapped_session(from: &str, by: crate::sessions::By, text: &str) -> String {
     wrapped_session_marked(from, by, text, Mark::Plain)
 }
 
-/// [`wrapped_session`], the wrapping marked a request or an answer (#142).
+/// `wrapped_session`, the wrapping marked a request or an answer (#142).
 pub fn wrapped_session_marked(
     from: &str,
     by: crate::sessions::By,
@@ -322,7 +322,7 @@ impl Link {
     }
 
     /// What `who` answers: this pane's number and line, the other agents of this window and of the others.
-    pub(crate) fn team(&self) -> (u8, Option<String>, Option<String>, Vec<String>, Vec<String>) {
+    pub fn team(&self) -> (u8, Option<String>, Option<String>, Vec<String>, Vec<String>) {
         let state = self.state();
         (
             state.number,

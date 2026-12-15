@@ -1,6 +1,6 @@
 //! The projects (T44): the folders Glut was started in, as the sessions kept for them say —
 //! each with when it was last worked in and the panes kept for it. `/projects` lists them, the welcome shows the
-//! newest; one picked is opened as `glut -c` there would (Glut starts anew in its folder, [`crate::screen`]).
+//! newest; one picked is opened as `glut -c` there would (Glut starts anew in its folder, the TUI's `screen`).
 //!
 //! The owner's picks — the ones pinned to the top, the ones hidden — are `~/.glut/projects.json`, written by Glut
 //! alone. Glut's own worktrees are never a project: their panes belong to the folder they were split from, whose

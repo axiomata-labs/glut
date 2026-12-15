@@ -1,10 +1,10 @@
 //! A lead and its helpers (#142, agents that work together, Q9–Q16): the tools `start_helpers` and `take_work` of a
 //! session the owner started. A lead starts agents of its own in the background, each with a first task that is a
-//! request (its answer comes back as one, [`crate::requests`]); a helper works in the lead's folder or in a copy of
+//! request (its answer comes back as one, the TUI's `requests`); a helper works in the lead's folder or in a copy of
 //! the repository of its own, whose work `take_work` brings over as the arena's winner is taken — checked,
 //! uncommitted, every file judged by the gate as the edit it is.
 //!
-//! The tools only hand the call to the screen ([`crate::panes::Panes`]), which judges what the gate left: who may lead,
+//! The tools only hand the call to the screen (the TUI's `Panes`), which judges what the gate left: who may lead,
 //! the mode, the role, how many agents run.
 
 use glut::ToolSpec;

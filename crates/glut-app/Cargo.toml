@@ -1,0 +1,36 @@
+[package]
+name = "glut-app"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "What every surface of Glut shares: a session's turns and questions, its store and its words."
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["agent", "llm", "coding-agent"]
+categories = ["development-tools"]
+
+[features]
+# T87: see the glut crate's feature of the same name.
+dev-keys = ["glut/dev-keys"]
+# What another crate's tests need of this one's (a session's parts made for a test, the catalogs' checks); never on in
+# a build for others.
+testing = []
+
+[dependencies]
+glut = { version = "0.2.0", path = "../glut" }
+# An owner's `!cmd` in a process group of its own, stopped as a whole (as Glut's shell tool does).
+rustix = { workspace = true, features = ["process", "event"] }
+# Unix sockets: Glut windows on this machine talk to each other (T83, `sessions.rs`).
+tokio = { workspace = true, features = ["net", "io-std"] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+unicode-width.workspace = true
+# `html` for `/export`'s page (T54).
+pulldown-cmark = { workspace = true, features = ["html"] }
+
+[dev-dependencies]
+# T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.
+glut = { path = "../glut", features = ["dev-keys"] }

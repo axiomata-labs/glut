@@ -561,7 +561,7 @@ impl Link {
     }
 
     /// The loop ended by its model, as `end_loop` does it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn end_for_tests(&self, reason: &str) {
         self.lock().ended = Some(reason.to_owned());
     }
