@@ -5,6 +5,17 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+### Fixed
+
+- **An answer cut off at the output limit no longer counts as finished**: when a model stops because it reached its
+  token limit (`finish_reason: length`, Anthropic's `max_tokens`, an incomplete Responses answer) and calls no tool, the
+  run ends as failed with an error that names the reason and the host that served it, instead of handing on half a text
+  as its answer. Its words stay in the conversation, so the next message can go on from them. A tool call cut in two at
+  the limit is never run, whatever the API, and a compaction whose summary broke off keeps the conversation as it was.
+  Found when a model ended Axiomata's nightly runs mid-sentence and they still counted as successes. For library users:
+  `model::Reply` has a new field, `cut` (a struct literal needs it, `None` for a finished answer), and
+  `model::CUT_AT_LIMIT` is new.
+
 ## [0.2.0] — 2026-12-14
 
 ### Added

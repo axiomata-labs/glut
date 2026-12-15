@@ -35,6 +35,10 @@ const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 /// How long an answer may be when the run sets no limit: room for a long answer, as the API's guidance for streamed
 /// calls asks, below every current model's own limit.
 const DEFAULT_MAX_TOKENS: u32 = 32_000;
+
+/// Anthropic's `stop_reason` for an answer that hit `max_tokens` before the model ended it.
+const MAX_TOKENS_STOP: &str = "max_tokens";
+
 /// The models the server-side fallback applies to (Anthropic's guidance: on by default for these).
 const FALLBACK_MODELS: [&str; 4] = [
     "claude-fable-5-1",
@@ -756,14 +760,12 @@ impl Answer {
         }
         // A tool call cut off at the token limit is half a call: run, it would act on arguments the model never
         // finished.
-        let cut_call = self
-            .blocks
-            .iter()
-            .any(|(_, block)| matches!(block, Block::ToolUse { input, .. } if !input.trim().is_empty() && serde_json::from_str::<Value>(input).is_err()));
-        if self.stop_reason.as_deref() == Some("max_tokens") && cut_call {
-            return Err(HarnessError::Protocol(
-                "the answer reached its token limit in the middle of a tool call".into(),
-            ));
+        let at_limit = self.stop_reason.as_deref() == Some(MAX_TOKENS_STOP);
+        let half_call = self.blocks.iter().any(
+            |(_, block)| matches!(block, Block::ToolUse { input, .. } if crate::model::half_arguments(input)),
+        );
+        if at_limit && half_call {
+            return Err(crate::model::cut_call());
         }
         if !self.ended {
             return Err(HarnessError::Protocol(
@@ -821,6 +823,7 @@ impl Answer {
             message,
             usage,
             served_by: None,
+            cut: at_limit.then_some(MAX_TOKENS_STOP),
         })
     }
 }
@@ -1047,6 +1050,28 @@ mod tests {
         assert_eq!(result["content"][0]["text"], "an image, 4×3");
         assert_eq!(result["content"][2]["type"], "image");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_text_at_the_token_limit_is_marked_cut() {
+        let at_limit = vec![
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 5}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Half"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 100}}),
+            json!({"type": "message_stop"}),
+        ];
+        let api = FakeApi::spawn(vec![events(&at_limit)]).await;
+        let model = AnthropicMessages::new(endpoint(&api.base_url, "claude-opus-5-5")).unwrap();
+        let reply = model
+            .complete(&[Message::user("hi")], &[], None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (reply.message.content.as_deref(), reply.cut),
+            (Some("Half"), Some(MAX_TOKENS_STOP))
+        );
     }
 
     #[tokio::test]

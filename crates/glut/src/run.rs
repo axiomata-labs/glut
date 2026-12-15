@@ -1509,6 +1509,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             cached_input_tokens: reply.usage.cached_input_tokens,
             output_tokens: reply.usage.output_tokens,
         });
+        let host_now = reply.served_by.clone();
         if let Some(host) = reply.served_by
             && self.served_by.as_ref() != Some(&host)
         {
@@ -1526,6 +1527,30 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             });
         }
         let calls = reply.message.tool_calls.clone();
+        // An answer that broke off before the model ended it is no answer: taken as one, a run hands on half a text
+        // as done (a model that stopped mid-sentence ended Axiomata's nightly skills as successes, 2026-12-09).
+        if let Some(word) = reply.cut {
+            // Half a call is never run, nor kept: a call without its result is a conversation no API takes again.
+            if calls
+                .iter()
+                .any(|call| crate::model::half_arguments(&call.function.arguments))
+            {
+                sink.emit(Event::Error {
+                    message: cut_answer(word, host_now.as_deref(), true),
+                });
+                return Err(FinishReason::Failed);
+            }
+            if calls.is_empty() {
+                // Its words stay in the conversation, for a next message to go on from — but not in the journal: a
+                // run resumed from it would take the last text for the run's answer.
+                self.messages.push(reply.message);
+                self.journaled = self.messages.len();
+                sink.emit(Event::Error {
+                    message: cut_answer(word, host_now.as_deref(), false),
+                });
+                return Err(FinishReason::Failed);
+            }
+        }
         self.messages.push(reply.message);
         self.flush_journal(sink);
         let progress = Line::Progress {
@@ -4615,6 +4640,33 @@ fn asks_back(call: &ToolCall) -> bool {
             .is_ok_and(|args| args.get("answer").and_then(serde_json::Value::as_bool) == Some(true))
 }
 
+/// The words [`crate::model::Reply::cut`] carries for an answer that reached its output limit; any other (a filter's
+/// stop) is said as it is.
+const AT_LIMIT: [&str; 3] = [
+    crate::model::CUT_AT_LIMIT,
+    "max_tokens",
+    "max_output_tokens",
+];
+
+/// What the run says of an answer that broke off before the model ended it: the API's word for why, and the host that
+/// served it where a router named one.
+fn cut_answer(word: &str, served_by: Option<&str>, in_a_call: bool) -> String {
+    let why = if AT_LIMIT.contains(&word) {
+        format!("`{word}`: its output limit")
+    } else {
+        format!("`{word}`")
+    };
+    let host = served_by
+        .map(|host| format!(", served by {host}"))
+        .unwrap_or_default();
+    let what = if in_a_call {
+        "in the middle of a tool call, which is not run"
+    } else {
+        "before it was finished; it is not taken as the run's answer"
+    };
+    format!("the model's answer broke off {what} (the API said {why}{host})")
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -4778,6 +4830,7 @@ mod tests {
                 output_tokens: 2,
             },
             served_by: None,
+            cut: None,
         }
     }
 
@@ -4809,6 +4862,7 @@ mod tests {
                 output_tokens: 1,
             },
             served_by: None,
+            cut: None,
         }
     }
 
@@ -5801,6 +5855,94 @@ mod tests {
                 .iter()
                 .any(|message| message.contains("budget of 1000 tokens")),
             "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_at_the_output_limit_fails_the_run_and_keeps_its_words() {
+        let cut = Reply {
+            cut: Some(crate::model::CUT_AT_LIMIT),
+            served_by: Some("Ant Digital".into()),
+            ..text("Let me continue fetching the remaining feeds.")
+        };
+        let model = Script::new(vec![Ok(cut)]);
+        let mut events = Vec::new();
+        let (outcome, messages) = run_continuing(
+            &RunConfig::new("/w"),
+            &model,
+            &toolbox(),
+            Vec::new(),
+            "go",
+            &mut events,
+            &Cancel::new(),
+        )
+        .await;
+        assert_eq!(outcome.reason, FinishReason::Failed);
+        assert_eq!(outcome.answer, None, "half a text is no answer");
+        assert_eq!(
+            messages.last().and_then(|m| m.content.as_deref()),
+            Some("Let me continue fetching the remaining feeds."),
+            "its words stay for the next message"
+        );
+        assert!(
+            error_events(&events)
+                .iter()
+                .any(|message| message.contains("`length`")
+                    && message.contains("served by Ant Digital")),
+            "{events:?}"
+        );
+        // A whole tool call beside a cut text still runs: the next turn goes on.
+        let cut_with_call = Reply {
+            cut: Some(crate::model::CUT_AT_LIMIT),
+            ..calls(&[("c1", "read_file", r#"{"path":"a.txt"}"#)])
+        };
+        let model = Script::new(vec![Ok(cut_with_call), Ok(text("done"))]);
+        let mut events = Vec::new();
+        let outcome = run(
+            &RunConfig::new("/w"),
+            &model,
+            &toolbox(),
+            "go",
+            &mut events,
+            &Cancel::new(),
+        )
+        .await;
+        assert_eq!(outcome.reason, FinishReason::Answered);
+        // Half a call is neither run nor kept.
+        let half_call = Reply {
+            cut: Some(crate::model::CUT_AT_LIMIT),
+            ..calls(&[("c1", "echo", r#"{"text":"o"#)])
+        };
+        let model = Script::new(vec![Ok(half_call)]);
+        let mut events = Vec::new();
+        let (outcome, messages) = run_continuing(
+            &RunConfig::new("/w"),
+            &model,
+            &toolbox(),
+            Vec::new(),
+            "go",
+            &mut events,
+            &Cancel::new(),
+        )
+        .await;
+        assert_eq!(outcome.reason, FinishReason::Failed);
+        assert!(
+            messages.iter().all(|m| m.tool_calls.is_empty()),
+            "{messages:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::ToolCall { .. })),
+            "{events:?}"
+        );
+        assert!(
+            error_events(&events)
+                .iter()
+                .any(|message| message.contains("middle of a tool call")),
+            "{events:?}"
+        );
+        assert!(
+            cut_answer("content_filter", None, false).contains("(the API said `content_filter`)"),
+            "a filter's stop is no output limit"
         );
     }
 

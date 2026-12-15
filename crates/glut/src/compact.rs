@@ -210,6 +210,12 @@ async fn summarise<M: ChatModel>(
     let reply = model
         .complete(&request, &[], Some(MAX_SUMMARY_TOKENS))
         .await?;
+    // A summary that broke off would replace the conversation with half of what it held: the conversation stays whole.
+    if let Some(word) = reply.cut {
+        return Err(HarnessError::Protocol(format!(
+            "the summary broke off before it was finished (the API said `{word}`)"
+        )));
+    }
     let summary = reply
         .message
         .content
@@ -289,6 +295,7 @@ mod tests {
     struct Summariser {
         answer: Option<&'static str>,
         seen: Mutex<Vec<(Vec<Message>, usize)>>,
+        cut: Option<&'static str>,
     }
 
     impl ChatModel for Summariser {
@@ -319,6 +326,7 @@ mod tests {
                     output_tokens: 7,
                 },
                 served_by: None,
+                cut: self.cut,
             })
         }
 
@@ -352,6 +360,7 @@ mod tests {
         let model = Summariser {
             answer: Some("  The user fixed a.rs.  "),
             seen: Mutex::new(Vec::new()),
+            cut: None,
         };
         let conversation = vec![
             Message::system("old system prompt"),
@@ -386,10 +395,18 @@ mod tests {
         let model = Summariser {
             answer: None,
             seen: Mutex::new(Vec::new()),
+            cut: None,
         };
         assert!(compact(&model, &[Message::system("s")]).await.is_err());
         assert!(model.seen.lock().unwrap().is_empty());
         assert!(compact(&model, &[Message::user("hi")]).await.is_err());
+        let cut = Summariser {
+            answer: Some("The owner asked for"),
+            seen: Mutex::new(Vec::new()),
+            cut: Some(crate::model::CUT_AT_LIMIT),
+        };
+        let err = compact(&cut, &[Message::user("hi")]).await.unwrap_err();
+        assert!(err.to_string().contains("broke off"), "{err}");
     }
 
     /// A conversation of a system prompt, an earlier turn, the task and `steps` tool steps of `chars` each.
@@ -456,6 +473,7 @@ mod tests {
         let model = Summariser {
             answer: Some("Read four files."),
             seen: Mutex::new(Vec::new()),
+            cut: None,
         };
         let messages = long_run(5, 4_000);
         let compacted = compact_older(&model, &messages, 2_500).await.unwrap();

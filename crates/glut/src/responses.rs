@@ -416,6 +416,18 @@ struct Answer {
     events: u64,
 }
 
+/// The reasons a Responses answer stops short that Glut names as they are; any other is said as `incomplete`, so a
+/// word from the network never reaches an event as it came.
+const INCOMPLETE_REASONS: [&str; 2] = ["max_output_tokens", "content_filter"];
+
+/// The word [`Reply::cut`] carries for an `incomplete_details.reason`.
+fn incomplete_word(reason: &str) -> &'static str {
+    INCOMPLETE_REASONS
+        .into_iter()
+        .find(|known| *known == reason)
+        .unwrap_or("incomplete")
+}
+
 impl Answer {
     /// One event of the stream; `true` at its end.
     fn event(
@@ -594,6 +606,7 @@ impl Answer {
             message,
             usage: self.usage,
             served_by: None,
+            cut: self.incomplete.as_deref().map(incomplete_word),
         })
     }
 }
@@ -828,6 +841,23 @@ mod tests {
                    "response": {"incomplete_details": {"reason": "max_output_tokens"}}}),
         ]);
         assert!(feed(&cut).is_err());
+        let text_cut = |reason: &str| {
+            events(&[
+                json!({"type": "response.output_item.done", "output_index": 0,
+                       "item": {"type": "message", "content": [{"type": "output_text", "text": "Half"}]}}),
+                json!({"type": "response.incomplete",
+                       "response": {"incomplete_details": {"reason": reason}}}),
+            ])
+        };
+        assert_eq!(
+            feed(&text_cut("max_output_tokens")).unwrap().0.cut,
+            Some("max_output_tokens")
+        );
+        assert_eq!(
+            feed(&text_cut("\u{1b}[31mnew")).unwrap().0.cut,
+            Some("incomplete"),
+            "a reason Glut does not know is said in its own word"
+        );
         assert_eq!(
             error_code(r#"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#).as_deref(),
             Some(BUSY[0])

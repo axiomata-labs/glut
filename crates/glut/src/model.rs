@@ -382,6 +382,24 @@ pub struct Reply {
     /// Who served the answer behind a router, as it says (OpenRouter's `provider`): one model id there comes from
     /// several hosts, in different builds and quantizations, and a model's fault may be one host's (T88).
     pub served_by: Option<String>,
+    /// Why the answer broke off before the model ended it, in the API's own word: [`CUT_AT_LIMIT`] (chat
+    /// completions), `max_tokens` (Anthropic), `max_output_tokens` or another reason (Responses). Its text stops
+    /// mid-way, so it is no answer that ends a run; `None` for an answer the model ended itself.
+    pub cut: Option<&'static str>,
+}
+
+/// A chat-completions `finish_reason` that says the answer hit its output limit before the model ended it.
+pub const CUT_AT_LIMIT: &str = "length";
+
+/// Whether a tool call's arguments were cut in two: text that is there but no JSON. Run, such a call would act on
+/// arguments the model never finished.
+pub(crate) fn half_arguments(arguments: &str) -> bool {
+    !arguments.trim().is_empty() && serde_json::from_str::<Value>(arguments).is_err()
+}
+
+/// The error for an answer that broke off in the middle of a tool call.
+pub(crate) fn cut_call() -> HarnessError {
+    HarnessError::Protocol("the answer reached its token limit in the middle of a tool call".into())
 }
 
 /// One piece of a streaming answer.
@@ -946,10 +964,16 @@ fn parse_reply(text: &str) -> Result<Reply, HarnessError> {
         }
     }
     message.bound_reasoning();
+    let cut = (value
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some(CUT_AT_LIMIT))
+    .then_some(CUT_AT_LIMIT);
     Ok(Reply {
         message,
         usage: usage_of(&value),
         served_by: served_by_of(&value),
+        cut,
     })
 }
 
@@ -1105,6 +1129,8 @@ struct Stream {
     answered: bool,
     /// Whether the stream said it was done — its end mark or a `finish_reason`; one that just stops was cut off.
     ended: bool,
+    /// Whether its `finish_reason` said the answer hit the output limit ([`CUT_AT_LIMIT`]).
+    at_limit: bool,
     /// How many `data:` pieces it sent, comments not counted.
     pieces: u64,
 }
@@ -1148,11 +1174,12 @@ impl Stream {
         let Some(choice) = piece.pointer("/choices/0") else {
             return Ok(false);
         };
-        if choice
+        if let Some(reason) = choice
             .get("finish_reason")
-            .is_some_and(|reason| !reason.is_null())
+            .filter(|reason| !reason.is_null())
         {
             self.ended = true;
+            self.at_limit |= reason.as_str() == Some(CUT_AT_LIMIT);
         }
         let Some(delta) = choice.get("delta") else {
             return Ok(false);
@@ -1285,6 +1312,7 @@ impl Stream {
             message,
             usage: self.usage,
             served_by: self.served_by,
+            cut: self.at_limit.then_some(CUT_AT_LIMIT),
         })
     }
 }
@@ -1891,6 +1919,60 @@ mod tests {
             "beside its blocks the plain text would be the same thinking twice"
         );
         assert_eq!(sent[3], json!({"role": "user", "content": "second"}));
+    }
+
+    #[tokio::test]
+    async fn an_answer_at_its_output_limit_is_marked_cut_streamed_or_whole() {
+        let api = FakeApi::spawn(vec![
+            // Axiomata's nightly skills, 2026-12-09: a few words, then line breaks up to the limit.
+            Answer::stream(&[
+                json!({"choices": [{"delta": {"content": "Let me continue fetching the remaining feeds."}}]}),
+                json!({"choices": [{"delta": {"content": "\n\n\n\n"}, "finish_reason": "length"}]}),
+            ]),
+            Answer::ok(json!({
+                "choices": [{"message": {"role": "assistant", "content": "Half"}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            })),
+            Answer::stream(&[json!({"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "id": "c1", "type": "function", "function": {"name": "write_file", "arguments": "{\"pa"}}
+            ]}, "finish_reason": "length"}]})]),
+            Answer::stream(&[json!({"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "id": "c1", "type": "function", "function": {"name": "glob", "arguments": "{}"}}
+            ]}, "finish_reason": "length"}]})]),
+            Answer::stream(&[
+                json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}),
+            ]),
+        ])
+        .await;
+        let model = OpenAiCompat::new(endpoint(&api.base_url, None)).unwrap();
+        let hi = [Message::user("hi")];
+        let streamed = model.complete(&hi, &[], None).await.unwrap();
+        assert_eq!(streamed.cut, Some(CUT_AT_LIMIT));
+        assert_eq!(
+            streamed.message.content.as_deref().map(str::trim_end),
+            Some("Let me continue fetching the remaining feeds.")
+        );
+        let body = model.complete(&hi, &[], None).await.unwrap();
+        assert_eq!(
+            body.cut,
+            Some(CUT_AT_LIMIT),
+            "an answer read whole is judged the same"
+        );
+        // Half a call comes back as it is, marked: the run refuses it, and a warming call (one token, the tools
+        // offered) is no error for it.
+        let half_call = model.complete(&hi, &[], None).await.unwrap();
+        assert_eq!(half_call.cut, Some(CUT_AT_LIMIT));
+        assert!(half_arguments(
+            &half_call.message.tool_calls[0].function.arguments
+        ));
+        let whole_call = model.complete(&hi, &[], None).await.unwrap();
+        assert_eq!(
+            (whole_call.message.tool_calls.len(), whole_call.cut),
+            (1, Some(CUT_AT_LIMIT)),
+            "a whole call stands; the loop decides what the limit means"
+        );
+        let done = model.complete(&hi, &[], None).await.unwrap();
+        assert_eq!(done.cut, None);
     }
 
     #[tokio::test]
