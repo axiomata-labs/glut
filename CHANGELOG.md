@@ -28,6 +28,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   has a new item, `plugins`, before `other`. `permissions::Gate::with_plugin_allowances`, `setup::weigh_plugin_allowances`,
   `plugins::{ALLOWED, MAX_ALLOWED, allowed, keep_allowed, take_back_allowed, clear_allowed, page, handle}`, the re-exports
   `plugins::{Source, ui}` and the module `cli::plugin` (the functions `glut plugin` and the tab share) are new.
+  `glut_tui::Launch` has two new fields, `plugins` and `plugin_allowances` (a struct literal needs them; `false` for
+  both keeps a host as it was, `true` for the second only in a session its owner sits at).
   A plugin's command may name its time limit (`command.run(command, timeout-secs)`, 120 s where none, at most 600 s,
   as the model's); `glut plugin wit <folder>` writes the interface a plugin is built against. The first plugin,
   `axiomata-labs/glut-test-summary`, runs a project's tests through Glut and hands the model only what failed; the
