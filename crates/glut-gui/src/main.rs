@@ -15,10 +15,45 @@ mod window;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use std::borrow::Cow;
+
 use gpui_kit::assets::Assets;
 use gpui_kit::*;
 use schimmer::shell::{self, Colours, OwnColours};
 use schimmer::theme::{self, Appearance, Glass};
+
+// The icons the window shows beyond the ones gpui-kit embeds by default.
+gpui_kit::assets::icon_assets!(ExtraIcons, [MessageSquare, List, FileDiff, GitBranch]);
+
+/// gpui-kit's icons and the window's extra ones.
+struct GlutAssets;
+
+impl AssetSource for GlutAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+/// How the window starts while it is tested: light and solid, no glass (the owner's choice, 2026-12-15; the settings
+/// page will keep the choice).
+const START_APPEARANCE: Appearance = Appearance::Light;
+fn start_glass() -> Glass {
+    Glass {
+        on: false,
+        ..Glass::default()
+    }
+}
 
 /// Glut's ember, the one accent (the site's `--ember`), on the dark ground and — deeper, to stand out — on the light.
 const EMBER_DARK: u32 = 0xff7a1a;
@@ -58,12 +93,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    application().with_assets(Assets).run(move |cx| {
+    application().with_assets(GlutAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::install(cx);
         shell::bind_keys(cx);
         shell::colours(ember(), cx);
-        shell::dress(Appearance::System, Glass::default(), None, cx);
+        shell::dress(START_APPEARANCE, start_glass(), None, cx);
         window::open(home, runtime.handle().clone(), folder, cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);

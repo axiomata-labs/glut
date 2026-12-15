@@ -16,11 +16,11 @@ use glut_app::session::{self, Engine, Parts, Report, TurnInput};
 use glut_app::{projects, text, tr};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::TextareaState;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
-use schimmer::parts::{ChatInput, ChatLog, ChatMessage, Key, ScrollArea};
+use schimmer::parts::{ChatInput, ChatLog, ChatMessage, Key, ScrollArea, tip};
 use schimmer::shell::{Anchor, Float, Go, Page, Palette, Rail, RailKey, Shell, Slab};
 use schimmer::window::{self, Opening};
 use tokio::runtime::Handle;
@@ -38,9 +38,18 @@ const PAD: f32 = 16.;
 const GAP: f32 = 12.;
 /// The room the pill takes at the window's foot, kept free under the conversation's field, px.
 const PILL_ROOM: f32 = 56.;
-/// The pill's height and the room inside it, px.
-const PILL_HEIGHT: f32 = 36.;
-const PILL_PAD: f32 = 8.;
+/// The pill's seams between its parts: their height, px, and how faint.
+const PILL_SEAM: f32 = 14.;
+const PILL_SEAM_INK: f32 = 0.35;
+/// The mode chip's dot, px, and how strong the accent washes a chip of a mode that changes things unasked.
+const PILL_DOT: f32 = 6.;
+const PILL_CHIP_WASH: f32 = 0.16;
+/// The context meter's width, px, and from what share of the window it glows.
+const PILL_METER: f32 = 36.;
+const PILL_HEED: f32 = 0.7;
+/// Whether the rail starts folded to its signs (the owner's choice while the window is tested, 2026-12-15; the
+/// settings page will keep it).
+const RAIL_FOLDED: bool = true;
 /// The name over the model's answers.
 const GLUT: &str = "Glut";
 
@@ -98,6 +107,8 @@ pub struct GlutWindow {
     branch: Branch,
     /// The title the window was given last.
     title: String,
+    /// Whether the rail shows its signs alone.
+    rail_folded: bool,
 }
 
 /// Opens Glut's window — on `folder` straight away where one is named.
@@ -142,6 +153,7 @@ impl GlutWindow {
             input,
             branch: Branch::default(),
             title: GLUT.to_owned(),
+            rail_folded: RAIL_FOLDED,
         }
     }
 
@@ -396,13 +408,12 @@ impl GlutWindow {
             .filter(|_| live.engine.plan.is_none())
             .map(pill::cost);
         let branch = self.branch.name(&live.folder).map(text::clean);
+        let window = live.engine.window.map(|(tokens, _)| tokens);
         Some(Pill {
-            mode: session::mode_label(mode).to_owned(),
-            model: text::clean(live.engine.model_name()),
-            context: pill::context(
-                live.context_used,
-                live.engine.window.map(|(tokens, _)| tokens),
-            ),
+            mode,
+            model: text::clean(pill::model_shown(live.engine.model_name())),
+            context: pill::context(live.context_used, window),
+            share: pill::share(live.context_used, window),
             cost,
             branch,
         })
@@ -456,7 +467,20 @@ impl GlutWindow {
             .iter()
             .position(|kind| *kind == self.page)
             .unwrap_or(0);
-        Rail::new().pages(pages).chosen(chosen).keys([projects])
+        let folding = cx.entity().downgrade();
+        Rail::new()
+            .pages(pages)
+            .chosen(chosen)
+            .keys([projects])
+            .folded(Some(self.rail_folded))
+            .on_fold(move |folded, _, cx| {
+                folding
+                    .update(cx, |view, cx| {
+                        view.rail_folded = folded;
+                        cx.notify();
+                    })
+                    .ok();
+            })
     }
 
     fn picker(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -613,31 +637,106 @@ impl GlutWindow {
             .into_any_element()
     }
 
+    /// The pill: the mode as a chip (a click goes on to the next), then the model, the context with its meter, the
+    /// cost and the branch, apart by fine seams — Lohe's pill in Glut's words.
     fn pill_element(&self, pill: Pill, cx: &mut Context<Self>) -> impl IntoElement {
         let texts = t();
+        let p = Palette::of(cx);
         let this = cx.entity().downgrade();
-        let word = |id: &'static str, label: String, tip: &'static str| {
-            Key::new(id, label).small().quiet().tooltip(tip)
+        let seam = || {
+            div()
+                .w(px(1.))
+                .h(px(PILL_SEAM))
+                .bg(p.quiet.opacity(PILL_SEAM_INK))
         };
-        h_flex()
-            .h(px(PILL_HEIGHT))
-            .px(px(PILL_PAD))
-            .gap(px(4.))
+        // The modes that change things without asking wear the accent.
+        let lively = matches!(pill.mode, Mode::Auto | Mode::AcceptEdits);
+        let dot = if lively { p.accent } else { p.quiet };
+        let mode = div()
+            .id("pill-mode")
+            .flex()
             .items_center()
-            .child(
-                word("pill-mode", pill.mode, texts.pill_mode).on_click(move |_, _, cx| {
-                    this.update(cx, |view, cx| view.cycle_mode(cx)).ok();
-                }),
-            )
-            .child(word("pill-model", pill.model, texts.pill_model))
-            .when_some(pill.context, |row, context| {
-                row.child(word("pill-context", context, texts.pill_context))
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(3.))
+            .rounded_full()
+            .cursor_pointer()
+            .bg(if lively {
+                p.accent.opacity(PILL_CHIP_WASH)
+            } else {
+                p.well
             })
+            .text_color(p.ink)
+            .font_weight(FontWeight::MEDIUM)
+            .child(div().size(px(PILL_DOT)).rounded_full().bg(dot))
+            .child(session::mode_label(pill.mode))
+            .tooltip(tip(texts.pill_mode))
+            .on_click(move |_, _, cx| {
+                this.update(cx, |view, cx| view.cycle_mode(cx)).ok();
+            });
+        let context = pill.context.map(|context| {
+            let share = pill.share;
+            let fill = share.map(|share| {
+                if share >= PILL_HEED {
+                    p.accent
+                } else {
+                    p.quiet
+                }
+            });
+            pill_part(
+                "pill-context",
+                Some(IconName::ChartPie),
+                context,
+                texts.pill_context,
+            )
+            .when_some(share.zip(fill), |part, (share, fill)| {
+                part.child(
+                    div()
+                        .w(px(PILL_METER))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(p.quiet.opacity(PILL_SEAM_INK))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(PILL_METER * share))
+                                .rounded_full()
+                                .bg(fill),
+                        ),
+                )
+            })
+        });
+        h_flex()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(5.))
+            .pr(px(14.))
+            .py(px(5.))
+            .text_xs()
+            .text_color(p.quiet)
+            .child(mode)
+            .child(seam())
+            .child(
+                pill_part(
+                    "pill-model",
+                    Some(IconName::Bot),
+                    pill.model,
+                    texts.pill_model,
+                )
+                .text_color(p.ink),
+            )
+            .when_some(context, |row, context| row.child(seam()).child(context))
             .when_some(pill.cost, |row, cost| {
-                row.child(word("pill-cost", cost, texts.pill_cost))
+                row.child(seam())
+                    .child(pill_part("pill-cost", None, cost, texts.pill_cost))
             })
             .when_some(pill.branch, |row, branch| {
-                row.child(word("pill-branch", branch, texts.pill_branch))
+                row.child(seam()).child(pill_part(
+                    "pill-branch",
+                    Some(IconName::GitBranch),
+                    branch,
+                    texts.pill_branch,
+                ))
             })
     }
 }
@@ -657,13 +756,17 @@ impl Render for GlutWindow {
             PageKind::Conversation => self.conversation(cx),
             PageKind::Sessions | PageKind::Changes | PageKind::Settings => centred(t().later_page),
         };
-        let mut shell = Shell::new("glut").rail(self.rail(cx)).slab(Slab::new(
-            SharedString::from(format!("page-{:?}", self.page)),
-            content,
-        ));
+        // A shell of its own for a session: Schimmer reads the rail's fold when a shell first draws, and the picker's
+        // shell has no rail.
+        let mut shell = Shell::new("glut-session")
+            .rail(self.rail(cx))
+            .slab(Slab::new(page_slab(self.page), content));
         if let Some(pill) = self.pill() {
-            shell =
-                shell.float(Float::new("pill", self.pill_element(pill, cx)).anchor(Anchor::Bottom));
+            // Over the middle of the page's foot, going where the page goes as the rail folds.
+            let float = Float::new("pill", self.pill_element(pill, cx))
+                .anchor(Anchor::Bottom)
+                .over_slab(page_slab(self.page));
+            shell = shell.float(float);
         }
         shell
     }
@@ -674,6 +777,11 @@ impl Drop for GlutWindow {
     fn drop(&mut self) {
         self.end_session();
     }
+}
+
+/// The slab a page stands on, by name: the pill floats over it.
+fn page_slab(page: PageKind) -> SharedString {
+    SharedString::from(format!("page-{page:?}"))
 }
 
 /// Why a folder is no place to work, as the picker says it.
@@ -699,6 +807,23 @@ fn centred(words: impl Into<SharedString>) -> AnyElement {
         .p(px(PAD))
         .child(words.into())
         .into_any_element()
+}
+
+/// One part of the pill: a sign, its words, and what it is when the pointer rests on it.
+fn pill_part(
+    id: &'static str,
+    icon: Option<IconName>,
+    words: String,
+    tip_text: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .when_some(icon, |part, icon| part.child(Icon::new(icon).xsmall()))
+        .child(words)
+        .tooltip(tip(tip_text))
 }
 
 /// The calls under an answer: a sign of how far each came, its tool and what it is about.

@@ -25,7 +25,9 @@ dev-keys = ["glut/dev-keys", "glut-app/dev-keys"]
 glut = { version = "0.2.0", path = "../glut" }
 glut-app = { version = "0.2.0", path = "../glut-app" }
 # Schimmer, the look and the parts (a library of the Axiomata family on GPUI); gpui-kit pinned exactly as it pins it.
-schimmer = "0.1"
+# From its repository at a fixed commit until a release holds `Float::over_slab` (the pill over the page): this crate
+# is not published, and goes back to a version before it is.
+schimmer = { git = "https://github.com/axiomata-labs/Schimmer", rev = "ae8c4d3261d9617334a29510dcb3811e8431cbbc" }
 gpui-kit = "=0.13.0"
 # The harness runs on tokio; the window's own work on GPUI's executor. The session's reports cross over a channel.
 tokio.workspace = true
