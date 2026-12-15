@@ -8,10 +8,12 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use glut::permissions::Mode;
 use glut_app::branch::Branch;
 use glut_app::host::{Host, Launch, Screen};
+use glut_app::meter::{self, Near};
 use glut_app::session::{self, Engine, Parts, Report, TurnInput};
 use glut_app::{projects, text, tr};
 use gpui_kit::assets::IconName;
@@ -27,7 +29,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::live::{Inbox, Live};
-use crate::pill::{self, Pill};
+use crate::pill::{self, Pill, Spend};
 use crate::talk::{Call, CallState, Said};
 use crate::texts::{fill, t};
 
@@ -44,9 +46,10 @@ const PILL_SEAM_INK: f32 = 0.35;
 /// The mode chip's dot, px, and how strong the accent washes a chip of a mode that changes things unasked.
 const PILL_DOT: f32 = 6.;
 const PILL_CHIP_WASH: f32 = 0.16;
-/// The context meter's width, px, and from what share of the window it glows.
+/// How long after the provider's cache lapses the pill is drawn again.
+const LAPSE_MARGIN: std::time::Duration = std::time::Duration::from_millis(50);
+/// The context meter's width, px.
 const PILL_METER: f32 = 36.;
-const PILL_HEED: f32 = 0.7;
 /// Whether the rail starts folded to its signs (the owner's choice while the window is tested, 2026-12-15; the
 /// settings page will keep it).
 const RAIL_FOLDED: bool = true;
@@ -101,6 +104,8 @@ pub struct GlutWindow {
     started: u64,
     /// The task that carries the running session's reports into the window; dropped, it stops.
     carry: Option<Task<()>>,
+    /// The timer that draws the pill again when the provider's cache lapses; a newer one replaces (and ends) it.
+    lapse: Option<Task<()>>,
     /// Ends the session when the app quits.
     _quitting: Subscription,
     input: Entity<TextareaState>,
@@ -146,6 +151,7 @@ impl GlutWindow {
             },
             started: 0,
             carry: None,
+            lapse: None,
             _quitting: cx.on_app_quit(|view, _| {
                 view.end_session();
                 async {}
@@ -279,6 +285,15 @@ impl GlutWindow {
             return;
         };
         if live.take(report) {
+            // The pill's cache dot goes cold when the provider's cache lapses, with nothing else to draw it again.
+            if let Some(until) = live.warm_until {
+                // A hair past the lapse, so the pill finds it cold when it draws.
+                let lapse = until.saturating_duration_since(Instant::now()) + LAPSE_MARGIN;
+                self.lapse = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(lapse).await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }));
+            }
             let save = live.keep();
             let saving = cx.background_spawn(async move { save.write() });
             cx.spawn(async move |this, cx| {
@@ -342,6 +357,8 @@ impl GlutWindow {
         };
         let next = session::next_mode(gate.mode());
         gate.set_mode(next);
+        // Another mode offers other tools: the cache's head is not the next turn's.
+        live.forget_warm();
         let mut what = match next {
             Mode::Plan => tr!(mode_plan).to_owned(),
             Mode::Default => tr!(mode_ask).to_owned(),
@@ -402,19 +419,38 @@ impl GlutWindow {
             .tools
             .gate()
             .map_or(Mode::Default, |gate| gate.mode());
-        let cost = live
-            .kept
-            .cost
-            .filter(|_| live.engine.plan.is_none())
-            .map(pill::cost);
-        let branch = self.branch.name(&live.folder).map(text::clean);
+        let config = &live.parts.config;
         let window = live.engine.window.map(|(tokens, _)| tokens);
+        // Where the run compacts itself, as the terminal's meter reckons it: the context warms towards it.
+        let compacts_at = window
+            .filter(|_| config.compaction.auto)
+            .map(|window| glut::compact_from(window, config.max_output_tokens));
+        // A subscription's use is the plan's (PV4): its name where money would stand.
+        let spend = match (live.kept.cost, live.engine.plan) {
+            (Some(dollars), _) => Some(Spend::Cost(pill::cost(dollars))),
+            (None, Some(plan)) => Some(Spend::Plan(tr!(plan_footer, name = plan.name))),
+            (None, None) => None,
+        };
+        let branch = self.branch.name(&live.folder).map(text::clean);
         Some(Pill {
             mode,
+            keychain_open: live.parts.tools.keychain().is_open(),
+            provider: text::clean(&live.engine.provider),
             model: text::clean(pill::model_shown(live.engine.model_name())),
+            effort: live.engine.endpoint.effort.map(|effort| effort.to_string()),
             context: pill::context(live.context_used, window),
             share: pill::share(live.context_used, window),
-            cost,
+            near: meter::near(live.context_used, window, compacts_at),
+            warm: live
+                .cache_seen
+                .then(|| live.warm_until.is_some_and(|until| until > Instant::now())),
+            // While a turn works its speed is still being measured.
+            rate: if live.busy() {
+                None
+            } else {
+                live.meter.last_rate().map(pill::rate)
+            },
+            spend,
             branch,
         })
     }
@@ -637,8 +673,9 @@ impl GlutWindow {
             .into_any_element()
     }
 
-    /// The pill: the mode as a chip (a click goes on to the next), then the model, the context with its meter, the
-    /// cost and the branch, apart by fine seams — Lohe's pill in Glut's words.
+    /// The pill: the mode as a chip (a click goes on to the next), the Keychain's warning while it is open, then the
+    /// provider, model and effort, the context with its meter and the cache's warmth, the speed, the cost and the
+    /// branch, apart by fine seams — Lohe's pill in Glut's words, saying what the terminal's footer says.
     fn pill_element(&self, pill: Pill, cx: &mut Context<Self>) -> impl IntoElement {
         let texts = t();
         let p = Palette::of(cx);
@@ -651,60 +688,64 @@ impl GlutWindow {
         };
         // The modes that change things without asking wear the accent.
         let lively = matches!(pill.mode, Mode::Auto | Mode::AcceptEdits);
-        let dot = if lively { p.accent } else { p.quiet };
-        let mode = div()
-            .id("pill-mode")
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(3.))
-            .rounded_full()
+        let mode = chip("pill-mode", if lively { p.accent } else { p.well }, lively)
             .cursor_pointer()
-            .bg(if lively {
-                p.accent.opacity(PILL_CHIP_WASH)
-            } else {
-                p.well
-            })
             .text_color(p.ink)
-            .font_weight(FontWeight::MEDIUM)
-            .child(div().size(px(PILL_DOT)).rounded_full().bg(dot))
+            .child(div().size(px(PILL_DOT)).rounded_full().bg(if lively {
+                p.accent
+            } else {
+                p.quiet
+            }))
             .child(session::mode_label(pill.mode))
             .tooltip(tip(texts.pill_mode))
             .on_click(move |_, _, cx| {
                 this.update(cx, |view, cx| view.cycle_mode(cx)).ok();
             });
+        let keychain = pill.keychain_open.then(|| {
+            chip("pill-keychain", p.danger, true)
+                .text_color(p.danger)
+                .child(tr!(keychain_footer))
+                .tooltip(tip(texts.pill_keychain))
+        });
+        let model = pill_part("pill-model", Some(IconName::Bot), texts.pill_model)
+            .child(pill.provider)
+            .child(div().text_color(p.ink).child(pill.model))
+            .when_some(pill.effort, |part, effort| part.child(effort));
+        let near = match pill.near {
+            Near::Calm => p.quiet,
+            Near::Heed => p.accent,
+            Near::Fault => p.danger,
+        };
         let context = pill.context.map(|context| {
-            let share = pill.share;
-            let fill = share.map(|share| {
-                if share >= PILL_HEED {
-                    p.accent
-                } else {
-                    p.quiet
-                }
-            });
-            pill_part(
-                "pill-context",
-                Some(IconName::ChartPie),
-                context,
-                texts.pill_context,
-            )
-            .when_some(share.zip(fill), |part, (share, fill)| {
-                part.child(
+            pill_part("pill-context", Some(IconName::ChartPie), texts.pill_context)
+                .child(
                     div()
-                        .w(px(PILL_METER))
-                        .h(px(3.))
-                        .rounded_full()
-                        .bg(p.quiet.opacity(PILL_SEAM_INK))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(PILL_METER * share))
-                                .rounded_full()
-                                .bg(fill),
-                        ),
+                        .when(pill.near != Near::Calm, |words| words.text_color(near))
+                        .child(context),
                 )
-            })
+                .when_some(pill.share, |part, share| {
+                    part.child(
+                        div()
+                            .w(px(PILL_METER))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(p.quiet.opacity(PILL_SEAM_INK))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(PILL_METER * share))
+                                    .rounded_full()
+                                    .bg(near),
+                            ),
+                    )
+                })
+                .when_some(pill.warm, |part, warm| {
+                    part.child(cache_dot(warm, &p, texts))
+                })
+        });
+        let spend = pill.spend.map(|spend| match spend {
+            Spend::Cost(cost) => pill_part("pill-cost", None, texts.pill_cost).child(cost),
+            Spend::Plan(plan) => pill_part("pill-cost", None, texts.pill_plan).child(plan),
         });
         h_flex()
             .items_center()
@@ -715,28 +756,20 @@ impl GlutWindow {
             .text_xs()
             .text_color(p.quiet)
             .child(mode)
+            .when_some(keychain, |row, keychain| row.child(keychain))
             .child(seam())
-            .child(
-                pill_part(
-                    "pill-model",
-                    Some(IconName::Bot),
-                    pill.model,
-                    texts.pill_model,
-                )
-                .text_color(p.ink),
-            )
+            .child(model)
             .when_some(context, |row, context| row.child(seam()).child(context))
-            .when_some(pill.cost, |row, cost| {
+            .when_some(pill.rate, |row, rate| {
                 row.child(seam())
-                    .child(pill_part("pill-cost", None, cost, texts.pill_cost))
+                    .child(pill_part("pill-rate", None, texts.pill_rate).child(rate))
             })
+            .when_some(spend, |row, spend| row.child(seam()).child(spend))
             .when_some(pill.branch, |row, branch| {
-                row.child(seam()).child(pill_part(
-                    "pill-branch",
-                    Some(IconName::GitBranch),
-                    branch,
-                    texts.pill_branch,
-                ))
+                row.child(seam()).child(
+                    pill_part("pill-branch", Some(IconName::GitBranch), texts.pill_branch)
+                        .child(branch),
+                )
             })
     }
 }
@@ -809,21 +842,53 @@ fn centred(words: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-/// One part of the pill: a sign, its words, and what it is when the pointer rests on it.
-fn pill_part(
-    id: &'static str,
-    icon: Option<IconName>,
-    words: String,
-    tip_text: &'static str,
-) -> Stateful<Div> {
+/// One part of the pill: a sign, and what it is when the pointer rests on it; its words are added after.
+fn pill_part(id: &'static str, icon: Option<IconName>, tip_text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .items_center()
         .gap(px(5.))
         .when_some(icon, |part, icon| part.child(Icon::new(icon).xsmall()))
-        .child(words)
         .tooltip(tip(tip_text))
+}
+
+/// A round chip of the pill on `hue`: faintly washed in it where `washed`, else solid.
+fn chip(id: &'static str, hue: Hsla, washed: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(3.))
+        .rounded_full()
+        .font_weight(FontWeight::MEDIUM)
+        .bg(if washed {
+            hue.opacity(PILL_CHIP_WASH)
+        } else {
+            hue
+        })
+}
+
+/// Whether the provider's cache still holds the conversation: a full dot while it does, a ring once it lapsed.
+fn cache_dot(warm: bool, p: &Palette, texts: &'static crate::texts::Texts) -> Stateful<Div> {
+    div()
+        .id("pill-cache")
+        .size(px(PILL_DOT))
+        .rounded_full()
+        .map(|dot| {
+            if warm {
+                dot.bg(p.accent)
+            } else {
+                dot.border_1().border_color(p.quiet)
+            }
+        })
+        .tooltip(tip(if warm {
+            texts.pill_cache_warm
+        } else {
+            texts.pill_cache_cold
+        }))
 }
 
 /// The calls under an answer: a sign of how far each came, its tool and what it is about.

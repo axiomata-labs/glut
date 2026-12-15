@@ -9,9 +9,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 - **The first frame of Glut's window** (`glut-gui`, built from source for now): pick a project, or name a folder
   (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool
-  call under its answer with how it ended, and a pill at the window's foot with the mode (click for the next), the
-  model, the context used, the cost and the branch. It answers no question of the gate yet: until the window shows
-  its question card, every ask is refused and said, never allowed unseen. In all eight languages.
+  call under its answer with how it ended, and a pill at the window's foot with what the terminal's footer says for a
+  session: the mode (click for the next), the Keychain left open, provider, model and effort, the context with the
+  cache's warmth, the last turn's speed, the cost (a plan's name on a subscription) and the branch. It answers no
+  question of the gate yet: until the window shows its question card, every ask is refused and said, never allowed
+  unseen. In all eight languages.
 
 ### Changed
 
@@ -22,7 +24,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   stay where they were. `glut_app` is public API like `glut`'s: its items stay stable and a change is named here.
   Publishing order on crates.io: `glut`, `glut-app`, `glut-tui`. `glut_app::host::Screen` has a third place, `Window`,
   with its own note for the model (a `match` over it needs the arm); `glut_app::branch` and `glut_app::text::tokens`
-  come from the terminal UI.
+  come from the terminal UI, and so does the meter's counting (`glut_app::meter`, with `near` for how close the context
+  is to where the run compacts): `glut_tui::meter` re-exports it, and the Meter tab's lines are the trait method
+  `glut_tui::meter::Lines::lines`.
 
 ### Fixed
 

@@ -1,22 +1,40 @@
-//! The pill at the window's foot (glut-gui G10): what the terminal writes under its input — the mode, the model, the
-//! context used, the session's cost and the branch —, each a word of its own the owner may click.
+//! The pill at the window's foot (glut-gui G10): what the terminal writes under its input for a session — the mode,
+//! the Keychain left open, the provider, model and effort, the context with the cache's warmth, the model's speed, the
+//! cost (a plan's name on a subscription) and the branch —, each a part of its own.
 
 use glut::permissions::Mode;
+use glut_app::meter::Near;
 use glut_app::text::tokens;
 
 /// What the pill shows, worked out from the session; the window draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pill {
     pub mode: Mode,
+    /// The Keychain open to every command (T74): shown as a warning as long as it is.
+    pub keychain_open: bool,
+    pub provider: String,
     /// The model by its own name, without the provider's prefix (`deepseek/…`).
     pub model: String,
+    pub effort: Option<String>,
     /// "12.4k / 200.0k", or the tokens alone where the model's window is unknown; `None` before the first answer.
     pub context: Option<String>,
     /// How much of the model's window is used, 0 to 1, where the window is known.
     pub share: Option<f32>,
-    /// "$0.12"; `None` on a plan (its use has no price) or where no price is known.
-    pub cost: Option<String>,
+    /// How near the context is to where the run compacts: what colour it wears.
+    pub near: Near,
+    /// Whether the provider's cache still holds the prompt; `None` until it said it caches at all.
+    pub warm: Option<bool>,
+    /// "52 tok/s": how fast the model wrote at the last turn; `None` while one works.
+    pub rate: Option<String>,
+    pub spend: Option<Spend>,
     pub branch: Option<String>,
+}
+
+/// What the session's use comes to: money, or a subscription's name where its use has no price (PV4).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Spend {
+    Cost(String),
+    Plan(String),
 }
 
 /// The context used of the model's window, as the pill shows it.
@@ -42,9 +60,15 @@ pub fn model_shown(name: &str) -> &str {
     name.rsplit_once('/').map_or(name, |(_, own)| own)
 }
 
-/// A session's cost in dollars, as the pill shows it: in the language's own way, as the terminal's footer does.
+/// A session's cost in dollars, as the pill shows it: in the language's own way, to the hundredth of a cent, as the
+/// terminal's footer does (a cheap model's turn costs less than a cent).
 pub fn cost(dollars: f64) -> String {
-    glut::lang::usd(dollars, 2)
+    glut::lang::usd(dollars, 4)
+}
+
+/// The model's speed as the pill shows it.
+pub fn rate(tokens_per_second: f64) -> String {
+    format!("{tokens_per_second:.0} tok/s")
 }
 
 #[cfg(test)]
@@ -79,7 +103,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cost_reads_in_cents() {
-        assert_eq!(cost(0.1234), "$0.12");
+    fn a_cost_reads_to_the_hundredth_of_a_cent_and_a_rate_whole() {
+        assert_eq!(cost(0.012_34), "$0.0123");
+        assert_eq!(rate(52.4), "52 tok/s");
     }
 }

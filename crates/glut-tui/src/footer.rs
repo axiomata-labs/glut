@@ -17,9 +17,6 @@ const ARROW_LEFT: &str = "\u{e0b2}";
 /// meet, pointed only at its inner end, toward the middle of the line (the owner's prompt, Powerlevel10k).
 const ROUND_LEFT: &str = "\u{e0b6}";
 const ROUND_RIGHT: &str = "\u{e0b4}";
-/// The share of where the run compacts from which the context glows, and from which it is the fault colour.
-const CONTEXT_HEED: f64 = 0.8;
-const CONTEXT_FAULT: f64 = 0.95;
 
 /// The separators for a terminal that names itself so, and the terminal they were chosen for: no program can ask a
 /// font for its glyphs, but Ghostty, WezTerm and kitty draw Powerline's themselves whatever the font.
@@ -89,24 +86,18 @@ impl Segment {
     }
 }
 
-/// The context's segment: `ctx 41k/200k`, glowing from [`CONTEXT_HEED`] of where the run compacts (of the window
-/// where it does not), the fault colour from [`CONTEXT_FAULT`].
+/// The context's segment: `ctx 41k/200k`, glowing from `meter::CONTEXT_HEED` of where the run compacts (of the window
+/// where it does not), the fault colour from `meter::CONTEXT_FAULT`.
 pub fn context(used: u64, window: Option<u32>, compacts_at: Option<u64>) -> Segment {
     let tokens = crate::meter::tokens;
     let text = match window {
         Some(size) => format!("ctx {}/{}", tokens(used), tokens(u64::from(size))),
         None => format!("ctx {}", tokens(used)),
     };
-    let limit = compacts_at
-        .or(window.map(u64::from))
-        .filter(|limit| *limit > 0);
-    let share = limit.map_or(0.0, |limit| used as f64 / limit as f64);
-    if share >= CONTEXT_FAULT {
-        Segment::marked(text, theme::c().fault, 0)
-    } else if share >= CONTEXT_HEED {
-        Segment::marked(text, theme::c().glow, 0)
-    } else {
-        Segment::hued(text, theme::c().fine, 0)
+    match crate::meter::near(used, window, compacts_at) {
+        crate::meter::Near::Fault => Segment::marked(text, theme::c().fault, 0),
+        crate::meter::Near::Heed => Segment::marked(text, theme::c().glow, 0),
+        crate::meter::Near::Calm => Segment::hued(text, theme::c().fine, 0),
     }
 }
 

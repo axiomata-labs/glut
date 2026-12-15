@@ -2108,9 +2108,8 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             lines.push(Line::default());
         }
         let room = usize::from(area.height).saturating_sub(lines.len() + 2);
-        let body = app
-            .meter
-            .lines(&app.meter_window(), width + 2, PANEL_BODY_MOST);
+        let body =
+            crate::meter::Lines::lines(&app.meter, &app.meter_window(), width + 2, PANEL_BODY_MOST);
         lines.extend(scrolled(body, &mut app.panel_scroll, room));
         lines.push(Line::default());
         lines.extend(panel_keys(app, width));

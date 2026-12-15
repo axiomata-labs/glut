@@ -22,6 +22,7 @@ pub mod linebreak;
 pub mod log;
 pub mod looping;
 pub mod mcp;
+pub mod meter;
 pub mod prefs;
 pub mod projects;
 pub mod said;

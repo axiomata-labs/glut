@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use glut::config::Prices;
 use glut::permissions::Answer;
 use glut::{Ahead, Cancel, Event, FinishReason, Message, RunOutcome};
+use glut_app::meter::Meter;
 use glut_app::session::{self, Before, Engine, Parts, Report};
-use glut_app::{said, store, text, tr};
+use glut_app::{said, store, text, tr, warm};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
@@ -44,6 +45,12 @@ pub struct Live {
     pub cancel: Option<Cancel>,
     /// The prompt tokens of the last model call: the context the next one starts from.
     pub context_used: u64,
+    /// The session's sums by turn, for the speed the model writes at (TUI10).
+    pub meter: Meter,
+    /// Whether the provider said it caches at all (T36e), and until when the cache holds after the last turn: the
+    /// window keeps no cache warm while resting, so it lives the providers' common lifetime.
+    pub cache_seen: bool,
+    pub warm_until: Option<Instant>,
     /// A summary the last turn made ahead (T63), put in before the next one where the conversation still fits it.
     ahead: Option<Ahead>,
     /// A subagent's own prices, by its task (T37a): its tokens are counted at them.
@@ -102,11 +109,20 @@ impl Live {
             inbox,
             cancel: None,
             context_used: 0,
+            meter: Meter::default(),
+            cache_seen: false,
+            warm_until: None,
             ahead: None,
             sub_prices: HashMap::new(),
             saves: 0,
             written: Arc::new(Mutex::new(0)),
         }
+    }
+
+    /// The provider's cache holds no longer what the next turn sends (another mode's tools, a compacted head).
+    pub fn forget_warm(&mut self) {
+        self.cache_seen = false;
+        self.warm_until = None;
     }
 
     pub fn busy(&self) -> bool {
@@ -148,8 +164,18 @@ impl Live {
     /// A step of the turn: what it cost, its task list, its first snapshot, a compaction — and what it shows.
     fn event(&mut self, event: &Event) {
         self.count(event);
+        self.meter.take(event, self.engine.prices);
         match event {
-            Event::Usage { input_tokens, .. } => self.context_used = *input_tokens,
+            Event::Usage {
+                input_tokens,
+                cached_input_tokens,
+                ..
+            } => {
+                self.context_used = *input_tokens;
+                if *cached_input_tokens > 0 {
+                    self.cache_seen = true;
+                }
+            }
             Event::Todo { items, .. } => self.kept.todos.clone_from(items),
             // The turn is known by its first snapshot, so the terminal can rewind to before it (`glut -r`).
             Event::Snapshot { run, .. } => {
@@ -231,6 +257,10 @@ impl Live {
             self.kept.marks.pop();
         }
         self.kept.conversation = conversation;
+        // A plan has no cache that is only kept (PV4): nothing to say about its warmth.
+        if self.cache_seen && !self.engine.signed_in {
+            self.warm_until = Some(Instant::now() + warm::LIFE);
+        }
         let Some(outcome) = outcome else { return };
         self.ahead.clone_from(&outcome.prepared);
         match outcome.reason {
@@ -296,6 +326,8 @@ impl Live {
             mark.at = None;
         }
         self.context_used = 0;
+        // The conversation's head changed: the provider's cache holds no longer what comes next.
+        self.forget_warm();
         self.talk.note(format!(
             "{}{}",
             tr!(compacted, n = ahead.replaced),
@@ -432,6 +464,52 @@ mod tests {
             answered(Report::Editor("x".into())),
             Looked::Other(_)
         ));
+    }
+
+    #[test]
+    fn a_turn_tells_the_pill_its_speed_and_the_caches_warmth() {
+        let (parts, engine) = session::for_tests();
+        let (reports, inbox) = mpsc::unbounded_channel();
+        let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
+        let mut live = Live::new(PathBuf::from("/tmp"), parts, engine, reports, inbox);
+        live.event(&Event::Started {
+            model: "m".into(),
+            cwd: String::new(),
+            tools: Vec::new(),
+            prices: None,
+        });
+        live.event(&Event::TextDelta {
+            turn: 1,
+            text: "an answer streaming".into(),
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        live.event(&Event::Usage {
+            turn: 1,
+            input_tokens: 1_000,
+            cached_input_tokens: 800,
+            output_tokens: 40,
+        });
+        live.ended(None, Vec::new());
+        assert_eq!(live.context_used, 1_000);
+        assert!(live.meter.last_rate().is_some(), "the speed of the turn");
+        assert!(live.cache_seen);
+        assert!(live.warm_until.is_some_and(|until| until > Instant::now()));
+    }
+
+    #[test]
+    fn a_provider_that_never_said_it_caches_has_no_warmth() {
+        let (parts, engine) = session::for_tests();
+        let (reports, inbox) = mpsc::unbounded_channel();
+        let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
+        let mut live = Live::new(PathBuf::from("/tmp"), parts, engine, reports, inbox);
+        live.event(&Event::Usage {
+            turn: 1,
+            input_tokens: 1_000,
+            cached_input_tokens: 0,
+            output_tokens: 40,
+        });
+        live.ended(None, Vec::new());
+        assert!(!live.cache_seen && live.warm_until.is_none());
     }
 
     /// A scratch home of its own for each test.

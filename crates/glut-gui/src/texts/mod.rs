@@ -65,6 +65,11 @@ glut::catalog! {
         pill_context: &'static str,
         pill_cost: &'static str,
         pill_branch: &'static str,
+        pill_cache_warm: &'static str,
+        pill_cache_cold: &'static str,
+        pill_rate: &'static str,
+        pill_plan: &'static str,
+        pill_keychain: &'static str,
     }
 }
 
