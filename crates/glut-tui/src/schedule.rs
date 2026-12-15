@@ -729,7 +729,7 @@ impl Launchd {
             return Ok(());
         }
         let said = String::from_utf8_lossy(&out.stderr);
-        Err(crate::transcript::clean(said.trim()))
+        Err(crate::text::clean(said.trim()))
     }
 }
 
@@ -943,7 +943,7 @@ impl Systemd {
         if let Some(mut stderr) = child.stderr.take() {
             let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
         }
-        Err(crate::transcript::clean(said.trim()))
+        Err(crate::text::clean(said.trim()))
     }
 
     /// The unit's name for the plan of `label` (`local.glut.schedule.<name>`).
@@ -1163,7 +1163,7 @@ fn exec_quoted(text: &str) -> String {
 /// A macOS notification: `text` under `title`, handed to `osascript` as its arguments — never written into the script,
 /// so nothing in them is read as AppleScript.
 pub fn notify(title: &str, text: &str) {
-    let clean = |text: &str| crate::transcript::clean(&crate::transcript::cut(text, 200));
+    let clean = |text: &str| crate::text::clean(&crate::text::cut(text, 200));
     let _ = std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",

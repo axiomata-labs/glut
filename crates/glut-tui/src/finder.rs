@@ -65,7 +65,7 @@ impl Corpus {
                 .enumerate()
                 .filter_map(|(at, message)| Some((at, searchable(message)?)))
                 .map(|(at, text)| {
-                    let lowered = text.chars().map(crate::select::lower).collect();
+                    let lowered = text.chars().map(lower).collect();
                     (at, text, lowered)
                 })
                 .collect();
@@ -112,9 +112,9 @@ impl Corpus {
     ) -> Vec<Hit> {
         let words: Vec<String> = query
             .split_whitespace()
-            .map(|word| word.chars().map(crate::select::lower).collect())
+            .map(|word| word.chars().map(lower).collect())
             .collect();
-        let phrase: String = query.trim().chars().map(crate::select::lower).collect();
+        let phrase: String = query.trim().chars().map(lower).collect();
         let longest = query
             .split_whitespace()
             .max_by_key(|word| word.chars().count())
@@ -146,15 +146,7 @@ impl Corpus {
         hits.extend(
             candidates()
                 .filter(|kept| !listed.contains(&kept.id.as_str()))
-                .filter(|kept| {
-                    holds(
-                        &kept
-                            .title
-                            .chars()
-                            .map(crate::select::lower)
-                            .collect::<String>(),
-                    )
-                })
+                .filter(|kept| holds(&kept.title.chars().map(lower).collect::<String>()))
                 .map(|kept| hit(kept, None, 0, query.trim())),
         );
         if query.chars().filter(|c| !c.is_whitespace()).count() < CONTENT_FROM {
@@ -228,7 +220,7 @@ fn snippet(text: &str, lowered: &str, word: &str) -> String {
     let start = at.saturating_sub(SNIPPET_BEFORE);
     let total = text.chars().count();
     let part: String = text.chars().skip(start).take(SNIPPET_CHARS).collect();
-    let part = crate::transcript::clean(&part)
+    let part = crate::text::clean(&part)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -262,8 +254,8 @@ pub fn headless(words: &[String], all: bool, cwd: &Path) -> std::process::ExitCo
         // The id as the file says it, not as its name: cleaned like the title.
         let mut line = format!(
             "{}\t{}",
-            crate::transcript::clean(&hit.id),
-            crate::transcript::clean(&hit.title)
+            crate::text::clean(&hit.id),
+            crate::text::clean(&hit.title)
         );
         if all {
             line.push_str(&format!(" · {}", project_of(&hit.cwd)));
@@ -289,7 +281,7 @@ pub fn headless(words: &[String], all: bool, cwd: &Path) -> std::process::ExitCo
 
 /// A project's name as a hit across every folder says it: its folder's last part.
 pub fn project_of(cwd: &Path) -> String {
-    crate::transcript::clean(&cwd.file_name().map_or_else(
+    crate::text::clean(&cwd.file_name().map_or_else(
         || cwd.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     ))
@@ -438,7 +430,7 @@ mod tests {
             "hay ".repeat(20),
             "stack ".repeat(20)
         );
-        let lowered: String = text.chars().map(crate::select::lower).collect();
+        let lowered: String = text.chars().map(lower).collect();
         let shown = snippet(&text, &lowered, "needle");
         assert!(shown.starts_with("…") && shown.ends_with("…"), "{shown}");
         assert!(shown.contains("needle in the stack"), "{shown}");

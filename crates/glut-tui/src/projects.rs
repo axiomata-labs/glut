@@ -210,7 +210,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
         }
         _ => cwd.join(typed),
     };
-    let shown = crate::transcript::clean(typed);
+    let shown = crate::text::clean(typed);
     let folder = named
         .canonicalize()
         .map_err(|_| tr!(no_such_folder, folder = shown))?;

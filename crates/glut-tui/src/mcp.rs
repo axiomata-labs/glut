@@ -11,7 +11,7 @@ use glut::mcp::{Keys, Servers, State};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::session::{Parts, Report};
-use crate::transcript::Tone;
+use crate::text::Tone;
 
 /// What a `/mcp` command came to, for the screen.
 pub enum Step {
@@ -108,7 +108,7 @@ pub fn listing(servers: &Servers) -> String {
         };
         lines.push(format!("  {}  {what}{origin} — {state}", server.entry.name));
     }
-    crate::transcript::clean(&lines.join("\n"))
+    crate::text::clean(&lines.join("\n"))
 }
 
 /// The URL of a hosted server the owner can sign in to; a refusal says why not.

@@ -266,7 +266,7 @@ fn source(what: &str, home: &Path) -> Result<Source, String> {
     let runs = home.join(glut::providers::DIR).join("runs");
     glut::journal::read_back(&runs, what)
         .map(Source::Run)
-        .map_err(|_| tr!(export_unknown, what = crate::transcript::clean(what)))
+        .map_err(|_| tr!(export_unknown, what = crate::text::clean(what)))
 }
 
 /// `text` cleaned for an export: control characters but line ends and tabs as spaces, bidi and zero-width marks out,
@@ -274,7 +274,7 @@ fn source(what: &str, home: &Path) -> Result<Source, String> {
 fn cleaned(text: &str, home: &Path) -> String {
     let text: String = text
         .chars()
-        .filter(|c| !crate::transcript::hides(*c))
+        .filter(|c| !crate::text::hides(*c))
         .map(|c| {
             if c.is_control() && c != '\n' && c != '\t' {
                 ' '

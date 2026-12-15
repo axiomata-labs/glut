@@ -19,7 +19,7 @@ const DIR: &str = "layouts";
 /// A layout file larger than this is none.
 const MAX_BYTES: u64 = 64 * 1024;
 /// The most panes on the screen a layout holds, as many as Glut opens.
-const MOST_SHOWN: usize = crate::panes::MOST;
+const MOST_SHOWN: usize = MOST;
 /// The most agents in the background a layout holds: Glut sets them no limit (T36f), a file is bounded all the same.
 const MOST_AGENTS: usize = 64;
 /// The longest name, role, branch or session id a layout holds.
@@ -38,7 +38,7 @@ pub struct Layout {
 
 /// A layout from before T36f had no share: the main pane at its start.
 fn share() -> u16 {
-    crate::panes::SHARE
+    SHARE
 }
 
 /// One pane or agent as it stood.
@@ -127,7 +127,7 @@ impl Layout {
                     .into_iter()
                     .flatten()
                     .all(|name| plain(name))
-                && kept.agent.as_deref().is_none_or(crate::panes::is_name)
+                && kept.agent.as_deref().is_none_or(is_name)
         });
         let shown = self
             .panes
@@ -150,7 +150,7 @@ impl Layout {
             && unique(|kept| Some(kept.session.as_str()))
             && unique(|kept| kept.branch.as_deref())
             && unique(|kept| kept.agent.as_deref())
-            && (crate::panes::SHARE_LEAST..=crate::panes::SHARE_MOST).contains(&self.share)
+            && (SHARE_LEAST..=SHARE_MOST).contains(&self.share)
     }
 }
 
@@ -319,6 +319,6 @@ mod tests {
             {"split":{"stacked":true,"parts":[{"pane":1},{"pane":2}]}}]}}}"#;
         let layout: Layout = serde_json::from_str(old).unwrap();
         assert!(layout.sound());
-        assert_eq!((layout.panes.len(), layout.share), (3, crate::panes::SHARE));
+        assert_eq!((layout.panes.len(), layout.share), (3, SHARE));
     }
 }

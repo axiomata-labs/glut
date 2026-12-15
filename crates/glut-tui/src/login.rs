@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::mcp::Step;
 use crate::session::{Parts, Report};
-use crate::transcript::Tone;
+use crate::text::Tone;
 
 /// The key a sign-in waits under for an address pasted back: apart from the MCP servers' names.
 pub fn waiting_key(id: &str) -> String {

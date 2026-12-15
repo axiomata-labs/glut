@@ -385,7 +385,7 @@ fn run_bytes(
         .filter(|line| !line.trim().is_empty())
         .take(SAID_LINES)
         .collect();
-    Err(crate::transcript::clean(&said.join(" · ")))
+    Err(crate::text::clean(&said.join(" · ")))
 }
 
 /// Asks git's process group to end, and kills it after [`GRACE`].
@@ -422,7 +422,7 @@ pub fn repo_of(cwd: &Path) -> Result<Option<Repo>, String> {
     let odd = || {
         tr!(
             no_plain_git,
-            folder = crate::transcript::clean(&common.display().to_string())
+            folder = crate::text::clean(&common.display().to_string())
         )
     };
     let kind = std::fs::symlink_metadata(&common).map_err(|_| odd())?;
@@ -488,7 +488,7 @@ fn unsafe_keys(pin: &Pin) -> Result<Vec<String>, String> {
         if !matches!(scope, "local" | "worktree") {
             continue;
         }
-        let key = crate::transcript::clean(entry.split('\n').next().unwrap_or(entry));
+        let key = crate::text::clean(entry.split('\n').next().unwrap_or(entry));
         if !safe_key(&key) && !found.contains(&key) {
             found.push(key);
         }
@@ -549,7 +549,7 @@ fn plain_branch(repo: &Repo, branch: &str) -> Result<(), String> {
         )
         .is_err()
     {
-        return Err(tr!(bad_branch, branch = crate::transcript::clean(branch)));
+        return Err(tr!(bad_branch, branch = crate::text::clean(branch)));
     }
     Ok(())
 }
@@ -902,7 +902,7 @@ fn protected_among(names: &str) -> Vec<String> {
     names
         .split('\0')
         .filter(|path| !path.is_empty() && protected(path))
-        .map(crate::transcript::clean)
+        .map(crate::text::clean)
         .collect()
 }
 
@@ -1371,11 +1371,11 @@ pub fn mirror(tree: &Tree) -> Result<Mirrored, String> {
     let mut left_out = Vec::new();
     for path in paths {
         let Ok(path) = std::str::from_utf8(path) else {
-            left_out.push(crate::transcript::clean(&String::from_utf8_lossy(path)));
+            left_out.push(crate::text::clean(&String::from_utf8_lossy(path)));
             continue;
         };
         if !plain_relative(path) || path.split('/').any(key_name) {
-            left_out.push(crate::transcript::clean(path));
+            left_out.push(crate::text::clean(path));
             continue;
         }
         let from = tree.repo.top.join(path);
@@ -1394,7 +1394,7 @@ pub fn mirror(tree: &Tree) -> Result<Mirrored, String> {
                     bytes += size;
                     copied += 1;
                 }
-                None => left_out.push(crate::transcript::clean(path)),
+                None => left_out.push(crate::text::clean(path)),
             },
         }
     }
@@ -1631,19 +1631,14 @@ fn arena_patch(tree: &Tree, start: &str, now: Option<&str>) -> Result<(Vec<u8>, 
     }
     let refused: Vec<String> = refused
         .iter()
-        .map(|path| crate::transcript::clean(path))
+        .map(|path| crate::text::clean(path))
         .collect();
     refuse_protected(&tree.branch, &refused)?;
     let unclean = files
         .iter()
         .chain(&executable)
-        .any(|path| crate::transcript::clean(path) != *path);
-    let clean = |paths: Vec<String>| {
-        paths
-            .iter()
-            .map(|path| crate::transcript::clean(path))
-            .collect()
-    };
+        .any(|path| crate::text::clean(path) != *path);
+    let clean = |paths: Vec<String>| paths.iter().map(|path| crate::text::clean(path)).collect();
     Ok((
         patch,
         Taking {

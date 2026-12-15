@@ -167,7 +167,7 @@ pub fn allowed(task: &str) -> Result<(), String> {
     } else {
         Err(tr!(
             loop_command_refused,
-            name = crate::transcript::clean(&crate::transcript::cut(name, 40))
+            name = crate::text::clean(&crate::text::cut(name, 40))
         ))
     }
 }
@@ -325,10 +325,8 @@ impl Ended {
             Ended::Goal(reason) => tr!(
                 loop_why_goal,
                 // The model's words: one line, however it wrote them.
-                reason = crate::transcript::clean(&crate::transcript::cut(
-                    &reason.replace(['\n', '\r'], " "),
-                    200
-                ))
+                reason =
+                    crate::text::clean(&crate::text::cut(&reason.replace(['\n', '\r'], " "), 200))
             ),
             Ended::Stopped => tr!(loop_why_stopped).to_owned(),
             Ended::Failed(how) => tr!(loop_why_failed, reason = how),
@@ -435,7 +433,7 @@ impl Loop {
                 _ => Ended::Budget(self.limits.max_usd),
             }),
             Some((reason, _)) if reason != glut::FinishReason::Answered => {
-                Some(Ended::Failed(crate::app::reason(reason).to_owned()))
+                Some(Ended::Failed(crate::session::reason(reason).to_owned()))
             }
             _ => None,
         }
@@ -489,7 +487,7 @@ impl Loop {
             rounds = self.limits.rounds,
             when = when,
             cost = cost,
-            task = crate::transcript::clean(&crate::transcript::cut(&self.asked.task, 60))
+            task = crate::text::clean(&crate::text::cut(&self.asked.task, 60))
         )
     }
 }
@@ -598,7 +596,7 @@ impl Tool for EndLoop {
              owner end it. Never call it because a round found nothing new either.",
             state.every,
             state.rounds,
-            glut::permissions::printable(&crate::transcript::cut(&state.task, 300))
+            glut::permissions::printable(&crate::text::cut(&state.task, 300))
         );
         ToolSpec {
             name: NAME.to_owned(),

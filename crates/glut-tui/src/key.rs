@@ -9,7 +9,7 @@ use glut::providers::{self, Kept, Providers};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::session::{Parts, Report};
-use crate::transcript::Tone;
+use crate::text::Tone;
 
 /// What the key's change came to, for the screen.
 pub enum Step {
@@ -82,13 +82,13 @@ pub fn change(
         if !same {
             return note(
                 &reports,
-                tr!(key_moved, id = crate::transcript::clean(&id)),
+                tr!(key_moved, id = crate::text::clean(&id)),
                 Tone::Fault,
             );
         }
         note(
             &reports,
-            tr!(key_checking, id = crate::transcript::clean(&id)),
+            tr!(key_checking, id = crate::text::clean(&id)),
             Tone::Quiet,
         );
         let ask = |reason: &str| {

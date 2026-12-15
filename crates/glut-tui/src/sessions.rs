@@ -85,7 +85,7 @@ pub struct Letter {
 /// What a sending pane may do, and its folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rights {
-    pub sender: crate::app::Sender,
+    pub sender: crate::tell::Sender,
     pub folder: PathBuf,
 }
 

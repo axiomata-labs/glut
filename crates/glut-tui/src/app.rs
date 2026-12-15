@@ -16,7 +16,6 @@ use crate::host::Signal;
 use crate::input::Input;
 use crate::picker::{Facts, Item, Pick, Picker};
 use crate::prefs::{self, Prefs};
-pub(crate) use crate::said::parse_tokens;
 use crate::select::{self, Copied, Point, Selection};
 pub(crate) use crate::session::reason;
 use crate::session::{self, Engine, Parts, Report};
@@ -13586,19 +13585,6 @@ pub(crate) mod tests {
             "an edited thought",
             "another key ends the chord, typing nothing"
         );
-    }
-
-    #[test]
-    fn a_token_count_reads_as_typed() {
-        assert_eq!(parse_tokens("65536"), Some(65_536));
-        assert_eq!(parse_tokens("64k"), Some(65_536));
-        assert_eq!(parse_tokens("1M"), Some(1_048_576));
-        assert_eq!(parse_tokens("1.5k"), Some(1_536));
-        assert_eq!(parse_tokens("lots"), None);
-        assert_eq!(parse_tokens("0"), None);
-        for bad in ["inf", "nan", "-1", "1e3", "64 k", "4000m", "1.2.3"] {
-            assert_eq!(parse_tokens(bad), None, "{bad}");
-        }
     }
 
     /// The stream's notes, one after the other.

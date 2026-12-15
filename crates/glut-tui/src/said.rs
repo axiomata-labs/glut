@@ -215,7 +215,7 @@ pub fn rule(rules: &mut Vec<String>, rest: &str) -> Said {
         let listed: Vec<String> = rules
             .iter()
             .enumerate()
-            .map(|(at, rule)| format!("{}. {}", at + 1, crate::transcript::clean(rule)))
+            .map(|(at, rule)| format!("{}. {}", at + 1, crate::text::clean(rule)))
             .collect();
         return Ok(format!("{}\n{}", tr!(rule_list), listed.join("\n")));
     }
@@ -320,8 +320,8 @@ pub fn context(parts: &Parts, engine: &mut Engine, used: u64, rest: &str) -> Sai
         }
         return Ok(text);
     }
-    let tokens = crate::app::parse_tokens(rest)
-        .ok_or_else(|| tr!(context_unknown_word, word = rest).to_string())?;
+    let tokens =
+        parse_tokens(rest).ok_or_else(|| tr!(context_unknown_word, word = rest).to_string())?;
     session::keep_window(&parts.home, engine, tokens)?;
     engine.window = Some((tokens, session::WINDOW_SET_HERE));
     Ok(tr!(context_set, model = engine.model_name(), tokens = tokens).to_string())
@@ -445,7 +445,7 @@ pub fn steps(root: &Path, cwd: &Path, marks: &[crate::store::Mark]) -> Vec<Step>
 pub fn review_run(
     parts: &Parts,
     marks: &[crate::store::Mark],
-    scope: crate::review::Scope,
+    scope: crate::session::Scope,
 ) -> Option<(String, String)> {
     let root = parts.config.snapshots.as_ref()?;
     let kept = glut::snapshot::runs(root, &parts.config.cwd);
@@ -455,8 +455,8 @@ pub fn review_run(
             .is_some_and(|run| kept.iter().any(|record| &record.run == run))
     };
     let mark = match scope {
-        crate::review::Scope::Turn => marks.iter().rev().find(changed),
-        crate::review::Scope::Session => marks.iter().find(changed),
+        crate::session::Scope::Turn => marks.iter().rev().find(changed),
+        crate::session::Scope::Session => marks.iter().find(changed),
     }?;
     Some((mark.run.clone()?, mark.prompt.clone()))
 }
@@ -594,7 +594,7 @@ pub fn route(
 /// Why a host stands where it does, with its quantization: `fp8, the tier the rule chose`.
 fn standing(host: &glut::providers::routing::Ranked) -> String {
     use glut::providers::routing::Standing;
-    let level = crate::transcript::clean(host.quantization.as_deref().unwrap_or("?"));
+    let level = crate::text::clean(host.quantization.as_deref().unwrap_or("?"));
     match host.standing {
         Standing::Chosen => format!("{level}, {}", tr!(route_chosen)),
         Standing::Slow => format!("{level}, {}", tr!(route_slow)),
@@ -632,7 +632,7 @@ fn shown_route(shown: &glut::providers::routing::Shown) -> String {
         }
         lines.push(tr!(route_pins, pins = said.join(" · ")).to_string());
     }
-    let model = crate::transcript::clean(&shown.model);
+    let model = crate::text::clean(&shown.model);
     match &shown.hosts {
         Some(hosts) if !hosts.is_empty() => {
             lines.push(tr!(route_head, model = model).to_string());
@@ -648,7 +648,7 @@ fn shown_route(shown: &glut::providers::routing::Shown) -> String {
                 lines.push(format!(
                     "  {}. {} — {}{price}{speed}",
                     at + 1,
-                    crate::transcript::clean(&host.tag),
+                    crate::text::clean(&host.tag),
                     standing(host)
                 ));
             }
@@ -680,4 +680,22 @@ pub fn parse_tokens(text: &str) -> Option<u32> {
     }
     let tokens = (number.parse::<f64>().ok()? * factor).round();
     (tokens >= 1.0 && tokens <= f64::from(MAX_WINDOW)).then_some(tokens as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_count_reads_as_typed() {
+        assert_eq!(parse_tokens("65536"), Some(65_536));
+        assert_eq!(parse_tokens("64k"), Some(65_536));
+        assert_eq!(parse_tokens("1M"), Some(1_048_576));
+        assert_eq!(parse_tokens("1.5k"), Some(1_536));
+        assert_eq!(parse_tokens("lots"), None);
+        assert_eq!(parse_tokens("0"), None);
+        for bad in ["inf", "nan", "-1", "1e3", "64 k", "4000m", "1.2.3"] {
+            assert_eq!(parse_tokens(bad), None, "{bad}");
+        }
+    }
 }

@@ -103,18 +103,18 @@ pub enum Report {
     /// The steps that changed files (`/steps`), read off the screen's thread; `None` without snapshots.
     Steps(Option<Vec<crate::said::Step>>),
     /// The review's change (T17): of which scope, since before which message, and the diff or why there is none.
-    Review(crate::review::Scope, String, Result<String, String>),
+    Review(Scope, String, Result<String, String>),
     /// Rewinding the files ended: the commit the folder is back at, the run that keeps what it was just before and
     /// each folder beside it not put back with why (T60c), or why not.
     Restored(Result<(String, String, Vec<String>), String>),
     /// Every kept session, read beside the screen for `/resume`'s search (T55).
     Kept(Arc<crate::finder::Corpus>),
     /// A piece of a side question's answer, or its end (T57), under the question's id.
-    Side(u64, crate::btw::Came),
+    Side(u64, Came),
     /// What a `/mcp` command came to (T56): a note, a secret to ask for, a sign-in that waits for the browser.
     Mcp(crate::mcp::Step),
     /// What the Plugins tab's work beside the screen came to (plugins step 5).
-    Plugins(crate::plugin_tab::Step),
+    Plugins(Step),
     /// What `/provider key` came to (T70): a note, the question after a check that failed, the outcome.
     Key(crate::key::Step),
     /// The walk of the folder for `@` ended: its files, and whether there were more.
@@ -1238,7 +1238,7 @@ async fn with_editor(
         let shown = tr!(
             editor_selected,
             n = lines.len(),
-            file = crate::transcript::clean(&named)
+            file = crate::text::clean(&named)
         )
         .to_string();
         let _ = reports.send(Report::Editor(shown));
@@ -1252,7 +1252,7 @@ async fn with_editor(
     if let Some(context) = context
         && let Some((_, named)) = readable(parts, &context.path)
     {
-        let clean = crate::transcript::clean(&named).to_string();
+        let clean = crate::text::clean(&named).to_string();
         match &context.selection {
             Some(selection) => {
                 let text: String = selection.text.chars().take(MOST_SELECTED_CHARS).collect();
@@ -1616,10 +1616,7 @@ mod mode_label_tests {
     fn another_window_s_mode_is_named_as_the_footer_names_it() {
         assert_eq!(mode_label_of("accept_edits"), "build");
         assert_eq!(mode_label_of("default"), "ask");
-        assert_eq!(
-            mode_label_of("odd\u{1b}"),
-            crate::transcript::clean("odd\u{1b}")
-        );
+        assert_eq!(mode_label_of("odd\u{1b}"), crate::text::clean("odd\u{1b}"));
     }
 }
 
@@ -1648,7 +1645,7 @@ pub fn mode_label(mode: Mode) -> &'static str {
 /// Glut does not know stays as it came, cleaned.
 pub fn mode_label_of(name: &str) -> String {
     Mode::parse(name).map_or_else(
-        || crate::transcript::clean(name),
+        || crate::text::clean(name),
         |mode| mode_label(mode).to_owned(),
     )
 }

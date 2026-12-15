@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-pub use crate::choices::{Separators, lenient};
+pub use crate::choices::Separators;
 use crate::theme;
 
 /// Powerline's arrow after a segment (U+E0B0, a private-use glyph only patched fonts and some terminals draw).

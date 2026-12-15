@@ -34,7 +34,7 @@ pub struct Prefs {
     pub editor: Option<String>,
     /// How much of the model's thinking the stream shows (T8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking: Option<crate::transcript::Thinking>,
+    pub thinking: Option<crate::text::Thinking>,
     /// Whether the side panel is shown (T28).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel: Option<bool>,
@@ -45,9 +45,9 @@ pub struct Prefs {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::footer::lenient"
+        deserialize_with = "crate::choices::lenient"
     )]
-    pub footer: Option<crate::footer::Separators>,
+    pub footer: Option<crate::choices::Separators>,
     /// How a resting session keeps its cache (T36e, `/cache`); `None`: pinging.
     #[serde(
         default,
@@ -60,10 +60,10 @@ pub struct Prefs {
     pub welcomed: Option<bool>,
     /// How images are drawn (T46, `/images`); `None`: inline where the terminal can, half blocks elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub images: Option<crate::pictures::Drawing>,
+    pub images: Option<crate::choices::Drawing>,
     /// How links are shown (TUI9d, `/links`); `None`: clickable where the terminal speaks OSC 8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub links: Option<crate::links::Links>,
+    pub links: Option<crate::choices::Links>,
     /// When the owner is told a turn ended or asks (T53, `/notify`); `None`: `notify.when` of the settings, else on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<glut::permissions::settings::NotifyWhen>,
@@ -88,7 +88,7 @@ pub struct Prefs {
     pub tiles: Option<bool>,
     /// How much the screen moves (TUI9b, `/motion`); `None`: fully.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub motion: Option<crate::motion::Motion>,
+    pub motion: Option<crate::choices::Motion>,
     /// The most steps a turn takes (T73b, `/maxsteps`); `None`: `maxTurns` of the settings, else 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
@@ -218,7 +218,7 @@ pub fn set_editor(home: &Path, command: &str) -> Result<String, String> {
 /// # Errors
 ///
 /// A message when the file cannot be read (it is not written over) or written.
-pub fn set_thinking(home: &Path, thinking: crate::transcript::Thinking) -> Result<(), String> {
+pub fn set_thinking(home: &Path, thinking: crate::text::Thinking) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.thinking = Some(thinking);
     prefs.save(home)
@@ -251,7 +251,7 @@ pub fn set_cache(home: &Path, mode: crate::warm::CacheMode) -> Result<(), String
 /// # Errors
 ///
 /// A message when the file cannot be read (it is not written over) or written.
-pub fn set_footer(home: &Path, separators: crate::footer::Separators) -> Result<(), String> {
+pub fn set_footer(home: &Path, separators: crate::choices::Separators) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.footer = Some(separators);
     prefs.save(home)
@@ -273,7 +273,7 @@ pub fn set_welcomed(home: &Path) -> Result<(), String> {
 /// # Errors
 ///
 /// A message when the file cannot be read (it is not written over) or written.
-pub fn set_images(home: &Path, drawing: crate::pictures::Drawing) -> Result<(), String> {
+pub fn set_images(home: &Path, drawing: crate::choices::Drawing) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.images = Some(drawing);
     prefs.save(home)
@@ -284,7 +284,7 @@ pub fn set_images(home: &Path, drawing: crate::pictures::Drawing) -> Result<(), 
 /// # Errors
 ///
 /// A message when the file cannot be read (it is not written over) or written.
-pub fn set_links(home: &Path, links: crate::links::Links) -> Result<(), String> {
+pub fn set_links(home: &Path, links: crate::choices::Links) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.links = Some(links);
     prefs.save(home)
@@ -375,7 +375,7 @@ pub fn set_tiles(home: &Path, on: bool) -> Result<(), String> {
 /// # Errors
 ///
 /// A message when the file cannot be read (it is not written over) or written.
-pub fn set_motion(home: &Path, motion: crate::motion::Motion) -> Result<(), String> {
+pub fn set_motion(home: &Path, motion: crate::choices::Motion) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.motion = Some(motion);
     prefs.save(home)

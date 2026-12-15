@@ -53,7 +53,7 @@ pub struct Preview {
 /// Whether `name` may name a helper: as a background agent's (`panes::is_name` — lower case, a letter first, no word
 /// `/send` and `/bg` read as theirs), so it never stands for a pane's number.
 pub fn is_name(name: &str) -> bool {
-    crate::panes::is_name(name)
+    crate::layout::is_name(name)
 }
 
 /// Whether `role` may name a role: an agent's file name, no more.
