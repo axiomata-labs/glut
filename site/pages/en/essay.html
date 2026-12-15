@@ -1,7 +1,7 @@
 <!-- Made from glut-notes/outreach/essay.md; change it there, then here. -->
 <h1 id="a-coding-agent-that-doesn-t-trust-its-model">A coding agent that doesn't trust its model</h1>
-<p><em>Roman Thimian, November 2026</em></p>
-<p>On October 13 I started building a coding agent. I didn't want a wrapper around someone else's agent. I wanted a loop of my own: a model proposes a tool call, and the program decides whether it runs. It is called <strong>Glut</strong> (German for <em>embers</em>), it is written in Rust, and it is open source. Today it is at version 0.1.1. I'm 58.</p>
+<p><em>Roman Thimian, November 2026, updated December 2026</em></p>
+<p>On October 13 I started building a coding agent. I didn't want a wrapper around someone else's agent. I wanted a loop of my own: a model proposes a tool call, and the program decides whether it runs. It is called <strong>Glut</strong> (German for <em>embers</em>), it is written in Rust, and it is open source. Today it is at version 0.2.0. I'm 58.</p>
 <p>I didn't come from a university. I went to a Hauptschule, the most basic track of Germany's school system, trained as a metalworker and went to evening school after that. I found my way into computing on a detour.</p>
 <p>In the mid-nineties I was one of two developers in a hospital pharmacy. We built an ordering system there. Thirteen hospitals sent their orders by modem, the wards entered them with a barcode scanner, and a doctor approved them. From there everything flowed into the merchandise system on its own and reached the pharmacists as picking lists. The most important part of it was the one place where a person approves. What could run on its own ran on its own. Where it mattered, a person decided.</p>
 <p>I have worked for an insurance company since 1998. Until 2016 I built databases and data warehouses there. Then I moved to a new department that started with machine learning and today does everything around AI. These days I build agents there myself. If you work at an insurer that long, you think in risks. That is what this essay is about: the model is not on your side by default. It isn't malicious, but it reads everything, and what it reads can steer it.</p>
@@ -43,7 +43,15 @@
   <li><strong>No helper has more rights than its lead.</strong> Each helper works in a copy of its own, in the sandbox. The lead takes its work over only through <code>take_work</code>, and Glut judges every file like one of the lead's own edits, with a snapshot before.</li>
 </ul>
 <p>One thing surprised me: models can't wait. In the first test on my Mac, the lead "waited" for its helpers' answers by calling <code>sleep</code>. Now Glut tells it to end its turn, because the answer will come to it.</p>
-<h2 id="what-s-in-0-1-1">What's in 0.1.1</h2>
+<h2 id="9-a-plugin-is-a-guest-and-guests-use-the-front-door">9. A plugin is a guest, and guests use the front door</h2>
+<p>Since 0.2.0 Glut takes plugins. A plugin is a small WebAssembly component that gives the model new tools. The first one, test-summary, runs your tests and hands the model only what failed. That raised the old question once more, because a plugin is code someone else wrote, and it runs inside Glut's own process.</p>
+<ul>
+  <li><strong>A plugin has no files, no network and no environment of its own.</strong> It starts fresh for every call. When it wants to run a command or read a file, it asks Glut, and that call goes through the same gate, sandbox, snapshots and masks as the model's own.</li>
+  <li><strong>You see what it asks for before it is installed.</strong> <code>glut plugin add owner/repo</code> shows the rights it wants: tools for the model, commands, files. An update that asks for more waits for your yes.</li>
+  <li><strong>An "always" holds for that plugin alone.</strong> It never becomes a rule for the model, it reaches no further than something like <code>cargo test *</code>, it holds only in sessions you sit at, and it is bound to the plugin's code. New code finds no old allowance.</li>
+</ul>
+<p>Most of the work on plugins went into making sure they open no side door.</p>
+<h2 id="what-s-in-0-2-0">What's in 0.2.0</h2>
 <ul>
   <li><strong>Any model.</strong> OpenRouter, Anthropic, OpenAI, local models on Ollama or LM Studio, two dozen providers in all. A ChatGPT plan works through a sign-in. Keys live in the Keychain.</li>
   <li><strong>Costs you can see.</strong> The footer shows tokens, cache hits and cost as they happen. Budgets stop a run before it costs too much.</li>
@@ -51,8 +59,9 @@
   <li><strong>Several agents.</strong> Up to seven side by side, agents in the background, a lead with helpers. Also <code>/loop</code>, and plans that run while Glut is closed.</li>
   <li><strong>An arena.</strong> The same task goes to two to four models, blind, and you take the best diff. A test bench of fixed tasks scores models over repeated runs.</li>
   <li><strong>Built for long work.</strong> Glut compacts its own context and never cuts output. After every edit the language server reports errors, and the <code>lsp</code> tool renames a symbol across the project.</li>
+  <li><strong>Plugins.</strong> Tools in WebAssembly that reach your project only through the gate and the sandbox. The Plugins tab manages their rights, updates and settings, and a template starts your own.</li>
   <li><strong>Extensible.</strong> Code mode (the model writes a small script that calls tools), MCP, skills, and hooks that can only forbid.</li>
-  <li><strong>Your editor stays.</strong> Plugins for Neovim, VS Code and JetBrains, plus the Agent Client Protocol for Zed and others. A diff opens in your editor, and your answer there is your answer to Glut.</li>
+  <li><strong>Your editor stays.</strong> Plugins for VS Code and its forks (on the Visual Studio Marketplace and Open VSX), JetBrains IDEs (on the JetBrains Marketplace) and Neovim, plus the Agent Client Protocol for Zed and others. A diff opens in your editor, and your answer there is your answer to Glut.</li>
   <li><strong>One program.</strong> A single file under 60 MB for macOS and Linux (Windows through WSL2), with no Node, Python or other runtime. The interface speaks eight languages.</li>
 </ul>
 <p>Glut is young. It has one maintainer, me, and Claude. Expect rough edges, and please tell me when you find one. If Glut helps a few people write good software, that's enough for me.</p>

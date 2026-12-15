@@ -1,7 +1,7 @@
 <!-- Made from glut-notes/outreach/essay-de.md; change it there, then here. -->
 <h1 id="ein-coding-agent-der-seinem-modell-nicht-traut">Ein Coding-Agent, der seinem Modell nicht traut</h1>
-<p><em>Roman Thimian, November 2026</em></p>
-<p>Am 13. Oktober habe ich angefangen, einen Coding-Agenten zu bauen. Ich wollte keine Hülle um einen fremden Agenten, sondern eine eigene Schleife: Ein Modell schlägt einen Werkzeugaufruf vor, und das Programm entscheidet, ob er läuft. Der Agent heißt <strong>Glut</strong>, ist in Rust geschrieben und Open Source. Heute steht er bei Version 0.1.1. Ich bin 58.</p>
+<p><em>Roman Thimian, November 2026, aktualisiert im Dezember 2026</em></p>
+<p>Am 13. Oktober habe ich angefangen, einen Coding-Agenten zu bauen. Ich wollte keine Hülle um einen fremden Agenten, sondern eine eigene Schleife: Ein Modell schlägt einen Werkzeugaufruf vor, und das Programm entscheidet, ob er läuft. Der Agent heißt <strong>Glut</strong>, ist in Rust geschrieben und Open Source. Heute steht er bei Version 0.2.0. Ich bin 58.</p>
 <p>Ich komme nicht von der Uni. Nach der Hauptschule habe ich Schlosser gelernt und bin dann auf die Abendschule gegangen. Zur Informatik kam ich über Umwege. Vom Hauptschüler zu Glut: Darauf bin ich ein bisschen stolz.</p>
 <p>Mitte der Neunziger war ich einer von zwei Entwicklern in einer Klinikapotheke. Wir haben dort ein Bestellsystem gebaut. Dreizehn Kliniken schickten ihre Bestellungen per Modem, die Stationen erfassten sie mit dem Scanner, ein Arzt gab sie frei. Danach lief alles von selbst ins Warenwirtschaftssystem und kam als Kommissionierliste bei den Apothekern an. Am wichtigsten war dabei die eine Stelle, an der ein Mensch freigibt. Was automatisch laufen durfte, lief automatisch. Wo es darauf ankam, entschied ein Mensch.</p>
 <p>Seit 1998 arbeite ich bei einem Versicherer. Bis 2016 habe ich dort Datenbanken und Data Warehouses aufgebaut, dann bin ich in eine neue Abteilung gewechselt, die mit Machine Learning anfing und heute alles rund um KI macht. Inzwischen baue ich dort selbst Agenten. Wer so lange bei einer Versicherung arbeitet, denkt in Risiken. Darum geht es auch in diesem Text: Das Modell steht nicht von selbst auf deiner Seite. Es ist nicht böse, aber es liest alles, und was es liest, kann es lenken.</p>
@@ -43,7 +43,15 @@
   <li><strong>Kein Helfer hat mehr Rechte als seine Leitung.</strong> Jeder Helfer arbeitet in einer eigenen Kopie in der Sandbox. Die Leitung übernimmt seine Arbeit nur über <code>take_work</code>. Dabei prüft Glut jede Datei wie eine eigene Änderung und legt vorher einen Snapshot an.</li>
 </ul>
 <p>Eine Sache hat mich dabei überrascht: Modelle können nicht warten. Im ersten Test am Mac hat die Leitung auf die Antworten ihrer Helfer gewartet, indem sie <code>sleep</code> aufgerufen hat. Heute sagt Glut ihr, dass sie ihren Zug beenden soll, weil die Antwort von selbst zu ihr kommt.</p>
-<h2 id="was-in-0-1-1-steckt">Was in 0.1.1 steckt</h2>
+<h2 id="9-ein-plugin-ist-ein-gast-und-gaste-nehmen-die-vordertur">9. Ein Plugin ist ein Gast, und Gäste nehmen die Vordertür</h2>
+<p>Seit 0.2.0 nimmt Glut Plugins. Ein Plugin ist eine kleine WebAssembly-Komponente, die dem Modell neue Werkzeuge gibt. Das erste, test-summary, führt deine Tests aus und gibt dem Modell nur, was fehlgeschlagen ist. Damit stellte sich die alte Frage noch einmal, denn ein Plugin ist Code, den jemand anderes geschrieben hat, und es läuft in Glut selbst.</p>
+<ul>
+  <li><strong>Ein Plugin hat keine eigenen Dateien, kein eigenes Netz und keine eigenen Variablen.</strong> Es startet bei jedem Aufruf neu. Will es einen Befehl ausführen oder eine Datei lesen, fragt es Glut, und dieser Aufruf geht durch dasselbe Tor, dieselbe Sandbox, dieselben Snapshots und Masken wie die des Modells.</li>
+  <li><strong>Du siehst, was es verlangt, bevor es installiert wird.</strong> <code>glut plugin add owner/repo</code> zeigt die Rechte, die es will: Werkzeuge für das Modell, Befehle, Dateien. Ein Update, das mehr verlangt, wartet auf dein Ja.</li>
+  <li><strong>Ein „immer“ gilt nur für dieses Plugin.</strong> Es wird nie zu einer Regel für das Modell, reicht nicht weiter als etwa <code>cargo test *</code>, gilt nur in Sessions, vor denen du sitzt, und hängt am Code des Plugins. Neuer Code findet keine alte Freigabe.</li>
+</ul>
+<p>Die meiste Arbeit an den Plugins steckte darin, dass sie keine Hintertür öffnen.</p>
+<h2 id="was-in-0-2-0-steckt">Was in 0.2.0 steckt</h2>
 <ul>
   <li><strong>Jedes Modell.</strong> OpenRouter, Anthropic, OpenAI, lokale Modelle auf Ollama oder LM Studio und insgesamt zwei Dutzend Anbieter. Ein ChatGPT-Abo lässt sich per Anmeldung nutzen. Die Schlüssel liegen im Schlüsselbund.</li>
   <li><strong>Kosten, die du siehst.</strong> Die Fußzeile zeigt Tokens, Cache-Treffer und Kosten, während sie entstehen. Budgets stoppen einen Lauf, bevor er zu teuer wird.</li>
@@ -51,8 +59,9 @@
   <li><strong>Mehrere Agenten.</strong> Bis zu sieben nebeneinander, Agenten im Hintergrund, eine Leitung mit Helfern. Dazu <code>/loop</code> und Pläne, die laufen, während Glut geschlossen ist.</li>
   <li><strong>Eine Arena.</strong> Dieselbe Aufgabe geht blind an zwei bis vier Modelle, und du übernimmst den besten Diff. Eine Prüfbank mit festen Aufgaben bewertet Modelle über mehrere Läufe.</li>
   <li><strong>Für lange Arbeit.</strong> Glut verdichtet seinen Kontext selbst und schneidet keine Ausgabe ab. Nach jeder Änderung meldet der Language Server Fehler, und das Werkzeug <code>lsp</code> benennt Symbole über das ganze Projekt um.</li>
+  <li><strong>Plugins.</strong> Werkzeuge in WebAssembly, die dein Projekt nur durch das Tor und die Sandbox erreichen. Der Plugins-Reiter verwaltet ihre Rechte, Updates und Einstellungen, und eine Vorlage startet dein eigenes.</li>
   <li><strong>Erweiterbar.</strong> Code-Modus (das Modell schreibt ein kleines Skript, das Werkzeuge aufruft), MCP, Skills und Hooks, die nur verbieten können.</li>
-  <li><strong>Dein Editor bleibt.</strong> Plugins für Neovim, VS Code und JetBrains, dazu das Agent Client Protocol für Zed und andere. Ein Diff öffnet sich in deinem Editor, und deine Antwort dort gilt als Antwort an Glut.</li>
+  <li><strong>Dein Editor bleibt.</strong> Plugins für VS Code und seine Ableger (im Visual Studio Marketplace und bei Open VSX), JetBrains-IDEs (im JetBrains Marketplace) und Neovim, dazu das Agent Client Protocol für Zed und andere. Ein Diff öffnet sich in deinem Editor, und deine Antwort dort gilt als Antwort an Glut.</li>
   <li><strong>Ein Programm.</strong> Eine Datei unter 60 MB für macOS und Linux (Windows über WSL2), ohne Node, Python oder sonstige Laufzeit. Die Oberfläche gibt es in acht Sprachen.</li>
 </ul>
 <p>Glut ist jung. Es hat einen Maintainer, nämlich mich, und dazu Claude. Rechne mit rauen Stellen und sag mir bitte Bescheid, wenn du welche findest. Wenn Glut ein paar Leuten hilft, gute Programme zu schreiben, reicht mir das.</p>
