@@ -70,7 +70,7 @@ each other, plans that run while you sleep, and your editor at hand.
 - **Your editor, not instead of it.** Plugins for
   [VS Code](https://marketplace.visualstudio.com/items?itemName=axiomata-labs.glut) (and
   [Open VSX](https://open-vsx.org/extension/axiomata-labs/glut) for its forks),
-  [JetBrains IDEs](https://github.com/axiomata-labs/glut-jetbrains) and
+  [JetBrains IDEs](https://plugins.jetbrains.com/plugin/37327-glut) and
   [Neovim](https://github.com/axiomata-labs/glut.nvim), and the Agent Client Protocol for Zed and others: diffs open
   in your editor, your answer there is Glut's answer.
 - **One program, nothing else.** Written in Rust, a single binary under 60 MB with everything above inside — no
