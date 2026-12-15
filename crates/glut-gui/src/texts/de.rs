@@ -1,0 +1,37 @@
+//! Deutsch.
+
+use super::Texts;
+
+pub const TEXTS: Texts = Texts {
+    window_title: "Glut — {project}",
+    page_conversation: "Gespräch",
+    page_sessions: "Sessions",
+    page_changes: "Änderungen",
+    page_settings: "Einstellungen",
+    later_page: "Diese Seite kommt in einem späteren Schritt von Gluts Fenster.",
+    projects_key: "Projekte",
+    projects_busy: "Erst den Agenten anhalten",
+    projects_title: "Projekt öffnen",
+    projects_intro: "Ein Projekt ist ein Ordner: Glut arbeitet darin, seine Sessions und Änderungen bleiben bei ihm.",
+    projects_none: "Noch kein Projekt.",
+    open_folder: "Ordner öffnen…",
+    open_folder_prompt: "Öffnen",
+    folder_refused: "In diesem Ordner arbeitet Glut nicht: {reason}",
+    starting: "Session startet…",
+    start_failed: "Die Session ist nicht gestartet: {reason}",
+    history: "Verlauf",
+    message: "Nachricht",
+    placeholder: "An Glut schreiben",
+    send: "Senden",
+    stop: "Anhalten",
+    to_latest: "Zum Neuesten",
+    you: "Du",
+    writing: "Schreibt",
+    ask_refused: "Glut fragte nach {what} — Fragen beantwortet das Fenster ab seinem nächsten Schritt, diese wurde abgelehnt.",
+    form_declined: "Ein Server bat um ein Formular — Formulare zeigt das Fenster später, es wurde abgelehnt.",
+    pill_mode: "Modus — Klick für den nächsten",
+    pill_model: "Modell",
+    pill_context: "Belegter Kontext vom Fenster des Modells",
+    pill_cost: "Kosten dieser Session",
+    pill_branch: "Branch",
+};

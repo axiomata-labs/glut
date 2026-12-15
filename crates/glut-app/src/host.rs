@@ -80,6 +80,8 @@ pub enum Screen {
     Terminal,
     /// An editor's agent panel (`glut acp`).
     Editor,
+    /// Glut's own window (`glut-gui`).
+    Window,
 }
 
 impl Launch {

@@ -1,0 +1,37 @@
+[package]
+name = "glut-gui"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "Glut's window: the coding agent on the desktop, its sessions, questions and changes, on Schimmer."
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["agent", "llm", "coding-agent", "gui"]
+categories = ["development-tools"]
+# Not on crates.io until the window is released (glut-notes/plans/glut-gui.md, step 7).
+publish = false
+
+[[bin]]
+name = "glut-gui"
+path = "src/main.rs"
+
+[features]
+# T87: see the glut crate's feature of the same name.
+dev-keys = ["glut/dev-keys", "glut-app/dev-keys"]
+
+[dependencies]
+glut = { version = "0.2.0", path = "../glut" }
+glut-app = { version = "0.2.0", path = "../glut-app" }
+# Schimmer, the look and the parts (a library of the Axiomata family on GPUI); gpui-kit pinned exactly as it pins it.
+schimmer = "0.1"
+gpui-kit = "=0.13.0"
+# The harness runs on tokio; the window's own work on GPUI's executor. The session's reports cross over a channel.
+tokio.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.
+glut = { path = "../glut", features = ["dev-keys"] }
+glut-app = { path = "../glut-app", features = ["dev-keys", "testing"] }

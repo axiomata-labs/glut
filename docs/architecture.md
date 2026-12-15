@@ -16,6 +16,8 @@ library in another program, read [`library.md`](library.md). The security model 
 - **`crates/glut-app`** (library `glut_app`): what every surface shares — a session's turns and questions
   (`session.rs`, `host.rs`), the store, the text commands (`said.rs`), the messages between agents and windows, the
   catalog of words (`texts/`). The terminal UI, `glut acp` and the window build on it; nothing of the terminal is in it.
+- **`crates/glut-gui`** (binary `glut-gui`, not published yet): Glut's window on Schimmer and GPUI — a project picked,
+  its session through `glut_app::session` on a tokio runtime of its own, the reports carried into the window's thread.
 - **`crates/xtask`** (binary `xtask`, never published): the website (`site build|check|serve`) and its recordings
   (`record <scene>`), built from the repository's own files.
 - **`crates/glut-probe`** (binary `glut-probe`): a standalone tool that measures what a terminal offers a full-screen

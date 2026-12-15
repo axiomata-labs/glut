@@ -410,6 +410,7 @@ pub async fn build(
     let note = match launch.screen {
         crate::host::Screen::Terminal => SESSION_NOTE,
         crate::host::Screen::Editor => EDITOR_NOTE,
+        crate::host::Screen::Window => WINDOW_NOTE,
     };
     config.instructions = Some(match launch.instructions {
         Instructions::Guides => {
@@ -1371,6 +1372,13 @@ const EDITOR_NOTE: &str = "You run as the agent of the owner's code editor (Zed,
     another program's state for it. read_file shows a file as the editor holds it, unsaved changes too; a file whose \
     tab holds unsaved changes cannot be changed until the owner saved it. Handoffs between sessions are the owner's \
     commands (/handoff write, /handoff read), kept where no tool reaches.";
+
+/// What the window's session's model is told about where it runs (glut-gui): the owner reads it in a desktop window,
+/// not a terminal — Markdown is drawn, and the commands are the window's.
+const WINDOW_NOTE: &str = "You run in Glut's desktop window: the owner reads your answers drawn as Markdown, with \
+    code blocks and links, and sees each tool call you make. Handoffs between sessions are kept in ~/.glut/handoffs, \
+    Glut's own folder, which is not yours to read: if the owner asks about a handoff and none is in this conversation, \
+    do not search for it — tell them it has to be loaded into the conversation first.";
 
 /// What the model is asked for a handoff (T33).
 const HANDOFF_PROMPT: &str = "Write a handoff for the next session that works in this folder, from this conversation \

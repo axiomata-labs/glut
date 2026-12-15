@@ -74,9 +74,12 @@ jobs:
         with:
           workspaces: glut
       - if: steps.foundation.outputs.use != 'none' && runner.os == 'Linux'
-        name: bubblewrap, and Ubuntu's AppArmor rule against unprivileged namespaces lifted for this machine
+        name: bubblewrap, GPUI's libraries for the window (glut-gui), and Ubuntu's AppArmor rule against unprivileged namespaces lifted for this machine
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap netcat-openbsd
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap netcat-openbsd \
+            pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libvulkan-dev libvulkan1 mesa-vulkan-drivers \
+            libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libzstd-dev libgbm-dev libegl-dev
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - if: steps.foundation.outputs.use != 'none'
         name: fmt

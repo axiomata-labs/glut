@@ -5,6 +5,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+### Added
+
+- **The first frame of Glut's window** (`glut-gui`, built from source for now): pick a project, or name a folder
+  (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool
+  call under its answer with how it ended, and a pill at the window's foot with the mode (click for the next), the
+  model, the context used, the cost and the branch. It answers no question of the gate yet: until the window shows
+  its question card, every ask is refused and said, never allowed unseen. In all eight languages.
+
 ### Changed
 
 - **A crate of its own for what every surface shares**: `glut-app` holds what the terminal UI, an editor's session and
@@ -12,7 +20,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   agents and windows, the catalog of words. Glut does nothing differently. For library users: `glut_tui::host` and
   `glut_tui::log` are `glut_app`'s modules now, re-exported under the same paths, so `glut_tui::Launch` and the rest
   stay where they were. `glut_app` is public API like `glut`'s: its items stay stable and a change is named here.
-  Publishing order on crates.io: `glut`, `glut-app`, `glut-tui`.
+  Publishing order on crates.io: `glut`, `glut-app`, `glut-tui`. `glut_app::host::Screen` has a third place, `Window`,
+  with its own note for the model (a `match` over it needs the arm); `glut_app::branch` and `glut_app::text::tokens`
+  come from the terminal UI.
 
 ### Fixed
 

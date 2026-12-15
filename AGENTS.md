@@ -17,6 +17,8 @@ subagents and journals that let a lost run resume.
 - `crates/glut-app` — what every surface shares (glut-notes/plans/glut-gui.md G14): a session's turns and questions
   (`session.rs`, `host.rs`), the store, the text commands (`said.rs`), messages between agents and windows, the
   catalog of words (`texts/`). Nothing of the terminal goes in here: what a screen draws stays in its own crate.
+- `crates/glut-gui` — the program `glut-gui`, Glut's window on Schimmer (GPUI): the same sessions through `glut-app`,
+  drawn instead of printed (glut-notes/plans/glut-gui.md; not on crates.io until it is released).
 - `crates/xtask` — the website, the recordings and the deploy (`cargo run -p xtask -- site build|check|serve|deploy`).
 
 Glut grew inside a larger project, Axiomata, which still builds Glut as a library: keep public items stable, and say

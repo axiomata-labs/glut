@@ -59,6 +59,15 @@ pub fn tokens_short(count: usize) -> String {
     }
 }
 
+/// A token count short: `950`, `12.3k`, `1.2M` — the footer's and the pill's.
+pub fn tokens(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{}k", glut::lang::decimal(count as f64 / 1_000.0, 1)),
+        _ => format!("{}M", glut::lang::decimal(count as f64 / 1_000_000.0, 1)),
+    }
+}
+
 /// `text` broken into rows of at most `width` cells: at spaces where it can (the spaces at a break dropped), inside a
 /// word where it must. What a model or a tool sent is shown, never obeyed: control characters become spaces, and
 /// characters that turn or hide text (bidi overrides, zero-width marks) are left out — an asked command must read as

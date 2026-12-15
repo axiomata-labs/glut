@@ -11,7 +11,7 @@ mod app;
 mod arena;
 mod background;
 mod bench;
-mod branch;
+use glut_app::branch;
 mod btw;
 use glut_app::choices;
 mod clean;

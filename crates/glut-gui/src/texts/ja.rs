@@ -1,0 +1,37 @@
+//! 日本語。
+
+use super::Texts;
+
+pub const TEXTS: Texts = Texts {
+    window_title: "Glut — {project}",
+    page_conversation: "会話",
+    page_sessions: "セッション",
+    page_changes: "変更",
+    page_settings: "設定",
+    later_page: "このページは Glut のウィンドウの後のステップで追加されます。",
+    projects_key: "プロジェクト",
+    projects_busy: "先にエージェントを停止してください",
+    projects_title: "プロジェクトを開く",
+    projects_intro: "プロジェクトはフォルダーです。Glut はその中で作業し、セッションと変更はそこに残ります。",
+    projects_none: "まだプロジェクトはありません。",
+    open_folder: "フォルダーを開く…",
+    open_folder_prompt: "開く",
+    folder_refused: "Glut はこのフォルダーでは作業しません：{reason}",
+    starting: "セッションを開始しています…",
+    start_failed: "セッションを開始できませんでした：{reason}",
+    history: "履歴",
+    message: "メッセージ",
+    placeholder: "Glut に書く",
+    send: "送信",
+    stop: "停止",
+    to_latest: "最新へ",
+    you: "あなた",
+    writing: "入力中",
+    ask_refused: "Glut が {what} について尋ねました — ウィンドウは次のステップから質問に答えるため、今回は拒否されました。",
+    form_declined: "サーバーがフォームを求めました — ウィンドウはフォームを後で表示するため、辞退しました。",
+    pill_mode: "モード — クリックで次へ",
+    pill_model: "モデル",
+    pill_context: "モデルのウィンドウのうち使用中のコンテキスト",
+    pill_cost: "このセッションの費用",
+    pill_branch: "ブランチ",
+};

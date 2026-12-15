@@ -1,0 +1,37 @@
+//! 中文。
+
+use super::Texts;
+
+pub const TEXTS: Texts = Texts {
+    window_title: "Glut — {project}",
+    page_conversation: "对话",
+    page_sessions: "会话",
+    page_changes: "更改",
+    page_settings: "设置",
+    later_page: "此页面将在 Glut 窗口的后续步骤中提供。",
+    projects_key: "项目",
+    projects_busy: "请先停止代理",
+    projects_title: "打开项目",
+    projects_intro: "项目就是一个文件夹：Glut 在其中工作，它的会话和更改都留在那里。",
+    projects_none: "还没有项目。",
+    open_folder: "打开文件夹…",
+    open_folder_prompt: "打开",
+    folder_refused: "Glut 不在此文件夹中工作：{reason}",
+    starting: "正在启动会话…",
+    start_failed: "会话未能启动：{reason}",
+    history: "历史",
+    message: "消息",
+    placeholder: "给 Glut 写消息",
+    send: "发送",
+    stop: "停止",
+    to_latest: "跳到最新",
+    you: "你",
+    writing: "正在输入",
+    ask_refused: "Glut 询问了 {what} — 窗口从下一步开始回答问题，此问题已被拒绝。",
+    form_declined: "某个服务器请求填写表单 — 窗口稍后才会显示表单，已拒绝。",
+    pill_mode: "模式 — 点击切换到下一个",
+    pill_model: "模型",
+    pill_context: "已用上下文 / 模型窗口",
+    pill_cost: "本次会话费用",
+    pill_branch: "分支",
+};

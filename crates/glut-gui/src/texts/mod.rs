@@ -1,0 +1,107 @@
+//! What the window says, in each of Glut's languages: one constant per language of the one struct [`Texts`], so a
+//! text missing in a language does not compile — as the terminal's catalog (`glut_app::texts`), whose texts the
+//! window shares where the words are the same. The language is the one `glut::lang` reads now.
+
+mod de;
+mod en;
+mod es;
+mod fr;
+mod it;
+mod ja;
+mod pt;
+mod zh;
+
+use glut::lang::Lang;
+
+glut::catalog! {
+    /// Every text of the window that the terminal's catalog does not hold.
+    pub struct Texts {
+        /// The window's title: `{project}` the project's name.
+        window_title: &'static str,
+        /// The rail's pages.
+        page_conversation: &'static str,
+        page_sessions: &'static str,
+        page_changes: &'static str,
+        page_settings: &'static str,
+        /// A page that is not built yet.
+        later_page: &'static str,
+        /// The rail's key back to the projects.
+        projects_key: &'static str,
+        /// Its tip while an agent works.
+        projects_busy: &'static str,
+        /// The project picker: its heading and what a project is.
+        projects_title: &'static str,
+        projects_intro: &'static str,
+        /// No project has been worked in yet.
+        projects_none: &'static str,
+        /// The key that opens the system's folder dialog, and that dialog's button.
+        open_folder: &'static str,
+        open_folder_prompt: &'static str,
+        /// A folder Glut refuses to work in: `{reason}` why.
+        folder_refused: &'static str,
+        /// The session is being made.
+        starting: &'static str,
+        /// It could not be made: `{reason}` why.
+        start_failed: &'static str,
+        /// The conversation's history and its field, for a screen reader and as the field's hint.
+        history: &'static str,
+        message: &'static str,
+        placeholder: &'static str,
+        send: &'static str,
+        stop: &'static str,
+        /// The key that scrolls the history back to its end.
+        to_latest: &'static str,
+        /// The owner's name over their messages, for a screen reader.
+        you: &'static str,
+        /// What a screen reader hears while an answer is being written.
+        writing: &'static str,
+        /// The gate asked; the window answers no question yet: `{what}` what it asked about.
+        ask_refused: &'static str,
+        /// A server asked for a form; the window shows none yet.
+        form_declined: &'static str,
+        /// The pill's tips.
+        pill_mode: &'static str,
+        pill_model: &'static str,
+        pill_context: &'static str,
+        pill_cost: &'static str,
+        pill_branch: &'static str,
+    }
+}
+
+/// The texts of `lang`.
+pub fn of(lang: Lang) -> &'static Texts {
+    match lang {
+        Lang::En => &en::TEXTS,
+        Lang::De => &de::TEXTS,
+        Lang::Fr => &fr::TEXTS,
+        Lang::It => &it::TEXTS,
+        Lang::Es => &es::TEXTS,
+        Lang::Zh => &zh::TEXTS,
+        Lang::Ja => &ja::TEXTS,
+        Lang::Pt => &pt::TEXTS,
+    }
+}
+
+/// The texts of the language read now.
+pub fn t() -> &'static Texts {
+    of(glut::lang::current())
+}
+
+/// `text` with its placeholders filled from `values`.
+pub fn fill(text: &str, values: &[(&str, &dyn std::fmt::Display)]) -> String {
+    glut::lang::fill(text, values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_has_each_text_with_the_english_placeholders() {
+        let english = of(Lang::En).entries();
+        for lang in Lang::ALL {
+            let found = glut::lang::mismatches(&english, &of(lang).entries());
+            assert!(found.is_empty(), "{lang:?}: {found:?}");
+        }
+    }
+}

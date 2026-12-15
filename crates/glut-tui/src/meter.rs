@@ -440,14 +440,7 @@ fn cached_share(usage: &Usage) -> String {
     )
 }
 
-/// A token count short: `950`, `12.3k`, `1.2M`.
-pub fn tokens(count: u64) -> String {
-    match count {
-        0..1_000 => count.to_string(),
-        1_000..1_000_000 => format!("{}k", glut::lang::decimal(count as f64 / 1_000.0, 1)),
-        _ => format!("{}M", glut::lang::decimal(count as f64 / 1_000_000.0, 1)),
-    }
-}
+pub use crate::text::tokens;
 
 /// A character count short.
 fn count(chars: usize) -> String {
