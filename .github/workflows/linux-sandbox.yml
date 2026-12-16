@@ -46,8 +46,11 @@ jobs:
           toolchain: stable
       - if: steps.token.outputs.skip != 'true'
         name: bubblewrap, and Ubuntu's AppArmor rule against unprivileged namespaces lifted for this machine
+        # As in ci.yml: each command on its own line, and Microsoft's package list gone before `update`.
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap netcat-openbsd
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap netcat-openbsd
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           uname -m
       - if: steps.token.outputs.skip != 'true'

@@ -75,8 +75,13 @@ jobs:
           workspaces: glut
       - if: steps.foundation.outputs.use != 'none' && runner.os == 'Linux'
         name: bubblewrap, GPUI's libraries for the window (glut-gui), and Ubuntu's AppArmor rule against unprivileged namespaces lifted for this machine
+        # Each command on its own line: after a failed `update`, `update && install` skips the install and the step
+        # stays green. Microsoft's package list goes first: the image brings it, Glut needs nothing of it, and its
+        # outage fails `update`.
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap netcat-openbsd \
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap netcat-openbsd \
             pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libx11-dev libxi-dev libxcursor-dev libxrandr-dev libvulkan-dev libvulkan1 mesa-vulkan-drivers \
             libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libzstd-dev libgbm-dev libegl-dev
