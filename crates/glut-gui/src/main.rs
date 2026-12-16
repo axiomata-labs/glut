@@ -128,10 +128,6 @@ fn folder_named() -> Result<Option<PathBuf>, String> {
         .transpose()
 }
 
-/// How light the page is in the light appearance: lighter than Schimmer's own grey (0.945; the owner's wish,
-/// 2026-12-15), and still below the white of the cards and the pill on it.
-const PAPER: f32 = 0.98;
-
 /// Schimmer's grounds left as they are, its accent Glut's ember.
 fn ember() -> OwnColours {
     OwnColours {
@@ -141,7 +137,6 @@ fn ember() -> OwnColours {
         },
         light: Colours {
             accent: Some(rgb(EMBER_LIGHT).into()),
-            slab: Some(hsla(0., 0., PAPER, 1.)),
             ..Colours::default()
         },
     }
