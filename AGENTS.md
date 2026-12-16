@@ -45,6 +45,7 @@ cargo run --bin glut -- run --base-url https://openrouter.ai/api --model <id> "p
 cargo run --bin glut -- providers add openrouter --model <id>   # once: a provider, its key in the Keychain
 cargo run --release --bin glut   # the TUI in the current folder, on the default provider
 scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked once into /usr/local/bin (asks, sudo)
+scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; quit a running one first)
 ```
 
 ## Traps worth knowing before you touch things

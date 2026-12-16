@@ -30,6 +30,35 @@ pub struct Pill {
     pub branch: Option<String>,
 }
 
+/// The page's widths, px, from which the pill says everything, and from which it still says the cost and the branch.
+const FULL_FROM: f32 = 780.;
+const SHORT_FROM: f32 = 560.;
+
+/// How much the pill says on a page of some width: a narrow one shortens it instead of letting it reach under its
+/// neighbours (as Lohe's does).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Fit {
+    /// Everything.
+    #[default]
+    Full,
+    /// Without the provider, the effort, the context's meter and the speed.
+    Short,
+    /// The mode, the Keychain left open, the model and the context.
+    Least,
+}
+
+impl Fit {
+    pub fn of(width: f32) -> Self {
+        if width >= FULL_FROM {
+            Self::Full
+        } else if width >= SHORT_FROM {
+            Self::Short
+        } else {
+            Self::Least
+        }
+    }
+}
+
 /// What the session's use comes to: money, or a subscription's name where its use has no price (PV4).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spend {
@@ -74,6 +103,13 @@ pub fn rate(tokens_per_second: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_page_shortens_the_pill() {
+        assert_eq!(Fit::of(1020.), Fit::Full);
+        assert_eq!(Fit::of(640.), Fit::Short);
+        assert_eq!(Fit::of(420.), Fit::Least);
+    }
 
     #[test]
     fn the_context_reads_short_and_waits_for_the_first_answer() {

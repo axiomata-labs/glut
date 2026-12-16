@@ -22,6 +22,15 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   change can be shown the card says so. A project whose own `.glut/` brings rules, skills or commands is asked about
   before its session starts: trust it, open it without, or go back. Questions about the Keychain or a command outside
   the sandbox, and a server's forms, are still refused and said — answer those in the terminal.
+- **The window's settings**, in two panels: the sections at the left, the chosen one's settings at the right. So far the
+  theme — Paper, Graphite, or whichever your system shows — and, on macOS, the glass, through which the desktop shows
+  blurred. Both hold at once. The window opens as it was closed: they, the folded rail and the window's size and place
+  are kept in `~/.glut/gui.json`. Settings stand apart at the rail's foot.
+- **The window as a macOS app, from the checkout**: `scripts/build-app.sh --install` puts `Glut.app` with its icon into
+  `/Applications`. Started from there it takes the login shell's `PATH`, so Glut finds what your terminal finds.
+- **The window has a menu bar and keys**: ⌘1–⌘3 for the pages, ⌘, for the settings, ⌘W, ⌘M, ⌘H and ⌘Q as everywhere
+  (Ctrl for the pages on Linux). The pill leaves out the less important on a narrow page,
+  and a cut name stands whole in its tip.
 
 ### Changed
 

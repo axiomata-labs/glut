@@ -2761,6 +2761,7 @@ dependencies = [
  "glut",
  "glut-app",
  "gpui-kit",
+ "rustix",
  "schimmer",
  "serde_json",
  "tokio",

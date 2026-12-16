@@ -95,6 +95,37 @@ glut::catalog! {
         /// What trusting means, and the trust card's keys.
         trust_about: &'static str,
         trust_keys: &'static str,
+        /// The settings: the section of the window's look, its theme with what the choices are, and their names.
+        settings_look: &'static str,
+        settings_theme: &'static str,
+        settings_theme_about: &'static str,
+        theme_papier: &'static str,
+        theme_graphit: &'static str,
+        theme_system: &'static str,
+        /// What the settings do not hold yet.
+        settings_later: &'static str,
+        /// A setting that could not be kept, so it was not changed: `{reason}` why.
+        settings_not_kept: &'static str,
+        /// The window's glass, and what it does.
+        settings_glass: &'static str,
+        settings_glass_about: &'static str,
+        /// The menu bar, worded as the system words its own.
+        menu_settings: &'static str,
+        menu_services: &'static str,
+        menu_hide: &'static str,
+        menu_quit: &'static str,
+        menu_edit: &'static str,
+        menu_undo: &'static str,
+        menu_redo: &'static str,
+        menu_cut: &'static str,
+        menu_copy: &'static str,
+        menu_paste: &'static str,
+        menu_select_all: &'static str,
+        menu_view: &'static str,
+        menu_window: &'static str,
+        menu_close: &'static str,
+        menu_minimize: &'static str,
+        menu_zoom: &'static str,
     }
 }
 

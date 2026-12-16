@@ -30,6 +30,8 @@ gpui-kit = "=0.13.0"
 # The harness runs on tokio; the window's own work on GPUI's executor. The session's reports cross over a channel.
 tokio.workspace = true
 serde_json.workspace = true
+# The login shell of `login_path.rs` ends with all it started.
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.

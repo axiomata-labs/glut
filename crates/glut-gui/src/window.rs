@@ -29,13 +29,18 @@ use gpui_kit::*;
 use schimmer::files::{self, Pick};
 use schimmer::parts::{ChatInput, ChatLog, ChatMessage, DiffRow, Key, ScrollArea, tip};
 use schimmer::shell::{Anchor, Float, Go, Page, Palette, Rail, RailKey, Shell, Slab};
-use schimmer::window::{self, Opening};
+use schimmer::theme;
+use schimmer::window::Opening;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::card;
 use crate::live::{Details, Inbox, Live};
-use crate::pill::{self, Pill, Spend};
+use crate::look;
+use crate::menus;
+use crate::pill::{self, Fit, Pill, Spend};
+use crate::place::Place;
+use crate::settings::SettingsPage;
 use crate::talk::{Call, CallState, Said};
 use crate::texts::{fill, t};
 
@@ -54,6 +59,8 @@ const PILL_DOT: f32 = 6.;
 const PILL_CHIP_WASH: f32 = 0.16;
 /// How long after the provider's cache lapses the pill is drawn again.
 const LAPSE_MARGIN: std::time::Duration = std::time::Duration::from_millis(50);
+/// The longest a name in the pill is drawn, px: the rest is cut with "…", whole in its tip.
+const PILL_NAME: f32 = 180.;
 /// The context meter's width, px.
 const PILL_METER: f32 = 36.;
 /// The app's name to the system.
@@ -67,26 +74,23 @@ const DETAILS_MIN: f32 = 360.;
 /// The size of the code in Schimmer's diff, rem, and a cell's width in it where the font does not say.
 const DIFF_CODE_REMS: f32 = 0.875;
 const CELL_GUESS: f32 = 0.6;
-/// Whether the rail starts folded to its signs (the owner's choice while the window is tested, 2026-12-15; the
-/// settings page will keep it).
-const RAIL_FOLDED: bool = true;
 /// The name over the model's answers.
 const GLUT: &str = "Glut";
 
-/// The rail's pages, in its order.
+/// The rail's pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PageKind {
+pub enum PageKind {
     Conversation,
     Sessions,
     Changes,
     Settings,
 }
 
-const PAGES: [PageKind; 4] = [
+/// The pages of the work, in the rail's order; the settings stand apart at its foot, as in the family's other apps.
+const WORK: [PageKind; 3] = [
     PageKind::Conversation,
     PageKind::Sessions,
     PageKind::Changes,
-    PageKind::Settings,
 ];
 
 /// Where the window stands.
@@ -136,12 +140,13 @@ pub struct GlutWindow {
     branch: Branch,
     /// The title the window was given last.
     title: String,
-    /// Whether the rail shows its signs alone.
-    rail_folded: bool,
+    settings: Entity<SettingsPage>,
     /// The window's own focus: a card's keys answer also where the key the owner clicked went with the card before.
     focus: FocusHandle,
     /// The Details slab's width as last laid out, px; its diff's lines are broken to it.
     details_width: f32,
+    /// How much the pill says, by the page's width as last laid out.
+    pill_fit: Fit,
     /// The rows of the diff in Details: for which question and how many cells they were made.
     diff_rows: Option<(u64, usize, Arc<[DiffRow]>)>,
     /// When a press on the question card began, where it may count: on the card, in a window already in front.
@@ -150,6 +155,11 @@ pub struct GlutWindow {
     /// card's time starts when it comes forward.
     active: bool,
     _activation: Subscription,
+    /// Dresses the window anew when the system turns light or dark and the owner's theme follows it.
+    _appearance: Subscription,
+    /// Where the window stands since the owner last moved or sized it; kept as it closes.
+    place: Option<Place>,
+    _placed: Subscription,
 }
 
 /// Says who the app is, before a window opens: without it the system takes no notification from it.
@@ -160,9 +170,17 @@ pub fn identify(cx: &App) {
 /// Opens Glut's window — on `folder` straight away where one is named.
 pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut App) {
     let opening = Opening::main(WINDOW.0, WINDOW.1).title(GLUT);
-    let opened = window::open(&opening, cx, move |window, cx| {
+    let mut options = opening.options(cx);
+    if let Some(place) = Place::read(&home) {
+        place.apply(&mut options, cx);
+    }
+    // As Schimmer's own `window::open`, which takes no place: gpui-kit's root is made after the view, so its ground is
+    // cleared once this is done, before the first frame.
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.defer(cx, theme::clear_ground);
         cx.new(|cx| {
             let mut view = GlutWindow::new(home, runtime, window, cx);
+            menus::bind(&cx.weak_entity(), cx);
             if let Some(folder) = folder {
                 view.open_folder(folder, cx);
             }
@@ -182,6 +200,9 @@ impl GlutWindow {
     fn new(home: PathBuf, runtime: Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| ChatInput::state(t().placeholder, window, cx));
         let projects = projects::list(&home);
+        let settings = cx.new(|_| SettingsPage::new());
+        // The tree's slab is drawn by the window: a pick or a fold draws it again.
+        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         Self {
             home,
             runtime,
@@ -194,15 +215,16 @@ impl GlutWindow {
             carry: None,
             lapse: None,
             _quitting: cx.on_app_quit(|view, _| {
-                view.end_session();
+                view.close();
                 async {}
             }),
             input,
             branch: Branch::default(),
             title: GLUT.to_owned(),
-            rail_folded: RAIL_FOLDED,
+            settings,
             focus: cx.focus_handle(),
             details_width: DETAILS_MIN,
+            pill_fit: Fit::default(),
             diff_rows: None,
             pressed: None,
             active: window.is_window_active(),
@@ -223,6 +245,13 @@ impl GlutWindow {
                 }
                 view.pressed = None;
                 cx.notify();
+            }),
+            place: None,
+            _placed: cx.observe_window_bounds(window, |view, window, cx| {
+                view.place = Some(Place::of(window, cx));
+            }),
+            _appearance: cx.observe_window_appearance(window, |_, window, cx| {
+                look::system_changed(window, cx);
             }),
         }
     }
@@ -401,6 +430,16 @@ impl GlutWindow {
         cx.notify();
     }
 
+    /// The window goes: its place is kept first, for a turn may take its time to end.
+    fn close(&mut self) {
+        if let Some(place) = self.place.take()
+            && let Err(reason) = place.save(&self.home)
+        {
+            eprintln!("glut-gui: {reason}");
+        }
+        self.end_session();
+    }
+
     /// The app quits: the session ends here and now, its turn given its grace to end and the session kept.
     fn end_session(&mut self) {
         self.started += 1;
@@ -577,6 +616,13 @@ impl GlutWindow {
             .capture_key_down(cx.listener(Self::on_key))
             .child(shell)
             .into_any_element()
+    }
+
+    /// Goes to `page` by a key or the menu: only a session has pages.
+    pub(crate) fn go(&mut self, page: PageKind, cx: &mut Context<Self>) {
+        if matches!(self.stage, Stage::Talking(_)) {
+            self.turn_to(page, cx);
+        }
     }
 
     /// Shows another page. A question's card stands on the conversation's page alone: back there, it stands anew.
@@ -784,6 +830,33 @@ impl GlutWindow {
         })
     }
 
+    /// Measures the page, so the pill fits it: an empty element as wide as the page.
+    fn measured_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        let drawn = self.pill_fit;
+        canvas(
+            move |bounds, _, cx| {
+                let fit = Fit::of(f32::from(bounds.size.width));
+                if fit != drawn {
+                    // After this frame: a change told while it is drawn would be lost.
+                    cx.defer(move |cx| {
+                        view.update(cx, |view, cx| {
+                            view.pill_fit = fit;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_0()
+    }
+
     /// The window's title: the project's name while a session runs.
     fn wanted_title(&self) -> String {
         match &self.stage {
@@ -801,7 +874,7 @@ impl GlutWindow {
     fn rail(&self, cx: &mut Context<Self>) -> Rail {
         let this = cx.entity().downgrade();
         let texts = t();
-        let pages = PAGES.map(|kind| {
+        let page = |kind: PageKind| {
             let this = this.clone();
             let (icon, label) = match kind {
                 PageKind::Conversation => (IconName::MessageSquare, texts.page_conversation),
@@ -816,7 +889,10 @@ impl GlutWindow {
                     this.update(cx, |view, cx| view.turn_to(kind, cx)).ok();
                 }),
             )
-        });
+            .tip_keys(label, menus::keys(kind))
+        };
+        let pages = WORK.map(&page);
+        let settings = page(PageKind::Settings);
         let busy = matches!(&self.stage, Stage::Talking(live) if live.cancel.is_some());
         let back: Go = Rc::new(move |_, cx: &mut App| {
             this.update(cx, |view, cx| view.back_to_picker(None, cx))
@@ -824,24 +900,18 @@ impl GlutWindow {
         });
         let projects =
             RailKey::new("projects", IconName::FolderOpen, texts.projects_key, back).disabled(busy);
-        let chosen = PAGES
+        // The page apart counts after the work's.
+        let chosen = WORK
             .iter()
             .position(|kind| *kind == self.page)
-            .unwrap_or(0);
-        let folding = cx.entity().downgrade();
+            .unwrap_or(WORK.len());
         Rail::new()
             .pages(pages)
+            .apart(settings)
             .chosen(chosen)
             .keys([projects])
-            .folded(Some(self.rail_folded))
-            .on_fold(move |folded, _, cx| {
-                folding
-                    .update(cx, |view, cx| {
-                        view.rail_folded = folded;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+            .folded(Some(look::now(cx).rail_folded))
+            .on_fold(|folded, _, cx| look::set_rail_folded(folded, cx))
     }
 
     fn picker(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1052,10 +1122,20 @@ impl GlutWindow {
                 .child(tr!(keychain_footer))
                 .tooltip(tip(texts.pill_keychain))
         });
-        let model = pill_part("pill-model", Some(IconName::Bot), texts.pill_model)
-            .child(pill.provider)
-            .child(div().text_color(p.ink).child(pill.model))
-            .when_some(pill.effort, |part, effort| part.child(effort));
+        let full = self.pill_fit == Fit::Full;
+        let least = self.pill_fit == Fit::Least;
+        // What a narrow page cuts stands whole in the tip.
+        let whole: Vec<&str> = [pill.provider.as_str(), pill.model.as_str()]
+            .into_iter()
+            .chain(pill.effort.as_deref())
+            .collect();
+        let model_tip = format!("{}: {}", texts.pill_model, whole.join(" · "));
+        let model = pill_part("pill-model", Some(IconName::Bot), model_tip)
+            .when(full, |part| part.child(pill.provider))
+            .child(pill_name(pill.model).text_color(p.ink))
+            .when_some(pill.effort.filter(|_| full), |part, effort| {
+                part.child(effort)
+            });
         let near = match pill.near {
             Near::Calm => p.quiet,
             Near::Heed => p.accent,
@@ -1068,7 +1148,7 @@ impl GlutWindow {
                         .when(pill.near != Near::Calm, |words| words.text_color(near))
                         .child(context),
                 )
-                .when_some(pill.share, |part, share| {
+                .when_some(pill.share.filter(|_| full), |part, share| {
                     part.child(
                         div()
                             .w(px(PILL_METER))
@@ -1088,7 +1168,7 @@ impl GlutWindow {
                     part.child(cache_dot(warm, &p, texts))
                 })
         });
-        let spend = pill.spend.map(|spend| match spend {
+        let spend = pill.spend.filter(|_| !least).map(|spend| match spend {
             Spend::Cost(cost) => pill_part("pill-cost", None, texts.pill_cost).child(cost),
             Spend::Plan(plan) => pill_part("pill-cost", None, texts.pill_plan).child(plan),
         });
@@ -1105,15 +1185,16 @@ impl GlutWindow {
             .child(seam())
             .child(model)
             .when_some(context, |row, context| row.child(seam()).child(context))
-            .when_some(pill.rate, |row, rate| {
+            .when_some(pill.rate.filter(|_| full), |row, rate| {
                 row.child(seam())
                     .child(pill_part("pill-rate", None, texts.pill_rate).child(rate))
             })
             .when_some(spend, |row, spend| row.child(seam()).child(spend))
-            .when_some(pill.branch, |row, branch| {
+            .when_some(pill.branch.filter(|_| !least), |row, branch| {
+                let tip = format!("{}: {branch}", texts.pill_branch);
                 row.child(seam()).child(
-                    pill_part("pill-branch", Some(IconName::GitBranch), texts.pill_branch)
-                        .child(branch),
+                    pill_part("pill-branch", Some(IconName::GitBranch), tip)
+                        .child(pill_name(branch)),
                 )
             })
     }
@@ -1134,13 +1215,21 @@ impl Render for GlutWindow {
         }
         let content = match self.page {
             PageKind::Conversation => self.conversation(cx),
-            PageKind::Sessions | PageKind::Changes | PageKind::Settings => centred(t().later_page),
+            PageKind::Sessions | PageKind::Changes => centred(t().later_page),
+            PageKind::Settings => self.settings.clone().into_any_element(),
         };
+        let content = div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(self.measured_page(cx));
         // A shell of its own for a session: Schimmer reads the rail's fold when a shell first draws, and the picker's
         // shell has no rail.
-        let mut shell = Shell::new("glut-session")
-            .rail(self.rail(cx))
-            .slab(Slab::new(page_slab(self.page), content).grow(1.));
+        let mut shell = Shell::new("glut-session").rail(self.rail(cx));
+        if self.page == PageKind::Settings {
+            shell = shell.slab(SettingsPage::side(&self.settings, cx));
+        }
+        shell = shell.slab(Slab::new(page_slab(self.page), content).grow(1.));
         // Beside the conversation, what the open question is about.
         if let Some(details) = self.details(window, cx) {
             shell = shell.slab(
@@ -1163,7 +1252,7 @@ impl Render for GlutWindow {
 impl Drop for GlutWindow {
     /// The window went without the app quitting: the session ends as at a quit.
     fn drop(&mut self) {
-        self.end_session();
+        self.close();
     }
 }
 
@@ -1255,7 +1344,11 @@ fn centred(words: impl Into<SharedString>) -> AnyElement {
 }
 
 /// One part of the pill: a sign, and what it is when the pointer rests on it; its words are added after.
-fn pill_part(id: &'static str, icon: Option<IconName>, tip_text: &'static str) -> Stateful<Div> {
+fn pill_part(
+    id: &'static str,
+    icon: Option<IconName>,
+    tip_text: impl Into<SharedString>,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -1263,6 +1356,11 @@ fn pill_part(id: &'static str, icon: Option<IconName>, tip_text: &'static str) -
         .gap(px(5.))
         .when_some(icon, |part, icon| part.child(Icon::new(icon).xsmall()))
         .tooltip(tip(tip_text))
+}
+
+/// A name in the pill, cut where it is long.
+fn pill_name(name: String) -> Div {
+    div().max_w(px(PILL_NAME)).truncate().child(name)
 }
 
 /// A round chip of the pill on `hue`: faintly washed in it where `washed`, else solid.
@@ -1399,7 +1497,7 @@ mod card_tests {
     };
     use tokio::sync::oneshot::Receiver;
 
-    use super::{GlutWindow, PageKind, Stage};
+    use super::{GlutWindow, Opening, PageKind, Place, Stage, WINDOW};
     use crate::live::tests::{asked, live};
 
     struct Opened<'a> {
@@ -1428,7 +1526,11 @@ mod card_tests {
                 .block_test(opened)
                 .expect("a test window opens");
             let visual = VisualTestContext::from_window(window, cx).into_mut();
-            visual.update(|window, _| window.activate_window());
+            let bound = view.downgrade();
+            visual.update(|window, cx| {
+                crate::menus::bind(&bound, cx);
+                window.activate_window();
+            });
             visual.run_until_parked();
             Opened {
                 view,
@@ -1536,6 +1638,45 @@ mod card_tests {
         settle();
         opened.visual.simulate_keystrokes("1");
         assert_eq!(answer.try_recv().ok(), Some(Answer::AllowWithin(0)));
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_window_opens_again_in_its_size(cx: &mut TestAppContext) {
+        let home = scratch("place");
+        let opened = Opened::with(home.clone(), cx);
+        let wanted = gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(600.));
+        opened.visual.simulate_resize(wanted);
+        opened.visual.run_until_parked();
+        opened.view.update(opened.visual, |view, _| view.close());
+        let place = Place::read(&home).expect("kept as it closed");
+        opened.visual.update(|_, cx| {
+            let mut options = Opening::main(WINDOW.0, WINDOW.1).options(cx);
+            place.apply(&mut options, cx);
+            let bounds = options.window_bounds.expect("a place").get_bounds();
+            assert_eq!(bounds.size, wanted);
+        });
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_turn_a_sessions_pages_also_where_nothing_is_focused(cx: &mut TestAppContext) {
+        let opened = Opened::talking(cx);
+        for page in [
+            PageKind::Settings,
+            PageKind::Changes,
+            PageKind::Sessions,
+            PageKind::Conversation,
+        ] {
+            opened.visual.simulate_keystrokes(crate::menus::keys(page));
+            let shown = opened.view.read_with(opened.visual, |view, _| view.page);
+            assert_eq!(shown, page);
+        }
+        // Without a session there are no pages to go to.
+        opened.view.update(opened.visual, |view, cx| {
+            view.back_to_picker(None, cx);
+            view.go(PageKind::Settings, cx);
+            assert_eq!(view.page, PageKind::Conversation);
+        });
     }
 
     #[gpui_kit::test]
