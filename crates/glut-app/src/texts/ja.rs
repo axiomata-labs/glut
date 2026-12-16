@@ -490,6 +490,7 @@ pub const TEXTS: Texts = Texts {
     allow_scope_plugin: "このプラグイン、今後ずっと: {scope}",
     refuse: "拒否",
     more_rows: "… ほかに {n} 行 …",
+    more_chars: "… ほかに {n} 文字 …",
     no_match: "一致なし",
     match_of: "{count} 件中 {at} 件目",
     matches: "{count} 件一致",

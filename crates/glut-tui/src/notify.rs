@@ -11,28 +11,17 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use glut::permissions::settings::{NotifySection, NotifyWhen};
+use glut_app::notify::ask_kind;
+pub use glut_app::notify::{Choice, DEFAULT_AFTER, MAX_AFTER};
 
 /// How long after one message the next waits, gathering what comes in between.
 pub const FOLD_FOR: Duration = Duration::from_secs(5);
-/// How many seconds a turn runs before its end is told, unless the owner says otherwise.
-pub const DEFAULT_AFTER: u32 = 10;
-/// The most seconds `/notify after` takes: an hour, as `notify.after` in the settings.
-pub const MAX_AFTER: u32 = glut::permissions::settings::MAX_NOTIFY_AFTER;
 /// The most occasions one message names; the rest are counted.
 const MOST_NAMED: usize = 3;
-/// The longest tool name a message names.
-const MOST_TOOL_CHARS: usize = 40;
 /// How long after one message an ask's waits at least: a burst of asks is one message, not one each.
 const ASK_GAP: Duration = Duration::from_secs(1);
 /// The longest a message's text gets, in characters: a notification shows a line or two.
 const MOST_CHARS: usize = 200;
-
-/// What the owner chose: `/notify` kept, else the settings' `notify`, else on after [`DEFAULT_AFTER`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Choice {
-    pub when: NotifyWhen,
-    pub after: u32,
-}
 
 static CHOICE: Mutex<Choice> = Mutex::new(Choice {
     when: NotifyWhen::On,
@@ -41,13 +30,7 @@ static CHOICE: Mutex<Choice> = Mutex::new(Choice {
 
 /// Sets what holds from now on: the kept choice over the settings' over the default.
 pub fn set(kept_when: Option<NotifyWhen>, kept_after: Option<u32>, settings: NotifySection) {
-    let choice = Choice {
-        when: kept_when.or(settings.when).unwrap_or(NotifyWhen::On),
-        after: kept_after
-            .or(settings.after)
-            .unwrap_or(DEFAULT_AFTER)
-            .min(MAX_AFTER),
-    };
+    let choice = Choice::of(kept_when, kept_after, settings);
     *CHOICE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = choice;
@@ -199,29 +182,6 @@ impl Occasion {
                 }
             }
             Occasion::Asks { tool } => tr!(notify_asks, what = ask_kind(tool)),
-        }
-    }
-}
-
-/// The kind of call an ask is about, by its tool — never its target, which may be a secret.
-fn ask_kind(tool: &str) -> String {
-    match tool {
-        "bash" => tr!(notify_ask_command).to_owned(),
-        "write_file" | "edit_file" => tr!(notify_ask_file).to_owned(),
-        glut::sandbox::proxy::NETWORK_TOOL | "web_fetch" | "web_search" => {
-            tr!(notify_ask_network).to_owned()
-        }
-        "task" => tr!(notify_ask_agent).to_owned(),
-        "memory" | "glut_file" => tr!(notify_ask_glut).to_owned(),
-        tool if tool.starts_with("mcp__") => tr!(notify_ask_mcp).to_owned(),
-        // Another tool's name, as far as it is a name: what else a call names stays off the lock screen.
-        tool => {
-            let name: String = tool
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .take(MOST_TOOL_CHARS)
-                .collect();
-            tr!(notify_ask_other, tool = name)
         }
     }
 }

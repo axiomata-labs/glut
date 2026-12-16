@@ -131,6 +131,8 @@ glut::catalog! {
         refuse: &'static str,
         /// Rows of a long target left out: `{n}`.
         more_rows: &'static str,
+        /// Characters of a long target left out, where a surface cuts by characters: `{n}`.
+        more_chars: &'static str,
         /// The search found nothing.
         no_match: &'static str,
         /// The search's match shown: `{at}` of `{count}`.

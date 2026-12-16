@@ -37,3 +37,5 @@ serde_json.workspace = true
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.
 glut = { path = "../glut", features = ["dev-keys"] }
 glut-app = { path = "../glut-app", features = ["dev-keys", "testing"] }
+# The cards' guard is tested in GPUI's test windows: real presses and keys, no screen.
+gpui-kit = { version = "=0.13.0", features = ["test-support"] }

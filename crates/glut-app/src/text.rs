@@ -126,6 +126,20 @@ pub fn clean(text: &str) -> String {
         .collect()
 }
 
+/// `text` with what [`clean`] would leave out or blank named instead (`⟨U+200B⟩`): where the owner judges a change, a
+/// character that draws as nothing is part of it.
+pub fn revealed(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if hides(c) || c.is_control() {
+            out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Bidi controls and zero-width characters: they make what is shown differ from what is there.
 pub fn hides(c: char) -> bool {
     matches!(
@@ -133,7 +147,7 @@ pub fn hides(c: char) -> bool {
         '\u{200b}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2066}'..='\u{206f}'
             | '\u{feff}'
             // T74b: drawn as nothing too, or as a blank — a 🔑 card's command shows every character it holds.
             | '\u{00ad}'
@@ -149,6 +163,48 @@ pub fn hides(c: char) -> bool {
             | '\u{ffa0}'
             | '\u{e0000}'..='\u{e007f}'
     )
+}
+
+/// `text` cut to `max` cells in its middle, its end kept: what a long permission ends in (` *`) says how far it goes.
+pub fn cut_middle(text: &str, max: usize) -> String {
+    if text.width() <= max {
+        return text.to_owned();
+    }
+    let side = max.saturating_sub(1) / 2;
+    let fits = |chars: &mut dyn Iterator<Item = char>| {
+        let mut used = 0;
+        chars
+            .take_while(|c| {
+                used += cell_width(*c);
+                used <= side
+            })
+            .collect::<Vec<char>>()
+    };
+    let head = fits(&mut text.chars());
+    let tail = fits(&mut text.chars().rev());
+    head.into_iter()
+        .chain(['…'])
+        .chain(tail.into_iter().rev())
+        .collect()
+}
+
+/// `text` in pieces of at most `width` cells, every character kept in order: a line of code, whose blanks count.
+pub fn pieces(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(2);
+    let mut out = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let cells = cell_width(c);
+        if used + cells > width {
+            out.push(String::new());
+            used = 0;
+        }
+        used += cells;
+        if let Some(last) = out.last_mut() {
+            last.push(c);
+        }
+    }
+    out
 }
 
 /// A text's cells on the terminal: a Chinese or Japanese character takes two.
@@ -229,4 +285,29 @@ pub fn glut_note(event: &Event) -> Option<(String, Tone)> {
         Event::ModeChanged { mode, .. } => (tr!(mode_now, mode = mode).to_string(), Tone::Fine),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_middle_cut_keeps_the_end_and_pieces_keep_every_character() {
+        assert_eq!(cut_middle("git push *", 20), "git push *");
+        let cut = cut_middle(&format!("git {} *", "a".repeat(90)), 21);
+        assert!(cut.starts_with("git a") && cut.ends_with("a *"), "{cut}");
+        assert!(text_width(&cut) <= 21);
+        let line = format!("let x = 1;{}run();", " ".repeat(50));
+        let shown = pieces(&line, 12);
+        assert_eq!(shown.concat(), line);
+        assert!(shown.iter().all(|piece| text_width(piece) <= 12));
+        assert_eq!(pieces("", 12), [""]);
+        assert_eq!(pieces("日本語", 4), ["日本", "語"]);
+    }
+
+    #[test]
+    fn what_draws_as_nothing_is_named() {
+        assert_eq!(revealed("adm\u{200b}in\r"), "adm⟨U+200B⟩in⟨U+000D⟩");
+        assert_eq!(revealed("größe 日本"), "größe 日本");
+    }
 }

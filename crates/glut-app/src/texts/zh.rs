@@ -431,6 +431,7 @@ pub const TEXTS: Texts = Texts {
     allow_scope_plugin: "此插件，从现在起：{scope}",
     refuse: "拒绝",
     more_rows: "… 另有 {n} 行 …",
+    more_chars: "… 另有 {n} 个字符 …",
     no_match: "无匹配",
     match_of: "第 {at}/{count} 个",
     matches: "{count} 个匹配",

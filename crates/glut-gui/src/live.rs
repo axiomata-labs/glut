@@ -2,19 +2,20 @@
 //! message turned into a turn, the session kept on disk in order, and its end when the window goes — as `glut acp`
 //! and the terminal keep theirs (`crates/glut-tui/src/acp/mod.rs`, `app.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use glut::config::Prices;
-use glut::permissions::Answer;
+use glut::permissions::{Answer, AskRequest};
 use glut::{Ahead, Cancel, Event, FinishReason, Message, RunOutcome};
+use glut_app::ask::{self, Settle};
 use glut_app::meter::Meter;
 use glut_app::session::{self, Before, Engine, Parts, Report};
-use glut_app::{said, store, text, tr, warm};
+use glut_app::{diff, said, store, text, tr, warm};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::talk::Talk;
 use crate::texts::{fill, t};
@@ -31,6 +32,35 @@ const NO_PANES: &str = "Glut's window has no panes of other agents yet";
 /// The session's reports, shared by the task that carries them into the window and the window's end, which takes
 /// what is left once that task is gone.
 pub type Inbox = Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Report>>>;
+
+/// The most characters of a text Details shows whole; a longer one keeps its head and tail.
+const WHOLE_CHARS: usize = 200_000;
+
+/// A question of the gate the window shows, oldest first: the card answers the first.
+pub struct OpenAsk {
+    /// Which question of the session it is, counted from 1: what Details keeps of one is never the next one's.
+    pub number: u64,
+    pub request: AskRequest,
+    /// The gate's reason in one bounded line (`ask::why`).
+    pub why: Option<String>,
+    reply: oneshot::Sender<Answer>,
+    /// Since when the card stands before the owner: drawn first, or drawn again in a window back in front.
+    pub settle: Settle,
+    /// What the Details slab shows beside it: the change an edit would make, the plan, Glut's own file whole.
+    pub details: Option<Details>,
+}
+
+/// What the Details slab shows of a question.
+pub enum Details {
+    /// An edit's change: the file (cleaned), whether it is new, its lines with the unchanged ones folded.
+    Change {
+        path: String,
+        new_file: bool,
+        pieces: Arc<[diff::Piece]>,
+    },
+    /// A text whole: the plan asked about, Glut's own file as it would be written. Cleaned.
+    Whole { title: String, text: String },
+}
 
 /// A running session.
 pub struct Live {
@@ -51,6 +81,12 @@ pub struct Live {
     /// window keeps no cache warm while resting, so it lives the providers' common lifetime.
     pub cache_seen: bool,
     pub warm_until: Option<Instant>,
+    /// The gate's open questions, the first on the card.
+    pub asks: VecDeque<OpenAsk>,
+    /// How many questions came up in this session.
+    pub asked: u64,
+    /// The plans the turn's `exit_plan` calls offered, whole: a question carries only its plan's head.
+    offered_plans: Vec<String>,
     /// A summary the last turn made ahead (T63), put in before the next one where the conversation still fits it.
     ahead: Option<Ahead>,
     /// A subagent's own prices, by its task (T37a): its tokens are counted at them.
@@ -112,10 +148,91 @@ impl Live {
             meter: Meter::default(),
             cache_seen: false,
             warm_until: None,
+            asks: VecDeque::new(),
+            asked: 0,
+            offered_plans: Vec::new(),
             ahead: None,
             sub_prices: HashMap::new(),
             saves: 0,
             written: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    /// A question of the gate comes up: its card after those before it, with its reason and what Details shows.
+    fn open_ask(&mut self, request: AskRequest, reply: oneshot::Sender<Answer>) {
+        // Called off while its report waited: what the gate holds now may be another question's.
+        if reply.is_closed() {
+            return;
+        }
+        // The gate holds the reason and the whole arguments while this question is open: read them now.
+        let gate = self.parts.tools.gate();
+        let why = gate
+            .and_then(|gate| gate.asked_reason())
+            .and_then(|reason| ask::why(&reason));
+        let details = self.details_of(&request);
+        self.asked += 1;
+        self.asks.push_back(OpenAsk {
+            number: self.asked,
+            request,
+            why,
+            reply,
+            settle: Settle::default(),
+            details,
+        });
+    }
+
+    /// What Details shows beside a question: an edit's change as the tool would make it, the plan offered whole,
+    /// Glut's own file whole — or nothing.
+    fn details_of(&self, request: &AskRequest) -> Option<Details> {
+        if request.tool == glut::planning::EXIT_PLAN {
+            // The plan asked about, known by its head: two plans alike in that are told apart by nothing here.
+            let mut asked = self.offered_plans.iter().filter(|plan| {
+                request
+                    .target
+                    .starts_with(&glut::planning::asked_as(plan.trim()))
+            });
+            let plan = asked.next()?;
+            return asked.all(|other| other == plan).then(|| Details::Whole {
+                title: tr!(plan_title).to_owned(),
+                text: ask::head_and_tail(plan, WHOLE_CHARS),
+            });
+        }
+        if request.tool == glut::tools::glut_files::NAME && request.target.contains('\n') {
+            return Some(Details::Whole {
+                title: tr!(glut_file_whole).to_owned(),
+                text: ask::head_and_tail(&request.target, WHOLE_CHARS),
+            });
+        }
+        let proposed = ask::proposed(&self.parts, request, std::iter::empty())?;
+        let lines = diff::lines(proposed.old.as_deref(), &proposed.new)?;
+        Some(Details::Change {
+            path: text::clean(&request.target),
+            new_file: proposed.old.is_none(),
+            pieces: diff::folded(lines, diff::CONTEXT).into(),
+        })
+    }
+
+    /// The owner answered the question on the card; `false` where none was open.
+    pub fn answer(&mut self, answer: Answer) -> bool {
+        let Some(open) = self.asks.pop_front() else {
+            return false;
+        };
+        let _ = open.reply.send(answer);
+        if let Some(next) = self.asks.front_mut() {
+            next.settle.restart();
+        }
+        true
+    }
+
+    /// Drops the questions nobody waits for any more; the next one stands anew.
+    fn drop_answered(&mut self) {
+        let before = self.asks.len();
+        let first_went = self.asks.front().is_some_and(|open| open.reply.is_closed());
+        self.asks.retain(|open| !open.reply.is_closed());
+        if (first_went || self.asks.len() != before)
+            && let Some(next) = self.asks.front_mut()
+        {
+            next.settle.restart();
         }
     }
 
@@ -131,6 +248,8 @@ impl Live {
 
     /// One report of the session; `true` when it ended the turn under way (the session is then to be kept).
     pub fn take(&mut self, report: Report) -> bool {
+        // A question whose call was called off (the turn stopped, the host answered) is no longer the owner's.
+        self.drop_answered();
         let report = match answered(report) {
             Looked::Answered(Some(note)) => {
                 self.talk.note(note);
@@ -140,6 +259,10 @@ impl Live {
             Looked::Other(report) => report,
         };
         match report {
+            Report::Ask(request, reply) => {
+                self.open_ask(request, reply);
+                false
+            }
             Report::Event(event) => {
                 self.event(&event);
                 false
@@ -177,6 +300,15 @@ impl Live {
                 }
             }
             Event::Todo { items, .. } => self.kept.todos.clone_from(items),
+            Event::ToolCall {
+                name, arguments, ..
+            } if name == glut::planning::EXIT_PLAN => {
+                self.offered_plans.extend(
+                    serde_json::from_str::<serde_json::Value>(arguments)
+                        .ok()
+                        .and_then(|value| value.get("plan")?.as_str().map(str::to_owned)),
+                );
+            }
             // The turn is known by its first snapshot, so the terminal can rewind to before it (`glut -r`).
             Event::Snapshot { run, .. } => {
                 if let Some(mark) = self.kept.marks.last_mut()
@@ -245,6 +377,9 @@ impl Live {
     /// The turn ended (`outcome` `None`: a hook refused its message); the conversation goes on from `conversation`.
     fn ended(&mut self, outcome: Option<&RunOutcome>, conversation: Vec<Message>) {
         self.cancel = None;
+        // A turn that ends drops its open questions: each counts as no.
+        self.asks.clear();
+        self.offered_plans.clear();
         self.talk.ended();
         // A turn that broke off before its message joined the conversation leaves no place to rewind to.
         if self
@@ -386,8 +521,9 @@ enum Looked {
 /// what to say of it; every other report is given back.
 fn answered(report: Report) -> Looked {
     match report {
-        // The window answers the gate's questions from its next step on (the card with its guard).
-        Report::Ask(request, reply) => {
+        // A question about the Keychain or a command outside the sandbox asks more than a card shows (the terminal
+        // has the owner read the whole command first): refused, as an editor's session refuses it.
+        Report::Ask(request, reply) if request.keychain || request.unsandboxed => {
             let what = text::cut(
                 &text::clean(&format!("{} {}", request.tool, request.target)).replace('\n', " "),
                 ASKED_CHARS,
@@ -418,7 +554,7 @@ fn answered(report: Report) -> Looked {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use glut::permissions::AskRequest;
@@ -427,7 +563,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_question_the_window_does_not_show_is_refused_and_said() {
+    fn a_keychain_question_the_window_does_not_show_is_refused_and_said() {
         let (reply, answer) = oneshot::channel();
         let request = AskRequest {
             tool: "bash".into(),
@@ -435,7 +571,7 @@ mod tests {
             scopes: vec!["rm *".into()],
             from: None,
             plugin: None,
-            keychain: false,
+            keychain: true,
             unsandboxed: false,
             note: None,
         };
@@ -510,6 +646,110 @@ mod tests {
         });
         live.ended(None, Vec::new());
         assert!(!live.cache_seen && live.warm_until.is_none());
+    }
+
+    pub(crate) fn live() -> Live {
+        let (parts, engine) = session::for_tests();
+        let (reports, inbox) = mpsc::unbounded_channel();
+        let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
+        Live::new(PathBuf::from("/tmp"), parts, engine, reports, inbox)
+    }
+
+    pub(crate) fn asked(
+        tool: &str,
+        target: &str,
+    ) -> (
+        AskRequest,
+        oneshot::Receiver<Answer>,
+        oneshot::Sender<Answer>,
+    ) {
+        let (reply, answer) = oneshot::channel();
+        let request = AskRequest {
+            tool: tool.into(),
+            target: target.into(),
+            scopes: vec!["cargo test *".into()],
+            from: None,
+            plugin: None,
+            keychain: false,
+            unsandboxed: false,
+            note: None,
+        };
+        (request, answer, reply)
+    }
+
+    #[test]
+    fn questions_wait_in_turn_and_the_card_answers_the_first() {
+        let mut live = live();
+        let (first, first_answer, reply) = asked("bash", "cargo test");
+        assert!(!live.take(Report::Ask(first, reply)));
+        let (second, mut second_answer, reply) = asked("bash", "cargo build");
+        live.take(Report::Ask(second, reply));
+        assert_eq!(live.asks.len(), 2);
+        assert!(live.answer(Answer::AllowWithin(0)));
+        assert_eq!(
+            first_answer.blocking_recv().ok(),
+            Some(Answer::AllowWithin(0))
+        );
+        assert!(second_answer.try_recv().is_err(), "the second still waits");
+        assert_eq!(
+            live.asks.front().map(|open| open.request.target.as_str()),
+            Some("cargo build")
+        );
+        assert!(!live.asks[0].settle.settled(), "the next card stands anew");
+    }
+
+    #[test]
+    fn a_turn_that_ends_drops_its_questions_as_no_and_a_called_off_one_goes() {
+        let mut live = live();
+        let (request, answer, reply) = asked("bash", "cargo test");
+        live.take(Report::Ask(request, reply));
+        live.ended(None, Vec::new());
+        assert!(live.asks.is_empty());
+        assert!(
+            answer.blocking_recv().is_err(),
+            "dropped: the gate reads no"
+        );
+        let (request, answer, reply) = asked("bash", "cargo test");
+        live.take(Report::Ask(request, reply));
+        drop(answer);
+        live.take(Report::Editor("x".into()));
+        assert!(live.asks.is_empty(), "nobody waits for it");
+    }
+
+    #[test]
+    fn details_show_the_plan_offered_and_glut_files_whole_cleaned() {
+        let mut live = live();
+        live.event(&Event::ToolCall {
+            turn: 1,
+            id: "c".into(),
+            name: glut::planning::EXIT_PLAN.into(),
+            arguments: r#"{"plan":"1. read\n2. write\u202e"}"#.into(),
+        });
+        live.event(&Event::ToolCall {
+            turn: 1,
+            id: "d".into(),
+            name: glut::planning::EXIT_PLAN.into(),
+            arguments: r#"{"plan":"another one"}"#.into(),
+        });
+        let target = format!(
+            "{} (then mode acceptEdits)",
+            glut::planning::asked_as("1. read\n2. write\u{202e}")
+        );
+        let (request, _answer, reply) = asked(glut::planning::EXIT_PLAN, &target);
+        live.take(Report::Ask(request, reply));
+        let Some(Details::Whole { text, .. }) = &live.asks[0].details else {
+            panic!("the plan whole");
+        };
+        assert!(
+            text.contains("2. write") && !text.contains('\u{202e}'),
+            "{text:?}"
+        );
+        let (request, _answer, reply) = asked(glut::tools::glut_files::NAME, "settings.json\n{}");
+        live.take(Report::Ask(request, reply));
+        assert!(matches!(live.asks[1].details, Some(Details::Whole { .. })));
+        let (request, _answer, reply) = asked("bash", "ls");
+        live.take(Report::Ask(request, reply));
+        assert!(live.asks[2].details.is_none());
     }
 
     /// A scratch home of its own for each test.

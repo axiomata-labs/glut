@@ -55,7 +55,8 @@ glut::catalog! {
         you: &'static str,
         /// What a screen reader hears while an answer is being written.
         writing: &'static str,
-        /// The gate asked; the window answers no question yet: `{what}` what it asked about.
+        /// The gate asked about the Keychain or a command outside the sandbox, which the window does not answer yet:
+        /// `{what}` what it asked about.
         ask_refused: &'static str,
         /// A server asked for a form; the window shows none yet.
         form_declined: &'static str,
@@ -70,6 +71,30 @@ glut::catalog! {
         pill_rate: &'static str,
         pill_plan: &'static str,
         pill_keychain: &'static str,
+        /// The question card's keys: `{keys}` the digits of its scopes ("1" or "1–3").
+        ask_keys_scopes: &'static str,
+        ask_keys: &'static str,
+        /// The Details slab's name, and what it shows of an edit asked about: `{path}` the file.
+        details: &'static str,
+        change_of: &'static str,
+        new_file: &'static str,
+        /// The system notification of a question while the window is behind others.
+        notify_title: &'static str,
+        /// The trust card's question (`{project}` the project's name) and its two answers.
+        trust_title: &'static str,
+        trust_yes: &'static str,
+        trust_no: &'static str,
+        /// The keys of a plugin's question: its digits hold from now on, not for the session.
+        ask_keys_plugin: &'static str,
+        /// The card's word on what Details shows — it may be folded into a drawer —, or that nothing can be shown.
+        in_details_change: &'static str,
+        in_details: &'static str,
+        no_preview: &'static str,
+        /// Behind a changed last line without a line break.
+        no_break: &'static str,
+        /// What trusting means, and the trust card's keys.
+        trust_about: &'static str,
+        trust_keys: &'static str,
     }
 }
 

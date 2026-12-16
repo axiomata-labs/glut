@@ -148,6 +148,7 @@ pub const TEXTS: Texts = Texts {
     allow_scope_plugin: "this plugin, from now on: {scope}",
     refuse: "refuse",
     more_rows: "… {n} more rows …",
+    more_chars: "… {n} more characters …",
     no_match: "no match",
     match_of: "{at} of {count}",
     matches: "{count} matches",

@@ -17,10 +17,6 @@ const INPUT_ROWS: usize = 8;
 const ASK_ROWS: usize = 12;
 /// How far what an ask is about stands in from the card's edge: apart from the choices under it.
 const ASK_INDENT: usize = 2;
-/// The rows of a long target an ask keeps from its end: where a harmless start hides what a command really does.
-const ASK_TAIL: usize = 2;
-/// The most of the gate's reason an ask card shows: one sentence, never a text of its own.
-const ASK_WHY_CHARS: usize = 160;
 /// The most rows the reason takes under what is asked.
 const ASK_WHY_ROWS: usize = 2;
 /// The most rows the `/` list shows (T85): a handful to choose from, the rest ↑↓ or a letter away.
@@ -516,11 +512,15 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
             let (target, under) = match said {
                 Some((line, quietly)) => {
                     let together = format!("{}\n{line}", open.request.target);
-                    let mut rows = asked_rows(&together, width, most);
+                    let mut rows = glut_app::ask::rows(&together, width, most);
                     let own = wrap(&line, width).len();
                     // Cut short, the rows end in the text's tail: that much of the line at most.
                     let cut_short = rows.len() < wrap(&together, width).len();
-                    let own = if cut_short { own.min(ASK_TAIL) } else { own };
+                    let own = if cut_short {
+                        own.min(glut_app::ask::TAIL_ROWS)
+                    } else {
+                        own
+                    };
                     let under = rows
                         .split_off(rows.len().saturating_sub(own))
                         .into_iter()
@@ -528,7 +528,10 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
                         .collect();
                     (rows, under)
                 }
-                None => (asked_rows(&open.request.target, width, most), Vec::new()),
+                None => (
+                    glut_app::ask::rows(&open.request.target, width, most),
+                    Vec::new(),
+                ),
             };
             // Why the gate asks, where that is more than the mode: shown only where the pane has the room. A run
             // outside the sandbox has said its reason already, in the title and the line under the command.
@@ -536,7 +539,7 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
                 .reason
                 .as_deref()
                 .filter(|_| !open.request.unsandboxed)
-                .and_then(asked_why)
+                .and_then(glut_app::ask::why)
                 .map(|reason| {
                     let mut rows = wrap(&tr!(ask_why, reason = reason), width);
                     if rows.len() > ASK_WHY_ROWS {
@@ -1418,22 +1421,6 @@ impl AskRows {
     }
 }
 
-/// Why a question is asked, as its card says it: the gate's reason without what the card's title says already. The
-/// mode alone is no reason worth a row. One line, and bounded: a reason may hold a path the command named, and a line
-/// break in it would draw a row of its own, looking like a second word on the question.
-fn asked_why(reason: &str) -> Option<String> {
-    let reason = reason
-        .strip_suffix(glut::permissions::ASKED_IN_AUTO)
-        .unwrap_or(reason);
-    let only_the_mode = reason
-        .strip_prefix("mode ")
-        .is_some_and(|mode| !mode.contains(' '));
-    let one_line = glut::permissions::printable(&crate::transcript::clean(reason));
-    let one_line = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!only_the_mode && !one_line.is_empty())
-        .then(|| crate::transcript::cut(&one_line, ASK_WHY_CHARS))
-}
-
 fn draw_ask(frame: &mut Frame, app: &App, area: Rect, rows: AskRows) {
     let Some(open) = &app.ask else { return };
     // The mode beside the tool: in `auto` a question is rare, and says so.
@@ -1528,7 +1515,8 @@ fn draw_ask(frame: &mut Frame, app: &App, area: Rect, rows: AskRows) {
         .unwrap_or((allow_scope, ""));
     for (at, scope) in open.request.scopes.iter().take(9).enumerate() {
         let scope =
-            crate::transcript::cut(&crate::transcript::clean(scope), width.saturating_sub(30));
+            // Its end stays: ` *` there is how far it goes.
+            glut_app::text::cut_middle(&crate::transcript::clean(scope), width.saturating_sub(30));
         lines.push(Line::from(vec![
             key((at + 1).to_string()),
             Span::raw(before),
@@ -1572,21 +1560,6 @@ fn panel_state(app: &App) -> Line<'static> {
         ),
         Span::styled(word.to_string(), style),
     ])
-}
-
-/// What an ask shows of its target in `most` rows: all of it, or its head, how much is left out, and its tail — the
-/// end of a long command is where a harmless start hides what it really does.
-fn asked_rows(target: &str, width: usize, most: usize) -> Vec<String> {
-    let rows = wrap(target, width);
-    if rows.len() <= most {
-        return rows;
-    }
-    let tail = ASK_TAIL;
-    let head = most.saturating_sub(tail + 1).max(1);
-    let mut shown: Vec<String> = rows[..head].to_vec();
-    shown.push(tr!(more_rows, n = rows.len() - head - tail));
-    shown.extend_from_slice(&rows[rows.len() - tail..]);
-    shown
 }
 
 /// A 🔑 card's command (T74b): all of it, never its middle left out — a window of `most` rows the owner moves with
@@ -3048,7 +3021,7 @@ mod tests {
         );
     }
 
-    use super::{asked_rows, asked_why, footer_name, marked, panel_state, panel_width, tab_titles};
+    use super::{footer_name, marked, panel_state, panel_width, tab_titles};
     use crate::meter::tokens;
     use crate::theme;
     use ratatui::text::Line;
@@ -3131,7 +3104,7 @@ mod tests {
             .map(|n| format!("line{n}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let rows = asked_rows(&target, 40, 6);
+        let rows = glut_app::ask::rows(&target, 40, 6);
         assert_eq!(
             rows,
             [
@@ -3143,32 +3116,39 @@ mod tests {
                 "line20"
             ]
         );
-        assert_eq!(asked_rows("ls -la", 40, 6), ["ls -la"]);
+        assert_eq!(glut_app::ask::rows("ls -la", 40, 6), ["ls -la"]);
         // The card's reason: the gate's words without what the title says, and never the mode alone.
         assert_eq!(
-            asked_why("git clean deletes untracked files: asked even in auto mode").as_deref(),
+            glut_app::ask::why("git clean deletes untracked files: asked even in auto mode")
+                .as_deref(),
             Some("git clean deletes untracked files")
         );
         assert_eq!(
-            asked_why("rule Bash(make *)").as_deref(),
+            glut_app::ask::why("rule Bash(make *)").as_deref(),
             Some("rule Bash(make *)")
         );
-        assert_eq!(asked_why("mode default"), None);
-        assert_eq!(asked_why("mode accept_edits"), None);
+        assert_eq!(glut_app::ask::why("mode default"), None);
+        assert_eq!(glut_app::ask::why("mode accept_edits"), None);
         assert_eq!(
-            asked_why("mode auto; Glut's own files are always asked").as_deref(),
+            glut_app::ask::why("mode auto; Glut's own files are always asked").as_deref(),
             Some("mode auto; Glut's own files are always asked")
         );
-        assert_eq!(asked_why(" "), None);
+        assert_eq!(glut_app::ask::why(" "), None);
         assert_eq!(
-            asked_why(
+            glut_app::ask::why(
                 "the command writes /tmp/a\nsecond model: only reads, outside the working folder"
             )
             .as_deref(),
             Some("the command writes /tmp/a second model: only reads, outside the working folder"),
             "one line: a path's line break draws no row of its own"
         );
-        assert!(asked_why(&"x".repeat(900)).unwrap().chars().count() <= 160);
+        assert!(
+            glut_app::ask::why(&"x".repeat(900))
+                .unwrap()
+                .chars()
+                .count()
+                <= 160
+        );
         assert_eq!(panel_width(90), 32, "never narrower than its minimum");
         assert_eq!(panel_width(210), 70, "a third of the screen");
     }

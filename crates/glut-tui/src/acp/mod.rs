@@ -54,7 +54,7 @@ const SHOWN_TARGET_CHARS: usize = 2_000;
 /// How many images one prompt may carry.
 const MOST_IMAGES: usize = 8;
 /// An answer to a question about Glut's own files sooner than this is no person's (an editor allowing everything).
-const READ_AT_LEAST: Duration = Duration::from_millis(400);
+const READ_AT_LEAST: Duration = glut_app::ask::SETTLE;
 /// How long a turn under way may take to end when the editor leaves, so its conversation is kept.
 const ENDING_GRACE: Duration = Duration::from_secs(5);
 /// How many of the editor's other workspace folders one session is offered: a workspace, not a disk.
@@ -1944,8 +1944,7 @@ async fn asked(peer: &Peer, live: &Live, request: &AskRequest) -> Answer {
 /// about only where that call names the same target (its diff then shows too), a fresh id otherwise.
 fn ask_card(live: &Live, request: &AskRequest) -> Value {
     let cwd = &live.parts.config.cwd;
-    let target =
-        crate::transcript::clean(&crate::transcript::cut(&request.target, SHOWN_TARGET_CHARS));
+    let target = glut_app::ask::head_and_tail(&request.target, SHOWN_TARGET_CHARS);
     let mut said = target.clone();
     if let Some(from) = &request.from {
         said = format!(

@@ -28,7 +28,7 @@ const QUIT_WINDOW: Duration = Duration::from_millis(1500);
 /// How many lines the mouse wheel scrolls.
 const WHEEL_LINES: usize = 3;
 /// How long a question is on the screen before a key answers it.
-const ASK_SETTLE: Duration = Duration::from_millis(400);
+const ASK_SETTLE: Duration = glut_app::ask::SETTLE;
 /// Where the owner's own words were seen, as `/secrets` lists a hidden value (T58).
 const YOUR_MESSAGE: &str = "your message";
 /// How long a message waits for an image still read beside the screen (T47).
@@ -1235,85 +1235,22 @@ impl App {
     /// `edit_file` reads it (inside the working folder, through its guard, never through a link, no larger than a read
     /// may be, held back by no read rule). The TUI's card stays; the first answer counts.
     fn diff_of(&mut self, request: &AskRequest) {
-        use axiomata_files::{LinkPolicy, MAX_READ_BYTES, Root};
         let Some(bridge) = self.ide.clone() else {
             return;
         };
         if request.tool == "lsp" {
             return self.rename_diffs(request, bridge);
         }
-        if !matches!(request.tool.as_str(), "edit_file" | "write_file") {
-            return;
-        }
-        let plain = |path: &str| path.trim().trim_start_matches("./").to_owned();
-        let names_target = |args: &serde_json::Value| {
-            args.get("path")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|path| plain(path) == request.target)
-        };
-        // T91: the gate holds the asked call's whole arguments while the question is open; the call's event carries
-        // them cut, so it is only the way back for a gate that holds none.
-        let asked = self
-            .parts
-            .tools
-            .gate()
-            .and_then(|gate| gate.asked_arguments())
-            .filter(|args| names_target(args));
-        let matching: Vec<serde_json::Value> = match asked {
-            Some(args) => vec![args],
-            None => self
-                .changes
-                .values()
-                .filter(|(name, _)| *name == request.tool)
-                .filter_map(|(_, arguments)| {
-                    serde_json::from_str::<serde_json::Value>(arguments).ok()
-                })
-                .filter(|args| names_target(args))
-                .collect(),
-        };
-        let [args] = matching.as_slice() else { return };
-        let held = self
-            .parts
-            .tools
-            .gate()
-            .is_some_and(|gate| gate.read_held_back(&request.target));
-        if held || request.target.starts_with('/') || request.target.starts_with('~') {
-            return;
-        }
-        let Ok(root) = Root::dir(&self.parts.config.cwd, LinkPolicy::Contained) else {
+        let earlier = self
+            .changes
+            .values()
+            .filter(|(name, _)| *name == request.tool)
+            .filter_map(|(_, arguments)| serde_json::from_str::<serde_json::Value>(arguments).ok());
+        let Some(glut_app::ask::Proposed { old, new }) =
+            glut_app::ask::proposed(&self.parts, request, earlier)
+        else {
             return;
         };
-        let text = |field: &str| {
-            args.get(field)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        };
-        let old = match axiomata_files::read_text(&root, &request.target, MAX_READ_BYTES) {
-            Ok(file) => Some(file.content),
-            Err(axiomata_files::FilesError::NotFound { .. }) if request.tool == "write_file" => {
-                None
-            }
-            Err(_) => return,
-        };
-        // What the tool would write, by its own rule: one match, or every one where it is asked to.
-        let new = if request.tool == "write_file" {
-            text("content")
-        } else {
-            (|| {
-                let (from, to, base) = (text("old_string")?, text("new_string")?, old.as_ref()?);
-                let all = args
-                    .get("replace_all")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                match base.matches(&from).count() {
-                    0 => None,
-                    1 => Some(base.replacen(&from, &to, 1)),
-                    _ if all => Some(base.replace(&from, &to)),
-                    _ => None,
-                }
-            })()
-        };
-        let Some(new) = new else { return };
         self.diffs += 1;
         // Unique across panes and windows: two Glut sessions may share one editor.
         let id = format!("{}-{}-{}", std::process::id(), self.session.id, self.diffs);
@@ -8154,24 +8091,18 @@ impl App {
         {
             return;
         }
+        let key = match key.code {
+            KeyCode::Char(c) => glut_app::ask::Key::Char(c),
+            KeyCode::Esc => glut_app::ask::Key::Escape,
+            _ => return,
+        };
         // T74b: a 🔑 card is allowed only once its command was shown to its end.
-        let allows = matches!(key.code, KeyCode::Char('y' | 'j' | 'a' | '1'..='9'));
-        if open.request.keychain && allows && !open.seen_end() {
+        if open.request.keychain && glut_app::ask::allows(key) && !open.seen_end() {
             self.say(tr!(ask_read_first));
             return;
         }
-        let answer = match key.code {
-            KeyCode::Char('y' | 'j') => Answer::Allow,
-            KeyCode::Char('a') if !open.request.scopes.is_empty() => Answer::AllowAlways,
-            KeyCode::Char(digit @ '1'..='9') => {
-                let at = digit as usize - '1' as usize;
-                if at >= open.request.scopes.len() {
-                    return;
-                }
-                Answer::AllowWithin(at as u8)
-            }
-            KeyCode::Char('n') | KeyCode::Esc => Answer::Deny,
-            _ => return,
+        let Some(answer) = glut_app::ask::answer_of(key, open.request.scopes.len()) else {
+            return;
         };
         if let Some(open) = self.ask.take() {
             let _ = open.reply.send(answer);

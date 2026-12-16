@@ -11,9 +11,17 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool
   call under its answer with how it ended, and a pill at the window's foot with what the terminal's footer says for a
   session: the mode (click for the next), the Keychain left open, provider, model and effort, the context with the
-  cache's warmth, the last turn's speed, the cost (a plan's name on a subscription) and the branch. It answers no
-  question of the gate yet: until the window shows its question card, every ask is refused and said, never allowed
-  unseen. In all eight languages.
+  cache's warmth, the last turn's speed, the cost (a plan's name on a subscription) and the branch. In all eight
+  languages.
+- **The window asks before Glut acts**: a question of the gate stands on a card over the input — the tool, its target
+  (head and tail of a long one), why Glut asks, and the answers as keys to click or press, as in the terminal — with the
+  change an edit would make, or the whole plan, in Details beside it. Nothing answers in the card's first 400 ms, nor a
+  held key, nor the click that brings the window forward; a question in a window behind others says so by a system
+  notification (as `/notify` has it), which names the project and the kind of question, never the command. A change of
+  line ends, tabs or characters that draw as nothing is marked in the change, a long line goes on below, and where no
+  change can be shown the card says so. A project whose own `.glut/` brings rules, skills or commands is asked about
+  before its session starts: trust it, open it without, or go back. Questions about the Keychain or a command outside
+  the sandbox, and a server's forms, are still refused and said — answer those in the terminal.
 
 ### Changed
 
@@ -27,6 +35,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   come from the terminal UI, and so does the meter's counting (`glut_app::meter`, with `near` for how close the context
   is to where the run compacts): `glut_tui::meter` re-exports it, and the Meter tab's lines are the trait method
   `glut_tui::meter::Lines::lines`.
+- **A long command in an editor's question shows its tail too** (`glut acp`): head and tail, as the terminal's card cuts
+  it, so nothing hides behind the cut. What a question shows and which press answers it is shared now: `glut_app::ask`
+  (with `SETTLE`, the 400 ms), `glut_app::diff`, a line diff, and `glut_app::notify` are new, and so is
+  `glut::planning::asked_as`. A permission too long for its key is cut in its middle now, in the terminal too: its end
+  says how far it goes.
 
 ### Fixed
 

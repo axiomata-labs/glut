@@ -9,8 +9,10 @@ pub use glut as __glut;
 
 #[macro_use]
 pub mod texts;
+pub mod ask;
 pub mod branch;
 pub mod choices;
+pub mod diff;
 pub mod export;
 pub mod finder;
 pub mod helpers;
@@ -23,6 +25,7 @@ pub mod log;
 pub mod looping;
 pub mod mcp;
 pub mod meter;
+pub mod notify;
 pub mod prefs;
 pub mod projects;
 pub mod said;

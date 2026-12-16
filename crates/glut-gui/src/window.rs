@@ -10,25 +10,31 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use glut::permissions::Mode;
+use glut::permissions::settings::Trust;
+use glut::permissions::{Answer, Mode};
+use glut_app::ask::{self, Settle};
 use glut_app::branch::Branch;
 use glut_app::host::{Host, Launch, Screen};
 use glut_app::meter::{self, Near};
+use glut_app::notify::{self, Choice};
+use glut_app::prefs::Prefs;
 use glut_app::session::{self, Engine, Parts, Report, TurnInput};
 use glut_app::{projects, text, tr};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
-use schimmer::parts::{ChatInput, ChatLog, ChatMessage, Key, ScrollArea, tip};
+use schimmer::parts::{ChatInput, ChatLog, ChatMessage, DiffRow, Key, ScrollArea, tip};
 use schimmer::shell::{Anchor, Float, Go, Page, Palette, Rail, RailKey, Shell, Slab};
 use schimmer::window::{self, Opening};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-use crate::live::{Inbox, Live};
+use crate::card;
+use crate::live::{Details, Inbox, Live};
 use crate::pill::{self, Pill, Spend};
 use crate::talk::{Call, CallState, Said};
 use crate::texts::{fill, t};
@@ -50,6 +56,17 @@ const PILL_CHIP_WASH: f32 = 0.16;
 const LAPSE_MARGIN: std::time::Duration = std::time::Duration::from_millis(50);
 /// The context meter's width, px.
 const PILL_METER: f32 = 36.;
+/// The app's name to the system.
+const APP_ID: &str = "com.glut-ai.glut-gui";
+/// The tag of the notification that a question waits: a newer one replaces it, the window in front takes it away.
+const ASK_NOTIFICATION: &str = "glut-ask";
+/// The trust card's widest, px.
+const TRUST_WIDTH: f32 = 560.;
+/// The Details slab's narrowest width, px: a diff's numbers and a line beside them.
+const DETAILS_MIN: f32 = 360.;
+/// The size of the code in Schimmer's diff, rem, and a cell's width in it where the font does not say.
+const DIFF_CODE_REMS: f32 = 0.875;
+const CELL_GUESS: f32 = 0.6;
 /// Whether the rail starts folded to its signs (the owner's choice while the window is tested, 2026-12-15; the
 /// settings page will keep it).
 const RAIL_FOLDED: bool = true;
@@ -78,6 +95,13 @@ enum Stage {
     Picking {
         projects: Vec<projects::Project>,
         refused: Option<String>,
+    },
+    /// A project whose own `.glut/` brings something, not trusted yet: what trust would add, and since when the card
+    /// stands (a click before it settled counts for nothing).
+    Trusting {
+        folder: PathBuf,
+        offered: Vec<String>,
+        settle: Settle,
     },
     /// The session of this folder is being made.
     Starting(PathBuf),
@@ -114,6 +138,23 @@ pub struct GlutWindow {
     title: String,
     /// Whether the rail shows its signs alone.
     rail_folded: bool,
+    /// The window's own focus: a card's keys answer also where the key the owner clicked went with the card before.
+    focus: FocusHandle,
+    /// The Details slab's width as last laid out, px; its diff's lines are broken to it.
+    details_width: f32,
+    /// The rows of the diff in Details: for which question and how many cells they were made.
+    diff_rows: Option<(u64, usize, Arc<[DiffRow]>)>,
+    /// When a press on the question card began, where it may count: on the card, in a window already in front.
+    pub(crate) pressed: Option<Instant>,
+    /// Whether the window is in front: a question asked while it is not says so by a system notification, and the
+    /// card's time starts when it comes forward.
+    active: bool,
+    _activation: Subscription,
+}
+
+/// Says who the app is, before a window opens: without it the system takes no notification from it.
+pub fn identify(cx: &App) {
+    cx.set_app_identity(APP_ID, GLUT);
 }
 
 /// Opens Glut's window — on `folder` straight away where one is named.
@@ -160,15 +201,103 @@ impl GlutWindow {
             branch: Branch::default(),
             title: GLUT.to_owned(),
             rail_folded: RAIL_FOLDED,
+            focus: cx.focus_handle(),
+            details_width: DETAILS_MIN,
+            diff_rows: None,
+            pressed: None,
+            active: window.is_window_active(),
+            _activation: cx.observe_window_activation(window, |view, window, cx| {
+                view.active = window.is_window_active();
+                if view.active {
+                    // A card stands for the owner from the moment the window is in front.
+                    match &mut view.stage {
+                        Stage::Talking(live) => {
+                            if let Some(open) = live.asks.front_mut() {
+                                open.settle.restart();
+                            }
+                        }
+                        Stage::Trusting { settle, .. } => settle.restart(),
+                        _ => {}
+                    }
+                    cx.dismiss_system_notification(ASK_NOTIFICATION).detach();
+                }
+                view.pressed = None;
+                cx.notify();
+            }),
         }
     }
 
     /// Starts a session in `folder` — checked first: Glut works in no system folder, nor the home folder itself.
     fn open_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        if let Err(reason) = glut::folders::check_working(&folder, &self.home, &[]) {
-            self.back_to_picker(Some(refused_folder(&reason)), cx);
-            return;
+        // From here on the folder where it really lies: trust is kept for, and judged by, that path.
+        let folder = match glut::folders::check_working(&folder, &self.home, &[]) {
+            Ok(folder) => folder,
+            Err(reason) => {
+                self.back_to_picker(Some(refused_folder(&reason)), cx);
+                return;
+            }
+        };
+        // The terminal's rules, asked first: what the project's own `.glut/` would add once trusted, where it may be.
+        match untrusted_offers(&folder, &self.home) {
+            Some(offered) => self.ask_trust(folder, offered, cx),
+            None => self.start(folder, cx),
         }
+    }
+
+    /// Puts up the trust card of `folder`.
+    fn ask_trust(&mut self, folder: PathBuf, offered: Vec<String>, cx: &mut Context<Self>) {
+        self.leave(Stage::Trusting {
+            folder,
+            offered,
+            settle: Settle::default(),
+        });
+        self.page = PageKind::Conversation;
+        cx.notify();
+    }
+
+    /// A key of the trust card was clicked: it counts only as the question card's do.
+    pub(crate) fn trust_clicked(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        let pressed = self.pressed.take();
+        if let Stage::Trusting { settle, .. } = &self.stage
+            && pressed.is_some_and(|at| settle.settled_at(at))
+        {
+            self.trust_answer(trusted, cx);
+        }
+    }
+
+    /// The owner's answer on the trust card: trusted (kept in `~/.glut/trusted.json`, as `/trust on` keeps it) or not,
+    /// the session then starts. What trust would add is read again first: changed meanwhile, the owner is asked anew.
+    fn trust_answer(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        let Stage::Trusting {
+            folder, offered, ..
+        } = &self.stage
+        else {
+            return;
+        };
+        let folder = folder.clone();
+        if trusted && let Some(now) = untrusted_offers(&folder, &self.home) {
+            if now != *offered {
+                self.ask_trust(folder, now, cx);
+                return;
+            }
+            let kept = Trust::load(&self.home)
+                .map_err(|err| err.to_string())
+                .and_then(|mut trust| {
+                    trust
+                        .add(&self.home, &folder)
+                        .map_err(|err| err.to_string())
+                });
+            if let Err(reason) = kept {
+                self.leave(Stage::Failed(folder, reason));
+                cx.notify();
+                return;
+            }
+        }
+        self.start(folder, cx);
+    }
+
+    /// Makes the session of `folder` on the runtime; the window waits on it.
+    fn start(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.leave(Stage::Starting(folder.clone()));
         let started = self.started;
         self.page = PageKind::Conversation;
@@ -260,6 +389,11 @@ impl GlutWindow {
         }
     }
 
+    /// Back to the project picker from a card.
+    pub(crate) fn back_to_projects(&mut self, cx: &mut Context<Self>) {
+        self.back_to_picker(None, cx);
+    }
+
     /// Back to the project picker, saying why where a folder was refused.
     fn back_to_picker(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         let projects = projects::list(&self.home);
@@ -284,7 +418,33 @@ impl GlutWindow {
         let Stage::Talking(live) = &mut self.stage else {
             return;
         };
-        if live.take(report) {
+        let asked = live.asked;
+        let ended = live.take(report);
+        if live.asked > asked {
+            // A question brings its page up: a card nobody sees would leave the turn waiting.
+            if self.page != PageKind::Conversation {
+                self.page = PageKind::Conversation;
+                self.pressed = None;
+            }
+            // While the window is behind others the system says so, where the owner wants to be told (`/notify`): the
+            // project and the kind of question, never the model's or a command's words — a lock screen shows them.
+            let prefs = Prefs::load(&self.home);
+            let choice = Choice::of(prefs.notify, prefs.notify_after, live.parts.notify);
+            if !self.active
+                && choice.tells_asks()
+                && let Some(open) = live.asks.back()
+            {
+                let kind = notify::ask_kind(&open.request.tool);
+                let project = text::clean(&project_name(&live.folder)).replace('\n', " ");
+                cx.show_system_notification(SystemNotification {
+                    tag: ASK_NOTIFICATION.into(),
+                    title: t().notify_title.into(),
+                    body: format!("{project} · {kind}").into(),
+                    actions: Vec::new(),
+                });
+            }
+        }
+        if ended {
             // The pill's cache dot goes cold when the provider's cache lapses, with nothing else to draw it again.
             if let Some(until) = live.warm_until {
                 // A hair past the lapse, so the pill finds it cold when it draws.
@@ -409,6 +569,175 @@ impl GlutWindow {
         );
     }
 
+    /// The window's shell, its keys heard by a card first.
+    fn keyed(&self, shell: Shell, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::on_key))
+            .child(shell)
+            .into_any_element()
+    }
+
+    /// Shows another page. A question's card stands on the conversation's page alone: back there, it stands anew.
+    fn turn_to(&mut self, page: PageKind, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            self.pressed = None;
+            if let Stage::Talking(live) = &mut self.stage
+                && let Some(open) = live.asks.front_mut()
+            {
+                open.settle.restart();
+            }
+        }
+        cx.notify();
+    }
+
+    /// A key of the question card was clicked: it answers only where the press began on the card after the card had
+    /// settled, in a window already in front.
+    pub(crate) fn clicked(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        let pressed = self.pressed.take();
+        let Stage::Talking(live) = &mut self.stage else {
+            return;
+        };
+        let Some(open) = live.asks.front() else {
+            return;
+        };
+        if pressed.is_some_and(|at| open.settle.settled_at(at)) {
+            live.answer(answer);
+            cx.notify();
+        }
+    }
+
+    /// A key while a card is on the page: plain keys are the card's — none reaches the input meanwhile —, and one
+    /// answers only by the terminal's rules (`card_key`), in a window in front, once the card settled. On another page
+    /// the question's card is not seen, so no key answers it.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let settled = match &self.stage {
+            Stage::Trusting { settle, .. } => settle.settled(),
+            Stage::Talking(live) if self.page == PageKind::Conversation => {
+                match live.asks.front() {
+                    Some(open) => open.settle.settled(),
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        let pressed = card_key(event);
+        if pressed == CardKey::Passes {
+            return;
+        }
+        cx.stop_propagation();
+        let CardKey::Plain(key) = pressed else {
+            return;
+        };
+        if !settled || !window.is_window_active() {
+            return;
+        }
+        match &mut self.stage {
+            Stage::Trusting { .. } => match key {
+                ask::Key::Char('y' | 'j') => self.trust_answer(true, cx),
+                ask::Key::Char('n') => self.trust_answer(false, cx),
+                ask::Key::Escape => self.back_to_projects(cx),
+                ask::Key::Char(_) => {}
+            },
+            Stage::Talking(live) => {
+                let scopes = live
+                    .asks
+                    .front()
+                    .map_or(0, |open| open.request.scopes.len());
+                if let Some(answer) = ask::answer_of(key, scopes) {
+                    live.answer(answer);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Before a card is drawn: its time starts, and the window takes the keys where nothing in it has them — the key
+    /// the owner clicked last went with its card. With no card left they go back to the input.
+    fn stand_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let standing = match &mut self.stage {
+            Stage::Trusting { settle, .. } => Some(settle),
+            Stage::Talking(live) if self.page == PageKind::Conversation => {
+                live.asks.front_mut().map(|open| &mut open.settle)
+            }
+            _ => None,
+        };
+        if let Some(settle) = standing {
+            settle.shown();
+            if !self.focus.contains_focused(window, cx) {
+                self.focus.focus(window, cx);
+            }
+        } else if self.focus.is_focused(window) && matches!(self.stage, Stage::Talking(_)) {
+            self.input.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// The Details slab of the first open question, where it shows something: an edit's change, the plan, Glut's own
+    /// file.
+    fn details(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.page != PageKind::Conversation {
+            return None;
+        }
+        let Stage::Talking(live) = &self.stage else {
+            return None;
+        };
+        let open = live.asks.front()?;
+        let shown = open.details.as_ref()?;
+        let mono = mono_of(cx);
+        let rows = match shown {
+            Details::Change { pieces, .. } => {
+                let size = rems(DIFF_CODE_REMS).to_pixels(window.rem_size());
+                let font = window.text_system().resolve_font(&font(mono.clone()));
+                let advance = window
+                    .text_system()
+                    .ch_advance(font, size)
+                    .map_or(f32::from(size) * CELL_GUESS, f32::from);
+                let cells = card::code_cells(pieces, self.details_width, advance);
+                match &self.diff_rows {
+                    Some((number, made, rows)) if (*number, *made) == (open.number, cells) => {
+                        Arc::clone(rows)
+                    }
+                    _ => {
+                        let rows = card::rows(pieces, cells);
+                        self.diff_rows = Some((open.number, cells, Arc::clone(&rows)));
+                        rows
+                    }
+                }
+            }
+            Details::Whole { .. } => Arc::new([]),
+        };
+        let content = card::details(open.number, shown, rows, &Palette::of(cx), &mono);
+        let view = cx.entity().downgrade();
+        let drawn = self.details_width;
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width);
+                if (width - drawn).abs() >= 1. {
+                    // After this frame: a change told while it is drawn would be lost.
+                    cx.defer(move |cx| {
+                        view.update(cx, |view, cx| {
+                            view.details_width = width;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        );
+        Some(
+            div()
+                .relative()
+                .size_full()
+                .child(content)
+                .child(measure.absolute().inset_0())
+                .into_any_element(),
+        )
+    }
+
     /// What the pill shows now; `None` without a session.
     fn pill(&mut self) -> Option<Pill> {
         let Stage::Talking(live) = &self.stage else {
@@ -462,7 +791,7 @@ impl GlutWindow {
                 t().window_title,
                 &[("project", &project_name(&live.folder))],
             ),
-            Stage::Starting(folder) | Stage::Failed(folder, _) => {
+            Stage::Starting(folder) | Stage::Failed(folder, _) | Stage::Trusting { folder, .. } => {
                 fill(t().window_title, &[("project", &project_name(folder))])
             }
             Stage::Picking { .. } | Stage::Closed => GLUT.to_owned(),
@@ -484,11 +813,7 @@ impl GlutWindow {
                 icon,
                 label,
                 Rc::new(move |_, cx: &mut App| {
-                    this.update(cx, |view, cx| {
-                        view.page = kind;
-                        cx.notify();
-                    })
-                    .ok();
+                    this.update(cx, |view, cx| view.turn_to(kind, cx)).ok();
                 }),
             )
         });
@@ -586,6 +911,20 @@ impl GlutWindow {
         let live = match &self.stage {
             Stage::Talking(live) => live,
             Stage::Starting(_) => return self.waypoint(texts.starting.to_owned(), cx),
+            Stage::Trusting {
+                folder, offered, ..
+            } => {
+                let view = cx.entity().downgrade();
+                let card = card::trust(
+                    &text::clean(&project_name(folder)),
+                    &text::clean(&folder.display().to_string()),
+                    offered,
+                    view,
+                    &Palette::of(cx),
+                    &mono_of(cx),
+                );
+                return centred_card(card);
+            }
             Stage::Failed(_, reason) => {
                 let said = fill(texts.start_failed, &[("reason", &text::clean(reason))]);
                 return self.waypoint(said, cx);
@@ -623,6 +962,11 @@ impl GlutWindow {
             log = log.announce(format!("{GLUT}: {answer}"));
         }
         let this = cx.entity().downgrade();
+        let mono = mono_of(cx);
+        let card = live
+            .asks
+            .front()
+            .map(|open| card::card(open, this.clone(), &Palette::of(cx), &mono));
         let stop = this.clone();
         let input = ChatInput::new(
             "message",
@@ -650,6 +994,7 @@ impl GlutWindow {
                     .min_h_0()
                     .child(ScrollArea::new("chat", texts.history, log).follow_end(texts.to_latest)),
             )
+            .when_some(card, |page, card| page.child(card))
             .child(input)
             .into_any_element()
     }
@@ -781,9 +1126,11 @@ impl Render for GlutWindow {
             window.set_window_title(&title);
             self.title = title;
         }
+        self.stand_card(window, cx);
         if !matches!(self.stage, Stage::Talking(_)) {
             let content = self.conversation(cx);
-            return Shell::new("glut").slab(Slab::new("projects", content));
+            let shell = Shell::new("glut").slab(Slab::new("projects", content));
+            return self.keyed(shell, cx);
         }
         let content = match self.page {
             PageKind::Conversation => self.conversation(cx),
@@ -793,7 +1140,15 @@ impl Render for GlutWindow {
         // shell has no rail.
         let mut shell = Shell::new("glut-session")
             .rail(self.rail(cx))
-            .slab(Slab::new(page_slab(self.page), content));
+            .slab(Slab::new(page_slab(self.page), content).grow(1.));
+        // Beside the conversation, what the open question is about.
+        if let Some(details) = self.details(window, cx) {
+            shell = shell.slab(
+                Slab::new("details", details)
+                    .min(DETAILS_MIN)
+                    .yields(t().details, IconName::FileDiff),
+            );
+        }
         if let Some(pill) = self.pill() {
             // Over the middle of the page's foot, going where the page goes as the rail folds.
             let float = Float::new("pill", self.pill_element(pill, cx))
@@ -801,7 +1156,7 @@ impl Render for GlutWindow {
                 .over_slab(page_slab(self.page));
             shell = shell.float(float);
         }
-        shell
+        self.keyed(shell, cx)
     }
 }
 
@@ -815,6 +1170,63 @@ impl Drop for GlutWindow {
 /// The slab a page stands on, by name: the pill floats over it.
 fn page_slab(page: PageKind) -> SharedString {
     SharedString::from(format!("page-{page:?}"))
+}
+
+/// What a key is to an open question's card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardKey {
+    /// One of the window's own shortcuts (⌘, ⌃, ⌥, fn): not the card's.
+    Passes,
+    /// Kept from the input, answering nothing: held down, shifted, or no key of a letter's kind.
+    Kept,
+    /// A plain press that may answer.
+    Plain(ask::Key),
+}
+
+/// Reads a key for the card by the terminal's rules: plain keys only, no key held down.
+fn card_key(event: &KeyDownEvent) -> CardKey {
+    let held = &event.keystroke.modifiers;
+    if held.control || held.alt || held.platform || held.function {
+        return CardKey::Passes;
+    }
+    if event.is_held || held.shift {
+        return CardKey::Kept;
+    }
+    let key = event.keystroke.key.as_str();
+    let mut chars = key.chars();
+    match (key, chars.next(), chars.next()) {
+        ("escape", _, _) => CardKey::Plain(ask::Key::Escape),
+        (_, Some(c), None) => CardKey::Plain(ask::Key::Char(c)),
+        _ => CardKey::Kept,
+    }
+}
+
+/// What trusting `folder` would add, cleaned — `None` where nothing waits for the owner's word: trusted already,
+/// nothing its `.glut/` brings, or a folder that may never be trusted (the home, the root, a shared one), whose
+/// session says so itself.
+fn untrusted_offers(folder: &Path, home: &Path) -> Option<Vec<String>> {
+    let trust = Trust::load(home).ok()?;
+    if trust.trusts(folder, home) || glut::cli::trust::may_trust(folder, home).is_err() {
+        return None;
+    }
+    let offered = glut::cli::trust::offered(folder).ok()?;
+    (!offered.is_empty()).then(|| offered.iter().map(|line| text::clean(line)).collect())
+}
+
+/// The theme's monospaced family: a command and a file read as in the terminal.
+fn mono_of(cx: &App) -> SharedString {
+    cx.theme().mono_font_family.clone()
+}
+
+/// A card in the middle of the page.
+fn centred_card(card: AnyElement) -> AnyElement {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .p(px(PAD))
+        .child(div().max_w(px(TRUST_WIDTH)).child(card))
+        .into_any_element()
 }
 
 /// Why a folder is no place to work, as the picker says it.
@@ -936,7 +1348,29 @@ mod tests {
     // Not `super::*`: GPUI's own `test` attribute would come with it.
     use std::path::Path;
 
-    use super::{escaped, project_name};
+    use glut_app::ask;
+    use gpui_kit::{KeyDownEvent, Keystroke};
+
+    use super::{CardKey, card_key, escaped, project_name};
+
+    fn press(keys: &'static str, is_held: bool) -> CardKey {
+        card_key(&KeyDownEvent {
+            keystroke: Keystroke::parse(keys).expect("a keystroke"),
+            is_held,
+            prefer_character_input: false,
+        })
+    }
+
+    #[test]
+    fn only_a_plain_single_press_may_answer_the_card() {
+        assert_eq!(press("y", false), CardKey::Plain(ask::Key::Char('y')));
+        assert_eq!(press("escape", false), CardKey::Plain(ask::Key::Escape));
+        assert_eq!(press("y", true), CardKey::Kept, "held down");
+        assert_eq!(press("shift-y", false), CardKey::Kept);
+        assert_eq!(press("enter", false), CardKey::Kept);
+        assert_eq!(press("cmd-y", false), CardKey::Passes);
+        assert_eq!(press("ctrl-n", false), CardKey::Passes);
+    }
 
     #[test]
     fn a_note_shows_its_marks_as_written() {
@@ -948,5 +1382,213 @@ mod tests {
     fn a_project_is_named_by_its_folder() {
         assert_eq!(project_name(Path::new("/x/Glut")), "Glut");
         assert_eq!(project_name(Path::new("/")), "/");
+    }
+}
+
+/// The cards' guard in a real window of GPUI's: what is pressed and clicked there, and what it answers.
+#[cfg(test)]
+mod card_tests {
+    use std::path::{Path, PathBuf};
+
+    use glut::permissions::Answer;
+    use glut::permissions::settings::Trust;
+    use glut_app::ask::SETTLE;
+    use glut_app::session::Report;
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowOptions,
+    };
+    use tokio::sync::oneshot::Receiver;
+
+    use super::{GlutWindow, PageKind, Stage};
+    use crate::live::tests::{asked, live};
+
+    struct Opened<'a> {
+        view: Entity<GlutWindow>,
+        visual: &'a mut VisualTestContext,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    impl Opened<'_> {
+        fn with(home: PathBuf, cx: &mut TestAppContext) -> Opened<'_> {
+            // Never driven: a session the window starts is not made, so no test reaches the owner's home.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime");
+            let handle = runtime.handle().clone();
+            let opened = cx.update(|cx| {
+                gpui_kit::init(cx);
+                super::identify(cx);
+                schimmer::theme::install(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    cx.new(|cx| GlutWindow::new(home, handle, window, cx))
+                })
+            });
+            let (window, view) = cx
+                .foreground_executor()
+                .block_test(opened)
+                .expect("a test window opens");
+            let visual = VisualTestContext::from_window(window, cx).into_mut();
+            visual.update(|window, _| window.activate_window());
+            visual.run_until_parked();
+            Opened {
+                view,
+                visual,
+                _runtime: runtime,
+            }
+        }
+
+        fn talking(cx: &mut TestAppContext) -> Opened<'_> {
+            let opened = Self::with(scratch("talking"), cx);
+            opened.view.update(opened.visual, |view, cx| {
+                view.stage = Stage::Talking(Box::new(live()));
+                cx.notify();
+            });
+            opened.visual.run_until_parked();
+            opened
+        }
+
+        fn ask(&mut self, target: &str) -> Receiver<Answer> {
+            let (request, answer, reply) = asked("bash", target);
+            self.view.update(self.visual, |view, cx| {
+                view.report(Report::Ask(request, reply), cx);
+            });
+            self.visual.run_until_parked();
+            answer
+        }
+
+        fn click_once(&mut self) {
+            let key = self
+                .visual
+                .debug_bounds("ask-once")
+                .expect("the card's key");
+            self.visual
+                .simulate_click(key.center(), Modifiers::default());
+        }
+
+        fn typed(&mut self) -> String {
+            self.view.read_with(self.visual, |view, cx| {
+                view.input.read(cx).value().to_string()
+            })
+        }
+    }
+
+    fn settle() {
+        std::thread::sleep(SETTLE + std::time::Duration::from_millis(30));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("glut-gui-card-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("a scratch home");
+        home.canonicalize().expect("a real folder")
+    }
+
+    #[gpui_kit::test]
+    fn a_key_answers_once_the_card_stood_and_never_reaches_the_input(cx: &mut TestAppContext) {
+        let mut opened = Opened::talking(cx);
+        let mut answer = opened.ask("cargo test");
+        opened.visual.simulate_keystrokes("y");
+        assert!(answer.try_recv().is_err(), "too early");
+        settle();
+        opened.visual.simulate_keystrokes("shift-y x enter");
+        assert!(answer.try_recv().is_err(), "no plain answer");
+        opened.visual.simulate_keystrokes("y");
+        assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
+        assert_eq!(opened.typed(), "");
+    }
+
+    #[gpui_kit::test]
+    fn after_a_click_the_next_card_waits_anew_and_still_hears_its_keys(cx: &mut TestAppContext) {
+        let mut opened = Opened::talking(cx);
+        let mut first = opened.ask("cargo test");
+        let mut second = opened.ask("cargo build");
+        opened.click_once();
+        assert!(first.try_recv().is_err(), "too early");
+        settle();
+        opened.click_once();
+        assert_eq!(first.try_recv().ok(), Some(Answer::Allow));
+        opened.click_once();
+        assert!(
+            second.try_recv().is_err(),
+            "a double click is no second answer"
+        );
+        settle();
+        opened.visual.simulate_keystrokes("n");
+        assert_eq!(second.try_recv().ok(), Some(Answer::Deny));
+    }
+
+    #[gpui_kit::test]
+    fn no_key_answers_a_card_another_page_hides(cx: &mut TestAppContext) {
+        let mut opened = Opened::talking(cx);
+        let mut answer = opened.ask("cargo test");
+        settle();
+        let turn = |opened: &mut Opened, page| {
+            opened
+                .view
+                .update(opened.visual, |view, cx| view.turn_to(page, cx));
+            opened.visual.run_until_parked();
+        };
+        turn(&mut opened, PageKind::Settings);
+        opened.visual.simulate_keystrokes("y");
+        turn(&mut opened, PageKind::Conversation);
+        opened.visual.simulate_keystrokes("y");
+        assert!(answer.try_recv().is_err(), "unseen, then not settled");
+        settle();
+        opened.visual.simulate_keystrokes("1");
+        assert_eq!(answer.try_recv().ok(), Some(Answer::AllowWithin(0)));
+    }
+
+    #[gpui_kit::test]
+    fn a_window_behind_others_answers_nothing_and_its_notice_names_the_kind_alone(
+        cx: &mut TestAppContext,
+    ) {
+        let mut opened = Opened::talking(cx);
+        opened.visual.deactivate_window();
+        let mut answer = opened.ask("curl -H 'Authorization: sk-secret' x.y");
+        let told = opened.visual.shown_system_notifications();
+        assert_eq!(told.len(), 1);
+        let said = format!("{} {}", told[0].title, told[0].body);
+        assert!(!said.contains("curl") && !said.contains("sk-"), "{said}");
+        settle();
+        opened.visual.simulate_keystrokes("y");
+        opened.click_once();
+        assert!(answer.try_recv().is_err());
+        opened.visual.update(|window, _| window.activate_window());
+        opened.visual.run_until_parked();
+        opened.visual.simulate_keystrokes("y");
+        assert!(answer.try_recv().is_err(), "just come forward");
+        settle();
+        opened.visual.simulate_keystrokes("y");
+        assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
+    }
+
+    #[gpui_kit::test]
+    fn the_trust_card_keeps_trust_only_for_the_list_it_showed(cx: &mut TestAppContext) {
+        let home = scratch("trust-home");
+        let project = home.join("project");
+        let settings = project.join(".glut/settings.json");
+        let allow = |rule: &str| {
+            std::fs::create_dir_all(project.join(".glut")).expect("a folder");
+            let rules = format!(r#"{{"permissions":{{"allow":["{rule}"]}}}}"#);
+            std::fs::write(&settings, rules).expect("its settings");
+        };
+        allow("Bash(cargo test *)");
+        let trusted =
+            |home: &Path| Trust::load(home).is_ok_and(|trust| trust.trusts(&project, home));
+        let opened = Opened::with(home.clone(), cx);
+        opened.view.update(opened.visual, |view, cx| {
+            view.open_folder(project.clone(), cx);
+        });
+        opened.visual.run_until_parked();
+        opened.visual.simulate_keystrokes("y");
+        assert!(!trusted(&home), "too early");
+        settle();
+        allow("Bash(*)");
+        opened.visual.simulate_keystrokes("y");
+        assert!(!trusted(&home), "another list than the one shown");
+        settle();
+        opened.visual.simulate_keystrokes("y");
+        assert!(trusted(&home));
+        std::fs::remove_dir_all(&home).ok();
     }
 }

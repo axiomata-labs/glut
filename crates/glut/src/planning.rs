@@ -472,14 +472,17 @@ pub(crate) fn plan_of(arguments: &str) -> Result<(String, String), String> {
             "the plan is longer than {MAX_PLAN_CHARS} characters: write it shorter, the details go into todo_write"
         ));
     }
+    Ok((plan.to_owned(), asked_as(plan)))
+}
+
+/// The line the owner is asked about `plan` with — its head alone; a surface that shows the whole plan beside the
+/// question finds by it which plan was asked about.
+pub fn asked_as(plan: &str) -> String {
     let mut preview: String = plan.chars().take(PLAN_PREVIEW_CHARS).collect();
     if plan.chars().count() > PLAN_PREVIEW_CHARS {
         preview.push('…');
     }
-    Ok((
-        plan.to_owned(),
-        format!("leave plan mode and carry out: {preview}"),
-    ))
+    format!("leave plan mode and carry out: {preview}")
 }
 
 /// The modes a run may leave Plan mode into, as the `exit_plan` ask offers them: `build` (the run's build mode)

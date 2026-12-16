@@ -173,10 +173,12 @@ scripts/install-dev.sh           # glut for every terminal: ~/.cargo/bin, linked
   arguments, for the screen), `asked_reason` (why it asks, in its own words, for the card) and `asked_rename` (set
   only by `judge_all_showing`, never from a model's call) live while their question is open and never reach an
   event, a journal or the model.
-- **The TUI never lets a key answer a question it did not show** (`crates/glut-tui/src/app.rs` `on_ask_key`): plain
-  keys only, no repeat, nothing in the first 400 ms; a turn that ends drops its open card; an ask shows the head and
-  the tail of a long target. Model and tool text goes through `text::wrap`/`clean` (`glut-app`; control characters as
-  spaces, bidi and zero-width characters out) before it reaches the terminal.
+- **The TUI never lets a key answer a question it did not show** (`crates/glut-tui/src/app.rs` `on_ask_key`): plain keys
+  only, no repeat, nothing in the first 400 ms; a turn that ends drops its open card; an ask shows the head and the tail
+  of a long target. The window's card keeps the same rules (`crates/glut-gui/src/window.rs` `on_key`, `clicked`; both
+  judge by `glut_app::ask`): a click counts only where its press began on the settled card in a window already in front,
+  no key answers while another page hides the card. Model and tool text goes through `text::wrap`/`clean` (`glut-app`;
+  control characters as spaces, bidi and zero-width characters out) before it reaches the terminal.
 - **Anthropic's thinking blocks are signed** (PV3, `crates/glut/src/anthropic.rs`): they travel in
   `Message::reasoning_details` exactly as the API sent them and go back unchanged — a block edited, cut or merged is
   refused. The newest models also bind a block to the history it was made in; Glut's compaction changes that history,
