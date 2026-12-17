@@ -49,6 +49,51 @@ fn tree_of(cwd: &Path) -> Option<std::path::PathBuf> {
     Some(std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf()))
 }
 
+/// Where a folder stands in its repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Standing {
+    /// The repository's main folder: the one its worktrees were made from.
+    pub main: PathBuf,
+    /// The branch, where the folder lies in a worktree of `main` rather than in `main` itself.
+    pub worktree: Option<String>,
+}
+
+/// The repository holding `cwd`, by its files alone; `None` outside one.
+pub(crate) fn standing(cwd: &Path) -> Option<Standing> {
+    let tree = tree_of(cwd)?;
+    Some(match main_of(&tree) {
+        Some(main) => Standing {
+            main,
+            worktree: Some(head_in(&tree.join(".git")).unwrap_or_default()),
+        },
+        None => Standing {
+            main: tree,
+            worktree: None,
+        },
+    })
+}
+
+/// The main folder `tree` is a worktree of; `None` where it is none. The worktree's `.git` file is anyone's to write:
+/// it counts only where the repository's own record of the worktree points back at it, as git itself writes both.
+fn main_of(tree: &Path) -> Option<PathBuf> {
+    let link = tree.join(".git");
+    let dir = git_dir(&link).filter(|dir| *dir != link)?;
+    let dir = std::fs::canonicalize(dir).ok()?;
+    let named = |file: &str| {
+        let text = read_small(&dir.join(file))?;
+        // Relative ones are from the folder that holds the file.
+        std::fs::canonicalize(dir.join(text.trim())).ok()
+    };
+    let common = named("commondir")?;
+    let recorded = named("gitdir")? == std::fs::canonicalize(&link).ok()?;
+    // A bare repository has no main folder: its worktrees stand for themselves.
+    let plain = common.file_name().is_some_and(|name| name == ".git");
+    let inside = dir.parent() == Some(common.join("worktrees").as_path());
+    (recorded && plain && inside)
+        .then(|| common.parent().map(Path::to_path_buf))
+        .flatten()
+}
+
 /// What `HEAD` names for the repository holding `cwd`, through its working tree's `.git`.
 #[cfg(test)]
 fn head_of(cwd: &Path) -> Option<String> {
@@ -58,20 +103,17 @@ fn head_of(cwd: &Path) -> Option<String> {
 /// What `HEAD` names for the repository whose `.git` is `git`: a folder or — in a worktree or a submodule — a file
 /// pointing to one.
 fn head_in(git: &Path) -> Option<String> {
-    let git = git.to_path_buf();
-    let dir = if git.is_dir() {
-        git
-    } else {
-        let text = read_small(&git)?;
-        let target = text.trim().strip_prefix("gitdir:")?.trim();
-        let target = PathBuf::from(target);
-        if target.is_absolute() {
-            target
-        } else {
-            git.parent()?.join(target)
-        }
-    };
-    named(&read_small(&dir.join("HEAD"))?)
+    named(&read_small(&git_dir(git)?.join("HEAD"))?)
+}
+
+/// The git folder `git` is, or — a worktree's or a submodule's file — points to.
+fn git_dir(git: &Path) -> Option<PathBuf> {
+    if git.is_dir() {
+        return Some(git.to_path_buf());
+    }
+    let text = read_small(git)?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    Some(git.parent()?.join(target))
 }
 
 /// A `HEAD` file's text as the footer shows it: `ref: refs/heads/main` is `main`, a commit id its first characters.
@@ -108,6 +150,41 @@ fn read_small(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worktree_stands_in_its_repository_only_where_that_one_knows_it() {
+        let top = std::env::temp_dir().join(format!("glut-standing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        let top = std::fs::canonicalize(&top).unwrap();
+        let (main, tree, forged) = (top.join("main"), top.join("tree"), top.join("forged"));
+        let record = main.join(".git/worktrees/tree");
+        for folder in [&record, &main.join("src"), &tree.join("src"), &forged] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let write = |path: PathBuf, text: &str| std::fs::write(path, text).unwrap();
+        let link = format!("gitdir: {}\n", record.display());
+        write(tree.join(".git"), &link);
+        write(record.join("commondir"), "../..\n");
+        write(
+            record.join("gitdir"),
+            &format!("{}\n", tree.join(".git").display()),
+        );
+        write(record.join("HEAD"), "ref: refs/heads/feature\n");
+        let of_main = |worktree: Option<&str>| {
+            Some(Standing {
+                main: main.clone(),
+                worktree: worktree.map(str::to_owned),
+            })
+        };
+        assert_eq!(standing(&main.join("src")), of_main(None));
+        assert_eq!(standing(&tree.join("src")), of_main(Some("feature")));
+        // Another folder claiming the same record is a repository of its own.
+        write(forged.join(".git"), &link);
+        assert_eq!(standing(&forged).map(|found| found.main), Some(forged));
+        assert_eq!(standing(&top), None);
+        let _ = std::fs::remove_dir_all(&top);
+    }
 
     #[test]
     fn the_working_tree_is_the_nearest_folder_with_a_git() {

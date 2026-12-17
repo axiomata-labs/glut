@@ -215,6 +215,7 @@ run.
 - `lean.jsonl`: the savings counted for `glut gain`.
 - `sessions/`, `results/`, `images/`, `exports/`: the kept TUI sessions, their relocated long results, images and
   exports.
+- `sessions.open/`: a lock per session that is open (`held.rs`); `session-marks.json`: names and pins (`marks.rs`).
 - `sessions.d/`: the window sockets.
 - `schedules.json`, `schedules/`: the plans and their run logs.
 - `arena/`: the bench tasks, the checks, and the arena copies with their stores.

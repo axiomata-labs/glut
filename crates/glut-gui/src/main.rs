@@ -11,6 +11,7 @@ mod live;
 mod login_path;
 mod look;
 mod menus;
+mod panel;
 mod pill;
 mod place;
 mod settings;

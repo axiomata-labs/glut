@@ -1,5 +1,5 @@
-//! The menu bar and the window's keys, as Lohe has them: ⌘1–⌘3 go to the rail's pages, ⌘, to the settings, ⌘W closes
-//! the window, ⌘Q quits — either ends the session as the window's own button does. The edit items are gpui-kit's own
+//! The menu bar and the window's keys, as Lohe has them: ⌘1 and ⌘2 go to the rail's pages, ⌘, to the settings, ⌘N
+//! begins a session, ⌘B folds the sessions' panel, ⌘W closes the window, ⌘Q quits — either ends the session as the window's own button does. The edit items are gpui-kit's own
 //! input actions, so they reach a focused field and do nothing elsewhere.
 //!
 //! The pages' actions are the app's, not the window's elements': on a page without the input nothing is focused, and
@@ -17,9 +17,10 @@ actions!(
     glut,
     [
         GoConversation,
-        GoSessions,
         GoChanges,
         GoSettings,
+        NewSession,
+        ToggleSessions,
         Hide,
         Quit,
         CloseWindow,
@@ -28,17 +29,27 @@ actions!(
     ]
 );
 
+/// The keys of a new session and of the sessions' panel.
+pub const NEW_SESSION: &str = if cfg!(target_os = "macos") {
+    "cmd-n"
+} else {
+    "ctrl-n"
+};
+const TOGGLE_SESSIONS: &str = if cfg!(target_os = "macos") {
+    "cmd-b"
+} else {
+    "ctrl-b"
+};
+
 /// The keys to `page`, as a key binding is written.
 pub fn keys(page: PageKind) -> &'static str {
     let mac = cfg!(target_os = "macos");
     match page {
         PageKind::Conversation if mac => "cmd-1",
-        PageKind::Sessions if mac => "cmd-2",
-        PageKind::Changes if mac => "cmd-3",
+        PageKind::Changes if mac => "cmd-2",
         PageKind::Settings if mac => "cmd-,",
         PageKind::Conversation => "ctrl-1",
-        PageKind::Sessions => "ctrl-2",
-        PageKind::Changes => "ctrl-3",
+        PageKind::Changes => "ctrl-2",
         PageKind::Settings => "ctrl-,",
     }
 }
@@ -53,12 +64,18 @@ pub fn bind(view: &WeakEntity<GlutWindow>, cx: &mut App) {
     };
     let conversation = go(PageKind::Conversation);
     cx.on_action(move |_: &GoConversation, cx| conversation(cx));
-    let sessions = go(PageKind::Sessions);
-    cx.on_action(move |_: &GoSessions, cx| sessions(cx));
     let changes = go(PageKind::Changes);
     cx.on_action(move |_: &GoChanges, cx| changes(cx));
     let settings = go(PageKind::Settings);
     cx.on_action(move |_: &GoSettings, cx| settings(cx));
+    let window = view.clone();
+    cx.on_action(move |_: &NewSession, cx| {
+        window.update(cx, |view, cx| view.new_session(cx)).ok();
+    });
+    let window = view.clone();
+    cx.on_action(move |_: &ToggleSessions, cx| {
+        window.update(cx, |view, cx| view.toggle_panel(cx)).ok();
+    });
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &CloseWindow, cx| in_window(Window::remove_window, cx));
@@ -66,9 +83,10 @@ pub fn bind(view: &WeakEntity<GlutWindow>, cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| in_window(|window| window.zoom_window(), cx));
     cx.bind_keys([
         KeyBinding::new(keys(PageKind::Conversation), GoConversation, None),
-        KeyBinding::new(keys(PageKind::Sessions), GoSessions, None),
         KeyBinding::new(keys(PageKind::Changes), GoChanges, None),
         KeyBinding::new(keys(PageKind::Settings), GoSettings, None),
+        KeyBinding::new(NEW_SESSION, NewSession, None),
+        KeyBinding::new(TOGGLE_SESSIONS, ToggleSessions, None),
     ]);
     // Elsewhere these are the system's own (Alt+F4) or a field's (Ctrl+W, Ctrl+H).
     if cfg!(target_os = "macos") {
@@ -102,6 +120,7 @@ pub fn install(cx: &mut App) {
             MenuItem::action(texts.menu_hide, Hide),
             MenuItem::action(texts.menu_quit, Quit),
         ]),
+        Menu::new(texts.menu_file).items([MenuItem::action(texts.session_new, NewSession)]),
         Menu::new(texts.menu_edit).items([
             MenuItem::os_action(texts.menu_undo, Undo, OsAction::Undo),
             MenuItem::os_action(texts.menu_redo, Redo, OsAction::Redo),
@@ -113,9 +132,10 @@ pub fn install(cx: &mut App) {
         ]),
         Menu::new(texts.menu_view).items([
             MenuItem::action(texts.page_conversation, GoConversation),
-            MenuItem::action(texts.page_sessions, GoSessions),
             MenuItem::action(texts.page_changes, GoChanges),
             MenuItem::action(texts.page_settings, GoSettings),
+            MenuItem::separator(),
+            MenuItem::action(texts.menu_sessions, ToggleSessions),
         ]),
         Menu::new(texts.menu_window).items([
             MenuItem::action(texts.menu_close, CloseWindow),

@@ -1,18 +1,21 @@
-//! The projects (T44): the folders Glut was started in, as the sessions kept for them say —
-//! each with when it was last worked in and the panes kept for it. `/projects` lists them, the welcome shows the
+//! The projects (T44): the git repositories and folders Glut was started in, as the sessions kept for them say —
+//! each with when it was last worked in and the panes kept for it. A repository is one project with its subfolders and
+//! its worktrees (glut-gui S1); a folder without git is its own. `/projects` lists them, the welcome shows the
 //! newest; one picked is opened as `glut -c` there would (Glut starts anew in its folder, the TUI's `screen`).
 //!
 //! The owner's picks — the ones pinned to the top, the ones hidden — are `~/.glut/projects.json`, written by Glut
 //! alone. Glut's own worktrees are never a project: their panes belong to the folder they were split from, whose
 //! layout keeps them.
 
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::store::Session;
+use crate::branch;
+use crate::store::{Head, Session};
 
 /// The owner's picks, below `~/.glut`.
 const FILE: &str = "projects.json";
@@ -75,29 +78,26 @@ impl Picks {
         Picks::read(home).unwrap_or_default()
     }
 
-    /// The owner's picks, none where there is no file yet.
+    /// The owner's picks, none where there is no file yet. A folder picked before projects were repositories stands for
+    /// the project it belongs to.
     ///
     /// # Errors
     ///
     /// A message when there is a file but not one Glut wrote: no plain file, too large, read through a link, or not
     /// its shape — a change of the picks must not write over it.
     pub fn read(home: &Path) -> Result<Picks, String> {
-        let file = path(home);
-        let odd = || tr!(not_glut_file, path = file.display());
-        match std::fs::symlink_metadata(&file) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Picks::default()),
-            // A plain file only: a FIFO would hold the list up on its opening.
-            Ok(meta) if meta.is_file() && meta.len() <= MAX_BYTES => {}
-            _ => return Err(odd()),
+        let mut picks: Picks = read_own(&path(home), MAX_BYTES, |picks: &Picks| {
+            picks.pinned.len() <= MOST_PICKS && picks.hidden.len() <= MOST_PICKS
+        })?;
+        let mut pinned: Vec<PathBuf> = Vec::new();
+        for folder in picks.pinned {
+            let project = of(&folder, home).project;
+            if !pinned.contains(&project) {
+                pinned.push(project);
+            }
         }
-        let mut text = String::new();
-        glut::providers::open_no_follow(&file)
-            .and_then(|opened| opened.take(MAX_BYTES).read_to_string(&mut text))
-            .map_err(|_| odd())?;
-        serde_json::from_str::<Picks>(&text)
-            .ok()
-            .filter(|picks| picks.pinned.len() <= MOST_PICKS && picks.hidden.len() <= MOST_PICKS)
-            .ok_or_else(odd)
+        picks.pinned = pinned;
+        Ok(picks)
     }
 
     /// Writes the picks: into a new file of the owner's alone, moved over the old one.
@@ -106,13 +106,7 @@ impl Picks {
     ///
     /// A message when the file cannot be written.
     pub fn save(&self, home: &Path) -> Result<(), String> {
-        let dir = home.join(glut::providers::DIR);
-        glut::providers::make_private_dir(&dir)
-            .map_err(|err| format!("{}: {err}", dir.display()))?;
-        let text = serde_json::to_string_pretty(self).map_err(|err| err.to_string())?;
-        let file = path(home);
-        glut::providers::write_replacing(&dir, &file, text.as_bytes(), 0o600)
-            .map_err(|err| format!("{}: {err}", file.display()))
+        write_own(home, &path(home), self)
     }
 
     /// `folder` pinned to the top, or no longer; returns whether it is pinned now. A hidden folder pinned shows again.
@@ -137,27 +131,140 @@ impl Picks {
     }
 }
 
+/// What the owner picked, as the file `file` of Glut's own keeps it: the default where there is none yet.
+///
+/// # Errors
+///
+/// A message when there is a file but not one Glut wrote: no plain file, too large, read through a link, not its
+/// shape, or not `fits` — a change must not write over it.
+pub(crate) fn read_own<T: Default + serde::de::DeserializeOwned>(
+    file: &Path,
+    most: u64,
+    fits: impl Fn(&T) -> bool,
+) -> Result<T, String> {
+    let odd = || tr!(not_glut_file, path = file.display());
+    match std::fs::symlink_metadata(file) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        // A plain file only: a FIFO would hold the list up on its opening.
+        Ok(meta) if meta.is_file() && meta.len() <= most => {}
+        _ => return Err(odd()),
+    }
+    let mut text = String::new();
+    glut::providers::open_no_follow(file)
+        .and_then(|opened| opened.take(most).read_to_string(&mut text))
+        .map_err(|_| odd())?;
+    serde_json::from_str::<T>(&text)
+        .ok()
+        .filter(fits)
+        .ok_or_else(odd)
+}
+
+/// Writes `what` as the file `file` of Glut's own, in `~/.glut`: a new file of the owner's alone, moved over the old.
+///
+/// # Errors
+///
+/// A message when the file cannot be written.
+pub(crate) fn write_own<T: Serialize>(home: &Path, file: &Path, what: &T) -> Result<(), String> {
+    let dir = home.join(glut::providers::DIR);
+    glut::providers::make_private_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let text = serde_json::to_string_pretty(what).map_err(|err| err.to_string())?;
+    glut::providers::write_replacing(&dir, file, text.as_bytes(), 0o600)
+        .map_err(|err| format!("{}: {err}", file.display()))
+}
+
+/// The project a folder belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Belongs {
+    /// The project's main folder.
+    pub project: PathBuf,
+    /// The branch, where the folder lies in a worktree of the project's.
+    pub branch: Option<String>,
+}
+
+/// The project `folder` belongs to: its git repository's main folder, or itself where there is none — nor one worth
+/// the name: an owner who keeps the home folder in git has not made everything below it one project.
+pub fn of(folder: &Path, home: &Path) -> Belongs {
+    let own = Belongs {
+        project: folder.to_path_buf(),
+        branch: None,
+    };
+    if !folder.is_dir() {
+        return own;
+    }
+    match branch::standing(folder) {
+        Some(standing) if !home_or_above(&standing.main, home) => Belongs {
+            project: standing.main,
+            branch: standing.worktree,
+        },
+        _ => own,
+    }
+}
+
+/// Whether `folder` is the owner's `home` or holds it.
+fn home_or_above(folder: &Path, home: &Path) -> bool {
+    home.starts_with(folder)
+        || home
+            .canonicalize()
+            .is_ok_and(|home| home.starts_with(folder))
+}
+
+/// The projects of many sessions: each folder is looked at once.
+#[derive(Debug)]
+pub(crate) struct Belonging<'a> {
+    home: &'a Path,
+    /// `None` for a folder that is gone.
+    seen: HashMap<PathBuf, Option<Belongs>>,
+}
+
+impl<'a> Belonging<'a> {
+    pub(crate) fn new(home: &'a Path) -> Self {
+        Self {
+            home,
+            seen: HashMap::new(),
+        }
+    }
+
+    /// The project of the session `head`, and whether its folder is still there. One whose folder is gone stays with
+    /// the project it was kept with.
+    pub(crate) fn of(&mut self, head: &Head) -> (Belongs, bool) {
+        let home = self.home;
+        let found = self
+            .seen
+            .entry(head.cwd.clone())
+            .or_insert_with(|| head.cwd.is_dir().then(|| of(&head.cwd, home)));
+        match found {
+            Some(belongs) => (belongs.clone(), true),
+            None => (
+                Belongs {
+                    project: head.project.clone().unwrap_or_else(|| head.cwd.clone()),
+                    branch: head.branch.clone(),
+                },
+                false,
+            ),
+        }
+    }
+}
+
 /// Whether `folder` is one of Glut's own worktrees, below the owner's `home`.
 fn is_worktree(home: &Path, folder: &Path) -> bool {
     folder.starts_with(home.join(WORKTREES))
 }
 
-/// The projects: the folders sessions were kept for that still are folders — no worktree of Glut's, none the owner
-/// hid since its last session — and the pinned ones; pinned first, then the newest.
+/// The projects sessions were kept for that still are folders — none the owner hid since its last session, and no copy
+/// Glut made for an arena or a helper — and the pinned ones; pinned first, then the newest.
 pub fn list(home: &Path) -> Vec<Project> {
     let picks = Picks::load(home);
     let mut projects: Vec<Project> = Vec::new();
+    let mut belonging = Belonging::new(home);
     for head in Session::heads(home) {
-        match projects
-            .iter_mut()
-            .find(|project| project.folder == head.cwd)
-        {
+        let (Belongs { project, .. }, _) = belonging.of(&head);
+        match projects.iter_mut().find(|known| known.folder == project) {
             Some(project) => {
                 project.sessions += 1;
                 project.last = project.last.max(Some(head.updated));
             }
             None => projects.push(Project {
-                folder: head.cwd,
+                folder: project,
                 last: Some(head.updated),
                 sessions: 1,
                 layout: None,
@@ -307,6 +414,33 @@ mod tests {
         std::fs::write(home.join(".glut").join(FILE), "not json").unwrap();
         assert!(Picks::read(&home).unwrap_err().contains("left as it is"));
         assert_eq!(Picks::load(&home), Picks::default());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_repositorys_subfolders_are_one_project_and_a_home_in_git_is_none() {
+        let home = home("repo");
+        let repo = home.join("dev/repo");
+        let (inner, plain) = (repo.join("src"), home.join("plain"));
+        for folder in [&repo.join(".git"), &home.join(".git"), &inner, &plain] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        kept(&home, &repo, 5);
+        kept(&home, &inner, 3);
+        kept(&home, &plain, 9);
+        let listed = list(&home);
+        let found: Vec<_> = listed
+            .iter()
+            .map(|project| (project.folder.clone(), project.sessions))
+            .collect();
+        assert_eq!(found, [(repo.clone(), 2), (plain.clone(), 1)]);
+        // A subfolder pinned before is its project's pin, and is taken off with it.
+        let mut picks = Picks::default();
+        picks.toggle_pin(&inner);
+        picks.save(&home).unwrap();
+        let mut picks = Picks::load(&home);
+        assert!(list(&home)[0].pinned);
+        assert!(!picks.toggle_pin(&repo));
         let _ = std::fs::remove_dir_all(&home);
     }
 

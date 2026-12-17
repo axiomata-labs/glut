@@ -30,6 +30,8 @@ gpui-kit = "=0.13.0"
 # The harness runs on tokio; the window's own work on GPUI's executor. The session's reports cross over a channel.
 tokio.workspace = true
 serde_json.workspace = true
+# When a session was last worked in, by the owner's days.
+chrono.workspace = true
 # The login shell of `login_path.rs` ends with all it started.
 rustix = { workspace = true, features = ["process"] }
 

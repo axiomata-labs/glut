@@ -12,6 +12,7 @@ use glut::providers::{Providers, models};
 use glut::{Cancel, Effort, Event, FinishReason, Message, Usage};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::held::{self, By};
 use crate::host::Signal;
 use crate::input::Input;
 use crate::picker::{Facts, Item, Pick, Picker};
@@ -302,6 +303,8 @@ pub struct App {
     suggestions_closed: Option<String>,
     /// The session as it is kept (T25).
     pub session: Session,
+    /// The kept session held against another Glut opening it (glut-gui S13), once it has a file.
+    session_lock: Option<held::Held>,
     /// The run's task list as `todo_write` last sent it (the Plan tab, T28).
     pub todos: Vec<glut::planning::TodoItem>,
     /// The project's `TODO.md`, the To-dos tab's (T41).
@@ -700,6 +703,7 @@ impl App {
             input_keyed: false,
             suggestions_closed: None,
             session,
+            session_lock: None,
             todos: Vec::new(),
             project_todos: crate::todos::Todos::default(),
             runs: crate::runs::Board::default(),
@@ -874,14 +878,47 @@ impl App {
         if !self.parts.keep_sessions {
             return;
         }
+        let id = self.session.id.clone();
+        if !self.hold_session(&id) {
+            // Only where another Glut took it as this one could not: its turns are not written over.
+            self.transcript
+                .note(tr!(session_open_elsewhere), Tone::Fault);
+            return;
+        }
         if let Err(reason) = self.session.save(&self.parts.home) {
             self.transcript
                 .note(tr!(session_unkept, reason = reason), Tone::Fault);
         }
     }
 
-    /// Opens session `session`: its conversation goes on, its stream is shown again.
-    pub fn open(&mut self, session: Session) {
+    /// Holds the session `id` against another Glut opening it, letting go of the one held before; `false` where
+    /// another one has it open.
+    fn hold_session(&mut self, id: &str) -> bool {
+        if self
+            .session_lock
+            .as_ref()
+            .is_some_and(|lock| lock.id() == id)
+        {
+            return true;
+        }
+        match held::Held::take(&self.parts.home, id, By::Terminal) {
+            Ok(lock) => {
+                self.session_lock = lock;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Opens session `session`: its conversation goes on, its stream is shown again — or a copy's, where another has
+    /// it open: both would write over each other's turns.
+    pub fn open(&mut self, mut session: Session) {
+        // A host that keeps its sessions itself has no file another Glut could open.
+        let copied = self.parts.keep_sessions && !self.hold_session(&session.id);
+        if copied {
+            session = session.copy();
+            self.hold_session(&session.id);
+        }
         self.forget_warm();
         self.forget_prepared();
         self.forget_masks();
@@ -923,6 +960,10 @@ impl App {
         self.context_used = 0;
         self.scroll = 0;
         self.session = session;
+        if copied {
+            self.transcript
+                .note(tr!(session_held_elsewhere), Tone::Fault);
+        }
         self.ask_branch_files();
     }
 
@@ -4157,6 +4198,7 @@ impl App {
                     &self.engine.provider,
                     self.engine.model_name(),
                 );
+                self.session_lock = None;
                 self.transcript = Transcript {
                     thinking: self.transcript.thinking,
                     ..Transcript::default()
@@ -6354,7 +6396,8 @@ impl App {
     /// `/projects` (T44): the folders Glut worked in, pinned first, then the newest — the first that is not this one
     /// chosen — and a last entry to name another folder.
     fn projects_picker(&self) -> Picker {
-        let (home, here) = (&self.parts.home, &self.project);
+        let home = &self.parts.home;
+        let here = &crate::projects::of(&self.project, home).project;
         let now = chrono::Utc::now();
         let projects = crate::projects::list(home);
         let mut items: Vec<Item> = projects
@@ -6408,7 +6451,7 @@ impl App {
     /// `p` or `x` on a project of `/projects`: pinned (or no longer), or hidden — kept, and the list shown anew.
     fn pick_project_key(&mut self, key: char, folder: &std::path::Path) {
         let home = self.parts.home.clone();
-        if key == 'x' && folder == self.project {
+        if key == 'x' && folder == crate::projects::of(&self.project, &home).project {
             return self.say(tr!(project_open));
         }
         // A file Glut cannot read is not written over: the pins and hides in it would be gone.
@@ -6622,7 +6665,10 @@ impl App {
     /// `/resume`'s ⌫: the session named, how many images go with it, a yes asked for — not for a session open in a
     /// pane of this window; one forks came from says so.
     fn ask_delete_session(&mut self, id: &str) {
-        if self.session.id == id || self.others_open.iter().any(|open| open == id) {
+        if self.session.id == id
+            || self.others_open.iter().any(|open| open == id)
+            || held::holder(&self.parts.home, id).is_some()
+        {
             return self.say(tr!(session_open_undeletable));
         }
         let Ok(session) = Session::load(&self.parts.home, id) else {
@@ -10161,6 +10207,28 @@ pub(crate) mod tests {
             2,
             "nothing is cut at a place that no longer holds"
         );
+    }
+
+    #[test]
+    fn a_session_open_in_another_glut_goes_on_as_a_copy() {
+        let (mut app, _reports) = app();
+        let mut kept = Session::new(&app.parts.config.cwd, "p", "m");
+        kept.conversation = vec![Message::user("first")];
+        kept.save(&app.parts.home).unwrap();
+        let home = app.parts.home.clone();
+        let other = held::Held::take(&home, &kept.id, By::Window).unwrap();
+        app.open(kept.clone());
+        assert_ne!(app.session.id, kept.id);
+        assert_eq!(app.session.parent.as_deref(), Some(kept.id.as_str()));
+        app.conversation.push(Message::user("second"));
+        app.keep();
+        let there = |id: &str| Session::load(&home, id).unwrap().conversation.len();
+        assert_eq!((there(&kept.id), there(&app.session.id)), (1, 2));
+        assert!(Session::delete(&home, &kept.id, &[]).is_err(), "it is open");
+        drop(other);
+        app.open(kept.clone());
+        assert_eq!(app.session.id, kept.id);
+        assert!(held::holder(&home, &kept.id).is_some());
     }
 
     #[test]

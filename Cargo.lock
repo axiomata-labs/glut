@@ -2758,6 +2758,7 @@ dependencies = [
 name = "glut-gui"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "glut",
  "glut-app",
  "gpui-kit",

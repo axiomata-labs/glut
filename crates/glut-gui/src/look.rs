@@ -16,6 +16,7 @@ const FILE: &str = "gui.json";
 const THEME: &str = "theme";
 const GLASS: &str = "glass";
 const RAIL_FOLDED: &str = "railFolded";
+const PANEL_FOLDED: &str = "panelFolded";
 
 /// What is kept from one start to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub struct Look {
     pub glass: bool,
     /// The rail shows its signs alone.
     pub rail_folded: bool,
+    /// The sessions' panel is folded away.
+    pub panel_folded: bool,
 }
 
 impl Default for Look {
@@ -34,6 +37,7 @@ impl Default for Look {
             appearance: Appearance::Light,
             glass: false,
             rail_folded: true,
+            panel_folded: false,
         }
     }
 }
@@ -54,6 +58,7 @@ impl Look {
             },
             glass: switch(GLASS, default.glass),
             rail_folded: switch(RAIL_FOLDED, default.rail_folded),
+            panel_folded: switch(PANEL_FOLDED, default.panel_folded),
         }
     }
 
@@ -74,6 +79,9 @@ impl Look {
         }
         if self.rail_folded != kept.rail_folded {
             values.insert(RAIL_FOLDED.into(), json!(self.rail_folded));
+        }
+        if self.panel_folded != kept.panel_folded {
+            values.insert(PANEL_FOLDED.into(), json!(self.panel_folded));
         }
         write(home, values)
     }
@@ -134,13 +142,33 @@ pub fn show(look: Look, window: &mut Window, cx: &mut App) -> Result<(), String>
     Ok(())
 }
 
-/// Keeps how the owner left the rail. The shell has folded it already, so it counts even where it cannot be kept now:
-/// the next change that can be takes it along.
+/// Keeps how the owner left the rail.
 pub fn set_rail_folded(rail_folded: bool, cx: &mut App) {
-    let look = Look {
-        rail_folded,
-        ..now(cx)
-    };
+    let look = now(cx);
+    fold(
+        Look {
+            rail_folded,
+            ..look
+        },
+        cx,
+    );
+}
+
+/// Keeps how the owner left the sessions' panel.
+pub fn set_panel_folded(panel_folded: bool, cx: &mut App) {
+    let look = now(cx);
+    fold(
+        Look {
+            panel_folded,
+            ..look
+        },
+        cx,
+    );
+}
+
+/// Keeps a fold. It shows already, so it counts even where it cannot be kept now: the next change that can be takes it
+/// along.
+fn fold(look: Look, cx: &mut App) {
     let kept = keep(look, cx);
     if cx.has_global::<Shown>() {
         cx.global_mut::<Shown>().look = look;
@@ -210,6 +238,7 @@ mod tests {
                     appearance,
                     glass,
                     rail_folded,
+                    panel_folded: glass,
                 };
                 look.save(kept, &home).expect("kept");
                 assert_eq!(Look::read(&home), look);

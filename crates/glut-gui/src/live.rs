@@ -11,6 +11,7 @@ use glut::config::Prices;
 use glut::permissions::{Answer, AskRequest};
 use glut::{Ahead, Cancel, Event, FinishReason, Message, RunOutcome};
 use glut_app::ask::{self, Settle};
+use glut_app::held::{By, Held};
 use glut_app::meter::Meter;
 use glut_app::session::{self, Before, Engine, Parts, Report};
 use glut_app::{diff, said, store, text, tr, warm};
@@ -23,9 +24,11 @@ use crate::texts::{fill, t};
 /// The most characters of an asked call's target in the note that it was refused.
 const ASKED_CHARS: usize = 80;
 /// How long a turn under way may take to end when the window goes, so its conversation is kept (as `glut acp`).
-pub const ENDING_GRACE: Duration = Duration::from_secs(5);
+const ENDING_GRACE: Duration = Duration::from_secs(5);
+/// How long a session just left is waited for, to be opened again or deleted: its grace, and its last writing.
+pub const ENDING_WAIT: Duration = Duration::from_secs(8);
 /// How often the window, going, looks whether the turn has ended.
-const ENDING_LOOK: Duration = Duration::from_millis(20);
+pub const ENDING_LOOK: Duration = Duration::from_millis(20);
 /// What a question for other panes is answered: the window has none yet.
 const NO_PANES: &str = "Glut's window has no panes of other agents yet";
 
@@ -62,6 +65,37 @@ pub enum Details {
     Whole { title: String, text: String },
 }
 
+/// A session the window is to open.
+pub struct Wanted {
+    pub folder: PathBuf,
+    /// A kept session to go on with, the lock on it, and its conversation as it went; a new one without.
+    pub kept: Option<Box<store::Session>>,
+    pub held: Option<Held>,
+    pub talk: Talk,
+}
+
+impl Wanted {
+    /// A new session in `folder`.
+    pub fn new(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            kept: None,
+            held: None,
+            talk: Talk::default(),
+        }
+    }
+
+    /// The kept session `kept` gone on with in its folder.
+    pub fn kept(kept: store::Session, held: Option<Held>) -> Self {
+        Self {
+            folder: kept.cwd.clone(),
+            talk: Talk::of(&kept),
+            kept: Some(Box::new(kept)),
+            held,
+        }
+    }
+}
+
 /// A running session.
 pub struct Live {
     pub folder: PathBuf,
@@ -95,6 +129,11 @@ pub struct Live {
     /// is not written over a newer.
     saves: u64,
     written: Arc<Mutex<u64>>,
+    /// A message was sent since the session was last handed to be kept. One only read is not written again: its file
+    /// says when it was last worked in.
+    unkept: bool,
+    /// The session held against another Glut opening it, once it has something to lose.
+    held: Option<Held>,
 }
 
 /// The session as it stood when it was handed to be kept.
@@ -122,16 +161,25 @@ impl Save {
 }
 
 impl Live {
-    /// A new session of `folder`, its notes said first.
+    /// The session of `wanted` — a new one, or the kept one it names as it went —, its notes said last.
     pub fn new(
-        folder: PathBuf,
+        wanted: Wanted,
         parts: Parts,
         engine: Engine,
         reports: mpsc::UnboundedSender<Report>,
         inbox: Inbox,
     ) -> Self {
-        let kept = store::Session::new(&folder, &engine.provider, engine.model_name());
-        let mut talk = Talk::default();
+        let Wanted {
+            folder,
+            kept,
+            held,
+            talk,
+        } = wanted;
+        let kept = kept.map_or_else(
+            || store::Session::new(&folder, &engine.provider, engine.model_name()),
+            |kept| *kept,
+        );
+        let mut talk = talk;
         for note in &parts.notes {
             talk.note(text::clean(note));
         }
@@ -155,6 +203,8 @@ impl Live {
             sub_prices: HashMap::new(),
             saves: 0,
             written: Arc::new(Mutex::new(0)),
+            unkept: false,
+            held,
         }
     }
 
@@ -421,6 +471,13 @@ impl Live {
         if self.kept.title.is_empty() {
             self.kept.title = store::title_of(words);
         }
+        self.unkept = true;
+        if self.held.is_none() {
+            // A new session's id is its own; a kept one came with its lock, where one can be kept at all.
+            self.held = Held::take(&self.parts.home, &self.kept.id, By::Window)
+                .ok()
+                .flatten();
+        }
         self.kept.marks.push(store::Mark {
             at: Some(self.kept.conversation.len()),
             prompt: store::title_of(words),
@@ -473,6 +530,10 @@ impl Live {
     /// The session as it stands, to be kept.
     pub fn keep(&mut self) -> Save {
         self.saves += 1;
+        self.unkept = false;
+        // The model the next opening starts with is the one it ended on.
+        self.kept.provider.clone_from(&self.engine.provider);
+        self.engine.model_name().clone_into(&mut self.kept.model);
         Save {
             kept: self.kept.clone(),
             home: self.parts.home.clone(),
@@ -502,7 +563,16 @@ impl Live {
                 }
             }
         }
-        let saved = self.keep().write();
+        // A turn that ended while the window still took its reports may not be written yet: the newest of them is.
+        let written = *self
+            .written
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let saved = if self.unkept || written < self.saves {
+            self.keep().write()
+        } else {
+            Ok(())
+        };
         let _inside = runtime.enter();
         drop(self);
         saved
@@ -607,7 +677,13 @@ pub(crate) mod tests {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        let mut live = Live::new(PathBuf::from("/tmp"), parts, engine, reports, inbox);
+        let mut live = Live::new(
+            Wanted::new(PathBuf::from("/tmp")),
+            parts,
+            engine,
+            reports,
+            inbox,
+        );
         live.event(&Event::Started {
             model: "m".into(),
             cwd: String::new(),
@@ -637,7 +713,13 @@ pub(crate) mod tests {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        let mut live = Live::new(PathBuf::from("/tmp"), parts, engine, reports, inbox);
+        let mut live = Live::new(
+            Wanted::new(PathBuf::from("/tmp")),
+            parts,
+            engine,
+            reports,
+            inbox,
+        );
         live.event(&Event::Usage {
             turn: 1,
             input_tokens: 1_000,
@@ -652,7 +734,13 @@ pub(crate) mod tests {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        Live::new(PathBuf::from("/tmp"), parts, engine, reports, inbox)
+        Live::new(
+            Wanted::new(PathBuf::from("/tmp")),
+            parts,
+            engine,
+            reports,
+            inbox,
+        )
     }
 
     pub(crate) fn asked(

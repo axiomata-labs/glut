@@ -10,6 +10,10 @@ use chrono::{DateTime, Utc};
 use glut::Message;
 use serde::{Deserialize, Serialize};
 
+use crate::held::{By, Held};
+use crate::marks::Marks;
+use crate::projects;
+
 /// The folder of the sessions, below `~/.glut`.
 const DIR: &str = "sessions";
 /// The folder of the sessions' long results (T54), below `~/.glut`: one folder per session, by its id.
@@ -28,6 +32,12 @@ pub struct Session {
     pub id: String,
     pub cwd: PathBuf,
     pub title: String,
+    /// The project it belongs to (glut-gui S1), and its branch where it worked in a worktree: known also once its
+    /// folder is gone. Set as it is saved. Before the conversation, so a file's head holds them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
     pub provider: String,
@@ -61,7 +71,11 @@ pub struct Head {
     pub id: Option<String>,
     pub title: Option<String>,
     pub cwd: PathBuf,
+    /// The project it was kept with, and the branch of its worktree.
+    pub project: Option<PathBuf>,
+    pub branch: Option<String>,
     pub updated: DateTime<Utc>,
+    pub cost: Option<f64>,
     /// The provider and model it ended on: an editor's list of models used lately (T64b).
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -101,6 +115,8 @@ impl Session {
             ),
             cwd: cwd.to_path_buf(),
             title: String::new(),
+            project: None,
+            branch: None,
             created: now,
             updated: now,
             provider: provider.to_owned(),
@@ -113,6 +129,17 @@ impl Session {
             window: None,
             branch_files: None,
         }
+    }
+
+    /// A session of its own that goes on from this one, its fork (T14); what this one cost stays its own.
+    pub fn copy(&self) -> Self {
+        let mut copy = Self::new(&self.cwd, &self.provider, &self.model);
+        copy.parent = Some(self.id.clone());
+        copy.title.clone_from(&self.title);
+        copy.conversation.clone_from(&self.conversation);
+        copy.marks.clone_from(&self.marks);
+        copy.todos.clone_from(&self.todos);
+        copy
     }
 
     pub fn dir(home: &Path) -> PathBuf {
@@ -132,6 +159,11 @@ impl Session {
             return Ok(());
         }
         self.updated = Utc::now();
+        if self.cwd.is_dir() {
+            let belongs = projects::of(&self.cwd, home);
+            self.project = Some(belongs.project);
+            self.branch = belongs.branch;
+        }
         let text = serde_json::to_string(self).map_err(|err| err.to_string())?;
         glut::providers::make_private_dir(&dir)
             .and_then(|()| glut::providers::write_replacing(&dir, &path, text.as_bytes(), 0o600))
@@ -144,10 +176,12 @@ impl Session {
     ///
     /// A message when there is no such session or it cannot be read.
     pub fn load(home: &Path, id: &str) -> Result<Self, String> {
-        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        if !is_id(id) {
             return Err(format!("no session {id}"));
         }
-        read(&Self::dir(home).join(format!("{id}.json")))
+        let mut session = read(&Self::dir(home).join(format!("{id}.json")))?;
+        Marks::load(home).name(&mut session);
+        Ok(session)
     }
 
     /// The sessions of folder `cwd`, newest first.
@@ -155,6 +189,7 @@ impl Session {
         let Ok(entries) = std::fs::read_dir(Self::dir(home)) else {
             return Vec::new();
         };
+        let marks = Marks::load(home);
         let mut sessions: Vec<Session> = entries
             .flatten()
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
@@ -163,6 +198,7 @@ impl Session {
             .collect();
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
         sessions.truncate(LISTED);
+        sessions.iter_mut().for_each(|session| marks.name(session));
         sessions
     }
 
@@ -172,6 +208,7 @@ impl Session {
         let Ok(entries) = std::fs::read_dir(Self::dir(home)) else {
             return Vec::new();
         };
+        let marks = Marks::load(home);
         entries
             .flatten()
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
@@ -181,7 +218,11 @@ impl Session {
                 let file = glut::providers::open_no_follow(&entry.path()).ok()?;
                 let mut bytes = Vec::new();
                 file.take(HEAD_BYTES).read_to_end(&mut bytes).ok()?;
-                head_of(&String::from_utf8_lossy(&bytes))
+                let mut head = head_of(&String::from_utf8_lossy(&bytes))?;
+                if let Some(name) = head.id.as_deref().and_then(|id| marks.name_of(id)) {
+                    head.title = Some(name.to_owned());
+                }
+                Some(head)
             })
             .collect()
     }
@@ -199,13 +240,17 @@ impl Session {
         let Ok(entries) = std::fs::read_dir(Self::dir(home)) else {
             return;
         };
+        let marks = Marks::load(home);
         entries
             .flatten()
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
             // A plain file only, as for the heads: the search reads every one.
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
             .filter_map(|entry| read(&entry.path()).ok())
-            .for_each(&mut take);
+            .for_each(|mut session| {
+                marks.name(&mut session);
+                take(session);
+            });
     }
 
     /// The images this session's conversation holds.
@@ -218,11 +263,16 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// A message when there is no such session or its file cannot be removed.
+    /// A message when there is no such session, its file cannot be removed, or it is open — in this program too: its
+    /// next save would bring the file back.
     pub fn delete(home: &Path, id: &str, keep: &[PathBuf]) -> Result<usize, String> {
+        // Held while it goes, so nobody opens it meanwhile; who holds it for that moment does not matter.
+        let _held = Held::take(home, id, By::Terminal).map_err(|_| tr!(session_open_elsewhere))?;
         let session = Self::load(home, id)?;
         let path = Self::dir(home).join(format!("{id}.json"));
         std::fs::remove_file(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        // Its name and its pin are of no more use; best effort, an unused one does nothing.
+        let _ = Marks::forget(home, &[id]);
         // Its long results' whole texts go with it (T54); best effort, a folder left is only space.
         let _ = std::fs::remove_dir_all(results_dir(home, id));
         // A session that cannot be read may hold any image: then none goes.
@@ -306,6 +356,10 @@ const HEAD_BYTES: u64 = 8 * 1024;
 
 /// The folder and the last save the start of a session file names; `None` where it names them not.
 fn head_of(text: &str) -> Option<Head> {
+    // What was said may hold objects with keys of the same names (a provider's own blocks).
+    let text = text
+        .split_once("\"conversation\":")
+        .map_or(text, |(head, _)| head);
     // A key is found only as a key: inside a string (a title) its quotes are escaped.
     let field = |name: &str| -> Option<String> {
         let key = format!("\"{name}\":");
@@ -315,14 +369,26 @@ fn head_of(text: &str) -> Option<Head> {
             .next()?
             .ok()
     };
+    let cost = text.split_once("\"cost\":").and_then(|(_, rest)| {
+        let end = rest.find([',', '}']).unwrap_or(rest.len());
+        rest[..end].trim().parse().ok()
+    });
     Some(Head {
         id: field("id"),
         title: field("title"),
         cwd: PathBuf::from(field("cwd")?),
+        project: field("project").map(PathBuf::from),
+        branch: field("branch"),
+        cost,
         updated: field("updated")?.parse().ok()?,
         provider: field("provider"),
         model: field("model"),
     })
+}
+
+/// Whether `id` can be a session's: a file's name, and no way out of a folder.
+pub fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 pub fn read(path: &Path) -> Result<Session, String> {
@@ -337,12 +403,7 @@ pub fn read(path: &Path) -> Result<Session, String> {
     let session: Session =
         serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
     // The id names the file a later save writes: one that could step out of the folder is refused.
-    if session.id.is_empty()
-        || !session
-            .id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
+    if !is_id(&session.id) {
         return Err(format!("{}: no session id", path.display()));
     }
     Ok(session)
@@ -367,11 +428,7 @@ pub fn title_of(text: &str) -> String {
 /// and `/export full` writes out.
 pub fn results_dir(home: &Path, id: &str) -> PathBuf {
     // An id read from inside a file need not be its name: only one that can be a name picks a folder.
-    let id = if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        id
-    } else {
-        "unnamed"
-    };
+    let id = if is_id(id) { id } else { "unnamed" };
     home.join(glut::providers::DIR).join(RESULTS_DIR).join(id)
 }
 
@@ -504,6 +561,9 @@ mod tests {
                 id: Some(session.id.clone()),
                 title: Some(session.title.clone()),
                 cwd: PathBuf::from("/w/real"),
+                project: None,
+                branch: None,
+                cost: None,
                 updated: session.updated,
                 provider: Some("p".into()),
                 model: Some("m".into()),

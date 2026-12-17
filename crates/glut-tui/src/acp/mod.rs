@@ -39,6 +39,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::held::{By, Held};
 use crate::host::{Host, Launch};
 use crate::session::{self, Before, Engine, Parts, Report, TurnInput};
 use crate::store;
@@ -310,6 +311,8 @@ type Ended = Result<(glut::RunOutcome, Vec<Message>), String>;
 /// One session the editor opened.
 struct Live {
     id: String,
+    /// Held against another Glut opening it (glut-gui S13).
+    held: Mutex<Option<Held>>,
     parts: Arc<Parts>,
     engine: Mutex<Engine>,
     kept: Mutex<store::Session>,
@@ -605,6 +608,11 @@ async fn handle(
             if let Some(live) = live {
                 live.deleted.store(true, Ordering::SeqCst);
                 live.close(peer);
+                // It writes nothing more: its lock must not keep it from going.
+                live.held
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take();
             }
             // The images the open sessions hold stay, as the TUI keeps those its screen holds.
             let keep: Vec<PathBuf> = open
@@ -757,6 +765,18 @@ async fn open_kept(
         Opening(id.to_owned())
     };
     let home = glut::permissions::settings::home_dir().map_err(|err| internal(&err))?;
+    // Held before it is read: what another wrote last is in the file then.
+    let until = Instant::now() + ENDING_GRACE;
+    let held = loop {
+        match Held::take(&home, id, By::Editor) {
+            Ok(held) => break held,
+            // Closed here a moment ago, its turn is still ending.
+            Err(taken) if taken.is_ours() && Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(_) => return Err((INVALID_PARAMS, tr!(session_open_elsewhere).to_owned())),
+        }
+    };
     let kept = store::Session::load(&home, id).map_err(|err| (INVALID_PARAMS, err))?;
     let worked = kept.cwd.canonicalize().unwrap_or_else(|_| kept.cwd.clone());
     if worked != cwd {
@@ -765,7 +785,7 @@ async fn open_kept(
             format!("the session worked in {}, not here", kept.cwd.display()),
         ));
     }
-    let live = open(peer, sessions, cwd, Some(kept)).await?;
+    let live = open(peer, sessions, cwd, Some((kept, held))).await?;
     beside(&live, params);
     Ok(live)
 }
@@ -1115,8 +1135,9 @@ async fn open(
     peer: &Arc<Peer>,
     sessions: &Sessions,
     cwd: PathBuf,
-    kept: Option<store::Session>,
+    kept: Option<(store::Session, Option<Held>)>,
 ) -> Result<Arc<Live>, (i64, String)> {
+    let (kept, held) = kept.map_or((None, None), |(kept, held)| (Some(kept), held));
     // The folder before anything reads it or starts in it: the editor may name `/` or the home folder.
     let home = glut::permissions::settings::home_dir().map_err(|err| internal(&err))?;
     glut::folders::check_working(&cwd, &home, &[]).map_err(|reason| (INVALID_PARAMS, reason))?;
@@ -1144,6 +1165,8 @@ async fn open(
         .map_err(|reason| (INVALID_PARAMS, reason))?;
     let kept =
         kept.unwrap_or_else(|| store::Session::new(&cwd, &engine.provider, engine.model_name()));
+    // A new one has an id of its own: nobody else can hold it.
+    let held = held.or_else(|| Held::take(&parts.home, &kept.id, By::Editor).ok().flatten());
     let images = kept
         .conversation
         .iter()
@@ -1151,6 +1174,7 @@ async fn open(
         .count() as u32;
     let live = Arc::new(Live {
         id: kept.id.clone(),
+        held: Mutex::new(held),
         parts: Arc::new(parts),
         engine: Mutex::new(engine),
         kept: Mutex::new(kept),

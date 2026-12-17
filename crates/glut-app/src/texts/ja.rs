@@ -938,6 +938,8 @@ pub const TEXTS: Texts = Texts {
     no_default_model: "既定のモデルなし",
     provider_title: "プロバイダー",
     session_opens_later: "セッションは Glut の完了後に開けます — その後もう一度 /resume",
+    session_held_elsewhere: "このセッションは別の Glut で開いています — コピーで続けます。元のセッションはそのまま残ります",
+    session_open_elsewhere: "このセッションは現在 Glut で開いています — 先にそちらで閉じてください",
     session_in_other_pane: "そのセッションは別の Pane で開いています — ⌃P で移動",
     draft_stays: "{command} — 下書きは入力欄に残ります; 後で実行してください",
     subagent_ended: "そのサブエージェントはすでに終了しています",

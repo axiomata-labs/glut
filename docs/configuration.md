@@ -552,7 +552,7 @@ terms in days (1 to 3650).
 |---|---|---|---|
 | `snapshots` | integer | 7 | A run's snapshots |
 | `journals` | integer | 7 | An unfinished run's journal |
-| `sessions` | integer | 90 | A kept session, since it was last written |
+| `sessions` | integer | 90 | A kept session, since it was last written; a pinned one stays |
 | `results` | integer | 30 | Long results of a session that is gone, or of none |
 | `lean` | integer | 90 | Lines of `lean.jsonl` |
 
@@ -838,7 +838,9 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 
 | Path in `~/.glut/` | What it is |
 |---|---|
-| `sessions/` | Kept sessions of the terminal UI (`<id>.json`); `glut search`, `-r`, `--session` |
+| `sessions/` | Kept sessions of the terminal UI and the window (`<id>.json`); `glut search`, `-r`, `--session` |
+| `session-marks.json` | Names you gave kept sessions, and the ones you pinned (never cleaned) |
+| `sessions.open/` | Which kept session is open, and where |
 | `results/` | Long tool results of each session, by session id |
 | `runs/` | Journals of runs (`<id>.jsonl`), for `glut resume` |
 | `snapshots/` | Snapshots taken before every change, for `glut undo` and `/steps` |

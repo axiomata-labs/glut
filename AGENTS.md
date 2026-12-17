@@ -304,6 +304,13 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   a loop's round, `glut run`, `glut acp` or the arena, and not where the owner said no (`/update off`,
   `updateCheck`). The site's deploy writes `latest.txt` only for a release GitHub holds whole. Every release from
   0.1.1 on has its highlights in `news.rs` in all eight languages (a test reads the changelog).
+- **A project is a git repository, a session is held by whoever has it open** (glut-gui S1/S13, `crates/glut-app/src/
+  {projects,branch,marks,held,roster}.rs`): subfolders and worktrees belong to the repository's main folder, read from
+  git's files alone, never by running git; a worktree's `.git` file counts only where the repository's own record points
+  back at it (anyone can write that file). A session's file is written whole after every turn, so every surface that
+  opens a kept one takes `held::Held` first, or one of two loses its turns. The owner's names and pins are in
+  `~/.glut/session-marks.json`, never in the session's file, which an open window writes over; a pinned session is
+  never cleaned, and none is while that file cannot be read.
 - **Glut cleans its own `~/.glut`** (T82, `crates/glut-tui/src/clean.rs`, `glut::clean`): once a day at the start, by
   the owner's terms in `~/.glut/clean.json` (written only by `glut clean keep` / `/clean keep`). A new kind of data
   Glut keeps there gets its line in the report (`clean::ITEMS`, `--json` is read by Axiomata — add, never rename) and

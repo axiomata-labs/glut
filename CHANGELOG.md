@@ -28,12 +28,25 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   are kept in `~/.glut/gui.json`. Settings stand apart at the rail's foot.
 - **The window as a macOS app, from the checkout**: `scripts/build-app.sh --install` puts `Glut.app` with its icon into
   `/Applications`. Started from there it takes the login shell's `PATH`, so Glut finds what your terminal finds.
-- **The window has a menu bar and keys**: ⌘1–⌘3 for the pages, ⌘, for the settings, ⌘W, ⌘M, ⌘H and ⌘Q as everywhere
-  (Ctrl for the pages on Linux). The pill leaves out the less important on a narrow page,
+- **A project's sessions in the window**: a panel beside the conversation lists them — pinned ones first, then by day —
+  with a search by title; a click goes on with one, its conversation shown again. Rename, pin or delete one by the menu
+  under the right button; a deleted one comes back by Undo. Opening a project starts a new session, kept from its first
+  message on. Changing the session while the agent works asks first. One whose folder is gone can be read and goes on in
+  the project's main folder; one open elsewhere can be read, or gone on with as a copy. ⌘B folds the panel, which folds
+  by itself in a narrow window.
+- **The window has a menu bar and keys**: ⌘1 and ⌘2 for the pages, ⌘, for the settings, ⌘N for a new session, ⌘W, ⌘M,
+  ⌘H and ⌘Q as everywhere (Ctrl for the window's own on Linux). The pill leaves out the less important on a narrow page,
   and a cut name stands whole in its tip.
 
 ### Changed
 
+- **A project is a git repository**: `/projects` gathers the sessions of a repository's subfolders and worktrees under
+  its main folder, where each folder stood as a project of its own. A folder without git stays its own.
+- **A session is open in one place at a time**: the terminal, the window and an editor's session mark the one they have
+  open, as two would write over each other's turns. Opened in a second terminal it goes on there as a copy, and an
+  editor is told to close it there first; one that is open is neither deleted nor cleaned away. A session renamed or pinned keeps that in `~/.glut/session-marks.json`; a pinned one is never
+  cleaned away. For library users: `glut_app::{held, marks, roster}` are new, and `glut_app::store`'s `Session` and
+  `Head` have the fields `project` and `branch` (`Head` its `cost` too).
 - **A crate of its own for what every surface shares**: `glut-app` holds what the terminal UI, an editor's session and
   the coming window have in common — a session's turns and questions, the store, the text commands, the messages between
   agents and windows, the catalog of words. Glut does nothing differently. For library users: `glut_tui::host` and

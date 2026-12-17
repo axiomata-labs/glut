@@ -971,6 +971,9 @@ glut::catalog! {
         provider_title: &'static str,
         /// A session picked while Glut works.
         session_opens_later: &'static str,
+        /// A session opened that another program of Glut's has open too.
+        session_held_elsewhere: &'static str,
+        session_open_elsewhere: &'static str,
         /// A session picked that another pane holds.
         session_in_other_pane: &'static str,
         /// A command picked while the input holds a draft: `{command}`.

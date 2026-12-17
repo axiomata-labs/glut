@@ -27,8 +27,6 @@ glut::catalog! {
         later_page: &'static str,
         /// The rail's key back to the projects.
         projects_key: &'static str,
-        /// Its tip while an agent works.
-        projects_busy: &'static str,
         /// The project picker: its heading and what a project is.
         projects_title: &'static str,
         projects_intro: &'static str,
@@ -126,6 +124,59 @@ glut::catalog! {
         menu_close: &'static str,
         menu_minimize: &'static str,
         menu_zoom: &'static str,
+        /// A new session: the panel's key and the menu's.
+        session_new: &'static str,
+        /// The panel's search.
+        sessions_search: &'static str,
+        /// A project without a session, and a search that finds none.
+        sessions_none: &'static str,
+        sessions_not_found: &'static str,
+        /// The parts of the list.
+        part_pinned: &'static str,
+        part_today: &'static str,
+        part_yesterday: &'static str,
+        part_week: &'static str,
+        part_older: &'static str,
+        /// A session's menu.
+        session_rename: &'static str,
+        session_pin: &'static str,
+        session_unpin: &'static str,
+        session_delete: &'static str,
+        /// The dialog of a session's name: its title, its field and its keys.
+        session_rename_title: &'static str,
+        session_name: &'static str,
+        rename: &'static str,
+        cancel: &'static str,
+        /// The hint after a deletion (`{title}` the session's name), its key, and what closes a hint.
+        session_deleted: &'static str,
+        undo: &'static str,
+        dismiss: &'static str,
+        /// Why a session is not deleted: its agent works, or it is open elsewhere.
+        session_busy_delete: &'static str,
+        session_open_delete: &'static str,
+        /// How a session stands, under its name and for a screen reader.
+        session_working: &'static str,
+        session_waiting: &'static str,
+        open_in_terminal: &'static str,
+        open_in_window: &'static str,
+        open_in_editor: &'static str,
+        /// A session that could not be opened: `{reason}` why.
+        session_not_opened: &'static str,
+        /// The question before the window leaves a session whose agent works, and its keys.
+        leave_title: &'static str,
+        leave_about: &'static str,
+        leave_yes: &'static str,
+        leave_no: &'static str,
+        /// A session that can only be read, why, and the key that goes on with it: its folder is gone, or it is open elsewhere (`{where}` as in the list).
+        reading_gone: &'static str,
+        reading_gone_key: &'static str,
+        reading_elsewhere: &'static str,
+        reading_elsewhere_key: &'static str,
+        /// The tip of the project's name over its sessions.
+        projects_other: &'static str,
+        /// The menu bar's first menu after Glut's own, and the item that folds the sessions' panel.
+        menu_file: &'static str,
+        menu_sessions: &'static str,
     }
 }
 

@@ -13,7 +13,9 @@ use chrono::{DateTime, Utc};
 use glut::clean::{Keep, Tally};
 use serde::{Deserialize, Serialize};
 
-use crate::store::Session;
+use crate::held::{self, By, Held};
+use crate::marks::Marks;
+use crate::store::{Session, is_id};
 
 /// The version of [`Report`]'s shape, for a reader of `--json` (Axiomata's Storage settings).
 pub const VERSION: u32 = 1;
@@ -180,9 +182,15 @@ fn age(path: &Path, now: SystemTime) -> Duration {
         .unwrap_or_default()
 }
 
-/// The sessions older than their term go with their event logs; the ids of those gone, or that would go.
+/// The sessions older than their term go with their event logs — none the owner pinned (glut-gui S5); the ids of those
+/// gone, or that would go.
 fn sessions(home: &Path, keep: &Keep, dry: bool) -> (Tally, HashSet<String>) {
     let mut tally = Tally::new("sessions", Some(keep.sessions));
+    if !dry {
+        held::sweep(home);
+    }
+    // The names and pins, and the locks of the open ones, count with the sessions they are of.
+    tally.bytes = held::size(home) + Marks::size(home);
     let dir = Session::dir(home);
     let now = SystemTime::now();
     // A session's files by its id: its file and its event log; the newer of them says when it was last worked in.
@@ -200,6 +208,8 @@ fn sessions(home: &Path, keep: &Keep, dry: bool) -> (Tally, HashSet<String>) {
         }
     }
     let term = glut::clean::span(keep.sessions);
+    // Marks that cannot be read may name any session: then none goes.
+    let marks = Marks::read(home);
     let mut gone = HashSet::new();
     for (id, files) in groups {
         let size: u64 = files.iter().map(|file| glut::clean::size_of(file)).sum();
@@ -210,9 +220,21 @@ fn sessions(home: &Path, keep: &Keep, dry: bool) -> (Tally, HashSet<String>) {
             .map(|file| age(file, now))
             .min()
             .unwrap_or_default();
-        if newest <= term {
+        if newest <= term || marks.as_ref().map_or(true, |marks| marks.is_pinned(&id)) {
             continue;
         }
+        // One that is open stays, though it was not saved for long.
+        let _held = if dry {
+            if held::holder(home, &id).is_some() {
+                continue;
+            }
+            None
+        } else {
+            match Held::take(home, &id, By::Terminal) {
+                Ok(held) => held,
+                Err(_) => continue,
+            }
+        };
         // Every file is tried; one another hand removed meanwhile counts as gone.
         let left = !dry
             && files
@@ -231,6 +253,10 @@ fn sessions(home: &Path, keep: &Keep, dry: bool) -> (Tally, HashSet<String>) {
         tally.freeable_bytes += size;
         tally.freeable_count += 1;
         gone.insert(id);
+    }
+    if !dry {
+        // Best effort: a mark of a session gone does nothing.
+        let _ = Marks::forget(home, &gone.iter().collect::<Vec<_>>());
     }
     (tally, gone)
 }
@@ -353,11 +379,6 @@ fn journal_texts(home: &Path) -> Option<Vec<String>> {
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect(),
     )
-}
-
-/// A session's id as its file names it.
-fn is_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// What a pass in the background ended with, for the screen to say.
@@ -736,6 +757,21 @@ mod tests {
         let session_file = Session::dir(&home).join(format!("{}.json", old.id));
         aged(&session_file, 100);
         aged(&log, 100);
+
+        // Pinned by the owner it stays, however old; so does every session while the marks cannot be read.
+        let marks = home.join(".glut/session-marks.json");
+        let freeable = || clean(&home, &Keep::default(), true).items[2].freeable_count;
+        Marks::pin(&home, &old.id, true).unwrap();
+        assert_eq!(freeable(), 0);
+        std::fs::write(&marks, "odd").unwrap();
+        assert_eq!(freeable(), 0);
+        std::fs::remove_file(&marks).unwrap();
+        // Nor does one that is open, though it was not saved for long.
+        let open = Held::take(&home, &old.id, By::Window).unwrap();
+        assert_eq!(freeable(), 0);
+        clean(&home, &Keep::default(), false);
+        assert!(session_file.exists());
+        drop(open);
 
         let counted = clean(&home, &Keep::default(), true);
         let item = |report: &Report, name: &str| {

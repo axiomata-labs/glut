@@ -862,6 +862,8 @@ pub const TEXTS: Texts = Texts {
     no_default_model: "无默认模型",
     provider_title: "提供商",
     session_opens_later: "Glut 完成后才能打开会话 — 届时再执行 /resume",
+    session_held_elsewhere: "该会话已在另一个 Glut 中打开 — 你将在其副本中继续，原会话保持不变",
+    session_open_elsewhere: "该会话目前正在某个 Glut 中打开 — 请先在那里关闭",
     session_in_other_pane: "该会话已在另一个 Pane 中打开 — ⌃P 前往",
     draft_stays: "{command} — 你的草稿仍在输入框中；稍后再运行",
     subagent_ended: "该子代理已结束",

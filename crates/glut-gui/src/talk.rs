@@ -3,6 +3,8 @@
 //! tested without a window.
 
 use glut::Event;
+use glut::model::Role;
+use glut_app::store::Session;
 use glut_app::text;
 use serde_json::Value;
 
@@ -53,6 +55,47 @@ pub struct Talk {
 }
 
 impl Talk {
+    /// A kept session's conversation as it went: the owner's messages, the answers and the calls under them. What Glut
+    /// told the model is no word of the owner's.
+    pub fn of(session: &Session) -> Self {
+        let mut talk = Self::default();
+        for message in &session.conversation {
+            let words = message.content.as_deref().unwrap_or_default();
+            match message.role {
+                Role::User if words.starts_with(glut::planning::MARK) || words.is_empty() => {}
+                Role::User => talk.mine(words),
+                Role::Assistant => {
+                    if !words.trim().is_empty() {
+                        talk.words(words);
+                    }
+                    for call in &message.tool_calls {
+                        talk.event(&Event::ToolCall {
+                            turn: 0,
+                            id: call.id.clone(),
+                            name: call.function.name.clone(),
+                            arguments: call.function.arguments.clone(),
+                        });
+                    }
+                }
+                Role::Tool => {
+                    // A failed call's result says so in the loop's own words (AGENTS.md: the `error: ` prefix).
+                    let state = if words.starts_with("error: ") {
+                        CallState::Failed
+                    } else {
+                        CallState::Done
+                    };
+                    if let Some(id) = &message.tool_call_id {
+                        talk.settle(id, state);
+                    }
+                }
+                Role::System => {}
+            }
+        }
+        // A call whose answer the conversation does not hold was cut off.
+        talk.ended();
+        talk
+    }
+
     /// The owner's message, before the turn it starts.
     pub fn mine(&mut self, text: &str) {
         self.said.push(Said::Mine(text.to_owned()));
@@ -199,6 +242,43 @@ fn target_of(arguments: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_conversation_shows_as_it_went() {
+        let mut session = Session::new(std::path::Path::new("/w"), "p", "m");
+        session.conversation = serde_json::from_value(serde_json::json!([
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "look"},
+            {"role": "user", "content": "[glut] a reminder"},
+            {"role": "assistant", "content": "Looking.", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a\"}"}},
+                {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"b\"}"}},
+                {"id": "c3", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"c\"}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "text"},
+            {"role": "tool", "tool_call_id": "c2", "content": "error: no such file"},
+            {"role": "assistant", "content": "Done."}
+        ]))
+        .expect("a conversation");
+        let said = Talk::of(&session).said;
+        let [
+            Said::Mine(mine),
+            Said::Answer { text, calls },
+            Said::Answer { text: last, .. },
+        ] = said.as_slice()
+        else {
+            panic!("a message and two answers: {said:?}");
+        };
+        assert_eq!(
+            (mine.as_str(), text.as_str(), last.as_str()),
+            ("look", "Looking.", "Done.")
+        );
+        let states: Vec<CallState> = calls.iter().map(|call| call.state).collect();
+        assert_eq!(
+            states,
+            [CallState::Done, CallState::Failed, CallState::Failed]
+        );
+    }
 
     fn delta(text: &str) -> Event {
         Event::TextDelta {
