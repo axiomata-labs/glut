@@ -216,6 +216,7 @@ run.
 - `sessions/`, `results/`, `images/`, `exports/`: the kept TUI sessions, their relocated long results, images and
   exports.
 - `sessions.open/`: a lock per session that is open (`held.rs`); `session-marks.json`: names and pins (`marks.rs`).
+  `moved.rs` finds the sessions whose folder is gone and brings them to where it lies now.
 - `sessions.d/`: the window sockets.
 - `schedules.json`, `schedules/`: the plans and their run logs.
 - `arena/`: the bench tasks, the checks, and the arena copies with their stores.

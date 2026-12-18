@@ -120,6 +120,18 @@ impl Picks {
         true
     }
 
+    /// `folder` shown again.
+    pub fn show(&mut self, folder: &Path) {
+        self.hidden.retain(|hidden| hidden.folder != folder);
+    }
+
+    /// Whether the owner hid `folder` after `last`, when a session of it was last saved.
+    pub fn hides(&self, folder: &Path, last: DateTime<Utc>) -> bool {
+        self.hidden
+            .iter()
+            .any(|hidden| hidden.folder == folder && last <= hidden.at)
+    }
+
     /// `folder` hidden from the list from `now` on — unpinned with it.
     pub fn hide(&mut self, folder: &Path, now: DateTime<Utc>) {
         self.pinned.retain(|pinned| pinned != folder);
@@ -246,7 +258,7 @@ impl<'a> Belonging<'a> {
 }
 
 /// Whether `folder` is one of Glut's own worktrees, below the owner's `home`.
-fn is_worktree(home: &Path, folder: &Path) -> bool {
+pub(crate) fn is_worktree(home: &Path, folder: &Path) -> bool {
     folder.starts_with(home.join(WORKTREES))
 }
 

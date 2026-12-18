@@ -177,6 +177,27 @@ glut::catalog! {
         /// The menu bar's first menu after Glut's own, and the item that folds the sessions' panel.
         menu_file: &'static str,
         menu_sessions: &'static str,
+        /// The sessions a project's former folder still holds (`{count}` "9 sessions", `{folder}` that folder), and the
+        /// key that brings them over.
+        moved_from: &'static str,
+        moved_from_key: &'static str,
+        /// What came of it: `{count}` brought over, `{count}` left as they are open, and `{reason}` why one stayed.
+        moved_done: &'static str,
+        moved_open: &'static str,
+        moved_not: &'static str,
+        /// The projects' page: the folders that are gone, and what to do about them.
+        lost_title: &'static str,
+        lost_about: &'static str,
+        /// Each one's keys: to the place Glut found (`{folder}`), or one chosen in the system's dialog, with its key.
+        lost_move: &'static str,
+        lost_choose: &'static str,
+        lost_choose_prompt: &'static str,
+        /// The ones Glut found no place for: `{n}` how many.
+        lost_more: &'static str,
+        lost_less: &'static str,
+        /// A gone folder taken off the page, and the hint that offers to undo it (`{name}` its name).
+        lost_hide: &'static str,
+        lost_hidden: &'static str,
     }
 }
 

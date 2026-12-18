@@ -27,6 +27,7 @@ pub mod looping;
 pub mod marks;
 pub mod mcp;
 pub mod meter;
+pub mod moved;
 pub mod notify;
 pub mod prefs;
 pub mod projects;

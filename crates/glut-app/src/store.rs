@@ -153,8 +153,7 @@ impl Session {
     ///
     /// A message when it cannot be written.
     pub fn save(&mut self, home: &Path) -> Result<(), String> {
-        let dir = Self::dir(home);
-        let path = dir.join(format!("{}.json", self.id));
+        let path = Self::dir(home).join(format!("{}.json", self.id));
         if self.conversation.is_empty() && !path.exists() {
             return Ok(());
         }
@@ -164,6 +163,13 @@ impl Session {
             self.project = Some(belongs.project);
             self.branch = belongs.branch;
         }
+        self.write(home)
+    }
+
+    /// Writes the session's file as the session stands.
+    pub(crate) fn write(&self, home: &Path) -> Result<(), String> {
+        let dir = Self::dir(home);
+        let path = dir.join(format!("{}.json", self.id));
         let text = serde_json::to_string(self).map_err(|err| err.to_string())?;
         glut::providers::make_private_dir(&dir)
             .and_then(|()| glut::providers::write_replacing(&dir, &path, text.as_bytes(), 0o600))
@@ -176,12 +182,17 @@ impl Session {
     ///
     /// A message when there is no such session or it cannot be read.
     pub fn load(home: &Path, id: &str) -> Result<Self, String> {
+        let mut session = Self::unnamed(home, id)?;
+        Marks::load(home).name(&mut session);
+        Ok(session)
+    }
+
+    /// The session `id` as its file holds it, without the name the owner gave it.
+    pub(crate) fn unnamed(home: &Path, id: &str) -> Result<Self, String> {
         if !is_id(id) {
             return Err(format!("no session {id}"));
         }
-        let mut session = read(&Self::dir(home).join(format!("{id}.json")))?;
-        Marks::load(home).name(&mut session);
-        Ok(session)
+        read(&Self::dir(home).join(format!("{id}.json")))
     }
 
     /// The sessions of folder `cwd`, newest first.
