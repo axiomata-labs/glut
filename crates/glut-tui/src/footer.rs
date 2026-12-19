@@ -101,13 +101,13 @@ pub fn context(used: u64, window: Option<u32>, compacts_at: Option<u64>) -> Segm
     }
 }
 
-/// The two calm backgrounds, mixed from the theme's ink (its background) and its quiet grey: quiet in a dark theme
-/// and a light one alike, the terminal's own text colour readable on both.
+/// The two calm backgrounds, mixed from the background under them ([`theme::ground`]) and the theme's quiet grey:
+/// quiet in a dark terminal and a light one alike, the terminal's own text colour readable on both.
 fn calm_backgrounds() -> [Color; 2] {
-    let palette = theme::c();
+    let (ground, quiet) = (theme::ground(), theme::c().quiet);
     [
-        theme::mix(palette.ink, palette.quiet, 0.25),
-        theme::mix(palette.ink, palette.quiet, 0.4),
+        theme::mix(ground, quiet, 0.25),
+        theme::mix(ground, quiet, 0.4),
     ]
 }
 

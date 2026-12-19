@@ -523,9 +523,21 @@ pub fn plain() -> bool {
             .get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()))
 }
 
-/// `hue` as a muted background: mixed into the theme's background (T84).
+/// What a muted background is mixed into: the terminal's own background where it told it (OSC 11, `background.rs`),
+/// else the theme's. The text on such a background is the terminal's own colour, which is dark in a light terminal:
+/// mixed into a dark theme's ink there, it would be dark on dark.
+pub fn ground() -> Color {
+    ground_of(crate::background::known(), c().ink)
+}
+
+/// [`ground`] for a terminal that told `known`, under a theme whose background is `ink`.
+fn ground_of(known: Option<crate::background::Rgb>, ink: Color) -> Color {
+    known.map_or(ink, |(r, g, b)| Color::Rgb(r, g, b))
+}
+
+/// `hue` as a muted background: mixed into the background under it (T84, [`ground`]).
 pub fn tint(hue: Color) -> Color {
-    mix(c().ink, hue, tint_share())
+    mix(ground(), hue, tint_share())
 }
 
 /// `hue` as a muted foreground for a name in the stream: between the quiet grey and the hue itself (T84).
@@ -688,6 +700,18 @@ mod tests {
         );
         assert_eq!(tool_hue("todo"), None);
         assert_ne!(pane_hue(1), pane_hue(2));
+    }
+
+    #[test]
+    fn a_muted_background_is_mixed_into_the_terminals_own_background_where_it_told_it() {
+        let light = |color: Color| matches!(color, Color::Rgb(r, g, b) if u16::from(r) + u16::from(g) + u16::from(b) > 3 * 160);
+        // A light terminal under Glut's dark palette: its dark text needs a light background.
+        let ground = ground_of(Some((0xfa, 0xfa, 0xfa)), GLUT.ink);
+        assert!(light(mix(ground, GLUT.fine, 0.3)));
+        assert!(light(mix(ground, GLUT.quiet, 0.4)));
+        // A terminal that said nothing keeps the theme's background, as before.
+        assert_eq!(ground_of(None, GLUT.ink), GLUT.ink);
+        assert!(!light(mix(ground_of(None, GLUT.ink), GLUT.fine, 0.3)));
     }
 
     #[test]

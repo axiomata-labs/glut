@@ -69,6 +69,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **The footer reads in a light terminal**: its fields were tinted from the theme's dark background while their text
+  is the terminal's own colour, dark in a light terminal — dark on dark. They, and the reading mode's underlay, are now
+  mixed into the background the terminal reports (OSC 11, asked once at the start, as Glimm's glow already is); a
+  terminal that does not answer keeps the colours of before.
 - **An answer cut off at the output limit no longer counts as finished**: when a model stops because it reached its
   token limit (`finish_reason: length`, Anthropic's `max_tokens`, an incomplete Responses answer) and calls no tool, the
   run ends as failed with an error that names the reason and the host that served it, instead of handing on half a text

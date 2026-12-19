@@ -1323,8 +1323,7 @@ fn draw_stream(frame: &mut Frame, app: &mut App, area: Rect) {
     // wide the window — what has a background of its own (code, a match, a selection) keeps it —, and a bar in the
     // column the stream leaves free at its right.
     if let Some(chosen) = chosen {
-        let palette = theme::c();
-        let tint = theme::mix(palette.ink, palette.quiet, 0.25);
+        let tint = theme::mix(theme::ground(), theme::c().quiet, 0.25);
         for (row, block, _) in &app.rows {
             if *block == chosen {
                 for x in area.x..area.x + width {
