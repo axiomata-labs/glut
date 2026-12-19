@@ -354,3 +354,22 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   widen either list by a program with a writing option or one that prints what it read.
   "Always" is the owner's pick of a scope (`Answer::AllowWithin`: exact, `prog sub *`, `prog *`), never a widening
   Glut chooses; reading parts ride along without a rule, except under an `allowed-tools` narrowing.
+
+## Folders, worktrees and probes
+
+The owner's rules for every agent in the family's repositories (2026-12-19; the same stands in Claude Code's global
+`~/.claude/CLAUDE.md`, the plan behind it is Axiomata-Foundation `docs/plans/projects.md`):
+
+- **One folder per repository**, `~/Development/<Repo>`: work and build there, and run a session in the repository
+  it works on — tools file sessions and memory by folder. Never keep a lasting clone or copy of a repository.
+- **Sibling repositories** named by relative path (`../other`) are the real neighbours in `~/Development`, at their
+  current state. A change that would break a neighbour's build is agreed with that repository's session first.
+- **A worktree** only for work that must run beside another session's on the same repository: under
+  `~/Worktrees/<project>/<name>/`, removed with its folder once its branch is merged. The worktrees an app makes for
+  its card agents are the app's own and stay.
+- **Probes and tests** only in the session's scratch or temp folder, with a throwaway home for every app they start
+  (`GLUT_HOME`, `LOHE_HOME`, `AXIOMATA_HOME`, else `HOME`): never the owner's real `~/.glut`, `~/.lohe`,
+  `~/.axiomata` …, never a test folder under `~` or `~/Worktrees`. A probe in a real home leaves projects and sessions
+  in the owner's apps (289 of Glut's 341 sessions were such leftovers).
+- **Each session cleans up after itself**: what it made and no longer needs, it removes; what is not its own, it asks
+  about.
