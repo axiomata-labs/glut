@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, Utc};
 use glut_app::held::{self, By};
 use glut_app::marks::Marks;
-use glut_app::moved::{self, Lost};
 use glut_app::roster::{self, Entry, Part};
 use glut_app::store::Session;
 use glut_app::{projects, text, tr};
@@ -26,7 +25,6 @@ use schimmer::parts::{
 use schimmer::shell::{Palette, Slab};
 
 use crate::live::{ENDING_LOOK, ENDING_WAIT};
-use crate::lost;
 use crate::menus;
 use crate::texts::{Texts, fill, t};
 
@@ -98,8 +96,6 @@ pub struct SessionsPanel {
     home: PathBuf,
     project: Option<PathBuf>,
     entries: Vec<Entry>,
-    /// The gone folders of the project's name, whose sessions may be its own from before it moved.
-    lost: Vec<Lost>,
     /// The owner's marks as last read: the window's own session has some before it has a file.
     marks: Marks,
     shown: Option<Shown>,
@@ -126,7 +122,6 @@ impl SessionsPanel {
             home,
             project: None,
             entries: Vec::new(),
-            lost: Vec::new(),
             marks: Marks::default(),
             shown: None,
             branch: None,
@@ -150,7 +145,6 @@ impl SessionsPanel {
         if self.project.as_ref() != Some(&project) {
             self.project = Some(project);
             self.entries.clear();
-            self.lost.clear();
             self.renaming = None;
         }
         self.refresh(cx);
@@ -162,19 +156,13 @@ impl SessionsPanel {
             return;
         };
         let home = self.home.clone();
-        let read = cx.background_spawn(async move {
-            (
-                roster::of(&home, &project),
-                Marks::load(&home),
-                moved::of_name(&home, &project),
-            )
-        });
+        let read =
+            cx.background_spawn(async move { (roster::of(&home, &project), Marks::load(&home)) });
         self.reading = Some(cx.spawn(async move |this, cx| {
-            let (entries, marks, lost) = read.await;
+            let (entries, marks) = read.await;
             this.update(cx, |panel, cx| {
                 panel.entries = entries;
                 panel.marks = marks;
-                panel.lost = lost;
                 cx.notify();
             })
             .ok();
@@ -520,44 +508,6 @@ impl SessionsPanel {
             .into_any_element()
     }
 
-    /// What the project's former folder still holds, at the list's end, with the key that brings it over.
-    fn left_behind(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(project) = &self.project else {
-            return Vec::new();
-        };
-        let rows = self.lost.iter().enumerate().map(|(at, gone)| {
-            let says = fill(
-                t().moved_from,
-                &[
-                    ("count", &lost::counted(gone.sessions)),
-                    ("folder", &lost::shown(&gone.folder, &self.home)),
-                ],
-            );
-            let (from, to) = (gone.folder.clone(), project.clone());
-            v_flex()
-                .gap(px(ROW_PAD_Y))
-                .items_start()
-                .debug_selector(move || format!("left-behind-{at}"))
-                .px(px(ROW_PAD_X))
-                .pt(px(PART_TOP))
-                .child(div().text_xs().text_color(p.quiet).child(says))
-                .child(
-                    Key::new(("sessions-take-over", at), t().moved_from_key).on_click(cx.listener(
-                        move |panel, _, _, cx| {
-                            let this = cx.entity().downgrade();
-                            let then = Rc::new(move |cx: &mut App| {
-                                this.update(cx, |panel, cx| panel.refresh(cx)).ok();
-                            });
-                            let home = panel.home.clone();
-                            lost::take_over(home, from.clone(), to.clone(), then, cx);
-                        },
-                    )),
-                )
-                .into_any_element()
-        });
-        rows.collect()
-    }
-
     /// The sessions the search leaves, under the names of the list's parts.
     fn list(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let query = self.search.read(cx).value().to_string();
@@ -662,10 +612,7 @@ impl Drop for SessionsPanel {
 impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
-        let searched = !self.search.read(cx).value().is_empty();
-        let list = v_flex()
-            .child(self.list(&p, cx))
-            .when(!searched, |list| list.children(self.left_behind(&p, cx)));
+        let list = self.list(&p, cx);
         v_flex()
             .size_full()
             .gap(px(GAP))
@@ -848,39 +795,6 @@ mod tests {
         assert!(Session::load(&home, &id).is_ok());
         assert_eq!(panel.read_with(cx, |panel, _| panel.listed().len()), 1);
         drop(lock);
-        std::fs::remove_dir_all(&home).ok();
-    }
-
-    #[gpui_kit::test]
-    fn a_project_offers_the_sessions_of_its_former_folder(cx: &mut TestAppContext) {
-        let home = std::env::temp_dir().join(format!("glut-gui-former-{}", std::process::id()));
-        std::fs::remove_dir_all(&home).ok();
-        std::fs::create_dir_all(&home).expect("a scratch home");
-        let home = home.canonicalize().expect("a real folder");
-        let (old, new) = (home.join("old/app"), home.join("new/app"));
-        std::fs::create_dir_all(&old).expect("a scratch project");
-        std::fs::create_dir_all(home.join("new")).expect("a scratch folder");
-        let mut session = Session::new(&old, "p", "m");
-        session.title = "one".into();
-        session.conversation = vec![glut::Message::user("one")];
-        session.save(&home).expect("kept");
-        std::fs::rename(&old, &new).expect("moved");
-        let (panel, cx) = opened(&home, cx);
-        panel.update(cx, |panel, cx| panel.of(new.clone(), cx));
-        cx.run_until_parked();
-        let count = |cx: &mut VisualTestContext| {
-            panel.read_with(cx, |panel, _| (panel.listed().len(), panel.lost.len()))
-        };
-        assert_eq!(count(cx), (0, 1));
-        let row = cx.debug_bounds("left-behind-0").expect("its offer");
-        // Its key stands at the offer's lower left.
-        let key = gpui_kit::point(
-            row.left() + gpui_kit::px(30.),
-            row.bottom() - gpui_kit::px(8.),
-        );
-        cx.simulate_click(key, gpui_kit::Modifiers::default());
-        cx.run_until_parked();
-        assert_eq!(count(cx), (1, 0));
         std::fs::remove_dir_all(&home).ok();
     }
 

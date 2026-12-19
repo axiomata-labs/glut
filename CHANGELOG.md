@@ -34,10 +34,6 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   message on. Changing the session while the agent works asks first. One whose folder is gone can be read and goes on in
   the project's main folder; one open elsewhere can be read, or gone on with as a copy. ⌘B folds the panel, which folds
   by itself in a narrow window.
-- **Sessions follow a project that moved**: a project moved to another folder left its sessions behind, on no list. Its
-  panel now offers the ones its former folder holds, and the projects' page lists the folders that are gone, with the
-  place where each seems to lie now or one you choose; one deleted on purpose can be taken off the page. They come
-  over with their subfolders, and back by Undo; one that is open stays. The terminal finds them at the new place too.
 - **The window has a menu bar and keys**: ⌘1 and ⌘2 for the pages, ⌘, for the settings, ⌘N for a new session, ⌘W, ⌘M,
   ⌘H and ⌘Q as everywhere (Ctrl for the window's own on Linux). The pill leaves out the less important on a narrow page,
   and a cut name stands whole in its tip.
@@ -45,7 +41,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 ### Changed
 
 - **A project is a git repository**: `/projects` gathers the sessions of a repository's subfolders and worktrees under
-  its main folder, where each folder stood as a project of its own. A folder without git stays its own.
+  its main folder, where each folder stood as a project of its own. A folder without git stays its own. A session keeps
+  the project it was made in, also once its worktree or folder is gone; a helper's in a copy is its lead's project's.
 - **A session is open in one place at a time**: the terminal, the window and an editor's session mark the one they have
   open, as two would write over each other's turns. Opened in a second terminal it goes on there as a copy, and an
   editor is told to close it there first; one that is open is neither deleted nor cleaned away. A session renamed or pinned keeps that in `~/.glut/session-marks.json`; a pinned one is never

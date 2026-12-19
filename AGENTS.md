@@ -26,8 +26,9 @@ so in the changelog when one changes.
 
 ## Rules
 
-- **Glut depends on nothing of Axiomata's** but `axiomata-files` (`../Axiomata-Foundation`, the guarded file service)
-  and `axiomata-plugin` (the plugin host the Axiomata apps share): no `axiomata-core`, no Tauri. The manifest names
+- **Glut depends on nothing of Axiomata's** but `axiomata-files` (`../Axiomata-Foundation`, the guarded file service),
+  `axiomata-plugin` (the plugin host the Axiomata apps share) and `axiomata-projects` (the repository a folder belongs
+  to): no `axiomata-core`, no Tauri. The manifest names
   them by their GitHub repository; the local `.cargo/config.toml` (not checked in) patches that to
   `../Axiomata-Foundation`, and Axiomata's root manifest does the same — one copy of their types in either tree. What Axiomata adds comes in as plain values or a trait the caller implements.
 - **A new Glut setting starts here** — `~/.glut/settings.json` (the owner's only; a project's `.glut/` is read with
@@ -306,11 +307,13 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   0.1.1 on has its highlights in `news.rs` in all eight languages (a test reads the changelog).
 - **A project is a git repository, a session is held by whoever has it open** (glut-gui S1/S13, `crates/glut-app/src/
   {projects,branch,marks,held,roster}.rs`): subfolders and worktrees belong to the repository's main folder, read from
-  git's files alone, never by running git; a worktree's `.git` file counts only where the repository's own record points
-  back at it (anyone can write that file). A session's file is written whole after every turn, so every surface that
-  opens a kept one takes `held::Held` first, or one of two loses its turns. The owner's names and pins are in
-  `~/.glut/session-marks.json`, never in the session's file, which an open window writes over; a pinned session is
-  never cleaned, and none is while that file cannot be read.
+  git's files alone, never by running git (`axiomata-projects`); a worktree's `.git` file counts only where the
+  repository's own record points back at it (anyone can write that file). A folder without git is a project of its own.
+  A session holds the project it was made in (`Session::project`) and is never asked again; whoever starts one in a copy
+  gives it (`App::work_for`, a helper's) — an arena's stay the copy's, on no list. A session's file is written whole
+  after every turn, so every surface that opens a kept one takes `held::Held` first, or one of two loses its turns. The
+  owner's names and pins are in `~/.glut/session-marks.json`, never in the session's file, which an open window writes
+  over; a pinned session is never cleaned, and none is while that file cannot be read.
 - **Glut cleans its own `~/.glut`** (T82, `crates/glut-tui/src/clean.rs`, `glut::clean`): once a day at the start, by
   the owner's terms in `~/.glut/clean.json` (written only by `glut clean keep` / `/clean keep`). A new kind of data
   Glut keeps there gets its line in the report (`clean::ITEMS`, `--json` is read by Axiomata — add, never rename) and

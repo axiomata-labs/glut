@@ -597,6 +597,8 @@ struct HelperBuilding {
     folders: Vec<glut::folders::Folder>,
     keychain_open: bool,
     hidden: Vec<std::path::PathBuf>,
+    /// The lead's project, which the helper's sessions belong to.
+    project: std::path::PathBuf,
 }
 
 /// A pane whose session is still being built.
@@ -1933,6 +1935,10 @@ impl Panes {
             app.parts.tools.folders().list()
         };
         let keychain_open = !copy && app.parts.tools.keychain().is_open();
+        let project =
+            app.session.project.clone().unwrap_or_else(|| {
+                crate::projects::of(&app.parts.config.cwd, &app.parts.home).project
+            });
         let mut start = None;
         let mut head = None;
         let mut hidden = Vec::new();
@@ -2014,6 +2020,7 @@ impl Panes {
             folders,
             keychain_open,
             hidden,
+            project,
         });
         let built = self.built.clone();
         let host = Arc::clone(host);
@@ -3874,6 +3881,11 @@ impl Panes {
         app.disguise = disguise;
         // A worktree's pane belongs to the window's project (T44): `/projects` there marks and leaves that one.
         app.project = self.cwd.clone();
+        if let Some(helper) = &self.helper_building
+            && helper.id == building.id
+        {
+            app.work_for(helper.project.clone());
+        }
         if building.resume {
             app.picker = Some(app.session_picker());
         }
@@ -7882,9 +7894,18 @@ mod tests {
             folders: Vec::new(),
             keychain_open: false,
             hidden: Vec::new(),
+            project: "/lead/repo".into(),
         });
         panes.on_built(Ok(session::for_tests()));
         let helper = panes.list.iter().position(|pane| pane.id == 9).unwrap();
+        let belongs = |panes: &Panes| panes.list[helper].app.session.project.clone();
+        assert_eq!(belongs(&panes), Some("/lead/repo".into()));
+        panes.list[helper].app.go_on_from(Vec::new());
+        assert_eq!(
+            belongs(&panes),
+            Some("/lead/repo".into()),
+            "a later session of the helper's is its lead's project's too"
+        );
         assert_eq!(
             panes.list[helper].app.answering,
             Some(1),

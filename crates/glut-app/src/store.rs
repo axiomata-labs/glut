@@ -32,8 +32,9 @@ pub struct Session {
     pub id: String,
     pub cwd: PathBuf,
     pub title: String,
-    /// The project it belongs to (glut-gui S1), and its branch where it worked in a worktree: known also once its
-    /// folder is gone. Set as it is saved. Before the conversation, so a file's head holds them.
+    /// The project it belongs to (glut-gui S1): set as it is first kept and never asked again, so it stays when the
+    /// folder goes — or given by whoever starts it in a copy (a helper's). Before the conversation, so a file's head
+    /// holds it, and the branch where it worked in a worktree, which is as of its last save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,6 +136,7 @@ impl Session {
     pub fn copy(&self) -> Self {
         let mut copy = Self::new(&self.cwd, &self.provider, &self.model);
         copy.parent = Some(self.id.clone());
+        copy.project.clone_from(&self.project);
         copy.title.clone_from(&self.title);
         copy.conversation.clone_from(&self.conversation);
         copy.marks.clone_from(&self.marks);
@@ -153,23 +155,17 @@ impl Session {
     ///
     /// A message when it cannot be written.
     pub fn save(&mut self, home: &Path) -> Result<(), String> {
-        let path = Self::dir(home).join(format!("{}.json", self.id));
+        let dir = Self::dir(home);
+        let path = dir.join(format!("{}.json", self.id));
         if self.conversation.is_empty() && !path.exists() {
             return Ok(());
         }
         self.updated = Utc::now();
         if self.cwd.is_dir() {
-            let belongs = projects::of(&self.cwd, home);
-            self.project = Some(belongs.project);
-            self.branch = belongs.branch;
+            let found = projects::of(&self.cwd, home);
+            self.branch = found.branch;
+            self.project.get_or_insert(found.project);
         }
-        self.write(home)
-    }
-
-    /// Writes the session's file as the session stands.
-    pub(crate) fn write(&self, home: &Path) -> Result<(), String> {
-        let dir = Self::dir(home);
-        let path = dir.join(format!("{}.json", self.id));
         let text = serde_json::to_string(self).map_err(|err| err.to_string())?;
         glut::providers::make_private_dir(&dir)
             .and_then(|()| glut::providers::write_replacing(&dir, &path, text.as_bytes(), 0o600))
@@ -182,17 +178,12 @@ impl Session {
     ///
     /// A message when there is no such session or it cannot be read.
     pub fn load(home: &Path, id: &str) -> Result<Self, String> {
-        let mut session = Self::unnamed(home, id)?;
-        Marks::load(home).name(&mut session);
-        Ok(session)
-    }
-
-    /// The session `id` as its file holds it, without the name the owner gave it.
-    pub(crate) fn unnamed(home: &Path, id: &str) -> Result<Self, String> {
         if !is_id(id) {
             return Err(format!("no session {id}"));
         }
-        read(&Self::dir(home).join(format!("{id}.json")))
+        let mut session = read(&Self::dir(home).join(format!("{id}.json")))?;
+        Marks::load(home).name(&mut session);
+        Ok(session)
     }
 
     /// The sessions of folder `cwd`, newest first.

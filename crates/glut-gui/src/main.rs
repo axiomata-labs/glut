@@ -10,7 +10,6 @@ mod card;
 mod live;
 mod login_path;
 mod look;
-mod lost;
 mod menus;
 mod panel;
 mod pill;

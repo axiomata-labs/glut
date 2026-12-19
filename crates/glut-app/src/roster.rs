@@ -156,9 +156,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         let inner = repo.join("inner");
-        for folder in [&repo.join(".git"), &inner, &home.join("other")] {
+        let git = repo.join(".git");
+        for folder in [
+            &git.join("objects"),
+            &git.join("refs"),
+            &inner,
+            &home.join("other"),
+        ] {
             std::fs::create_dir_all(folder).unwrap();
         }
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let repo = repo.canonicalize().unwrap();
         let inner = inner.canonicalize().unwrap();
         for (cwd, title) in [(&repo, "a"), (&inner, "b"), (&home.join("other"), "c")] {

@@ -532,6 +532,8 @@ pub struct App {
     welcome_projects: Option<(String, Vec<crate::projects::Project>)>,
     /// The window's project (T44): this pane's folder, or — in a worktree's pane — the folder it was split from.
     pub project: std::path::PathBuf,
+    /// The project a helper in a copy works for (#142): the copy's own git folder would name the copy.
+    works_for: Option<std::path::PathBuf>,
     /// The highest image number sent: a message's images are numbered on from it when it goes.
     images_sent: u32,
     /// An image shown whole over the stream (T46), from a click or ⏎ on its picture.
@@ -816,6 +818,7 @@ impl App {
             search_texts: false,
             welcome_projects: None,
             project,
+            works_for: None,
             images_sent: 0,
             picture_view: None,
             switch_note: None,
@@ -844,13 +847,26 @@ impl App {
         }
     }
 
-    /// Goes on from `conversation`, which the host kept (a card's pane opened again): shown as an opened session.
-    pub fn go_on_from(&mut self, conversation: Vec<Message>) {
+    /// This pane's sessions belong to `project`, whatever its folder says: the one it has and every later one.
+    pub fn work_for(&mut self, project: std::path::PathBuf) {
+        self.session.project = Some(project.clone());
+        self.works_for = Some(project);
+    }
+
+    /// A session of this pane's without a word in it yet.
+    fn new_session(&self) -> Session {
         let mut session = Session::new(
             &self.parts.config.cwd,
             &self.engine.provider,
             self.engine.model_name(),
         );
+        session.project.clone_from(&self.works_for);
+        session
+    }
+
+    /// Goes on from `conversation`, which the host kept (a card's pane opened again): shown as an opened session.
+    pub fn go_on_from(&mut self, conversation: Vec<Message>) {
+        let mut session = self.new_session();
         session.title = conversation
             .iter()
             .find(|message| message.role == glut::model::Role::User)
@@ -4193,11 +4209,7 @@ impl App {
                 self.usage = Usage::default();
                 self.meter = crate::meter::Meter::default();
                 self.review = crate::review::Review::default();
-                self.session = Session::new(
-                    &self.parts.config.cwd,
-                    &self.engine.provider,
-                    self.engine.model_name(),
-                );
+                self.session = self.new_session();
                 self.session_lock = None;
                 self.transcript = Transcript {
                     thinking: self.transcript.thinking,
@@ -5513,12 +5525,9 @@ impl App {
         if !self.parts.keep_sessions || at >= self.conversation.len() {
             return None;
         }
-        let mut branch = Session::new(
-            &self.parts.config.cwd,
-            &self.engine.provider,
-            self.engine.model_name(),
-        );
+        let mut branch = self.new_session();
         branch.parent = Some(self.session.id.clone());
+        branch.project.clone_from(&self.session.project);
         let base = if self.session.title.is_empty() {
             self.session
                 .marks
@@ -5733,12 +5742,9 @@ impl App {
             return self.transcript.note(tr!(fork_compacted), Tone::Fault);
         };
         self.keep();
-        let mut fork = Session::new(
-            &self.parts.config.cwd,
-            &self.engine.provider,
-            self.engine.model_name(),
-        );
+        let mut fork = self.new_session();
         fork.parent = Some(self.session.id.clone());
+        fork.project.clone_from(&self.session.project);
         // A fork is named for what it began from; a fork of a fork is no "(fork) (fork)".
         let base = if self.session.title.is_empty() {
             target.prompt.clone()
@@ -11212,8 +11218,13 @@ pub(crate) mod tests {
 
     #[test]
     fn projects_lists_the_folders_worked_in_pins_one_and_switches_to_the_chosen() {
-        let (mut app, _reports) = app();
-        let home = app.parts.home.clone();
+        let (mut parts, engine) = session::for_tests();
+        // A project's folder has its links resolved, and macOS's temp folder lies behind one.
+        std::fs::create_dir_all(&parts.home).unwrap();
+        let home = parts.home.canonicalize().unwrap();
+        parts.home = home.clone();
+        let (send, _reports) = mpsc::unbounded_channel();
+        let mut app = App::new(Arc::new(parts), engine, send);
         let (older, newer) = (home.join("older"), home.join("newer"));
         std::fs::create_dir_all(&older).unwrap();
         std::fs::create_dir_all(&newer).unwrap();

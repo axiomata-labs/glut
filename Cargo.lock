@@ -711,7 +711,7 @@ dependencies = [
 [[package]]
 name = "axiomata-plugin"
 version = "0.1.0"
-source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#e9756ebcb6534108a6763e590e555d47ed8f8860"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#709b1c3b119e22cb2b08b7525ff00527ca8c33c7"
 dependencies = [
  "reqwest",
  "semver",
@@ -721,6 +721,16 @@ dependencies = [
  "thiserror 2.0.20",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "axiomata-projects"
+version = "0.1.0"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#709b1c3b119e22cb2b08b7525ff00527ca8c33c7"
+dependencies = [
+ "axiomata-files",
+ "serde",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -2744,6 +2754,7 @@ name = "glut-app"
 version = "0.2.0"
 dependencies = [
  "axiomata-files",
+ "axiomata-projects",
  "chrono",
  "glut",
  "pulldown-cmark",

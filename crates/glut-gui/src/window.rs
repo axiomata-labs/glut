@@ -19,7 +19,6 @@ use glut_app::branch::Branch;
 use glut_app::held::{By, Held, Taken};
 use glut_app::host::{Host, Launch, Screen};
 use glut_app::meter::{self, Near};
-use glut_app::moved::{self, Lost};
 use glut_app::notify::{self, Choice};
 use glut_app::prefs::Prefs;
 use glut_app::session::{self, Engine, Parts, Report, TurnInput};
@@ -32,8 +31,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
 use schimmer::parts::{
-    ChatInput, ChatLog, ChatMessage, Dialog, DiffRow, Key, Notice, NoticeTone, ScrollArea, Toast,
-    show_toast, tip,
+    ChatInput, ChatLog, ChatMessage, Dialog, DiffRow, Key, Notice, NoticeTone, ScrollArea, tip,
 };
 use schimmer::shell::{Anchor, Float, Page, Palette, Rail, Shell, Slab};
 use schimmer::theme;
@@ -45,7 +43,6 @@ use tokio::task::JoinHandle;
 use crate::card;
 use crate::live::{Details, ENDING_LOOK, ENDING_WAIT, Inbox, Live, Wanted};
 use crate::look;
-use crate::lost;
 use crate::menus;
 use crate::panel::{self, Asked, SessionsPanel, Shown};
 use crate::pill::{self, Fit, Pill, Spend};
@@ -105,8 +102,6 @@ enum Stage {
     /// No project yet: the picker, and why the last folder was refused.
     Picking {
         projects: Vec<projects::Project>,
-        /// The folders that are gone while sessions of them are kept.
-        lost: Vec<Lost>,
         refused: Option<String>,
     },
     /// A project whose own `.glut/` brings something, not trusted yet: what trust would add, and since when the card
@@ -182,10 +177,6 @@ pub struct GlutWindow {
     /// The owner opened the panel in a window too narrow to keep it open by itself.
     panel_called: bool,
     narrow: bool,
-    /// The projects' page shows also the gone folders nobody has a place for.
-    all_lost: bool,
-    /// The search for the gone folders; a newer one replaces it.
-    looking: Option<Task<()>>,
     /// Where to go once the owner says the agent may be stopped for it.
     leaving: Option<Next>,
     /// Counts the kept sessions read from the disk: one another choice overtook is not opened.
@@ -240,7 +231,6 @@ pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut Ap
         cx.new(|cx| {
             let mut view = GlutWindow::new(home, runtime, window, cx);
             menus::bind(&cx.weak_entity(), cx);
-            view.look_for_lost(cx);
             if let Some(folder) = folder {
                 view.open_folder(folder, cx);
             }
@@ -259,6 +249,7 @@ pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut Ap
 impl GlutWindow {
     fn new(home: PathBuf, runtime: Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| ChatInput::state(t().placeholder, window, cx));
+        let projects = projects::list(&home);
         let settings = cx.new(|_| SettingsPage::new());
         // The tree's slab is drawn by the window: a pick or a fold draws it again.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
@@ -271,17 +262,18 @@ impl GlutWindow {
             project: None,
             panel_called: false,
             narrow: false,
-            all_lost: false,
-            looking: None,
             leaving: None,
             loads: 0,
             loading: None,
             covered: false,
             ending: Vec::new(),
-            stage: picking(&home, None),
             home,
             runtime,
             page: PageKind::Conversation,
+            stage: Stage::Picking {
+                projects,
+                refused: None,
+            },
             started: 0,
             carry: None,
             lapse: None,
@@ -346,7 +338,12 @@ impl GlutWindow {
                 return;
             }
         }
-        let project = projects::of(&wanted.folder, &self.home).project;
+        // A kept session holds its project: a helper's copy would name itself.
+        let project = wanted
+            .kept
+            .as_ref()
+            .and_then(|kept| kept.project.clone())
+            .unwrap_or_else(|| projects::of(&wanted.folder, &self.home).project);
         self.project = Some(project.clone());
         self.panel.update(cx, |panel, cx| panel.of(project, cx));
         // The terminal's rules, asked first: what the project's own `.glut/` would add once trusted, where it may be.
@@ -764,8 +761,8 @@ impl GlutWindow {
 
     /// Back to the project picker, saying why where a folder was refused.
     fn back_to_picker(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        self.leave(picking(&self.home, refused), cx);
-        self.look_for_lost(cx);
+        let projects = projects::list(&self.home);
+        self.leave(Stage::Picking { projects, refused }, cx);
         cx.notify();
     }
 
@@ -1286,12 +1283,7 @@ impl GlutWindow {
     }
 
     fn picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Stage::Picking {
-            projects,
-            lost,
-            refused,
-        } = &self.stage
-        else {
+        let Stage::Picking { projects, refused } = &self.stage else {
             return div().into_any_element();
         };
         let texts = t();
@@ -1328,8 +1320,7 @@ impl GlutWindow {
             .when(projects.is_empty(), |list| {
                 list.child(div().text_color(quiet).child(texts.projects_none))
             })
-            .children(rows)
-            .children(self.lost_section(lost, cx));
+            .children(rows);
         v_flex()
             .size_full()
             .p(px(PAD))
@@ -1351,175 +1342,6 @@ impl GlutWindow {
                 list,
             )))
             .into_any_element()
-    }
-
-    /// The folders that are gone while their sessions are kept, at the projects' end: the ones a place was found for,
-    /// the rest behind a key.
-    fn lost_section(&self, lost: &[Lost], cx: &mut Context<Self>) -> Option<AnyElement> {
-        if lost.is_empty() {
-            return None;
-        }
-        let texts = t();
-        let p = Palette::of(cx);
-        let (found, rest) = lost::parted(lost);
-        let more = (!rest.is_empty()).then(|| {
-            let says = if self.all_lost {
-                texts.lost_less.to_owned()
-            } else {
-                fill(texts.lost_more, &[("n", &rest.len())])
-            };
-            Key::new("lost-more", says)
-                .quiet()
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.all_lost = !view.all_lost;
-                    cx.notify();
-                }))
-        });
-        let shown = if self.all_lost { rest } else { Vec::new() };
-        let rows: Vec<AnyElement> = found
-            .into_iter()
-            .chain(shown)
-            .enumerate()
-            .map(|(at, gone)| self.lost_row(at, gone, &p, cx))
-            .collect();
-        Some(
-            v_flex()
-                .gap(px(GAP))
-                .items_start()
-                .pt(px(PAD))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(texts.lost_title),
-                )
-                .child(div().text_color(p.quiet).child(texts.lost_about))
-                .children(rows)
-                .children(more)
-                .into_any_element(),
-        )
-    }
-
-    /// A gone folder: its name, where it was and how many sessions it holds, and the keys that say where it lies now.
-    fn lost_row(&self, at: usize, gone: &Lost, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let where_it_was = format!(
-            "{} · {}",
-            lost::shown(&gone.folder, &self.home),
-            lost::counted(gone.sessions)
-        );
-        let found = gone.offered.clone().map(|to| {
-            let says = fill(t().lost_move, &[("folder", &lost::shown(&to, &self.home))]);
-            let from = gone.folder.clone();
-            Key::new(("lost-move", at), says).on_click(cx.listener(move |view, _, _, cx| {
-                view.bring_over(from.clone(), to.clone(), cx);
-            }))
-        });
-        let from = gone.folder.clone();
-        let choose = Key::new(("lost-choose", at), t().lost_choose)
-            .quiet()
-            .on_click(cx.listener(move |view, _, _, cx| view.choose_place(from.clone(), cx)));
-        let from = gone.folder.clone();
-        let hide = Key::new(("lost-hide", at), t().lost_hide)
-            .quiet()
-            .on_click(cx.listener(move |view, _, _, cx| view.hide_lost(from.clone(), cx)));
-        v_flex()
-            .gap(px(4.))
-            .items_start()
-            .child(project_name(&gone.folder))
-            .child(div().text_sm().text_color(p.quiet).child(where_it_was))
-            .child(
-                h_flex()
-                    .gap(px(GAP))
-                    .flex_wrap()
-                    .children(found)
-                    .child(choose)
-                    .child(hide),
-            )
-            .into_any_element()
-    }
-
-    /// Looks for the gone folders off the window's thread — every kept session is read for it, and a folder on a disk
-    /// that hangs would hold the window up — and shows them on the projects' page, where it still stands.
-    fn look_for_lost(&mut self, cx: &mut Context<Self>) {
-        let Stage::Picking { projects, .. } = &self.stage else {
-            return;
-        };
-        let (home, known) = (self.home.clone(), projects.clone());
-        let found = cx.background_spawn(async move { moved::lost(&home, &known) });
-        self.looking = Some(cx.spawn(async move |this, cx| {
-            let found = found.await;
-            this.update(cx, |view, cx| {
-                if let Stage::Picking { lost, .. } = &mut view.stage {
-                    *lost = found;
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
-    }
-
-    /// The gone folder `folder` off the projects' page, with a hint that offers to undo it.
-    fn hide_lost(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        let home = self.home.clone();
-        let change = |show: bool, folder: &Path, home: &Path| {
-            let mut picks = projects::Picks::read(home)?;
-            if show {
-                picks.show(folder);
-            } else {
-                picks.hide(folder, chrono::Utc::now());
-            }
-            picks.save(home)
-        };
-        if let Err(reason) = change(false, &folder, &home) {
-            return panel::grave(text::clean(&reason), cx);
-        }
-        self.back_to_picker(None, cx);
-        let this = cx.entity().downgrade();
-        let says = fill(t().lost_hidden, &[("name", &project_name(&folder))]);
-        let toast = Toast::new(says, t().dismiss).key(t().undo, move |_, cx| {
-            if let Err(reason) = change(true, &folder, &home) {
-                panel::grave(text::clean(&reason), cx);
-            }
-            this.update(cx, |view, cx| {
-                if matches!(view.stage, Stage::Picking { .. }) {
-                    view.back_to_picker(None, cx);
-                }
-            })
-            .ok();
-        });
-        show_toast(toast, cx);
-    }
-
-    /// The sessions of the gone folder `from` brought to `to`; the projects' page, where it still stands, shows it.
-    fn bring_over(&mut self, from: PathBuf, to: PathBuf, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let then = Rc::new(move |cx: &mut App| {
-            this.update(cx, |view, cx| {
-                if matches!(view.stage, Stage::Picking { .. }) {
-                    view.back_to_picker(None, cx);
-                }
-                view.panel.update(cx, |panel, cx| panel.refresh(cx));
-            })
-            .ok();
-        });
-        lost::take_over(self.home.clone(), from, to, then, cx);
-    }
-
-    /// The system's dialog for where the gone folder `from` lies now.
-    fn choose_place(&mut self, from: PathBuf, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        files::open(
-            &Pick::folder().prompt(t().lost_choose_prompt),
-            cx,
-            move |answer, cx| match answer {
-                Ok(paths) => {
-                    if let Some(to) = paths.into_iter().flatten().next() {
-                        this.update(cx, |view, cx| view.bring_over(from, to, cx))
-                            .ok();
-                    }
-                }
-                Err(err) => panel::grave(text::clean(&err.to_string()), cx),
-            },
-        );
     }
 
     fn conversation(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1909,15 +1731,6 @@ fn talk_page(log: AnyElement, card: Option<AnyElement>, foot: AnyElement) -> Any
         .children(card)
         .child(foot)
         .into_any_element()
-}
-
-/// The projects' page as the disk says now, with why a folder was refused; the gone folders come after.
-fn picking(home: &Path, refused: Option<String>) -> Stage {
-    Stage::Picking {
-        projects: projects::list(home),
-        lost: Vec::new(),
-        refused,
-    }
 }
 
 /// `kept` in the folder it worked in — in `project` where that is gone.
@@ -2435,7 +2248,10 @@ mod card_tests {
     ) {
         let home = scratch("reading-home");
         let project = home.join("project");
-        std::fs::create_dir_all(project.join(".git")).expect("a repository");
+        for part in ["objects", "refs"] {
+            std::fs::create_dir_all(project.join(".git").join(part)).expect("a repository");
+        }
+        std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").expect("its head");
         let inner = project.join("inner");
         std::fs::create_dir_all(&inner).expect("a folder");
         let gone = kept(&home, &inner, "gone");
@@ -2482,51 +2298,6 @@ mod card_tests {
         // One that cannot be read leaves the window where it was.
         opened.ask_window(Asked::Open("no-such".into()));
         assert_eq!(opened.stage(), "starting there");
-        std::fs::remove_dir_all(&home).ok();
-    }
-
-    #[gpui_kit::test]
-    fn the_projects_page_brings_a_moved_projects_sessions_over(cx: &mut TestAppContext) {
-        let home = scratch("moved-home");
-        let old = home.join("Documents/app");
-        std::fs::create_dir_all(old.join(".git")).expect("a repository");
-        kept(&home, &old, "kept");
-        let new = home.join("app");
-        std::fs::rename(&old, &new).expect("moved");
-        let mut opened = Opened::with(home.clone(), cx);
-        opened
-            .view
-            .update(opened.visual, |view, cx| view.look_for_lost(cx));
-        let listed = |opened: &mut Opened| {
-            opened.settled();
-            opened
-                .view
-                .read_with(opened.visual, |view, _| match &view.stage {
-                    Stage::Picking { projects, lost, .. } => {
-                        let offered = lost.iter().map(|lost| lost.offered.clone()).collect();
-                        (projects.len(), offered)
-                    }
-                    _ => (0, Vec::new()),
-                })
-        };
-        assert_eq!(listed(&mut opened), (0, vec![Some(new.clone())]));
-        opened.view.update(opened.visual, |view, cx| {
-            view.bring_over(old.clone(), new.clone(), cx);
-        });
-        assert_eq!(listed(&mut opened), (1, Vec::new()));
-        // A folder the owner deleted on purpose is taken off the page.
-        let gone = home.join("scratch");
-        std::fs::create_dir_all(&gone).expect("a folder");
-        kept(&home, &gone, "scratch");
-        std::fs::remove_dir_all(&gone).expect("gone");
-        opened
-            .view
-            .update(opened.visual, |view, cx| view.back_to_picker(None, cx));
-        assert_eq!(listed(&mut opened), (1, vec![None]));
-        opened
-            .view
-            .update(opened.visual, |view, cx| view.hide_lost(gone.clone(), cx));
-        assert_eq!(listed(&mut opened), (1, Vec::new()));
         std::fs::remove_dir_all(&home).ok();
     }
 

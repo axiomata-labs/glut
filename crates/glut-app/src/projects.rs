@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use axiomata_projects::project_of;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -120,18 +121,6 @@ impl Picks {
         true
     }
 
-    /// `folder` shown again.
-    pub fn show(&mut self, folder: &Path) {
-        self.hidden.retain(|hidden| hidden.folder != folder);
-    }
-
-    /// Whether the owner hid `folder` after `last`, when a session of it was last saved.
-    pub fn hides(&self, folder: &Path, last: DateTime<Utc>) -> bool {
-        self.hidden
-            .iter()
-            .any(|hidden| hidden.folder == folder && last <= hidden.at)
-    }
-
     /// `folder` hidden from the list from `now` on — unpinned with it.
     pub fn hide(&mut self, folder: &Path, now: DateTime<Utc>) {
         self.pinned.retain(|pinned| pinned != folder);
@@ -195,70 +184,64 @@ pub struct Belongs {
 
 /// The project `folder` belongs to: its git repository's main folder, or itself where there is none — nor one worth
 /// the name: an owner who keeps the home folder in git has not made everything below it one project.
+///
+/// Asked as a session is first kept, which then holds the answer: its project stays when its folder goes.
 pub fn of(folder: &Path, home: &Path) -> Belongs {
-    let own = Belongs {
-        project: folder.to_path_buf(),
-        branch: None,
-    };
-    if !folder.is_dir() {
-        return own;
-    }
-    match branch::standing(folder) {
-        Some(standing) if !home_or_above(&standing.main, home) => Belongs {
-            project: standing.main,
-            branch: standing.worktree,
+    match project_of(folder, home) {
+        Some(project) => Belongs {
+            branch: branch::of_worktree(folder, project.folder()),
+            project: project.folder().to_path_buf(),
         },
-        _ => own,
+        None => Belongs {
+            project: folder.to_path_buf(),
+            branch: None,
+        },
     }
-}
-
-/// Whether `folder` is the owner's `home` or holds it.
-fn home_or_above(folder: &Path, home: &Path) -> bool {
-    home.starts_with(folder)
-        || home
-            .canonicalize()
-            .is_ok_and(|home| home.starts_with(folder))
 }
 
 /// The projects of many sessions: each folder is looked at once.
 #[derive(Debug)]
 pub(crate) struct Belonging<'a> {
     home: &'a Path,
-    /// `None` for a folder that is gone.
-    seen: HashMap<PathBuf, Option<Belongs>>,
+    /// Whether each folder is still there.
+    there: HashMap<PathBuf, bool>,
+    /// The projects of the folders whose sessions hold none.
+    found: HashMap<PathBuf, Belongs>,
 }
 
 impl<'a> Belonging<'a> {
     pub(crate) fn new(home: &'a Path) -> Self {
         Self {
             home,
-            seen: HashMap::new(),
+            there: HashMap::new(),
+            found: HashMap::new(),
         }
     }
 
-    /// The project of the session `head`, and whether its folder is still there. One whose folder is gone stays with
-    /// the project it was kept with.
+    /// The project of the session `head`, and whether its folder is still there. The project it was kept with stands;
+    /// only a session from before Glut kept one is asked by its folder.
     pub(crate) fn of(&mut self, head: &Head) -> (Belongs, bool) {
-        let home = self.home;
-        let found = self
-            .seen
+        let there = *self
+            .there
             .entry(head.cwd.clone())
-            .or_insert_with(|| head.cwd.is_dir().then(|| of(&head.cwd, home)));
-        match found {
-            Some(belongs) => (belongs.clone(), true),
-            None => (
-                Belongs {
-                    project: head.project.clone().unwrap_or_else(|| head.cwd.clone()),
-                    branch: head.branch.clone(),
-                },
-                false,
-            ),
-        }
+            .or_insert_with(|| head.cwd.is_dir());
+        let belongs = match &head.project {
+            Some(project) => Belongs {
+                project: project.clone(),
+                branch: head.branch.clone(),
+            },
+            None => self
+                .found
+                .entry(head.cwd.clone())
+                .or_insert_with(|| of(&head.cwd, self.home))
+                .clone(),
+        };
+        (belongs, there)
     }
 }
 
 /// Whether `folder` is one of Glut's own worktrees, below the owner's `home`.
-pub(crate) fn is_worktree(home: &Path, folder: &Path) -> bool {
+fn is_worktree(home: &Path, folder: &Path) -> bool {
     folder.starts_with(home.join(WORKTREES))
 }
 
@@ -392,6 +375,76 @@ mod tests {
         .unwrap();
     }
 
+    /// A git repository in `folder`, as far as its files tell.
+    fn repository(folder: &Path) {
+        for part in ["objects", "refs"] {
+            std::fs::create_dir_all(folder.join(".git").join(part)).unwrap();
+        }
+        std::fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    #[test]
+    fn a_worktree_is_its_repositorys_project_on_its_branch() {
+        let home = home("worktree");
+        let (main, tree) = (home.join("main"), home.join("tree"));
+        let record = main.join(".git/worktrees/tree");
+        repository(&main);
+        for folder in [&record, &tree.join("src")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let link = format!("gitdir: {}\n", record.display());
+        std::fs::write(tree.join(".git"), link).unwrap();
+        std::fs::write(record.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            record.join("gitdir"),
+            format!("{}\n", tree.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(record.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        let of_main = |branch: Option<&str>| Belongs {
+            project: main.clone(),
+            branch: branch.map(str::to_owned),
+        };
+        assert_eq!(of(&main, &home), of_main(None));
+        assert_eq!(of(&tree.join("src"), &home), of_main(Some("feature")));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_session_keeps_the_project_it_was_made_in() {
+        let home = home("kept");
+        let (research, copy) = (home.join("dev/research"), home.join("copy"));
+        std::fs::create_dir_all(&research).unwrap();
+        repository(&copy);
+        let save = |cwd: &Path, project: Option<&Path>| {
+            let mut session = Session::new(cwd, "p", "m");
+            session.project = project.map(Path::to_path_buf);
+            session.conversation = vec![glut::Message::user("hello")];
+            session.save(&home).unwrap();
+            session
+        };
+        // A folder without git is a project of its own — the home folder's git is not its, nor that one's branch —, and
+        // stays it with a repository made around it later.
+        repository(&home);
+        let mut session = save(&research, None);
+        assert_eq!(session.project.as_ref(), Some(&research));
+        assert_eq!(session.branch, None);
+        repository(&home.join("dev"));
+        assert_eq!(of(&research, &home).project, home.join("dev"));
+        session.save(&home).unwrap();
+        assert_eq!(session.project.as_ref(), Some(&research));
+        assert_eq!(session.copy().project, session.project);
+        // A helper's copy is a repository of its own; its session is the project's it was given, the copy gone too.
+        save(&copy, Some(&research));
+        std::fs::remove_dir_all(&copy).unwrap();
+        let listed: Vec<_> = list(&home)
+            .into_iter()
+            .map(|project| (project.folder, project.sessions))
+            .collect();
+        assert_eq!(listed, [(research, 2)]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn the_folders_of_the_sessions_newest_first_pinned_on_top_hidden_until_worked_in_again() {
         let home = home("list");
@@ -434,9 +487,11 @@ mod tests {
         let home = home("repo");
         let repo = home.join("dev/repo");
         let (inner, plain) = (repo.join("src"), home.join("plain"));
-        for folder in [&repo.join(".git"), &home.join(".git"), &inner, &plain] {
+        for folder in [&inner, &plain] {
             std::fs::create_dir_all(folder).unwrap();
         }
+        repository(&repo);
+        repository(&home);
         kept(&home, &repo, 5);
         kept(&home, &inner, 3);
         kept(&home, &plain, 9);
