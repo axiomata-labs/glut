@@ -15,7 +15,8 @@ authors = ["Roman Thimian"]
 # it, `.cargo/config.toml` (local, not checked in) patches this source to the checkout next door.
 axiomata-files = { version = "0.1.0", git = "https://github.com/axiomata-labs/Axiomata-Foundation", branch = "main" }
 # Plugins: WebAssembly components on the shared host of the Axiomata apps (glut-notes/plans/glut-plugins.md).
-axiomata-plugin = { version = "0.1.0", git = "https://github.com/axiomata-labs/Axiomata-Foundation", branch = "main" }
+# From crates.io here: the Foundation's main holds a newer interface under the same number.
+axiomata-plugin = "0.1.1"
 tokio = { version = "1", features = ["rt-multi-thread", "process", "time", "fs", "io-util", "macros", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -31,7 +32,7 @@ globset = "0.4"
 reqwest = { version = "0.12", default-features = false }
 # Glut 2's code mode (G2): QuickJS, compiled in. `futures` turns an async Rust function into a
 # JavaScript promise (a tool call from a script); `parallel` makes the runtime Send, so a run stays a Send future.
-rquickjs = { version = "0.14", default-features = false, features = ["std", "futures", "parallel"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "futures", "parallel"] }
 # HTML → Markdown for Glut's `web_fetch` (W1): a turndown port, no JavaScript runtime.
 htmd = "0.5.6"
 # Process groups and files opened without following a link; `glut` adds the features it needs.

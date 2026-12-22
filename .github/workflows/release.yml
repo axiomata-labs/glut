@@ -86,6 +86,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: axiomata-labs/Axiomata-Foundation
+          # The commit 0.2.0 was built with: a security release takes no other change of the file service along.
+          ref: d3f6aa797703eac296e81f89e44f5946715e90d1
           path: Axiomata-Foundation
           token: ${{ secrets.FOUNDATION_TOKEN || github.token }}
           persist-credentials: false

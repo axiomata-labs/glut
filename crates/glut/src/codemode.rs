@@ -11,8 +11,14 @@
 //!   script pending with no request open (there are no timers that could still settle it).
 //! * **Limits (G9)**: 256 MB per script, two scripts at a time per process, no time or call limit of its own — the run's
 //!   deadline and its cancel interrupt a script, a busy loop included.
+//! * **The engine is no wall**: its memory errors (RUSTSEC-2026-0709, 2026-12) are this process's. Keep `rquickjs` at
+//!   the newest release. Nor can Glut end every script for certain: the engine goes on after an interrupt in places. The
+//!   ways a script takes by accident are closed ([`Engine`], the prelude), not every one written on purpose — a queued
+//!   job that keeps making promises whose executors loop, a `length` that changes after the guard read it. Only a
+//!   patched engine or a process of its own would close those.
 
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -20,7 +26,8 @@ use std::time::Instant;
 use rquickjs::context::intrinsic;
 use rquickjs::prelude::Async;
 use rquickjs::{
-    AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Function, Promise, Value as JsValue,
+    AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Function, JobError, Promise,
+    Value as JsValue, qjs,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -33,6 +40,10 @@ pub(crate) const NAME: &str = "codemode";
 
 /// Memory one script may use (G9, as Pi).
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
+/// What a script's memory limit grows by with each interrupt ([`Engine::end`]).
+const INTERRUPT_BYTES: usize = 64 * 1024;
+/// The most the interrupts add to it together: a script that goes on all the same must not take the machine's memory.
+const MAX_INTERRUPT_BYTES: usize = 16 * 1024 * 1024;
 /// Scripts running at once in this process (G9, as Pi): each holds a whole JavaScript runtime.
 const MAX_SCRIPTS: usize = 2;
 /// What a script's output may hand back, in characters (~10k tokens, G9); beyond it head and tail stay, the whole goes
@@ -57,9 +68,9 @@ static SCRIPTS: Semaphore = Semaphore::const_new(MAX_SCRIPTS);
 
 /// The JavaScript a script gets: everything QuickJS offers **but regular expressions** (neither `RegExp` nor the
 /// compiler regex literals need). The bundled quickjs-ng has an open advisory, GHSA-rxpx-wj25-jhqq (2026-07): compiling
-/// a regex after an out-of-memory writes past its buffer — in this process, from a script a prompt can steer. No fixed
-/// release exists yet (rquickjs 0.14.0, quickjs-ng snapshot ~0.16.2); bring them back once one does. A script uses the
-/// string methods instead.
+/// a regex after an out-of-memory writes past its buffer — in this process, from a script a prompt can steer. Whether
+/// rquickjs 0.15.0's snapshot holds its fix is not checked; bring them back only once it is. A script uses the string
+/// methods instead.
 type Intrinsics = (
     intrinsic::Date,
     intrinsic::Eval,
@@ -141,6 +152,12 @@ pub(crate) struct Interrupt {
     pub stop: Arc<AtomicBool>,
     pub cancelled: Box<dyn Fn() -> bool + Send + Sync>,
     pub deadline: Instant,
+}
+
+impl Interrupt {
+    fn over(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || (self.cancelled)() || Instant::now() >= self.deadline
+    }
 }
 
 /// How a script ended: whether it succeeded, and the text for the model.
@@ -333,6 +350,30 @@ fn strip_fence(code: &str) -> &str {
 
 /// The JavaScript every script runs behind: the globals, built on the few Rust functions below.
 const PRELUDE: &str = r#"
+// Setting the first leaks its old value, and the engine aborts Glut's process over a leak when the script ends; a
+// function in either is called where the interrupt gets lost.
+for (const [name, value] of [["stackTraceLimit", 10], ["prepareStackTrace", undefined]])
+  Object.defineProperty(Error, name, { value, writable: false, configurable: false });
+// Builtins that walk an array's length natively never meet the interrupt: a long one would hold the run's thread past
+// its deadline and a stop. No real array of a script comes near this length.
+(() => {
+  const MAX_LENGTH = 5000000;
+  const guard = (owner, name, lengthOf) => {
+    const original = owner[name];
+    if (typeof original !== "function") return;
+    Object.defineProperty(owner, name, {
+      value: function (...a) {
+        if (lengthOf(this, a) > MAX_LENGTH) throw new RangeError("arrays longer than 5000000 are not supported");
+        return original.apply(this, a);
+      },
+      writable: true, configurable: true,
+    });
+  };
+  const length = (x) => { try { return Number(x?.length) || 0; } catch (_) { return Infinity; } };
+  for (const name of Object.getOwnPropertyNames(Array.prototype))
+    if (name !== "constructor") guard(Array.prototype, name, (self) => length(self));
+  guard(Array, "from", (_, a) => length(a[0]));
+})();
 globalThis.__str = (v) => typeof v === "string" ? v : (v === undefined ? "undefined" : (JSON.stringify(v, null, 2) ?? String(v)));
 globalThis.text = (...a) => __emit(a.map(__str).join(" "));
 globalThis.console = Object.freeze({
@@ -372,17 +413,23 @@ pub(crate) async fn run(
         Err(err) => return failed(format!("the script runtime could not start: {err}")),
     };
     runtime.set_memory_limit(MEMORY_LIMIT_BYTES).await;
-    runtime
-        .set_interrupt_handler(Some(Box::new(move || {
-            interrupt.stop.load(Ordering::SeqCst)
-                || (interrupt.cancelled)()
-                || Instant::now() >= interrupt.deadline
-        })))
-        .await;
     let context = match AsyncContext::custom::<Intrinsics>(&runtime).await {
         Ok(context) => context,
         Err(err) => return failed(format!("the script runtime could not start: {err}")),
     };
+    let mut engine = context.with(|ctx| Engine::of(&ctx)).await;
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let noted = Arc::clone(&interrupted);
+    runtime
+        .set_interrupt_handler(Some(Box::new(move || {
+            let over = interrupt.over();
+            if over {
+                noted.store(true, Ordering::SeqCst);
+                engine.end();
+            }
+            over
+        })))
+        .await;
     let output: Arc<Mutex<Vec<String>>> = Arc::default();
     let staged: Kept = Arc::new(Mutex::new(
         kept.lock().unwrap_or_else(|p| p.into_inner()).clone(),
@@ -390,11 +437,21 @@ pub(crate) async fn run(
     let result = {
         let output = Arc::clone(&output);
         let staged = Arc::clone(&staged);
-        context
+        let evaluated = context
             .async_with(async move |ctx| {
                 evaluate(ctx, code, catalog, output, staged, requests).await
             })
-            .await
+            .await;
+        match evaluated {
+            Ok(result) => result,
+            Err(job) => Err(reason(&context, &job).await),
+        }
+    };
+    // An interrupted script did not finish, even if it swallowed the interrupt and returned.
+    let result = if interrupted.load(Ordering::SeqCst) {
+        Err("interrupted: its time ran out, or it was stopped".into())
+    } else {
+        result
     };
     let mut text = output.lock().unwrap_or_else(|p| p.into_inner()).join("\n");
     let ok = match result {
@@ -427,6 +484,88 @@ pub(crate) async fn run(
     }
 }
 
+/// The engine a script runs in, for its interrupt handler: what ends a script the interrupt alone does not. Thrown
+/// inside a `Promise`'s executor or a `then`, the engine turns the interrupt into a rejected promise and goes on, so a
+/// script that keeps calling such functions would hold the run's thread forever. After Foundation's `axiomata-script`
+/// (aa0c071), which code mode is to move to: a fix belongs there first.
+struct Engine {
+    context: NonNull<qjs::JSContext>,
+    memory_bytes: usize,
+    /// Whether the job that ends the script is queued.
+    ending: bool,
+}
+
+// SAFETY: the pointer is used only in the runtime's own interrupt handler, which the engine calls on the thread that
+// runs it, under the runtime's lock.
+unsafe impl Send for Engine {}
+
+impl Engine {
+    fn of(ctx: &Ctx<'_>) -> Self {
+        Self {
+            context: ctx.as_raw(),
+            memory_bytes: MEMORY_LIMIT_BYTES,
+            ending: false,
+        }
+    }
+
+    /// Ends the script as far as the engine lets a host do it, by two means. Its stack is taken, so that a function
+    /// called from another fails instead of running until the next interrupt. And a job that fails is queued: the jobs
+    /// stop there, however many the script queues after it.
+    fn end(&mut self) {
+        // SAFETY: called from the interrupt handler of this context's runtime, so both are alive and this thread has
+        // the lock. The limits are numbers the engine sets; a stack of 0 would mean none, hence one byte. The job takes
+        // no arguments, and the engine frees it with the runtime should it never run.
+        unsafe {
+            let context = self.context.as_ptr();
+            let runtime = qjs::JS_GetRuntime(context);
+            qjs::JS_SetMaxStackSize(runtime, 1);
+            // Room for the interrupt's error, each time: without it the engine throws `null`, which a script can catch.
+            self.memory_bytes =
+                (self.memory_bytes + INTERRUPT_BYTES).min(MEMORY_LIMIT_BYTES + MAX_INTERRUPT_BYTES);
+            qjs::JS_SetMemoryLimit(runtime, self.memory_bytes as _);
+            if !self.ending {
+                self.ending =
+                    qjs::JS_EnqueueJob(context, Some(ending_job), 0, std::ptr::null_mut()) == 0;
+            }
+        }
+    }
+}
+
+/// The job that ends an interrupted script: it fails, and a failed job ends the evaluation.
+unsafe extern "C" fn ending_job(
+    context: *mut qjs::JSContext,
+    _: std::ffi::c_int,
+    _: *mut qjs::JSValue,
+) -> qjs::JSValue {
+    // SAFETY: the engine calls a job with its live context; the text is a constant without a placeholder.
+    unsafe { qjs::JS_ThrowInternalError(context, c"interrupted".as_ptr()) }
+}
+
+/// What a failed job threw: the interrupt, or an error where no script could catch it — in a callback of
+/// `queueMicrotask` or of a `FinalizationRegistry`. Either ends the script.
+async fn reason(context: &AsyncContext, job: &JobError) -> String {
+    context
+        .with(|ctx| match job.into_value(&ctx) {
+            Ok(thrown) => said(CaughtError::from_error(&ctx, ctx.throw(thrown))),
+            Err(_) => job.to_string(),
+        })
+        .await
+}
+
+/// An error as the model reads it. A thrown value that is no `Error` is named only if it is a string, a number or a
+/// boolean: `rquickjs` would print an object's address in this process's memory.
+fn said(error: CaughtError<'_>) -> String {
+    let CaughtError::Value(value) = error else {
+        return error.to_string();
+    };
+    value
+        .as_string()
+        .and_then(|text| text.to_string_lossy().ok())
+        .or_else(|| value.as_number().map(|number| number.to_string()))
+        .or_else(|| value.as_bool().map(|truth| truth.to_string()))
+        .unwrap_or_else(|| "it threw a value that is no Error".into())
+}
+
 fn failed(reason: String) -> Ended {
     Ended {
         ok: false,
@@ -446,23 +585,13 @@ async fn evaluate<'js>(
     install(&ctx, catalog, output, kept, requests)
         .map_err(|err| format!("the script runtime could not start: {err}"))?;
     let source = format!("(async () => {{\n{code}\n}})()");
-    let promise: Promise = ctx
-        .eval(source)
-        .catch(&ctx)
-        .map_err(|err| err.to_string())?;
-    let value: JsValue = promise
-        .into_future()
-        .await
-        .catch(&ctx)
-        .map_err(|err| err.to_string())?;
+    let promise: Promise = ctx.eval(source).catch(&ctx).map_err(said)?;
+    let value: JsValue = promise.into_future().await.catch(&ctx).map_err(said)?;
     if value.is_undefined() {
         return Ok(None);
     }
     let shown: Function = ctx.globals().get("__str").map_err(|err| err.to_string())?;
-    let text: String = shown
-        .call((value,))
-        .catch(&ctx)
-        .map_err(|err| err.to_string())?;
+    let text: String = shown.call((value,)).catch(&ctx).map_err(said)?;
     Ok(Some(text))
 }
 
@@ -775,6 +904,203 @@ mod tests {
             "{}",
             ended.text
         );
+    }
+
+    #[tokio::test]
+    async fn a_busy_loop_after_an_await_ends_at_the_deadline_too() {
+        let (tx, _rx) = mpsc::channel(8);
+        let ended = run(
+            "text('before'); await null; while (true) {}".into(),
+            Arc::default(),
+            Kept::default(),
+            ResultStore::new("t"),
+            Interrupt {
+                stop: Arc::default(),
+                cancelled: Box::new(|| false),
+                deadline: Instant::now() + std::time::Duration::from_millis(200),
+            },
+            tx,
+        )
+        .await;
+        assert!(
+            !ended.ok && ended.text.contains("before") && ended.text.contains("interrupted"),
+            "{}",
+            ended.text
+        );
+    }
+
+    /// Runs `code` with 200 ms to live, on a thread of its own: a script that goes on would hold its thread, with every
+    /// timer on it. `None` if it still runs long after.
+    fn past_its_deadline(code: &'static str, kept: Kept) -> Option<Ended> {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (tx, _rx) = mpsc::channel(8);
+            let interrupt = Interrupt {
+                stop: Arc::default(),
+                cancelled: Box::new(|| false),
+                deadline: Instant::now() + std::time::Duration::from_millis(200),
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let store = ResultStore::new("t");
+            let ended =
+                runtime.block_on(run(code.into(), Arc::default(), kept, store, interrupt, tx));
+            let _ = done.send(ended);
+        });
+        ended.recv_timeout(std::time::Duration::from_secs(20)).ok()
+    }
+
+    /// The engine turns an interrupt inside an executor or a `then` into a rejected promise, and a native walk over an
+    /// array never meets one.
+    #[test]
+    fn a_script_that_swallows_the_interrupt_ends_all_the_same() {
+        for code in [
+            "text('a'); for (;;) new Promise(() => { for (;;) {} });",
+            "text('a'); const t = { then() { for (;;) {} } }; \
+             const again = () => { Promise.resolve(t).catch(again); }; again(); for (;;) await null;",
+            "text('a'); for (;;) new Promise((done) => done({ get then() { for (;;) {} } }));",
+            "text('a'); await null; for (;;) { try { new Promise(() => { for (;;) {} }); } catch {} }",
+            "text('a'); const deep = () => { for (;;) { try { new Promise(deep); } catch {} } }; deep();",
+            "text('a'); const again = async () => { for (;;) { try { await { then() { for (;;) {} } }; } catch {} } }; \
+             await Promise.all([again(), again(), again()]);",
+            // A chain of jobs, each queuing the next before it loops.
+            "text('a'); const t = { then(done) { done(t); for (;;) {} } }; await t;",
+            // The same with its memory full.
+            "text('a'); const held = []; try { for (;;) held.push(new Array(1000).fill(0)); } catch {} \
+             held.length -= 2; const t = { then(done) { done(t); for (;;) {} } }; await t;",
+            // What the engine calls while it makes an error.
+            "text('a'); try { Error.prepareStackTrace = () => { for (;;) {} }; } catch {} \
+             for (;;) { try { null.x } catch {} }",
+            "text('a'); try { Error.stackTraceLimit = { valueOf() { for (;;) {} } }; } catch {} \
+             for (;;) { try { null.x } catch {} }",
+            "text('a'); for (;;) { try { Array.prototype.reverse.call({ length: 2 ** 53 - 1 }); } catch {} }",
+        ] {
+            let ended = past_its_deadline(code, Kept::default())
+                .unwrap_or_else(|| panic!("runs on: {code}"));
+            assert!(
+                !ended.ok && ended.text.starts_with("a\nScript error: interrupted"),
+                "{code}: {}",
+                ended.text
+            );
+        }
+    }
+
+    #[test]
+    fn an_interrupted_script_that_returns_did_not_finish() {
+        let kept = Kept::default();
+        let code = "store('k', 1); await null; new Promise(() => { for (;;) {} });";
+        let ended = past_its_deadline(code, Arc::clone(&kept)).expect("runs on");
+        assert!(!ended.ok, "{}", ended.text);
+        assert!(kept.lock().unwrap().is_empty());
+    }
+
+    /// Setting the first twice aborted the process when the script ended.
+    #[tokio::test]
+    async fn how_errors_are_made_is_not_the_scripts_to_change() {
+        let ended = script(
+            r#"for (const value of [{}, 0]) { try { Error.stackTraceLimit = value; } catch {} }
+               for (const name of ["stackTraceLimit", "prepareStackTrace"]) {
+                   try { Object.defineProperty(Error, name, { value: 1 }); text("changed"); } catch {}
+                   try { delete Error[name]; text("deleted"); } catch {}
+               }
+               return [Error.stackTraceLimit, typeof Error.prepareStackTrace].join(" ");"#,
+            Kept::default(),
+        )
+        .await;
+        assert!(
+            ended.ok && ended.text.ends_with("10 undefined"),
+            "{}",
+            ended.text
+        );
+        assert!(!ended.text.contains("changed"), "{}", ended.text);
+    }
+
+    #[tokio::test]
+    async fn arrays_work_up_to_a_length_no_script_needs() {
+        let ended = script(
+            "return [[3, 1, 2].sort().join(''), Array.from({length: 3}, (_, i) => i).length, \
+             new Array(4000000).fill(1).indexOf(2)].join(' ')",
+            Kept::default(),
+        )
+        .await;
+        assert_eq!(ended.text, "123 3 -1");
+        let long = script("return new Array(5000001).fill(1)", Kept::default()).await;
+        assert!(
+            !long.ok && long.text.contains("not supported"),
+            "{}",
+            long.text
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thrown_value_shows_no_address_of_the_process() {
+        for (thrown, says) in [
+            ("{}", "it threw a value that is no Error"),
+            ("'plain'", "plain"),
+            ("42", "42"),
+            ("false", "false"),
+            ("new Error('why')", "Error: why"),
+        ] {
+            for code in [
+                format!("throw {thrown};"),
+                format!("queueMicrotask(() => {{ throw {thrown}; }}); await null; await null;"),
+            ] {
+                let ended = script(&code, Kept::default()).await;
+                assert!(
+                    !ended.ok
+                        && ended.text.starts_with(&format!("Script error: {says}"))
+                        && !ended.text.contains("0x"),
+                    "{code}: {}",
+                    ended.text
+                );
+            }
+        }
+    }
+
+    /// An error thrown where nothing can catch it ends the script and is said, never lost.
+    #[tokio::test]
+    async fn an_error_in_a_queued_job_fails_the_script() {
+        let ended = script(
+            "text('before'); queueMicrotask(() => { throw new Error('boom') }); await null; await null; return 'ok'",
+            Kept::default(),
+        )
+        .await;
+        assert!(
+            !ended.ok && ended.text.contains("before") && ended.text.contains("boom"),
+            "{}",
+            ended.text
+        );
+    }
+
+    /// RUSTSEC-2026-0709, by quickjs-ng's own cases: `clear` freed a record an iterator still held, `unregister` an
+    /// entry it had yet to visit.
+    #[tokio::test]
+    async fn clearing_what_an_iterator_or_a_registry_still_holds_is_safe() {
+        let ended = script(
+            r#"
+            for (let round = 0; round < 50; round++) {
+                const m = new Map([["a", 0], ["b", 0]]);
+                let it = m.keys();
+                it.next(); it.next();
+                m.delete("b"); m.set("a", it);
+                it = null;
+                m.clear();
+                const registry = new FinalizationRegistry(() => {});
+                const token = {}, first = {};
+                let second = {};
+                registry.register(first, second, token);
+                registry.register(second, 42, token);
+                second = undefined;
+                if (m.size !== 0 || !registry.unregister(token)) throw new Error("wrong");
+            }
+            return "held";
+            "#,
+            Kept::default(),
+        )
+        .await;
+        assert!(ended.ok && ended.text == "held", "{}", ended.text);
     }
 
     #[test]

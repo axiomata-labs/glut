@@ -401,6 +401,11 @@ heap-write advisory in its regex compiler (GHSA-rxpx-wj25-jhqq). `RegExp` and re
 scripts until a fixed engine ships. `cargo audit` does not see GitHub-only advisories; watch for this one yourself if
 you build Glut.
 
+**A script in code mode can hold Glut up.** Scripts run inside Glut's own process. The run's time limit and your stop
+end them, a busy loop included, but a script written for it can still keep the engine busy where nothing interrupts
+it. Glut then stands still until you end it; the script gets no right it did not have. The engine's own memory errors
+would be Glut's too, so keep Glut up to date.
+
 **Plugins.** A plugin runs inside Glut's process, outside the OS sandbox; what holds it there is wasmtime's
 isolation and the narrow interfaces above. Two edges are known and accepted for now. The `files` right covers reading
 as well as listing: a plugin that only needs to list a folder (`glut-test-summary` looks for `Cargo.toml` and the

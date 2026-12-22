@@ -5,6 +5,33 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-22
+
+Security fixes for 0.2.0 and nothing else. Please update.
+
+### Security
+
+- **Code mode's JavaScript engine is rquickjs 0.15.0** (RUSTSEC-2026-0709): the snapshot of quickjs-ng in 0.14.0 had
+  six memory-safety bugs, two of them within reach of a short ordinary script — and code mode runs what a model wrote,
+  in Glut's own process.
+- **A script ends at its deadline and at your stop in the cases known to have held Glut up**: a loop inside a promise's
+  executor or a `then`, and a walk over an array of absurd length (arrays past 5,000,000 entries are refused now). One
+  written for it may still find a way ([docs/security.md](docs/security.md)).
+- **A script can no longer end Glut's process** by setting `Error.stackTraceLimit`; it and `prepareStackTrace` are fixed.
+- An interrupted script counts as failed even if it returned all the same, and what it stored is dropped. A thrown value
+  that is no `Error` no longer shows its address in Glut's memory.
+- **A plugin's update is only ever that plugin**: a source whose newest release carried another plugin's id could bring
+  that one in, and where updates install themselves and it asked for no right, without a question. Such a release is
+  refused now (`axiomata-plugin` 0.1.1).
+- **The plugins' runtime is wasmtime 50.0.5** (RUSTSEC-2026-0691, RUSTSEC-2026-0692, RUSTSEC-2026-0693). tokio 1.53.3
+  and rustix 1.1.6 come with it, for two advisories about functions that are unsound when misused.
+
+### Changed
+
+- A script stopped by its deadline or by you after its first `await` now says so as one stopped before it does. An error
+  thrown in a `queueMicrotask` or `FinalizationRegistry` callback while the script still waits now ends it with that
+  error; before, it was lost.
+
 ## [0.2.0] — 2026-12-14
 
 ### Added
