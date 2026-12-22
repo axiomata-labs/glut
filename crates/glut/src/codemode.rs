@@ -13,9 +13,9 @@
 //!   deadline and its cancel interrupt a script, a busy loop included.
 //! * **The engine is no wall**: its memory errors (RUSTSEC-2026-0709, 2026-12) are this process's. Keep `rquickjs` at
 //!   the newest release. Nor can Glut end every script for certain: the engine goes on after an interrupt in places. The
-//!   ways a script takes by accident are closed ([`Engine`], the prelude), not every one written on purpose — a queued
-//!   job that keeps making promises whose executors loop, a `length` that changes after the guard read it. Only a
-//!   patched engine or a process of its own would close those.
+//!   ways a script takes by accident are closed ([`Engine`], [`level`], the prelude), not every one written on purpose — a `length`
+//!   that changes after the guard read it, `concat` with an endless argument. Only a patched engine or a process of
+//!   its own would close those.
 
 use std::collections::HashMap;
 use std::ptr::NonNull;
@@ -541,6 +541,34 @@ unsafe extern "C" fn ending_job(
     unsafe { qjs::JS_ThrowInternalError(context, c"interrupted".as_ptr()) }
 }
 
+/// Queues [`level_job`], to run before whatever is queued from here on. Call it before each step out of which a script's
+/// jobs come: its evaluation, and the answer to a tool call.
+fn level(ctx: &Ctx<'_>) {
+    // SAFETY: the context is alive, and the job takes no arguments. Without memory for it the script fails anyway.
+    unsafe {
+        qjs::JS_EnqueueJob(
+            ctx.as_raw().as_ptr(),
+            Some(level_job),
+            0,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+/// Tells the engine anew where its stack begins. `rquickjs` does so at each call from Rust, somewhere deep in a future;
+/// the jobs queued by that call run from a shallower place, beyond the recorded start, where [`Engine::end`]'s one byte
+/// refuses nothing (Linux, 2026-12-22). As a job itself this one stands where they do, and shallower than any function
+/// they call.
+unsafe extern "C" fn level_job(
+    context: *mut qjs::JSContext,
+    _: std::ffi::c_int,
+    _: *mut qjs::JSValue,
+) -> qjs::JSValue {
+    // SAFETY: the engine calls a job with its live context.
+    unsafe { qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(context)) };
+    qjs::JS_UNDEFINED
+}
+
 /// What a failed job threw: the interrupt, or an error where no script could catch it — in a callback of
 /// `queueMicrotask` or of a `FinalizationRegistry`. Either ends the script.
 async fn reason(context: &AsyncContext, job: &JobError) -> String {
@@ -585,6 +613,7 @@ async fn evaluate<'js>(
     install(&ctx, catalog, output, kept, requests)
         .map_err(|err| format!("the script runtime could not start: {err}"))?;
     let source = format!("(async () => {{\n{code}\n}})()");
+    level(&ctx);
     let promise: Promise = ctx.eval(source).catch(&ctx).map_err(said)?;
     let value: JsValue = promise.into_future().await.catch(&ctx).map_err(said)?;
     if value.is_undefined() {
@@ -593,6 +622,29 @@ async fn evaluate<'js>(
     let shown: Function = ctx.globals().get("__str").map_err(|err| err.to_string())?;
     let text: String = shown.call((value,)).catch(&ctx).map_err(said)?;
     Ok(Some(text))
+}
+
+/// One call of a script's, sent to the loop and answered by it: whether it succeeded, and its text.
+async fn answer(
+    requests: &mpsc::Sender<Request>,
+    name: String,
+    arguments: String,
+) -> (bool, String) {
+    if arguments.len() > MAX_ARGUMENT_BYTES {
+        let refused = format!("the arguments are larger than {MAX_ARGUMENT_BYTES} bytes");
+        return (false, refused);
+    }
+    let ended = || (false, "the run ended".into());
+    let (reply, answer) = oneshot::channel();
+    let request = Request {
+        name,
+        arguments,
+        reply,
+    };
+    match requests.send(request).await {
+        Ok(()) => answer.await.unwrap_or_else(|_| ended()),
+        Err(_) => ended(),
+    }
 }
 
 /// The Rust side of the globals: emit, call, search, describe, names, store, load — then the prelude on top.
@@ -620,27 +672,12 @@ fn install<'js>(
         "__call",
         Function::new(
             ctx.clone(),
-            Async(move |name: String, arguments: String| {
+            Async(move |ctx: Ctx<'js>, name: String, arguments: String| {
                 let requests = requests.clone();
                 async move {
-                    if arguments.len() > MAX_ARGUMENT_BYTES {
-                        let refused =
-                            format!("the arguments are larger than {MAX_ARGUMENT_BYTES} bytes");
-                        return Ok::<String, rquickjs::Error>(json!([false, refused]).to_string());
-                    }
-                    let (reply, answer) = oneshot::channel();
-                    let answered = match requests
-                        .send(Request {
-                            name,
-                            arguments,
-                            reply,
-                        })
-                        .await
-                    {
-                        Ok(()) => answer.await.unwrap_or((false, "the run ended".into())),
-                        Err(_) => (false, "the run ended".into()),
-                    };
-                    Ok::<String, rquickjs::Error>(json!([answered.0, answered.1]).to_string())
+                    let (ok, text) = answer(&requests, name, arguments).await;
+                    level(&ctx);
+                    Ok::<String, rquickjs::Error>(json!([ok, text]).to_string())
                 }
             }),
         )?,
@@ -934,7 +971,8 @@ mod tests {
     fn past_its_deadline(code: &'static str, kept: Kept) -> Option<Ended> {
         let (done, ended) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let (tx, _rx) = mpsc::channel(8);
+            // Nobody answers: a tool call fails at once.
+            let (tx, _) = mpsc::channel(8);
             let interrupt = Interrupt {
                 stop: Arc::default(),
                 cancelled: Box::new(|| false),
@@ -975,6 +1013,15 @@ mod tests {
              for (;;) { try { null.x } catch {} }",
             "text('a'); try { Error.stackTraceLimit = { valueOf() { for (;;) {} } }; } catch {} \
              for (;;) { try { null.x } catch {} }",
+            // The same loops in what runs after a tool call's answer, and in a job of their own.
+            "text('a'); try { await tools.x({}); } catch {} \
+             for (;;) { try { new Promise(() => { for (;;) {} }); } catch {} }",
+            "text('a'); try { await Promise.all([tools.x({}), tools.y({})]); } catch {} await null; \
+             for (;;) new Promise(() => { for (;;) {} });",
+            "text('a'); queueMicrotask(() => { for (;;) new Promise(() => { for (;;) {} }); }); \
+             await new Promise(() => {});",
+            "text('a'); try { await tools.x({}); } catch {} \
+             queueMicrotask(() => { for (;;) new Promise(() => { for (;;) {} }); }); await tools.y({});",
             "text('a'); for (;;) { try { Array.prototype.reverse.call({ length: 2 ** 53 - 1 }); } catch {} }",
         ] {
             let ended = past_its_deadline(code, Kept::default())
