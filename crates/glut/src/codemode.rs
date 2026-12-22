@@ -1026,8 +1026,11 @@ mod tests {
         ] {
             let ended = past_its_deadline(code, Kept::default())
                 .unwrap_or_else(|| panic!("runs on: {code}"));
+            // The one that fills its memory may be done with it before its time is up: that ends it as well.
+            let ends = ["interrupted", "Error: out of memory"]
+                .map(|why| format!("a\nScript error: {why}"));
             assert!(
-                !ended.ok && ended.text.starts_with("a\nScript error: interrupted"),
+                !ended.ok && ends.iter().any(|end| ended.text.starts_with(end.as_str())),
                 "{code}: {}",
                 ended.text
             );
