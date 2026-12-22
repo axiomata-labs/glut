@@ -4177,7 +4177,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -7635,9 +7635,9 @@ dependencies = [
 
 [[package]]
 name = "schimmer"
-version = "0.3.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8110ef27aa4b5b9933446b80e0243beabea36ff61e2fbb76d7a575bc3162d2ae"
+checksum = "6623915a91fb4a43eb404b4d040ed6823f5c04b97b78a6560049ba4d5de36f40"
 dependencies = [
  "anyhow",
  "chrono",
@@ -8415,7 +8415,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

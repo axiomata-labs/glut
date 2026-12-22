@@ -72,6 +72,7 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 - **The footer reads in a light terminal**: its fields were tinted from the theme's dark background while their text
   is the terminal's own colour, dark in a light terminal — dark on dark. They, and the reading mode's underlay, are now
   mixed into the background the terminal reports (OSC 11, asked once at the start, as Glimm's glow already is); a
