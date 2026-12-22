@@ -20,7 +20,8 @@ use std::time::Instant;
 use rquickjs::context::intrinsic;
 use rquickjs::prelude::Async;
 use rquickjs::{
-    AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Function, Promise, Value as JsValue,
+    AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Function, Promise,
+    Value as JsValue,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -57,9 +58,9 @@ static SCRIPTS: Semaphore = Semaphore::const_new(MAX_SCRIPTS);
 
 /// The JavaScript a script gets: everything QuickJS offers **but regular expressions** (neither `RegExp` nor the
 /// compiler regex literals need). The bundled quickjs-ng has an open advisory, GHSA-rxpx-wj25-jhqq (2026-07): compiling
-/// a regex after an out-of-memory writes past its buffer — in this process, from a script a prompt can steer. No fixed
-/// release exists yet (rquickjs 0.14.0, quickjs-ng snapshot ~0.16.2); bring them back once one does. A script uses the
-/// string methods instead.
+/// a regex after an out-of-memory writes past its buffer — in this process, from a script a prompt can steer. Whether
+/// rquickjs 0.15.0's snapshot holds its fix is not checked; bring them back only once it is. A script uses the string
+/// methods instead.
 type Intrinsics = (
     intrinsic::Date,
     intrinsic::Eval,
@@ -390,11 +391,21 @@ pub(crate) async fn run(
     let result = {
         let output = Arc::clone(&output);
         let staged = Arc::clone(&staged);
-        context
+        let evaluated = context
             .async_with(async move |ctx| {
                 evaluate(ctx, code, catalog, output, staged, requests).await
             })
-            .await
+            .await;
+        match evaluated {
+            Ok(result) => result,
+            // A queued job ended the script: the deadline or a stop, after its first `await`.
+            Err(job) => Err(context
+                .with(|ctx| match job.into_value(&ctx) {
+                    Ok(thrown) => CaughtError::from_error(&ctx, ctx.throw(thrown)).to_string(),
+                    Err(_) => job.to_string(),
+                })
+                .await),
+        }
     };
     let mut text = output.lock().unwrap_or_else(|p| p.into_inner()).join("\n");
     let ok = match result {
@@ -775,6 +786,73 @@ mod tests {
             "{}",
             ended.text
         );
+    }
+
+    #[tokio::test]
+    async fn a_busy_loop_after_an_await_ends_at_the_deadline_too() {
+        let (tx, _rx) = mpsc::channel(8);
+        let ended = run(
+            "text('before'); await null; while (true) {}".into(),
+            Arc::default(),
+            Kept::default(),
+            ResultStore::new("t"),
+            Interrupt {
+                stop: Arc::default(),
+                cancelled: Box::new(|| false),
+                deadline: Instant::now() + std::time::Duration::from_millis(200),
+            },
+            tx,
+        )
+        .await;
+        assert!(
+            !ended.ok && ended.text.contains("before") && ended.text.contains("interrupted"),
+            "{}",
+            ended.text
+        );
+    }
+
+    /// An error thrown where nothing can catch it ends the script and is said, never lost.
+    #[tokio::test]
+    async fn an_error_in_a_queued_job_fails_the_script() {
+        let ended = script(
+            "text('before'); queueMicrotask(() => { throw new Error('boom') }); await null; await null; return 'ok'",
+            Kept::default(),
+        )
+        .await;
+        assert!(
+            !ended.ok && ended.text.contains("before") && ended.text.contains("boom"),
+            "{}",
+            ended.text
+        );
+    }
+
+    /// RUSTSEC-2026-0709, by quickjs-ng's own cases: `clear` freed a record an iterator still held, `unregister` an
+    /// entry it had yet to visit.
+    #[tokio::test]
+    async fn clearing_what_an_iterator_or_a_registry_still_holds_is_safe() {
+        let ended = script(
+            r#"
+            for (let round = 0; round < 50; round++) {
+                const m = new Map([["a", 0], ["b", 0]]);
+                let it = m.keys();
+                it.next(); it.next();
+                m.delete("b"); m.set("a", it);
+                it = null;
+                m.clear();
+                const registry = new FinalizationRegistry(() => {});
+                const token = {}, first = {};
+                let second = {};
+                registry.register(first, second, token);
+                registry.register(second, 42, token);
+                second = undefined;
+                if (m.size !== 0 || !registry.unregister(token)) throw new Error("wrong");
+            }
+            return "held";
+            "#,
+            Kept::default(),
+        )
+        .await;
+        assert!(ended.ok && ended.text == "held", "{}", ended.text);
     }
 
     #[test]

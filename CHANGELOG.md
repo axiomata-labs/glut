@@ -70,6 +70,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `glut::planning::asked_as`. A permission too long for its key is cut in its middle now, in the terminal too: its end
   says how far it goes.
 
+### Security
+
+- **Code mode's JavaScript engine is rquickjs 0.15.0** (RUSTSEC-2026-0709): the snapshot of quickjs-ng in 0.14.0 had
+  six memory-safety bugs, two of them within reach of a short ordinary script — and code mode runs what a model wrote,
+  in Glut's own process. A script stopped by its deadline or by you after its first `await` now says so as one stopped
+  before it does. An error thrown in a `queueMicrotask` or `FinalizationRegistry` callback now ends the script with that
+  error; before, it was lost.
+
 ### Fixed
 
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).

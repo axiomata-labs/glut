@@ -34,7 +34,7 @@ globset = "0.4"
 reqwest = { version = "0.12", default-features = false }
 # Glut 2's code mode (G2): QuickJS, compiled in. `futures` turns an async Rust function into a
 # JavaScript promise (a tool call from a script); `parallel` makes the runtime Send, so a run stays a Send future.
-rquickjs = { version = "0.14", default-features = false, features = ["std", "futures", "parallel"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "futures", "parallel"] }
 # HTML → Markdown for Glut's `web_fetch` (W1): a turndown port, no JavaScript runtime.
 htmd = "0.5.6"
 # Process groups and files opened without following a link; `glut` adds the features it needs.
