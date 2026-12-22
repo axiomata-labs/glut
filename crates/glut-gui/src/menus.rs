@@ -1,5 +1,6 @@
 //! The menu bar and the window's keys, as Lohe has them: ⌘1 and ⌘2 go to the rail's pages, ⌘, to the settings, ⌘N
-//! begins a session, ⌘B folds the sessions' panel, ⌘W closes the window, ⌘Q quits — either ends the session as the window's own button does. The edit items are gpui-kit's own
+//! begins a session, ⌘⌫ deletes the one in the window (P4) — a field's own ⌘⌫ comes first —, ⌘B folds the sessions'
+//! panel, ⌘W closes the window, ⌘Q quits — either ends the session as the window's own button does. The edit items are gpui-kit's own
 //! input actions, so they reach a focused field and do nothing elsewhere.
 //!
 //! The pages' actions are the app's, not the window's elements': on a page without the input nothing is focused, and
@@ -20,6 +21,7 @@ actions!(
         GoChanges,
         GoSettings,
         NewSession,
+        DeleteSession,
         ToggleSessions,
         Hide,
         Quit,
@@ -34,6 +36,11 @@ pub const NEW_SESSION: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {
     "ctrl-n"
+};
+const DELETE_SESSION: &str = if cfg!(target_os = "macos") {
+    "cmd-backspace"
+} else {
+    "ctrl-delete"
 };
 const TOGGLE_SESSIONS: &str = if cfg!(target_os = "macos") {
     "cmd-b"
@@ -59,7 +66,7 @@ pub fn bind(view: &WeakEntity<GlutWindow>, cx: &mut App) {
     let go = |page: PageKind| {
         let view = view.clone();
         move |cx: &mut App| {
-            view.update(cx, |view, cx| view.go(page, cx)).ok();
+            view.update(cx, |view, cx| view.go_page(page, cx)).ok();
         }
     };
     let conversation = go(PageKind::Conversation);
@@ -71,6 +78,10 @@ pub fn bind(view: &WeakEntity<GlutWindow>, cx: &mut App) {
     let window = view.clone();
     cx.on_action(move |_: &NewSession, cx| {
         window.update(cx, |view, cx| view.new_session(cx)).ok();
+    });
+    let window = view.clone();
+    cx.on_action(move |_: &DeleteSession, cx| {
+        window.update(cx, |view, cx| view.delete_shown(cx)).ok();
     });
     let window = view.clone();
     cx.on_action(move |_: &ToggleSessions, cx| {
@@ -86,6 +97,7 @@ pub fn bind(view: &WeakEntity<GlutWindow>, cx: &mut App) {
         KeyBinding::new(keys(PageKind::Changes), GoChanges, None),
         KeyBinding::new(keys(PageKind::Settings), GoSettings, None),
         KeyBinding::new(NEW_SESSION, NewSession, None),
+        KeyBinding::new(DELETE_SESSION, DeleteSession, None),
         KeyBinding::new(TOGGLE_SESSIONS, ToggleSessions, None),
     ]);
     // Elsewhere these are the system's own (Alt+F4) or a field's (Ctrl+W, Ctrl+H).
@@ -120,7 +132,11 @@ pub fn install(cx: &mut App) {
             MenuItem::action(texts.menu_hide, Hide),
             MenuItem::action(texts.menu_quit, Quit),
         ]),
-        Menu::new(texts.menu_file).items([MenuItem::action(texts.session_new, NewSession)]),
+        Menu::new(texts.menu_file).items([
+            MenuItem::action(texts.session_new, NewSession),
+            MenuItem::separator(),
+            MenuItem::action(texts.session_delete, DeleteSession),
+        ]),
         Menu::new(texts.menu_edit).items([
             MenuItem::os_action(texts.menu_undo, Undo, OsAction::Undo),
             MenuItem::os_action(texts.menu_redo, Redo, OsAction::Redo),

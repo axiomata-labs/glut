@@ -99,11 +99,8 @@ const WORK: [PageKind; 2] = [PageKind::Conversation, PageKind::Changes];
 
 /// Where the window stands.
 enum Stage {
-    /// No project yet: the picker, and why the last folder was refused.
-    Picking {
-        projects: Vec<projects::Project>,
-        refused: Option<String>,
-    },
+    /// No project open: the panel lists them, the page says so — and why the last folder was refused.
+    Empty { refused: Option<String> },
     /// A project whose own `.glut/` brings something, not trusted yet: what trust would add, and since when the card
     /// stands (a click before it settled counts for nothing).
     Trusting {
@@ -133,8 +130,10 @@ struct Reading {
 /// Why a session can only be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadOnly {
-    /// The folder it worked in is gone.
+    /// The folder it worked in is gone: it goes on in the project's main folder.
     Gone,
+    /// The project's main folder is gone too: there is nowhere to go on.
+    ProjectGone,
     /// It is open elsewhere — where, if that could be read.
     Elsewhere(Option<By>),
 }
@@ -142,12 +141,12 @@ enum ReadOnly {
 /// Where the owner wants to go from the session in the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Next {
-    /// To this kept session.
-    Session(String),
+    /// To this kept session, of this project.
+    Session { id: String, project: PathBuf },
     /// To a new one.
     New,
-    /// To the project picker.
-    Projects,
+    /// To this project, with a new session in it.
+    Project(PathBuf),
 }
 
 /// The host a window's session runs under: no studio around it, nothing to split into yet.
@@ -231,8 +230,9 @@ pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut Ap
         cx.new(|cx| {
             let mut view = GlutWindow::new(home, runtime, window, cx);
             menus::bind(&cx.weak_entity(), cx);
-            if let Some(folder) = folder {
-                view.open_folder(folder, cx);
+            match folder {
+                Some(folder) => view.open_folder(folder, cx),
+                None => view.open_last(cx),
             }
             view
         })
@@ -249,7 +249,6 @@ pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut Ap
 impl GlutWindow {
     fn new(home: PathBuf, runtime: Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| ChatInput::state(t().placeholder, window, cx));
-        let projects = projects::list(&home);
         let settings = cx.new(|_| SettingsPage::new());
         // The tree's slab is drawn by the window: a pick or a fold draws it again.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
@@ -267,13 +266,10 @@ impl GlutWindow {
             loading: None,
             covered: false,
             ending: Vec::new(),
+            stage: Stage::Empty { refused: None },
             home,
             runtime,
             page: PageKind::Conversation,
-            stage: Stage::Picking {
-                projects,
-                refused: None,
-            },
             started: 0,
             carry: None,
             lapse: None,
@@ -328,13 +324,43 @@ impl GlutWindow {
         self.open(Wanted::new(folder), cx);
     }
 
+    /// Opens the project open last (P8) — the one worked in last where the panel kept none, its folder is gone or the
+    /// owner took it off the list —, with a new session; none where there is none. Looked for off the window's thread: every kept session may be read for
+    /// it, and a folder on a disk that hangs would hold the window up.
+    fn open_last(&mut self, cx: &mut Context<Self>) {
+        let (home, kept) = (self.home.clone(), self.panel.read(cx).last_project());
+        let found = cx.background_spawn(async move {
+            // One the owner took off the list since is not brought back.
+            let hidden = projects::Picks::load(&home).hidden;
+            let shown = |kept: &PathBuf| !hidden.iter().any(|hidden| &hidden.folder == kept);
+            kept.filter(|kept| kept.is_dir() && shown(kept))
+                .or_else(|| {
+                    projects::list(&home)
+                        .into_iter()
+                        .max_by_key(|project| project.last)
+                        .map(|project| project.folder)
+                })
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(last) = found.await else { return };
+            this.update(cx, |view, cx| {
+                // The owner chose meanwhile: that stands.
+                if matches!(view.stage, Stage::Empty { refused: None }) && view.project.is_none() {
+                    view.open_folder(last, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Opens a session — its folder checked first: Glut works in no system folder, nor the home folder itself.
     fn open(&mut self, mut wanted: Wanted, cx: &mut Context<Self>) {
         // From here on the folder where it really lies: trust is kept for, and judged by, that path.
         match glut::folders::check_working(&wanted.folder, &self.home, &[]) {
             Ok(folder) => wanted.folder = folder,
             Err(reason) => {
-                self.back_to_picker(Some(refused_folder(&reason)), cx);
+                self.close_project(Some(refused_folder(&reason)), cx);
                 return;
             }
         }
@@ -345,7 +371,8 @@ impl GlutWindow {
             .and_then(|kept| kept.project.clone())
             .unwrap_or_else(|| projects::of(&wanted.folder, &self.home).project);
         self.project = Some(project.clone());
-        self.panel.update(cx, |panel, cx| panel.of(project, cx));
+        self.panel
+            .update(cx, |panel, cx| panel.of(Some(project), cx));
         // The terminal's rules, asked first: what the project's own `.glut/` would add once trusted, where it may be.
         match untrusted_offers(&wanted.folder, &self.home) {
             Some(offered) => self.ask_trust(wanted, offered, cx),
@@ -475,7 +502,7 @@ impl GlutWindow {
             .unwrap_or_default();
         if let Err(reason) = glut::folders::check_working(folder, &parts.home, &deny_read) {
             self.hand_back((parts, engine));
-            self.back_to_picker(Some(refused_folder(&reason)), cx);
+            self.close_project(Some(refused_folder(&reason)), cx);
             return;
         }
         let inbox: Inbox = Arc::new(tokio::sync::Mutex::new(inbox));
@@ -542,7 +569,7 @@ impl GlutWindow {
             Stage::Talking(live) => Some(&live.kept),
             Stage::Reading(reading) => Some(&reading.kept),
             Stage::Starting(wanted) | Stage::Trusting { wanted, .. } => wanted.kept.as_deref(),
-            Stage::Picking { .. } | Stage::Failed(..) | Stage::Closed => None,
+            Stage::Empty { .. } | Stage::Failed(..) | Stage::Closed => None,
         }
     }
 
@@ -550,34 +577,70 @@ impl GlutWindow {
     fn asked_by_panel(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         let shown = |view: &Self, id: &str| view.shown_session().is_some_and(|kept| kept.id == id);
         match asked {
-            Asked::Open(id) if shown(self, &id) => {
+            Asked::Open { id, .. } if shown(self, &id) => {
                 self.drop_load();
                 self.turn_to(PageKind::Conversation, cx);
             }
-            Asked::Open(id) => self.go_on_to(Next::Session(id), cx),
-            Asked::New => self.new_session(cx),
-            Asked::Projects => self.go_on_to(Next::Projects, cx),
+            Asked::Open { id, project } => self.go_on_to(Next::Session { id, project }, cx),
+            Asked::NewIn(project) if self.project.as_ref() == Some(&project) => {
+                self.new_session(cx)
+            }
+            Asked::NewIn(project) | Asked::Project(project) => {
+                self.go_on_to(Next::Project(project), cx)
+            }
+            Asked::NewProject => self.pick_folder(cx),
             Asked::Rename(id) => {
                 if self.leaving.is_none() {
                     self.panel
                         .update(cx, |panel, cx| panel.rename(id, window, cx));
                 }
             }
-            Asked::Delete(id) => {
-                if self.panel.read(cx).elsewhere(&id) {
-                    return panel::grave(t().session_open_delete, cx);
-                }
-                if self.loading.as_ref() == Some(&id) {
-                    self.drop_load();
-                }
-                if shown(self, &id) {
-                    if self.busy() {
-                        return panel::grave(t().session_busy_delete, cx);
-                    }
-                    self.open_new(cx);
-                }
-                self.panel.update(cx, |panel, cx| panel.delete(id, cx));
+            Asked::Delete(ids) => self.delete(ids, cx),
+        }
+    }
+
+    /// Deletes the sessions `ids` but those that may not go: one open elsewhere, and the one in the window while its
+    /// agent works. The window leaves the one it shows first.
+    fn delete(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let shown = self.shown_session().map(|kept| kept.id.clone());
+        let mut kept_back = None;
+        let mut going = Vec::new();
+        for id in ids {
+            if self.panel.read(cx).elsewhere(&id) {
+                kept_back = Some(t().session_open_delete);
+            } else if shown.as_ref() == Some(&id) && self.busy() {
+                kept_back = Some(t().session_busy_delete);
+            } else {
+                going.push(id);
             }
+        }
+        if let Some(why) = kept_back {
+            panel::grave(why, cx);
+        }
+        if going.is_empty() {
+            return;
+        }
+        if self.loading.as_ref().is_some_and(|id| going.contains(id)) {
+            self.drop_load();
+        }
+        if shown.as_ref().is_some_and(|id| going.contains(id)) {
+            self.open_new(cx);
+        }
+        self.panel.update(cx, |panel, cx| panel.delete(going, cx));
+    }
+
+    /// ⌘⌫: the session in the window deleted, where it is kept.
+    pub(crate) fn delete_shown(&mut self, cx: &mut Context<Self>) {
+        // Not behind a dialog, nor a session the trust card still asks about.
+        let covered = self.leaving.is_some()
+            || matches!(self.stage, Stage::Trusting { .. })
+            || self.panel.read(cx).has_dialog();
+        if covered {
+            return;
+        }
+        if let Some(kept) = self.shown_session().filter(|kept| !kept.title.is_empty()) {
+            let id = kept.id.clone();
+            self.delete(vec![id], cx);
         }
     }
 
@@ -594,8 +657,7 @@ impl GlutWindow {
                 self.go_on_to(Next::New, cx);
             }
             Stage::Starting(wanted) if wanted.kept.is_some() => self.go_on_to(Next::New, cx),
-            Stage::Starting(_) | Stage::Picking { .. } | Stage::Trusting { .. } | Stage::Closed => {
-            }
+            Stage::Starting(_) | Stage::Empty { .. } | Stage::Trusting { .. } | Stage::Closed => {}
         }
     }
 
@@ -606,11 +668,7 @@ impl GlutWindow {
             return cx.notify();
         }
         self.leaving = None;
-        match next {
-            Next::Session(id) => self.load(id, None, cx),
-            Next::New => self.open_new(cx),
-            Next::Projects => self.back_to_picker(None, cx),
-        }
+        self.go(next, cx);
     }
 
     /// The owner's answer to whether the agent may be stopped.
@@ -622,32 +680,47 @@ impl GlutWindow {
             // Off with the turn now: where the kept session to go to cannot be read, the agent has stopped all the
             // same, as the owner said.
             self.stop();
-            match next {
-                Next::Session(id) => self.load(id, None, cx),
-                Next::New => self.open_new(cx),
-                Next::Projects => self.back_to_picker(None, cx),
-            }
+            self.go(next, cx);
         }
         self.pressed = None;
         cx.notify();
     }
 
+    /// Goes to `next` now.
+    fn go(&mut self, next: Next, cx: &mut Context<Self>) {
+        match next {
+            Next::Session { id, project } => self.load(id, Some(project), None, cx),
+            Next::New => self.open_new(cx),
+            Next::Project(project) => self.open_folder(project, cx),
+        }
+    }
+
     /// A new session in the project's main folder.
     fn open_new(&mut self, cx: &mut Context<Self>) {
-        if let Some(project) = self.project.clone() {
-            self.open(Wanted::new(project), cx);
+        match self.project.clone() {
+            Some(project) if project.is_dir() => self.open(Wanted::new(project), cx),
+            // Gone: nowhere to start one; the panel lists the projects.
+            Some(_) => self.close_project(None, cx),
+            None => {}
         }
     }
 
     /// Reads the kept session `id` off the window's thread, and opens it — `on` where it could only be read until now
     /// and the owner goes on with it: in the project's main folder, its own being gone, or with a copy of it, as
-    /// another has it open. It is read anew for that: the other may have written on meanwhile.
-    fn load(&mut self, id: String, on: Option<ReadOnly>, cx: &mut Context<Self>) {
+    /// another has it open. It is read anew for that: the other may have written on meanwhile. `of` is the project it
+    /// belongs to, which the window opens with it.
+    fn load(
+        &mut self,
+        id: String,
+        of: Option<PathBuf>,
+        on: Option<ReadOnly>,
+        cx: &mut Context<Self>,
+    ) {
         self.loads += 1;
         self.loading = Some(id.clone());
         let load = self.loads;
         let home = self.home.clone();
-        let project = self.project.clone();
+        let project = of.clone().or_else(|| self.project.clone());
         let background = cx.background_executor().clone();
         let read = cx.background_spawn(async move {
             if let Some(ReadOnly::Elsewhere(_)) = on {
@@ -684,7 +757,14 @@ impl GlutWindow {
                 }
                 view.loading = None;
                 match read {
-                    Ok((wanted, taken)) => view.open_kept(wanted, taken, cx),
+                    Ok((wanted, taken)) => {
+                        // Another project's: the panel unfolds it with it, also where it can only be read.
+                        if let Some(of) = of.filter(|of| view.project.as_ref() != Some(of)) {
+                            view.project = Some(of.clone());
+                            view.panel.update(cx, |panel, cx| panel.of(Some(of), cx));
+                        }
+                        view.open_kept(wanted, taken, cx);
+                    }
                     Err(reason) => {
                         let reason = text::clean(&reason);
                         panel::grave(fill(t().session_not_opened, &[("reason", &reason)]), cx);
@@ -705,7 +785,13 @@ impl GlutWindow {
 
     /// Opens a kept session — to be read alone, where its folder is gone or another has it open.
     fn open_kept(&mut self, wanted: Wanted, taken: Option<Taken>, cx: &mut Context<Self>) {
+        // A project whose folder is gone has nowhere to go on: not in a worktree of it, nor with a copy.
+        let project = wanted.kept.as_ref().and_then(|kept| kept.project.as_ref());
+        let project_gone = !project
+            .or(self.project.as_ref())
+            .is_some_and(|project| project.is_dir());
         let why = match taken {
+            _ if project_gone => ReadOnly::ProjectGone,
             Some(Taken(holder)) => ReadOnly::Elsewhere(holder.map(|holder| holder.by)),
             None if !wanted.folder.is_dir() => ReadOnly::Gone,
             None => return self.open(wanted, cx),
@@ -725,7 +811,7 @@ impl GlutWindow {
     fn read_on(&mut self, cx: &mut Context<Self>) {
         if let Stage::Reading(reading) = &self.stage {
             let (id, why) = (reading.kept.id.clone(), reading.why);
-            self.load(id, Some(why), cx);
+            self.load(id, None, Some(why), cx);
         }
     }
 
@@ -754,15 +840,17 @@ impl GlutWindow {
         cx.notify();
     }
 
-    /// Back to the project picker from a card.
+    /// Back to no project open, from a card.
     pub(crate) fn back_to_projects(&mut self, cx: &mut Context<Self>) {
-        self.back_to_picker(None, cx);
+        self.close_project(None, cx);
     }
 
-    /// Back to the project picker, saying why where a folder was refused.
-    fn back_to_picker(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        let projects = projects::list(&self.home);
-        self.leave(Stage::Picking { projects, refused }, cx);
+    /// To no project open — the panel lists them —, saying why where a folder was refused.
+    fn close_project(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        self.leave(Stage::Empty { refused }, cx);
+        self.project = None;
+        self.page = PageKind::Conversation;
+        self.panel.update(cx, |panel, cx| panel.of(None, cx));
         cx.notify();
     }
 
@@ -919,36 +1007,21 @@ impl GlutWindow {
         cx.notify();
     }
 
-    /// The system's dialog for a folder to work in.
+    /// The system's dialog for a new project's folder (P6): chosen, the window goes there, asking first while an agent
+    /// works.
     fn pick_folder(&mut self, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         files::open(
             &Pick::folder().prompt(t().open_folder_prompt),
             cx,
-            move |answer, cx| {
-                let folder = match answer {
-                    Ok(Some(paths)) => paths.into_iter().next(),
-                    Ok(None) => None,
-                    Err(err) => {
-                        this.update(cx, |view, cx| {
-                            // A dialog's word never ends a session: only the picker hears it.
-                            if matches!(view.stage, Stage::Picking { .. }) {
-                                view.back_to_picker(Some(text::clean(&err.to_string())), cx);
-                            }
-                        })
-                        .ok();
-                        return;
+            move |answer, cx| match answer {
+                Ok(paths) => {
+                    if let Some(folder) = paths.into_iter().flatten().next() {
+                        this.update(cx, |view, cx| view.go_on_to(Next::Project(folder), cx))
+                            .ok();
                     }
-                };
-                // Chosen while the picker still stands: a session started meanwhile is not left for it.
-                if let Some(folder) = folder {
-                    this.update(cx, |view, cx| {
-                        if matches!(view.stage, Stage::Picking { .. }) {
-                            view.open_folder(folder, cx);
-                        }
-                    })
-                    .ok();
                 }
+                Err(err) => panel::grave(text::clean(&err.to_string()), cx),
             },
         );
     }
@@ -965,19 +1038,9 @@ impl GlutWindow {
             .into_any_element()
     }
 
-    /// Whether the window stands in a project, with its pages and its sessions beside it.
-    fn in_project(&self) -> bool {
-        matches!(
-            self.stage,
-            Stage::Talking(_) | Stage::Reading(_) | Stage::Starting(_) | Stage::Failed(..)
-        )
-    }
-
-    /// Goes to `page` by a key or the menu: only a project has pages.
-    pub(crate) fn go(&mut self, page: PageKind, cx: &mut Context<Self>) {
-        if self.in_project() {
-            self.turn_to(page, cx);
-        }
+    /// Goes to `page` by a key or the menu.
+    pub(crate) fn go_page(&mut self, page: PageKind, cx: &mut Context<Self>) {
+        self.turn_to(page, cx);
     }
 
     /// Shows another page. A question's card stands on the conversation's page alone: back there, it stands anew.
@@ -1240,7 +1303,7 @@ impl GlutWindow {
     /// The window's title: the project's name while a session runs.
     fn wanted_title(&self) -> String {
         match &self.stage {
-            Stage::Picking { .. } | Stage::Closed => GLUT.to_owned(),
+            Stage::Empty { .. } | Stage::Closed => GLUT.to_owned(),
             _ => self.project.as_ref().map_or_else(
                 || GLUT.to_owned(),
                 |project| fill(t().window_title, &[("project", &project_name(project))]),
@@ -1282,68 +1345,6 @@ impl GlutWindow {
             .on_fold(|folded, _, cx| look::set_rail_folded(folded, cx))
     }
 
-    fn picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Stage::Picking { projects, refused } = &self.stage else {
-            return div().into_any_element();
-        };
-        let texts = t();
-        let quiet = Palette::of(cx).quiet;
-        let this = cx.entity().downgrade();
-        let open = {
-            let this = this.clone();
-            Key::new("open-folder", texts.open_folder)
-                .primary()
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |view, cx| view.pick_folder(cx)).ok();
-                })
-        };
-        let rows = projects.iter().enumerate().map(|(index, project)| {
-            let this = this.clone();
-            let folder = project.folder.clone();
-            let label = format!(
-                "{} — {}",
-                text::clean(&project.name()),
-                text::clean(&projects::shown_path(&project.folder, &self.home))
-            );
-            Key::new(("project", index), label)
-                .quiet()
-                .on_click(move |_, _, cx| {
-                    let folder = folder.clone();
-                    this.update(cx, |view, cx| view.open_folder(folder, cx))
-                        .ok();
-                })
-                .into_any_element()
-        });
-        let list = v_flex()
-            .gap(px(4.))
-            .items_start()
-            .when(projects.is_empty(), |list| {
-                list.child(div().text_color(quiet).child(texts.projects_none))
-            })
-            .children(rows);
-        v_flex()
-            .size_full()
-            .p(px(PAD))
-            .gap(px(GAP))
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(texts.projects_title),
-            )
-            .child(div().text_color(quiet).child(texts.projects_intro))
-            .when_some(refused.clone(), |page, refused| {
-                page.child(div().child(refused))
-            })
-            .child(h_flex().child(open))
-            .child(div().flex_1().min_h_0().child(ScrollArea::new(
-                "projects",
-                texts.projects_title,
-                list,
-            )))
-            .into_any_element()
-    }
-
     fn conversation(&self, cx: &mut Context<Self>) -> AnyElement {
         let texts = t();
         let live = match &self.stage {
@@ -1383,7 +1384,8 @@ impl GlutWindow {
                 let said = fill(texts.start_failed, &[("reason", &text::clean(reason))]);
                 return self.waypoint(said, cx);
             }
-            Stage::Picking { .. } | Stage::Closed => return self.picker(cx),
+            Stage::Empty { refused } => return empty_page(refused.as_deref(), cx),
+            Stage::Closed => return div().into_any_element(),
         };
         let busy = live.busy();
         let log = self.history(&live.talk, busy, cx);
@@ -1452,22 +1454,26 @@ impl GlutWindow {
             .into_any_element()
     }
 
-    /// Why a session can only be read, and the key that goes on with it, where its field would stand.
+    /// Why a session can only be read, and the key that goes on with it where it can, where its field would stand.
     fn read_only(why: ReadOnly, cx: &mut Context<Self>) -> AnyElement {
         let texts = t();
         let (says, key) = match why {
-            ReadOnly::Gone => (texts.reading_gone.to_owned(), texts.reading_gone_key),
+            ReadOnly::Gone => (texts.reading_gone.to_owned(), Some(texts.reading_gone_key)),
+            ReadOnly::ProjectGone => (texts.reading_project_gone.to_owned(), None),
             ReadOnly::Elsewhere(by) => (
                 fill(
                     texts.reading_elsewhere,
                     &[("where", &panel::open_in(by.unwrap_or(By::Window), texts))],
                 ),
-                texts.reading_elsewhere_key,
+                Some(texts.reading_elsewhere_key),
             ),
         };
-        Notice::new("read-only", NoticeTone::Info, says)
-            .action(key, cx.listener(|view, _, _, cx| view.read_on(cx)))
-            .into_any_element()
+        let notice = Notice::new("read-only", NoticeTone::Info, says);
+        match key {
+            Some(key) => notice.action(key, cx.listener(|view, _, _, cx| view.read_on(cx))),
+            None => notice,
+        }
+        .into_any_element()
     }
 
     /// The question whether the agent may be stopped for what the owner wants next.
@@ -1534,7 +1540,7 @@ impl GlutWindow {
             .child(said)
             .child(
                 Key::new("back-to-projects", t().projects_key).on_click(move |_, _, cx| {
-                    this.update(cx, |view, cx| view.back_to_picker(None, cx))
+                    this.update(cx, |view, cx| view.close_project(None, cx))
                         .ok();
                 }),
             )
@@ -1663,11 +1669,6 @@ impl Render for GlutWindow {
         self.take_width(window);
         self.tell_panel(cx);
         self.stand_card(window, cx);
-        if !self.in_project() {
-            let content = self.conversation(cx);
-            let shell = Shell::new("glut").slab(Slab::new("projects", content));
-            return self.keyed(shell, cx);
-        }
         let content = match self.page {
             PageKind::Conversation => self.conversation(cx),
             PageKind::Changes => centred(t().later_page),
@@ -1678,8 +1679,6 @@ impl Render for GlutWindow {
             .size_full()
             .child(content)
             .child(self.measured_page(cx));
-        // A shell of its own for a project: Schimmer reads the rail's fold when a shell first draws, and the picker's
-        // shell has no rail.
         let mut shell = Shell::new("glut-session").rail(self.rail(cx));
         match self.page {
             PageKind::Settings => shell = shell.slab(SettingsPage::side(&self.settings, cx)),
@@ -1730,6 +1729,20 @@ fn talk_page(log: AnyElement, card: Option<AnyElement>, foot: AnyElement) -> Any
         .child(div().flex_1().min_h_0().child(log))
         .children(card)
         .child(foot)
+        .into_any_element()
+}
+
+/// The page where no project is open (P8): why the last folder was refused, and where to go.
+fn empty_page(refused: Option<&str>, cx: &mut App) -> AnyElement {
+    let quiet = Palette::of(cx).quiet;
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(px(GAP))
+        .p(px(PAD))
+        .children(refused.map(|refused| div().child(refused.to_owned())))
+        .child(div().text_color(quiet).child(t().projects_choose))
         .into_any_element()
 }
 
@@ -2163,11 +2176,12 @@ mod card_tests {
             let shown = opened.view.read_with(opened.visual, |view, _| view.page);
             assert_eq!(shown, page);
         }
-        // Without a session there are no pages to go to.
+        // Without a project the settings are there all the same; back to none, the page says where to go.
         opened.view.update(opened.visual, |view, cx| {
-            view.back_to_picker(None, cx);
-            view.go(PageKind::Settings, cx);
+            view.close_project(None, cx);
             assert_eq!(view.page, PageKind::Conversation);
+            view.go_page(PageKind::Settings, cx);
+            assert_eq!(view.page, PageKind::Settings);
         });
     }
 
@@ -2197,7 +2211,7 @@ mod card_tests {
         fn stage(&mut self) -> String {
             self.view
                 .read_with(self.visual, |view, _| match &view.stage {
-                    Stage::Picking { .. } => "picking".into(),
+                    Stage::Empty { .. } => "empty".into(),
                     Stage::Trusting { .. } => "trusting".into(),
                     Stage::Starting(wanted) => {
                         let title = wanted.kept.as_ref().map_or("", |kept| kept.title.as_str());
@@ -2224,7 +2238,7 @@ mod card_tests {
         });
         let mut answer = opened.ask("cargo test");
         settle();
-        opened.ask_window(Asked::New);
+        opened.ask_window(Asked::NewIn(project.clone()));
         // The question stands over the card: a key meant for it answers no card.
         opened.visual.simulate_keystrokes("y");
         assert!(answer.try_recv().is_err());
@@ -2233,7 +2247,7 @@ mod card_tests {
         opened.settled();
         assert!(!cancel.is_cancelled());
         assert!(answer.try_recv().is_err(), "the escape was the dialog's");
-        opened.ask_window(Asked::New);
+        opened.ask_window(Asked::NewIn(project.clone()));
         opened
             .view
             .update(opened.visual, |view, cx| view.leave_answer(true, cx));
@@ -2248,10 +2262,7 @@ mod card_tests {
     ) {
         let home = scratch("reading-home");
         let project = home.join("project");
-        for part in ["objects", "refs"] {
-            std::fs::create_dir_all(project.join(".git").join(part)).expect("a repository");
-        }
-        std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").expect("its head");
+        std::fs::create_dir_all(project.join(".git")).expect("a repository");
         let inner = project.join("inner");
         std::fs::create_dir_all(&inner).expect("a folder");
         let gone = kept(&home, &inner, "gone");
@@ -2272,7 +2283,10 @@ mod card_tests {
         });
         opened.settled();
         assert_eq!(opened.stage(), "starting ");
-        opened.ask_window(Asked::Open(gone.id.clone()));
+        opened.ask_window(Asked::Open {
+            id: gone.id.clone(),
+            project: project.clone(),
+        });
         assert_eq!(opened.stage(), "reading gone");
         opened
             .view
@@ -2283,7 +2297,10 @@ mod card_tests {
                 .map(|kept| (kept.id.clone(), kept.cwd.clone()))
         });
         assert_eq!(folder, Some((gone.id.clone(), project.clone())));
-        opened.ask_window(Asked::Open(taken.id.clone()));
+        opened.ask_window(Asked::Open {
+            id: taken.id.clone(),
+            project: project.clone(),
+        });
         assert_eq!(opened.stage(), "reading taken");
         opened
             .view
@@ -2293,11 +2310,92 @@ mod card_tests {
             view.shown_session().and_then(|kept| kept.parent.clone())
         });
         assert_eq!(parent, Some(taken.id), "a copy");
-        opened.ask_window(Asked::Open(there.id));
+        opened.ask_window(Asked::Open {
+            id: there.id,
+            project: project.clone(),
+        });
         assert_eq!(opened.stage(), "starting there");
         // One that cannot be read leaves the window where it was.
-        opened.ask_window(Asked::Open("no-such".into()));
+        opened.ask_window(Asked::Open {
+            id: "no-such".into(),
+            project: project.clone(),
+        });
         assert_eq!(opened.stage(), "starting there");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_opens_another_project_and_another_projects_session_and_the_last_one_at_the_start(
+        cx: &mut TestAppContext,
+    ) {
+        let home = scratch("projects-home");
+        let (one, two) = (home.join("one"), home.join("two"));
+        for project in [&one, &two] {
+            std::fs::create_dir_all(project.join(".git")).expect("a repository");
+        }
+        let (one, two) = (
+            one.canonicalize().expect("real"),
+            two.canonicalize().expect("real"),
+        );
+        let first = kept(&home, &one, "first");
+        let mut opened = Opened::with(home.clone(), cx);
+        let project = |opened: &mut Opened| {
+            opened
+                .view
+                .read_with(opened.visual, |view, _| view.project.clone())
+        };
+        opened.ask_window(Asked::Project(two.clone()));
+        assert_eq!(project(&mut opened), Some(two.clone()));
+        assert_eq!(opened.stage(), "starting ");
+        // A session found under another project opens that project with it.
+        opened.ask_window(Asked::Open {
+            id: first.id.clone(),
+            project: one.clone(),
+        });
+        assert_eq!(project(&mut opened), Some(one.clone()));
+        assert_eq!(opened.stage(), "starting first");
+        // A new session in another project's row goes there.
+        opened.ask_window(Asked::NewIn(two.clone()));
+        assert_eq!(project(&mut opened), Some(two.clone()));
+        // Back to none, a start opens the project open last; the file keeps it for the next (`folds`).
+        opened
+            .view
+            .update(opened.visual, |view, cx| view.close_project(None, cx));
+        assert_eq!(project(&mut opened), None);
+        opened
+            .view
+            .update(opened.visual, |view, cx| view.open_last(cx));
+        opened.settled();
+        assert_eq!(project(&mut opened), Some(two.clone()));
+        assert_eq!(crate::folds::Folds::read(&home).last(), Some(two.as_path()));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn a_deletion_keeps_back_a_session_open_elsewhere(cx: &mut TestAppContext) {
+        let home = scratch("delete-home");
+        let project = home.join("project");
+        std::fs::create_dir_all(project.join(".git")).expect("a repository");
+        let project = project.canonicalize().expect("real");
+        let free = kept(&home, &project, "free");
+        let taken = kept(&home, &project, "taken");
+        let _lock = Held::take(&home, &taken.id, By::Terminal).expect("free");
+        std::fs::write(
+            home.join(".glut/sessions.open").join(&taken.id),
+            r#"{"by":"terminal","pid":1}"#,
+        )
+        .expect("its holder");
+        let mut opened = Opened::with(home.clone(), cx);
+        opened.view.update(opened.visual, |view, cx| {
+            view.open_folder(project.clone(), cx);
+        });
+        opened.settled();
+        opened.ask_window(Asked::Delete(vec![free.id.clone(), taken.id.clone()]));
+        let going = opened.view.read_with(opened.visual, |view, cx| {
+            let panel = view.panel.read(cx);
+            (panel.is_going(&free.id), panel.is_going(&taken.id))
+        });
+        assert_eq!(going, (true, false));
         std::fs::remove_dir_all(&home).ok();
     }
 

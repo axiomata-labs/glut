@@ -1,8 +1,12 @@
-//! The sessions' panel (glut-gui S2–S6), left of the conversation: the open project's name, a key for a new session, a
-//! search, and the project's sessions in one list by time. It shows and marks them — names, pins, a deletion that can
-//! be undone —; opening one is the window's, which it asks ([`Asked`]). After Lohe's side bar.
+//! The sessions' panel (glut-gui S2–S6, P1–P11), left of the conversation: a key for a new project, a search, and
+//! every project as a tree — the open one unfolded with its sessions in parts of time that fold, the others by name
+//! and count, the ones whose folder is gone with where they may lie now ([`tree`]). It shows and marks them — names,
+//! pins, deletions that can be undone —; opening a session or a project is the window's, which it asks ([`Asked`]).
+//! After Lohe's side bar.
 
-use std::collections::HashMap;
+mod tree;
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -10,9 +14,10 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, Utc};
 use glut_app::held::{self, By};
 use glut_app::marks::Marks;
+use glut_app::projects::{self, Project};
 use glut_app::roster::{self, Entry, Part};
 use glut_app::store::Session;
-use glut_app::{projects, text, tr};
+use glut_app::{text, tr};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -24,8 +29,8 @@ use schimmer::parts::{
 };
 use schimmer::shell::{Palette, Slab};
 
+use crate::folds::Folds;
 use crate::live::{ENDING_LOOK, ENDING_WAIT};
-use crate::menus;
 use crate::texts::{Texts, fill, t};
 
 /// The room between the panel's parts, px; around them the slab leaves its own.
@@ -38,26 +43,30 @@ const ROW_PAD_X: f32 = 10.;
 const ROW_PAD_Y: f32 = 6.;
 const ROW_ROUND: f32 = 8.;
 const ROW_GAP: f32 = 2.;
+/// How far a project's sessions stand in from its row, px.
+const INDENT: f32 = 12.;
 /// The room over a part's name, px.
 const PART_TOP: f32 = 10.;
 /// The dot of a session at work, px.
 const DOT: f32 = 7.;
-/// How often a deleted session looks whether its hint, which offers to undo, still stands.
+/// How often a deletion looks whether its hint, which offers to undo, still stands.
 const HINT_LOOK: Duration = Duration::from_secs(1);
 
 /// What the panel asks of its window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// The session of this id opened.
-    Open(String),
-    /// A new session.
-    New,
-    /// Another project.
-    Projects,
+    /// The session of this id opened, of this project.
+    Open { id: String, project: PathBuf },
+    /// A new session in this project.
+    NewIn(PathBuf),
+    /// This project opened.
+    Project(PathBuf),
+    /// A new project, by the system's folder dialog.
+    NewProject,
     /// The name of this session changed: a double click, where the window has no question of its own open.
     Rename(String),
-    /// This session deleted: the window leaves it first, where it is the one it shows.
-    Delete(String),
+    /// These sessions deleted: the window leaves the one it shows first, and keeps back what may not go.
+    Delete(Vec<String>),
 }
 
 impl EventEmitter<Asked> for SessionsPanel {}
@@ -91,11 +100,22 @@ enum Act {
 
 const ACTS: [Act; 3] = [Act::Rename, Act::Pin, Act::Delete];
 
+/// What the disk says, read off the window's thread.
+struct Read {
+    projects: Vec<Project>,
+    entries: HashMap<PathBuf, Vec<Entry>>,
+    marks: Marks,
+}
+
 /// The panel.
 pub struct SessionsPanel {
     home: PathBuf,
+    /// The open project's main folder.
     project: Option<PathBuf>,
-    entries: Vec<Entry>,
+    /// Every project, pinned first, then by its newest session.
+    projects: Vec<Project>,
+    /// Every project's sessions, its newest first.
+    entries: HashMap<PathBuf, Vec<Entry>>,
     /// The owner's marks as last read: the window's own session has some before it has a file.
     marks: Marks,
     shown: Option<Shown>,
@@ -106,9 +126,20 @@ pub struct SessionsPanel {
     renaming: Option<String>,
     name: Entity<InputState>,
     failed: Option<String>,
+    /// The parts folded, and the project open last.
+    folds: Folds,
+    /// The open project's sessions folded away by a click on its row.
+    folded: bool,
+    /// The project whose folder is gone that the owner unfolded, its sessions to be read.
+    peeking: Option<PathBuf>,
+    /// A part's sessions the owner asked to delete, and how many they are in words: the question stands while set.
+    asking: Option<(Vec<String>, String)>,
     /// Sessions deleted whose hint still offers to undo: off the list, their files there until the hint goes.
-    going: HashMap<String, Task<()>>,
-    /// The list being read; a newer reading replaces it.
+    going: HashSet<String>,
+    /// Each deletion's wait for its hint, by its number; undone, it is dropped, and the sessions stay.
+    hints: HashMap<u64, (Vec<String>, Task<()>)>,
+    deletions: u64,
+    /// The lists being read; a newer reading replaces it.
     reading: Option<Task<()>>,
     _searching: Subscription,
     _naming: Subscription,
@@ -118,10 +149,12 @@ impl SessionsPanel {
     pub fn new(home: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t().sessions_search));
         let name = cx.new(|cx| InputState::new(window, cx));
-        Self {
+        let mut panel = Self {
+            folds: Folds::read(&home),
             home,
             project: None,
-            entries: Vec::new(),
+            projects: Vec::new(),
+            entries: HashMap::new(),
             marks: Marks::default(),
             shown: None,
             branch: None,
@@ -135,34 +168,55 @@ impl SessionsPanel {
             renaming: None,
             name,
             failed: None,
-            going: HashMap::new(),
+            folded: false,
+            peeking: None,
+            asking: None,
+            going: HashSet::new(),
+            hints: HashMap::new(),
+            deletions: 0,
             reading: None,
-        }
+        };
+        panel.refresh(cx);
+        panel
     }
 
-    /// Shows the sessions of `project` from now on.
-    pub fn of(&mut self, project: PathBuf, cx: &mut Context<Self>) {
-        if self.project.as_ref() != Some(&project) {
-            self.project = Some(project);
-            self.entries.clear();
+    /// The project open last, where one was.
+    pub fn last_project(&self) -> Option<PathBuf> {
+        self.folds.last().map(Path::to_path_buf)
+    }
+
+    /// Unfolds `project` from now on — none where the window has no project open —, and keeps it as the one open last.
+    pub fn of(&mut self, project: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.project != project {
+            if let Some(open) = &project
+                && let Err(reason) = self.folds.set_last(&self.home, open)
+            {
+                eprintln!("glut-gui: {reason}");
+            }
+            self.project = project;
+            self.folded = false;
             self.renaming = None;
         }
         self.refresh(cx);
     }
 
-    /// Reads the list anew, off the window's thread: another Glut may have changed it.
+    /// Reads the lists anew, off the window's thread: another Glut may have changed them, and a gone folder on a disk
+    /// that hangs would hold the window up.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.project.clone() else {
-            return;
-        };
         let home = self.home.clone();
-        let read =
-            cx.background_spawn(async move { (roster::of(&home, &project), Marks::load(&home)) });
+        let read = cx.background_spawn(async move {
+            Read {
+                projects: projects::listed(&home),
+                entries: roster::by_project(&home),
+                marks: Marks::load(&home),
+            }
+        });
         self.reading = Some(cx.spawn(async move |this, cx| {
-            let (entries, marks) = read.await;
+            let read = read.await;
             this.update(cx, |panel, cx| {
-                panel.entries = entries;
-                panel.marks = marks;
+                panel.projects = read.projects;
+                panel.entries = read.entries;
+                panel.marks = read.marks;
                 cx.notify();
             })
             .ok();
@@ -178,14 +232,58 @@ impl SessionsPanel {
                     .as_ref()
                     .and_then(|shown| projects::of(&shown.cwd, &self.home).branch);
             }
+            let new_in_list = shown.as_ref().is_some_and(|now| {
+                !now.title.is_empty()
+                    && self
+                        .shown
+                        .as_ref()
+                        .is_none_or(|was| was.id != now.id || was.title.is_empty())
+            });
             self.shown = shown;
+            if new_in_list {
+                self.unfold_shown();
+            }
             cx.notify();
         }
+    }
+
+    /// The part the window's session stands in opened, where the owner had folded it: a session the owner works in
+    /// is never hidden in a part folded days ago ("today" is a new day's too).
+    fn unfold_shown(&mut self) {
+        let (Some(project), Some(shown)) = (&self.project, &self.shown) else {
+            return;
+        };
+        let part = roster::part(self.marks.is_pinned(&shown.id), shown.updated, Utc::now());
+        if let Err(reason) = self.folds.unfold(&self.home, project, part) {
+            eprintln!("glut-gui: {reason}");
+        }
+    }
+
+    /// Whether one of the panel's dialogs is open: a key of the window's is not meant for what stands behind it.
+    pub fn has_dialog(&self) -> bool {
+        self.renaming.is_some() || self.asking.is_some()
+    }
+
+    /// How many sessions of `project` the list shows, without copying them.
+    fn count_of(&self, project: &Path) -> usize {
+        let kept = self.entries.get(project);
+        let listed = kept
+            .into_iter()
+            .flatten()
+            .filter(|entry| !self.going.contains(&entry.id))
+            .count();
+        let shown_new = self.project.as_deref() == Some(project)
+            && self.shown.as_ref().is_some_and(|shown| {
+                !shown.title.is_empty()
+                    && !kept.is_some_and(|entries| entries.iter().any(|entry| entry.id == shown.id))
+            });
+        listed + usize::from(shown_new)
     }
 
     /// Whether the keys go to one of the panel's fields: then none of them is a card's.
     pub fn takes_keys(&self, window: &Window, cx: &App) -> bool {
         self.renaming.is_some()
+            || self.asking.is_some()
             || [&self.search, &self.name]
                 .into_iter()
                 .any(|field| field.focus_handle(cx).is_focused(window))
@@ -196,15 +294,18 @@ impl SessionsPanel {
         self.search.focus_handle(cx).focus(window, cx);
     }
 
-    /// The sessions as the list shows them: the kept ones but those just deleted, and the window's own.
-    fn listed(&self) -> Vec<Entry> {
+    /// The sessions of `project` as the list shows them: the kept ones but those just deleted, and the window's own.
+    fn listed_of(&self, project: &Path) -> Vec<Entry> {
         let mut listed: Vec<Entry> = self
             .entries
-            .iter()
-            .filter(|entry| !self.going.contains_key(&entry.id))
+            .get(project)
+            .into_iter()
+            .flatten()
+            .filter(|entry| !self.going.contains(&entry.id))
             .cloned()
             .collect();
-        if let Some(shown) = &self.shown
+        if self.project.as_deref() == Some(project)
+            && let Some(shown) = &self.shown
             && !shown.title.is_empty()
             && !listed.iter().any(|entry| entry.id == shown.id)
         {
@@ -228,25 +329,36 @@ impl SessionsPanel {
         listed
     }
 
-    /// The name of the session `id`.
-    fn title_of(&self, id: &str) -> String {
-        self.listed()
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(titled)
+    /// The open project's sessions as the list shows them.
+    #[cfg(test)]
+    fn listed(&self) -> Vec<Entry> {
+        self.project
+            .as_deref()
+            .map(|project| self.listed_of(project))
             .unwrap_or_default()
+    }
+
+    /// The session `id`, of whichever project.
+    fn entry(&self, id: &str) -> Option<Entry> {
+        let open = self
+            .project
+            .as_deref()
+            .map(|project| self.listed_of(project));
+        open.into_iter()
+            .flatten()
+            .chain(self.entries.values().flatten().cloned())
+            .find(|entry| entry.id == id)
     }
 
     /// Opens the dialog with the name of the session `id`.
     pub fn rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.listed().into_iter().find(|entry| entry.id == id) else {
+        let Some(entry) = self.entry(&id) else {
             return;
         };
-        let title = entry.title;
         self.failed = None;
         self.renaming = Some(id);
         self.name
-            .update(cx, |field, cx| field.set_value(title, window, cx));
+            .update(cx, |field, cx| field.set_value(entry.title, window, cx));
         self.name.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -277,28 +389,28 @@ impl SessionsPanel {
         self.refresh(cx);
     }
 
-    /// Takes the session `id` off the list, with a hint that offers to undo; its files go when the hint does.
-    pub fn delete(&mut self, id: String, cx: &mut Context<Self>) {
-        // The hint holds it: as long as that can be pressed, the session can come back.
+    /// Takes the sessions `ids` off the list, with one hint that offers to undo; their files go when the hint does.
+    /// Returns the deletion's number.
+    pub fn delete(&mut self, ids: Vec<String>, cx: &mut Context<Self>) -> u64 {
+        self.deletions += 1;
+        let number = self.deletions;
+        let says = match ids.as_slice() {
+            [id] => {
+                let title = self.entry(id).as_ref().map(titled).unwrap_or_default();
+                fill(t().session_deleted, &[("title", &title)])
+            }
+            _ => fill(t().sessions_deleted, &[("count", &counted(ids.len()))]),
+        };
+        // The hint holds them: as long as that can be pressed, the sessions can come back.
         let hint = Rc::new(());
         let stands = Rc::downgrade(&hint);
         let panel = cx.entity().downgrade();
-        let back = id.clone();
-        let title = self.title_of(&id);
-        let toast = Toast::new(fill(t().session_deleted, &[("title", &title)]), t().dismiss).key(
-            t().undo,
-            move |_, cx| {
-                let _held = &hint;
-                panel
-                    .update(cx, |panel, cx| {
-                        panel.going.remove(&back);
-                        cx.notify();
-                    })
-                    .ok();
-            },
-        );
+        let toast = Toast::new(says, t().dismiss).key(t().undo, move |_, cx| {
+            let _held = &hint;
+            panel.update(cx, |panel, cx| panel.undo(number, cx)).ok();
+        });
         show_toast(toast, cx);
-        let gone = id.clone();
+        let gone = ids.clone();
         let task = cx.spawn(async move |this, cx| {
             while Weak::strong_count(&stands) > 0 {
                 cx.background_executor().timer(HINT_LOOK).await;
@@ -306,41 +418,68 @@ impl SessionsPanel {
             let Ok(home) = this.read_with(cx, |panel, _| panel.home.clone()) else {
                 return;
             };
-            let id = gone.clone();
             let background = cx.background_executor().clone();
-            let deleted = cx
+            let ids = gone.clone();
+            let failed = cx
                 .background_spawn(async move {
-                    // Left a moment ago, its turn may still be ending here, and is written once more.
-                    let until = Instant::now() + ENDING_WAIT;
-                    while ours(&home, &id) && Instant::now() < until {
-                        background.timer(ENDING_LOOK).await;
+                    let mut failed = None;
+                    for id in &ids {
+                        // Left a moment ago, its turn may still be ending here, and is written once more.
+                        let until = Instant::now() + ENDING_WAIT;
+                        while ours(&home, id) && Instant::now() < until {
+                            background.timer(ENDING_LOOK).await;
+                        }
+                        if let Err(reason) = Session::delete(&home, id, &[]) {
+                            failed.get_or_insert(reason);
+                        }
                     }
-                    Session::delete(&home, &id, &[])
+                    failed
                 })
                 .await;
             this.update(cx, |panel, cx| {
-                match deleted {
-                    Ok(_) => panel.entries.retain(|entry| entry.id != gone),
-                    // It shows again: why, the owner is told.
-                    Err(reason) => grave(text::clean(&reason), cx),
+                // One that stayed shows again: why, the owner is told.
+                if let Some(reason) = failed {
+                    grave(text::clean(&reason), cx);
+                }
+                for id in &gone {
+                    panel.going.remove(id);
                 }
                 panel.refresh(cx);
                 // Last: it is this task, which ends with it.
-                panel.going.remove(&gone);
+                panel.hints.remove(&number);
             })
             .ok();
         });
-        self.going.insert(id, task);
+        self.going.extend(ids.iter().cloned());
+        self.hints.insert(number, (ids, task));
         cx.notify();
+        number
+    }
+
+    /// The deletion `number` undone: its sessions stand in the list again, their files kept.
+    fn undo(&mut self, number: u64, cx: &mut Context<Self>) {
+        if let Some((ids, _)) = self.hints.remove(&number) {
+            for id in ids {
+                self.going.remove(&id);
+            }
+            cx.notify();
+        }
     }
 
     /// The window goes, its sessions ended: what the owner deleted goes now, its hint with it.
     pub fn delete_now(&mut self) {
-        for (id, _) in self.going.drain() {
+        self.hints.clear();
+        for id in self.going.drain() {
             if let Err(reason) = Session::delete(&self.home, &id, &[]) {
                 eprintln!("glut-gui: {reason}");
             }
         }
+    }
+
+    /// Whether the session `id` waits for its hint to go, deleted.
+    #[cfg(test)]
+    pub fn is_going(&self, id: &str) -> bool {
+        self.going.contains(id)
     }
 
     /// Whether the session `id` is open in another program.
@@ -363,39 +502,164 @@ impl SessionsPanel {
             .on_fold(on_fold)
     }
 
-    /// The panel's head: the project's name, which goes to the projects, and the key for a new session.
+    /// The panel's head: the key for a new project.
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self
-            .project
-            .as_ref()
-            .and_then(|project| project.file_name())
-            .map(|name| text::clean(&name.to_string_lossy()))
-            .unwrap_or_default();
-        h_flex()
-            .gap(px(GAP))
+        h_flex().child(
+            Key::new("project-new", t().project_new)
+                .quiet()
+                .icon(IconName::FolderPlus)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::NewProject))),
+        )
+    }
+
+    /// The sessions of `project` in their parts, each part's head with its fold — or all of them open, where a search
+    /// left them.
+    fn parts(
+        &self,
+        at: usize,
+        project: &Path,
+        listed: Vec<Entry>,
+        searched: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = Palette::of(cx);
+        let now = Utc::now();
+        let mut parted: Vec<(Part, Entry)> = listed
+            .into_iter()
+            .map(|entry| (roster::part(entry.pinned, entry.updated, now), entry))
+            .collect();
+        // Stable: within a part the newest stay first.
+        parted.sort_by_key(|(part, _)| *part);
+        let newest = parted
+            .iter()
+            .map(|(part, _)| *part)
+            .find(|part| *part != Part::Pinned);
+        let mut parts: Vec<(Part, Vec<Entry>)> = Vec::new();
+        for (part, entry) in parted {
+            match parts.last_mut() {
+                Some((last, entries)) if *last == part => entries.push(entry),
+                _ => parts.push((part, vec![entry])),
+            }
+        }
+        let mut rows = Vec::new();
+        for (part, entries) in parts {
+            let open = searched || self.folds.is_open(project, part, Some(part) == newest);
+            rows.push(self.part_head((at, project), part, &entries, open, searched, &p, cx));
+            if open {
+                rows.extend(
+                    entries
+                        .into_iter()
+                        .map(|entry| self.row(entry, project, now, &p, cx)),
+                );
+            }
+        }
+        rows
+    }
+
+    /// A part's head: its fold's arrow, its name and how many it holds. A click folds it, and the owner's choice is
+    /// kept; its menu deletes the sessions in it that may go.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a part's head is drawn from its project's own lists"
+    )]
+    fn part_head(
+        &self,
+        (at, project): (usize, &Path),
+        part: Part,
+        entries: &[Entry],
+        open: bool,
+        searched: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let texts = t();
+        let name = part_name(part, texts);
+        let key = part.key();
+        let folder = project.to_path_buf();
+        let head = div()
+            .id(SharedString::from(format!("part-{at}-{key}")))
+            .debug_selector({
+                let key = key.clone();
+                move || format!("part-{at}-{key}")
+            })
+            .role(Role::Button)
+            .aria_label(format!("{name}, {}", entries.len()))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(ROW_PAD_X))
+            .pt(px(PART_TOP))
+            .text_xs()
+            .text_color(p.quiet)
+            .when(!searched, |head| {
+                head.cursor_pointer()
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        if let Err(reason) = panel.folds.set_open(&panel.home, &folder, part, !open)
+                        {
+                            eprintln!("glut-gui: {reason}");
+                        }
+                        cx.notify();
+                    }))
+            })
             .child(
-                div().flex_1().min_w_0().child(
-                    Key::new("sessions-project", name)
-                        .quiet()
-                        .icon(IconName::FolderOpen)
-                        .tooltip(t().projects_other)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::Projects))),
-                ),
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall(),
             )
-            .child(
-                Key::icon_only("session-new", IconName::Plus, t().session_new)
-                    .quiet()
-                    .tooltip(t().session_new)
-                    .tooltip_keys(menus::NEW_SESSION)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::New))),
-            )
+            .child(name.clone())
+            .child(format!("· {}", entries.len()));
+        let ids = self.deletable(entries);
+        if ids.is_empty() {
+            return head.into_any_element();
+        }
+        let count = counted(ids.len());
+        let item = MenuItem::new(fill(texts.group_delete, &[("count", &count)]))
+            .icon(IconName::Trash)
+            .grave();
+        let panel = cx.entity().downgrade();
+        ContextMenu::new(
+            SharedString::from(format!("part-menu-{at}-{key}")),
+            head,
+            [item],
+        )
+        .on_take(move |_, _, cx| {
+            let (ids, count) = (ids.clone(), count.clone());
+            panel
+                .update(cx, |panel, cx| {
+                    panel.asking = Some((ids, count));
+                    cx.notify();
+                })
+                .ok();
+        })
+        .into_any_element()
+    }
+
+    /// The sessions of a part its menu deletes (P5): neither a pinned one nor one open elsewhere.
+    fn deletable(&self, entries: &[Entry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|entry| !entry.pinned && !self.elsewhere_entry(entry))
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    /// Whether the session of `entry` is open in another program, as the list read it.
+    fn elsewhere_entry(&self, entry: &Entry) -> bool {
+        entry
+            .open
+            .is_some_and(|holder| holder.pid != std::process::id())
     }
 
     /// A session's row: a dot while it works or waits, its name — and under it when it was worked in, the branch of
-    /// its worktree, and who else has it open. The rest stands in its tip; a right click opens its menu.
+    /// its worktree, and who else has it open. The rest stands in its tip; on hover a bin at its end deletes it; a
+    /// right click opens its menu.
     fn row(
         &self,
         entry: Entry,
+        project: &Path,
         now: DateTime<Utc>,
         p: &Palette,
         cx: &mut Context<Self>,
@@ -423,12 +687,36 @@ impl SessionsPanel {
             .join(", ");
         let ink = if chosen { p.chosen_ink } else { p.ink };
         let id = entry.id.clone();
+        let group = SharedString::from(format!("session-row-{id}"));
+        // Neither a pinned one nor one open elsewhere shows the bin (P4): those stay.
+        let bin = (!entry.pinned && other.is_none()).then(|| {
+            let id = id.clone();
+            div()
+                .flex_none()
+                .opacity(0.)
+                .group_hover(group.clone(), |bin| bin.opacity(1.))
+                .child(
+                    Key::icon_only(
+                        SharedString::from(format!("session-bin-{id}")),
+                        IconName::Trash,
+                        texts.session_delete,
+                    )
+                    .small()
+                    .quiet()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(Asked::Delete(vec![id.clone()]));
+                    })),
+                )
+        });
+        let opened = project.to_path_buf();
         let row = div()
             .id(SharedString::from(format!("session-{id}")))
             .debug_selector({
                 let id = id.clone();
                 move || format!("session-{id}")
             })
+            .group(group)
             .role(Role::Button)
             .aria_label(spoken)
             .tab_index(0)
@@ -444,7 +732,10 @@ impl SessionsPanel {
                 cx.emit(if event.click_count() == 2 {
                     Asked::Rename(id.clone())
                 } else {
-                    Asked::Open(id.clone())
+                    Asked::Open {
+                        id: id.clone(),
+                        project: opened.clone(),
+                    }
                 });
             }))
             .child(
@@ -462,7 +753,8 @@ impl SessionsPanel {
                             .text_color(ink)
                             .when(chosen, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(title),
-                    ),
+                    )
+                    .children(bin),
             )
             .child(
                 div()
@@ -501,60 +793,20 @@ impl SessionsPanel {
                     .update(cx, |panel, cx| match act {
                         Act::Rename => cx.emit(Asked::Rename(id.clone())),
                         Act::Pin => panel.pin(&id, !pinned, cx),
-                        Act::Delete => cx.emit(Asked::Delete(id.clone())),
+                        Act::Delete => cx.emit(Asked::Delete(vec![id.clone()])),
                     })
                     .ok();
             })
             .into_any_element()
     }
 
-    /// The sessions the search leaves, under the names of the list's parts.
-    fn list(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.search.read(cx).value().to_string();
-        let all = self.listed();
-        let none = all.is_empty();
-        let now = Utc::now();
-        let mut found: Vec<(Part, Entry)> = all
-            .into_iter()
-            .filter(|entry| roster::finds(&entry.title, &query))
-            .map(|entry| (roster::part(entry.pinned, entry.updated, now), entry))
-            .collect();
-        if found.is_empty() {
-            let says = if none {
-                t().sessions_none
-            } else {
-                t().sessions_not_found
-            };
-            return div()
-                .px(px(ROW_PAD_X))
-                .text_sm()
-                .text_color(p.quiet)
-                .child(says)
-                .into_any_element();
-        }
-        // Stable: within a part the newest stay first.
-        found.sort_by_key(|(part, _)| *part);
-        let mut last = None;
-        let mut list = v_flex().gap(px(ROW_GAP));
-        for (part, entry) in found {
-            if last.replace(part) != Some(part) {
-                list = list.child(
-                    div()
-                        .px(px(ROW_PAD_X))
-                        .pt(px(PART_TOP))
-                        .text_xs()
-                        .text_color(p.quiet)
-                        .child(part_name(part, t())),
-                );
-            }
-            list = list.child(self.row(entry, now, p, cx));
-        }
-        list.into_any_element()
-    }
-
-    /// The dialog of a session's name, while it is open: the window lays it over everything.
+    /// The dialogs of the panel, while one is open: a session's name, or whether a part's sessions go. The window
+    /// lays it over everything.
     pub fn dialog(panel: &Entity<Self>, cx: &App) -> Option<AnyElement> {
         let this = panel.read(cx);
+        if let Some((ids, count)) = &this.asking {
+            return Some(Self::asking_dialog(panel, ids.clone(), count));
+        }
         this.renaming.as_ref()?;
         let texts = t();
         let closing = panel.downgrade();
@@ -595,6 +847,49 @@ impl SessionsPanel {
                 .into_any_element(),
         )
     }
+
+    /// Whether the sessions `ids` of a part go — `count` how many, in words (P5).
+    fn asking_dialog(panel: &Entity<Self>, ids: Vec<String>, count: &str) -> AnyElement {
+        let texts = t();
+        let closing = panel.downgrade();
+        let close = Rc::new(move |cx: &mut App| {
+            closing
+                .update(cx, |panel, cx| {
+                    panel.asking = None;
+                    cx.notify();
+                })
+                .ok();
+        });
+        let (cancel, taking) = (Rc::clone(&close), panel.downgrade());
+        Dialog::new(
+            "part-delete",
+            fill(texts.group_delete_title, &[("count", &count)]),
+        )
+        .body(texts.group_delete_about)
+        .key(Key::new("part-delete-cancel", texts.cancel).on_click(move |_, _, cx| cancel(cx)))
+        .key(
+            Key::new("part-delete-take", texts.session_delete)
+                .primary()
+                .on_click(move |_, _, cx| {
+                    let ids = ids.clone();
+                    taking
+                        .update(cx, |panel, cx| {
+                            panel.asking = None;
+                            // One pinned since the menu was drawn stays, as a part's deletion leaves it.
+                            let ids = ids
+                                .into_iter()
+                                .filter(|id| !panel.marks.is_pinned(id))
+                                .collect();
+                            cx.emit(Asked::Delete(ids));
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+        )
+        .open(true)
+        .on_close(move |_, cx| close(cx))
+        .into_any_element()
+    }
 }
 
 /// Whether this very program holds the session `id`.
@@ -611,8 +906,7 @@ impl Drop for SessionsPanel {
 
 impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::of(cx);
-        let list = self.list(&p, cx);
+        let tree = self.tree(cx);
         v_flex()
             .size_full()
             .gap(px(GAP))
@@ -621,7 +915,7 @@ impl Render for SessionsPanel {
             .child(div().flex_1().min_h_0().child(ScrollArea::new(
                 "sessions-list",
                 t().page_sessions,
-                list,
+                tree,
             )))
     }
 }
@@ -629,6 +923,11 @@ impl Render for SessionsPanel {
 /// Says that something failed, over the window.
 pub fn grave(says: impl Into<SharedString>, cx: &mut App) {
     show_toast(Toast::new(says, t().dismiss).grave(), cx);
+}
+
+/// How many sessions, in words ("12 sessions").
+fn counted(sessions: usize) -> String {
+    glut_app::texts::t().sessions_count.of(sessions as u64)
 }
 
 /// What a session is called where it has no name.
@@ -674,13 +973,22 @@ pub fn open_in(by: By, texts: &Texts) -> &'static str {
     }
 }
 
-fn part_name(part: Part, texts: &Texts) -> &'static str {
+/// A part's name in the owner's language: a month by the catalog's names.
+fn part_name(part: Part, texts: &Texts) -> String {
     match part {
-        Part::Pinned => texts.part_pinned,
-        Part::Today => texts.part_today,
-        Part::Yesterday => texts.part_yesterday,
-        Part::Week => texts.part_week,
-        Part::Older => texts.part_older,
+        Part::Pinned => texts.part_pinned.into(),
+        Part::Today => texts.part_today.into(),
+        Part::Yesterday => texts.part_yesterday.into(),
+        Part::Week => texts.part_week.into(),
+        Part::LastWeek => texts.part_last_week.into(),
+        Part::Month { year, month } => {
+            let name = texts
+                .months
+                .split(',')
+                .nth(month.saturating_sub(1) as usize)
+                .unwrap_or_default();
+            fill(texts.month_year, &[("month", &name), ("year", &year)])
+        }
     }
 }
 
@@ -691,10 +999,12 @@ mod tests {
 
     use glut_app::held::{By, Held};
     use glut_app::marks::Marks;
+    use glut_app::roster;
     use glut_app::store::Session;
     use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
 
     use super::{Asked, SessionsPanel};
+    use crate::folds::Folds;
 
     fn opened<'a>(
         home: &Path,
@@ -734,7 +1044,7 @@ mod tests {
             })
             .collect();
         let (panel, cx) = opened(&home, cx);
-        panel.update(cx, |panel, cx| panel.of(project.clone(), cx));
+        panel.update(cx, |panel, cx| panel.of(Some(project.clone()), cx));
         cx.run_until_parked();
         let listed = |cx: &mut VisualTestContext| -> Vec<String> {
             panel.read_with(cx, |panel, _| {
@@ -747,21 +1057,24 @@ mod tests {
         };
         assert_eq!(listed(cx), ["two", "one"]);
         Marks::rename(&home, &ids[0], "first").expect("named");
-        panel.update(cx, |panel, cx| panel.delete(ids[1].clone(), cx));
+        let deletion = panel.update(cx, |panel, cx| panel.delete(vec![ids[1].clone()], cx));
         cx.run_until_parked();
         assert_eq!(listed(cx), ["one"]);
         assert!(Session::load(&home, &ids[1]).is_ok(), "its hint stands");
         // Undone: as the hint's key does it.
-        panel.update(cx, |panel, _| panel.going.remove(&ids[1]));
+        panel.update(cx, |panel, cx| panel.undo(deletion, cx));
         assert_eq!(listed(cx), ["two", "one"]);
-        panel.update(cx, |panel, cx| panel.delete(ids[1].clone(), cx));
+        cx.executor().advance_clock(Duration::from_secs(30));
+        cx.run_until_parked();
+        assert!(Session::load(&home, &ids[1]).is_ok(), "undone, it stays");
+        panel.update(cx, |panel, cx| panel.delete(vec![ids[1].clone()], cx));
         cx.executor().advance_clock(Duration::from_secs(30));
         cx.run_until_parked();
         assert!(Session::load(&home, &ids[1]).is_err(), "gone with its hint");
         assert_eq!(listed(cx), ["first"]);
         // The window closes while a hint stands.
         panel.update(cx, |panel, cx| {
-            panel.delete(ids[0].clone(), cx);
+            panel.delete(vec![ids[0].clone()], cx);
             panel.delete_now();
         });
         assert!(Session::load(&home, &ids[0]).is_err());
@@ -780,9 +1093,9 @@ mod tests {
         session.save(&home).expect("kept");
         let id = session.id;
         let (panel, cx) = opened(&home, cx);
-        panel.update(cx, |panel, cx| panel.of(project, cx));
+        panel.update(cx, |panel, cx| panel.of(Some(project.clone()), cx));
         cx.run_until_parked();
-        panel.update(cx, |panel, cx| panel.delete(id.clone(), cx));
+        panel.update(cx, |panel, cx| panel.delete(vec![id.clone()], cx));
         let lock = Held::take(&home, &id, By::Terminal).expect("free");
         // As another program's: this one's own would be waited for.
         std::fs::write(
@@ -799,7 +1112,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_click_on_a_row_asks_for_its_session(cx: &mut TestAppContext) {
+    fn a_click_on_a_row_asks_for_its_session_and_on_its_bin_for_its_deletion(
+        cx: &mut TestAppContext,
+    ) {
         let home = std::env::temp_dir().join(format!("glut-gui-rows-{}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
@@ -817,12 +1132,195 @@ mod tests {
             })
             .detach();
         });
-        panel.update(cx, |panel, cx| panel.of(project, cx));
+        panel.update(cx, |panel, cx| panel.of(Some(project.clone()), cx));
         cx.run_until_parked();
         let selector: &'static str = format!("session-{}", session.id).leak();
         let row = cx.debug_bounds(selector).expect("its row");
+        // The bin at the end of its first line deletes it, and opens nothing.
+        let bin = gpui_kit::point(
+            row.right() - gpui_kit::px(21.),
+            row.top() + gpui_kit::px(16.),
+        );
+        cx.simulate_click(bin, gpui_kit::Modifiers::default());
+        assert_eq!(*asked.borrow(), [Asked::Delete(vec![session.id.clone()])]);
+        asked.borrow_mut().clear();
         cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
-        assert_eq!(*asked.borrow(), [Asked::Open(session.id)]);
+        assert_eq!(
+            *asked.borrow(),
+            [Asked::Open {
+                id: session.id,
+                project
+            }]
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// A kept session of `cwd` last worked in `days_ago`, written as the store writes it.
+    fn kept_ago(home: &Path, cwd: &Path, title: &str, days_ago: i64) -> String {
+        let mut session = Session::new(cwd, "p", "m");
+        session.title = title.to_owned();
+        session.conversation = vec![glut::Message::user(title)];
+        session.updated = chrono::Utc::now() - chrono::Duration::days(days_ago);
+        let dir = home.join(".glut/sessions");
+        std::fs::create_dir_all(&dir).expect("a store");
+        std::fs::write(
+            dir.join(format!("{}.json", session.id)),
+            serde_json::to_string(&session).expect("written"),
+        )
+        .expect("kept");
+        session.id
+    }
+
+    fn scratch_home(name: &str) -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("glut-gui-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&home).ok();
+        std::fs::create_dir_all(&home).expect("a scratch home");
+        home.canonicalize().expect("a real folder")
+    }
+
+    #[gpui_kit::test]
+    fn a_months_part_folds_until_opened_and_the_owners_fold_is_kept(cx: &mut TestAppContext) {
+        let home = scratch_home("parts");
+        let project = home.join("project");
+        std::fs::create_dir_all(project.join(".git")).expect("a repository");
+        let today = kept_ago(&home, &project, "today", 0);
+        let old = kept_ago(&home, &project, "old", 120);
+        let pinned = kept_ago(&home, &project, "pinned", 200);
+        Marks::pin(&home, &pinned, true).expect("pinned");
+        let (panel, cx) = opened(&home, cx);
+        panel.update(cx, |panel, cx| panel.of(Some(project.clone()), cx));
+        cx.run_until_parked();
+        let row = |cx: &mut VisualTestContext, id: &str| -> bool {
+            let selector: &'static str = format!("session-{id}").leak();
+            cx.debug_bounds(selector).is_some()
+        };
+        assert!(row(cx, &today) && row(cx, &pinned));
+        assert!(!row(cx, &old), "an old month stands folded");
+        let part = roster::part(
+            false,
+            chrono::Utc::now() - chrono::Duration::days(120),
+            chrono::Utc::now(),
+        );
+        let head: &'static str = format!("part-0-{}", part.key()).leak();
+        let at = cx.debug_bounds(head).expect("its head").center();
+        cx.simulate_click(at, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert!(row(cx, &old));
+        assert!(
+            Folds::read(&home).is_open(&project, part, false),
+            "kept for the next start"
+        );
+        // A part's menu deletes neither a pinned session nor one open elsewhere.
+        let deletable = panel.read_with(cx, |panel, _| panel.deletable(&panel.listed()));
+        assert_eq!(deletable.len(), 2);
+        assert!(!deletable.contains(&pinned));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_another_project_asks_for_it_and_on_the_open_one_folds_it(
+        cx: &mut TestAppContext,
+    ) {
+        let home = scratch_home("tree");
+        let (one, two) = (home.join("one"), home.join("two"));
+        for project in [&one, &two] {
+            std::fs::create_dir_all(project.join(".git")).expect("a repository");
+        }
+        let first = kept_ago(&home, &one, "alpha first", 0);
+        let other = kept_ago(&home, &two, "beta other", 1);
+        let (panel, cx) = opened(&home, cx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = std::rc::Rc::clone(&asked);
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, asked: &Asked, _| {
+                heard.borrow_mut().push(asked.clone());
+            })
+            .detach();
+        });
+        panel.update(cx, |panel, cx| panel.of(Some(one.clone()), cx));
+        cx.run_until_parked();
+        let shows = |cx: &mut VisualTestContext, id: &str| {
+            let selector: &'static str = format!("session-{id}").leak();
+            cx.debug_bounds(selector).is_some()
+        };
+        assert!(
+            shows(cx, &first) && !shows(cx, &other),
+            "only the open project unfolds"
+        );
+        // The open one first, the newest on top.
+        let open = cx.debug_bounds("project-0").expect("its row").center();
+        cx.simulate_click(open, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!shows(cx, &first), "folded by its row");
+        let next = cx.debug_bounds("project-1").expect("its row").center();
+        cx.simulate_click(next, gpui_kit::Modifiers::default());
+        assert_eq!(*asked.borrow(), [Asked::Project(two.clone())]);
+        // A search looks through every project and unfolds what it finds.
+        let search = panel.read_with(cx, |panel, _| panel.search.clone());
+        cx.update(|window, cx| {
+            search.update(cx, |field, cx| field.set_value("other", window, cx));
+        });
+        cx.run_until_parked();
+        assert!(shows(cx, &other) && !shows(cx, &first));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn a_gone_projects_sessions_unfold_to_be_read_and_it_goes_off_the_list(
+        cx: &mut TestAppContext,
+    ) {
+        let home = scratch_home("gone");
+        let (here, gone) = (home.join("here"), home.join("scratch"));
+        for project in [&here, &gone] {
+            std::fs::create_dir_all(project).expect("a folder");
+        }
+        kept_ago(&home, &here, "here", 1);
+        let read = kept_ago(&home, &gone, "scratch", 0);
+        std::fs::remove_dir_all(&gone).expect("gone");
+        let (panel, cx) = opened(&home, cx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = std::rc::Rc::clone(&asked);
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, asked: &Asked, _| {
+                heard.borrow_mut().push(asked.clone());
+            })
+            .detach();
+        });
+        panel.update(cx, |panel, cx| panel.of(Some(here.clone()), cx));
+        cx.run_until_parked();
+        let listed = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| {
+                let gone: Vec<_> = panel.projects.iter().map(|project| project.gone).collect();
+                gone
+            })
+        };
+        // The newest first: the gone one, marked.
+        assert_eq!(listed(cx), [true, false]);
+        let session: &'static str = format!("session-{read}").leak();
+        assert!(cx.debug_bounds(session).is_none(), "folded at first");
+        // A click unfolds its sessions to be read: there is nothing to open.
+        let row = cx.debug_bounds("project-0").expect("its row").center();
+        cx.simulate_click(row, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert!(asked.borrow().is_empty(), "no project asked for");
+        let row = cx.debug_bounds(session).expect("its session").center();
+        cx.simulate_click(row, gpui_kit::Modifiers::default());
+        assert_eq!(
+            *asked.borrow(),
+            [Asked::Open {
+                id: read.clone(),
+                project: gone.clone()
+            }]
+        );
+        // Off the list by its menu, its session kept.
+        panel.update(cx, |panel, cx| panel.hide(gone.clone(), cx));
+        assert_eq!(listed(cx), [false]);
+        assert!(
+            home.join(".glut/sessions")
+                .join(format!("{read}.json"))
+                .exists()
+        );
         std::fs::remove_dir_all(&home).ok();
     }
 }

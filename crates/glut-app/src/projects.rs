@@ -40,6 +40,8 @@ pub struct Project {
     /// The panes kept for its next start ("2 panes, 1 agent"), if any.
     pub layout: Option<String>,
     pub pinned: bool,
+    /// Its folder is no longer there: its sessions can be read, none goes on.
+    pub gone: bool,
 }
 
 impl Project {
@@ -129,6 +131,11 @@ impl Picks {
             folder: folder.to_path_buf(),
             at: now,
         });
+    }
+
+    /// `folder` shown again: a hiding undone.
+    pub fn show(&mut self, folder: &Path) {
+        self.hidden.retain(|hidden| hidden.folder != folder);
     }
 }
 
@@ -248,6 +255,13 @@ fn is_worktree(home: &Path, folder: &Path) -> bool {
 /// The projects sessions were kept for that still are folders — none the owner hid since its last session, and no copy
 /// Glut made for an arena or a helper — and the pinned ones; pinned first, then the newest.
 pub fn list(home: &Path) -> Vec<Project> {
+    let mut projects = listed(home);
+    projects.retain(|project| !project.gone);
+    projects
+}
+
+/// [`list`], and the projects whose folder is gone among them, marked: the window shows them, their sessions to read.
+pub fn listed(home: &Path) -> Vec<Project> {
     let picks = Picks::load(home);
     let mut projects: Vec<Project> = Vec::new();
     let mut belonging = Belonging::new(home);
@@ -264,6 +278,7 @@ pub fn list(home: &Path) -> Vec<Project> {
                 sessions: 1,
                 layout: None,
                 pinned: false,
+                gone: false,
             }),
         }
     }
@@ -275,6 +290,7 @@ pub fn list(home: &Path) -> Vec<Project> {
                 sessions: 0,
                 layout: None,
                 pinned: true,
+                gone: false,
             });
         }
     }
@@ -282,12 +298,12 @@ pub fn list(home: &Path) -> Vec<Project> {
     projects.retain(|project| {
         project.folder.is_absolute()
             && !is_worktree(home, &project.folder)
-            && project.folder.is_dir()
             && !picks.hidden.iter().any(|hidden| {
                 hidden.folder == project.folder && project.last.is_none_or(|last| last <= hidden.at)
             })
     });
     for project in &mut projects {
+        project.gone = !project.folder.is_dir();
         project.pinned = picks.pinned.contains(&project.folder);
         project.layout = crate::layout::load(home, &project.folder).map(|layout| layout.summary());
     }
@@ -463,6 +479,19 @@ mod tests {
         // Newest first; a folder that is gone and a worktree of Glut's are no project.
         assert_eq!(names, ["a", "b"]);
         assert_eq!(listed[0].sessions, 2);
+        // The window lists the gone one too, marked: its sessions can be read.
+        let marked: Vec<(String, bool)> = super::listed(&home)
+            .iter()
+            .map(|project| (project.name(), project.gone))
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                ("gone".into(), true),
+                ("a".into(), false),
+                ("b".into(), false)
+            ]
+        );
         let mut picks = Picks::default();
         assert!(picks.toggle_pin(&b));
         picks.save(&home).unwrap();

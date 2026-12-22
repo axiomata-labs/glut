@@ -2,11 +2,12 @@
 //! store as the terminal's (`glut_app`), drawn by Schimmer on GPUI.
 //!
 //! ```sh
-//! glut-gui            # the project picker
+//! glut-gui            # the project open last, the panel listing every project
 //! glut-gui <folder>   # straight into a session of that folder
 //! ```
 
 mod card;
+mod folds;
 mod live;
 mod login_path;
 mod look;
@@ -29,8 +30,22 @@ use gpui_kit::*;
 use schimmer::shell::{self, Colours, OwnColours};
 use schimmer::theme;
 
-// The icons the window shows beyond the ones gpui-kit embeds by default.
-gpui_kit::assets::icon_assets!(ExtraIcons, [MessageSquare, List, FileDiff, GitBranch]);
+// The icons the window shows beyond the ones gpui-kit embeds by default: one that is missing here draws as nothing.
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        MessageSquare,
+        List,
+        FileDiff,
+        GitBranch,
+        Pencil,
+        Pin,
+        PinOff,
+        Trash,
+        FolderPlus,
+        FolderX,
+    ]
+);
 
 /// gpui-kit's icons and the window's extra ones.
 struct GlutAssets;
@@ -137,5 +152,55 @@ fn ember() -> OwnColours {
             accent: Some(rgb(EMBER_LIGHT).into()),
             ..Colours::default()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gpui_kit::AssetSource as _;
+
+    use super::GlutAssets;
+
+    /// Every `IconName::…` named in the sources under `folder`, as the path its picture is loaded from.
+    fn icons_named(folder: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).expect("the sources") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                icons_named(&path, found);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            for named in text.split("IconName::").skip(1) {
+                let name: String = named
+                    .chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect();
+                if name.is_empty() {
+                    continue;
+                }
+                let mut file = String::new();
+                for letter in name.chars() {
+                    if letter.is_ascii_uppercase() && !file.is_empty() {
+                        file.push('-');
+                    }
+                    file.push(letter.to_ascii_lowercase());
+                }
+                found.push(format!("icons/{file}.svg"));
+            }
+        }
+    }
+
+    #[test]
+    fn every_icon_the_window_names_is_embedded() {
+        let mut named = Vec::new();
+        icons_named(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut named,
+        );
+        assert!(named.contains(&"icons/folder-x.svg".to_owned()));
+        named.retain(|path| GlutAssets.load(path).expect("a source of icons").is_none());
+        assert_eq!(named, Vec::<String>::new(), "drawn as nothing");
     }
 }

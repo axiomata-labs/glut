@@ -28,12 +28,16 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   are kept in `~/.glut/gui.json`. Settings stand apart at the rail's foot.
 - **The window as a macOS app, from the checkout**: `scripts/build-app.sh --install` puts `Glut.app` with its icon into
   `/Applications`. Started from there it takes the login shell's `PATH`, so Glut finds what your terminal finds.
-- **A project's sessions in the window**: a panel beside the conversation lists them — pinned ones first, then by day —
-  with a search by title; a click goes on with one, its conversation shown again. Rename, pin or delete one by the menu
-  under the right button; a deleted one comes back by Undo. Opening a project starts a new session, kept from its first
-  message on. Changing the session while the agent works asks first. One whose folder is gone can be read and goes on in
-  the project's main folder; one open elsewhere can be read, or gone on with as a copy. ⌘B folds the panel, which folds
-  by itself in a narrow window.
+- **Projects and their sessions in the window**: a panel beside the conversation lists every project — pinned ones
+  first, then the one worked in last — and under the open one its sessions, pinned first, then today, yesterday, this
+  week, last week and by month; each part folds, and the window keeps how you left it. A click on another project opens
+  it with a new session, kept from its first message on; the window opens the project open last. *New project …* picks
+  a folder; a project's menu starts a session, pins it, shows its folder or takes it off the list by Undo. The search
+  looks through every project. Rename, pin or delete a session by its menu, the bin on its row or ⌘⌫, a whole part by
+  its menu; a deleted one comes back by Undo, and none open elsewhere or pinned goes with a part. Changing the session
+  while the agent works asks first. A project whose folder is gone says so quietly, its sessions can be read; a session
+  whose worktree is gone goes on in the project's main folder, one open elsewhere can be read or gone on with as a
+  copy. ⌘B folds the panel, which folds by itself in a narrow window.
 - **The window has a menu bar and keys**: ⌘1 and ⌘2 for the pages, ⌘, for the settings, ⌘N for a new session, ⌘W, ⌘M,
   ⌘H and ⌘Q as everywhere (Ctrl for the window's own on Linux). The pill leaves out the less important on a narrow page,
   and a cut name stands whole in its tip.
@@ -43,6 +47,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **A project is a git repository**: `/projects` gathers the sessions of a repository's subfolders and worktrees under
   its main folder, where each folder stood as a project of its own. A folder without git stays its own. A session keeps
   the project it was made in, also once its worktree or folder is gone; a helper's in a copy is its lead's project's.
+  For library users: `glut_app::projects::Project` has the field `gone`, and `projects::listed` lists the projects
+  whose folder is gone with the rest.
 - **A session is open in one place at a time**: the terminal, the window and an editor's session mark the one they have
   open, as two would write over each other's turns. Opened in a second terminal it goes on there as a copy, and an
   editor is told to close it there first; one that is open is neither deleted nor cleaned away. A session renamed or pinned keeps that in `~/.glut/session-marks.json`; a pinned one is never

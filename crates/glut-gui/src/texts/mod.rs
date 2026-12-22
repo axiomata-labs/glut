@@ -27,13 +27,7 @@ glut::catalog! {
         later_page: &'static str,
         /// The rail's key back to the projects.
         projects_key: &'static str,
-        /// The project picker: its heading and what a project is.
-        projects_title: &'static str,
-        projects_intro: &'static str,
-        /// No project has been worked in yet.
-        projects_none: &'static str,
-        /// The key that opens the system's folder dialog, and that dialog's button.
-        open_folder: &'static str,
+        /// The system's folder dialog's button for a new project.
         open_folder_prompt: &'static str,
         /// A folder Glut refuses to work in: `{reason}` why.
         folder_refused: &'static str,
@@ -136,7 +130,6 @@ glut::catalog! {
         part_today: &'static str,
         part_yesterday: &'static str,
         part_week: &'static str,
-        part_older: &'static str,
         /// A session's menu.
         session_rename: &'static str,
         session_pin: &'static str,
@@ -170,13 +163,37 @@ glut::catalog! {
         /// A session that can only be read, why, and the key that goes on with it: its folder is gone, or it is open elsewhere (`{where}` as in the list).
         reading_gone: &'static str,
         reading_gone_key: &'static str,
+        /// A session whose project's main folder is gone too: it can only be read.
+        reading_project_gone: &'static str,
         reading_elsewhere: &'static str,
         reading_elsewhere_key: &'static str,
-        /// The tip of the project's name over its sessions.
-        projects_other: &'static str,
         /// The menu bar's first menu after Glut's own, and the item that folds the sessions' panel.
         menu_file: &'static str,
         menu_sessions: &'static str,
+        /// A project whose folder is gone, quietly under its name: its sessions can be read, none goes on.
+        lost_title: &'static str,
+        /// Where no project is open: the conversation's line.
+        projects_choose: &'static str,
+        /// The panel's key for a new project, by the system's folder dialog.
+        project_new: &'static str,
+        /// A project's menu: its folder shown by the system — macOS's Finder, or another system's file manager —, and
+        /// off the list.
+        project_reveal: &'static str,
+        project_reveal_files: &'static str,
+        project_hide: &'static str,
+        /// The hint after a project went off the list, which offers to undo it (`{name}` its name).
+        project_hidden: &'static str,
+        /// The part of the list before this week.
+        part_last_week: &'static str,
+        /// The months' names, January first, by commas; and a month's part: `{month}` its name, `{year}` its year.
+        months: &'static str,
+        month_year: &'static str,
+        /// A part's deletion (`{count}` "12 sessions"): its menu's item, the question and what it says.
+        group_delete: &'static str,
+        group_delete_title: &'static str,
+        group_delete_about: &'static str,
+        /// The hint after a part's deletion, `{count}` how many.
+        sessions_deleted: &'static str,
     }
 }
 

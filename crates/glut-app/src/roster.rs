@@ -1,11 +1,12 @@
 //! A project's sessions as a list shows them (glut-gui S1–S6): the ones of its main folder, its subfolders and its
-//! worktrees, newest first, each with what the owner marked and who has it open. The arena's and the bench's are none of
-//! them: they worked in copies of their own, which belong to no project.
+//! worktrees, newest first, each with what the owner marked and who has it open — and the parts of time they stand in
+//! (P2). The arena's and the bench's are none of them: they worked in copies of their own, which belong to no project.
 
-use std::collections::HashSet;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::{DateTime, Datelike as _, Local, TimeZone, Utc};
 
 use crate::held::{self, Holder};
 use crate::marks::Marks;
@@ -13,7 +14,7 @@ use crate::projects::{Belonging, Belongs};
 use crate::store::{self, Session};
 use crate::text;
 
-/// How many days back "this week" reaches, today among them.
+/// How many days back "this week" reaches, today among them; "last week" the same again before it.
 const WEEK_DAYS: i64 = 7;
 
 /// A kept session of a project.
@@ -38,53 +39,99 @@ pub struct Entry {
 
 /// The sessions of `project`, newest first.
 pub fn of(home: &Path, project: &Path) -> Vec<Entry> {
+    by_project(home).remove(project).unwrap_or_default()
+}
+
+/// The sessions of every project, each project's newest first: every session is read once.
+pub fn by_project(home: &Path) -> HashMap<PathBuf, Vec<Entry>> {
     let marks = Marks::load(home);
     let mut belonging = Belonging::new(home);
     let line = |words: Option<String>| text::clean(&words.unwrap_or_default()).replace('\n', " ");
-    let mut entries: Vec<Entry> = Session::heads(home)
-        .into_iter()
-        .filter_map(|head| {
-            let (
-                Belongs {
-                    project: of,
-                    branch,
-                },
-                there,
-            ) = belonging.of(&head);
-            if of != project {
-                return None;
-            }
-            let id = head.id.filter(|id| store::is_id(id))?;
-            Some(Entry {
-                title: line(head.title),
-                cwd: head.cwd,
-                there,
-                branch: branch.map(|branch| line(Some(branch))),
-                updated: head.updated,
-                provider: line(head.provider),
-                model: line(head.model),
-                cost: head.cost,
-                pinned: marks.is_pinned(&id),
-                open: held::holder(home, &id),
-                id,
-            })
-        })
-        .collect();
-    entries.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
-    // A copy beside a session's file holds the same id: listed once.
-    let mut seen = HashSet::new();
-    entries.retain(|entry| seen.insert(entry.id.clone()));
-    entries
+    let mut projects: HashMap<PathBuf, Vec<Entry>> = HashMap::new();
+    for head in Session::heads(home) {
+        let (Belongs { project, branch }, there) = belonging.of(&head);
+        let Some(id) = head.id.filter(|id| store::is_id(id)) else {
+            continue;
+        };
+        projects.entry(project).or_default().push(Entry {
+            title: line(head.title),
+            cwd: head.cwd,
+            there,
+            branch: branch.map(|branch| line(Some(branch))),
+            updated: head.updated,
+            provider: line(head.provider),
+            model: line(head.model),
+            cost: head.cost,
+            pinned: marks.is_pinned(&id),
+            open: held::holder(home, &id),
+            id,
+        });
+    }
+    for entries in projects.values_mut() {
+        entries.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+        // A copy beside a session's file holds the same id: listed once.
+        let mut seen = HashSet::new();
+        entries.retain(|entry| seen.insert(entry.id.clone()));
+    }
+    projects
 }
 
-/// The part of the list a session stands in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// The part of the list a session stands in: the near days one by one, then the calendar's months.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     Pinned,
     Today,
     Yesterday,
     Week,
-    Older,
+    LastWeek,
+    /// A month of the calendar, by the owner's days: its year and its number, 1 to 12.
+    Month {
+        year: i32,
+        month: u32,
+    },
+}
+
+impl Part {
+    /// Where it stands in the list: the near ones first, then the months, the newest first.
+    fn rank(self) -> (u8, i64) {
+        match self {
+            Part::Pinned => (0, 0),
+            Part::Today => (1, 0),
+            Part::Yesterday => (2, 0),
+            Part::Week => (3, 0),
+            Part::LastWeek => (4, 0),
+            Part::Month { year, month } => (5, -(i64::from(year) * 12 + i64::from(month))),
+        }
+    }
+
+    /// Its name in the owner's file of folds: the same month is the same part from one year's view to the next.
+    pub fn key(self) -> String {
+        match self {
+            Part::Pinned => "pinned".into(),
+            Part::Today => "today".into(),
+            Part::Yesterday => "yesterday".into(),
+            Part::Week => "week".into(),
+            Part::LastWeek => "lastWeek".into(),
+            Part::Month { year, month } => format!("{year:04}-{month:02}"),
+        }
+    }
+
+    /// Whether it stands open until the owner folds it: the near ones; a month is folded (P3).
+    pub fn open_at_first(self) -> bool {
+        !matches!(self, Part::Month { .. })
+    }
+}
+
+impl PartialOrd for Part {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Part {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.rank().cmp(&other.rank())
+    }
 }
 
 /// Where a session last worked in at `updated` stands at `now`, by the owner's days.
@@ -102,12 +149,17 @@ fn part_in<Z: TimeZone>(
         return Part::Pinned;
     }
     let day = |at: DateTime<Utc>| at.with_timezone(zone).date_naive();
-    match (day(now) - day(updated)).num_days() {
+    let then = day(updated);
+    match (day(now) - then).num_days() {
         // A clock set back meanwhile: still the newest.
         ..=0 => Part::Today,
         1 => Part::Yesterday,
         2..WEEK_DAYS => Part::Week,
-        _ => Part::Older,
+        WEEK_DAYS..14 => Part::LastWeek,
+        _ => Part::Month {
+            year: then.year(),
+            month: then.month(),
+        },
     }
 }
 
@@ -135,8 +187,29 @@ mod tests {
         assert_eq!(of("2026-12-15T22:30:00Z"), Part::Today);
         assert_eq!(of("2026-12-15T21:30:00Z"), Part::Yesterday);
         assert_eq!(of("2026-12-10T12:00:00Z"), Part::Week);
-        assert_eq!(of("2026-12-09T12:00:00Z"), Part::Older);
+        assert_eq!(of("2026-12-09T12:00:00Z"), Part::LastWeek);
+        assert_eq!(of("2026-12-03T12:00:00Z"), Part::LastWeek);
+        let december = Part::Month {
+            year: 2026,
+            month: 12,
+        };
+        assert_eq!(of("2026-12-02T12:00:00Z"), december);
+        // The owner's day decides the month too.
+        assert_eq!(
+            of("2026-11-30T22:30:00Z"),
+            december,
+            "past midnight where the owner lives"
+        );
+        let october = of("2026-10-05T12:00:00Z");
+        assert_eq!(october.key(), "2026-10");
         assert_eq!(of("2026-12-17T12:00:00Z"), Part::Today);
+        let mut parts = vec![october, Part::Today, december, Part::Pinned, Part::LastWeek];
+        parts.sort();
+        assert_eq!(
+            parts,
+            [Part::Pinned, Part::Today, Part::LastWeek, december, october]
+        );
+        assert!(Part::LastWeek.open_at_first() && !october.open_at_first());
         assert_eq!(
             part_in(&zone, true, at("2020-01-01T00:00:00Z"), now),
             Part::Pinned
