@@ -711,7 +711,7 @@ dependencies = [
 [[package]]
 name = "axiomata-plugin"
 version = "0.1.0"
-source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#ece3a5090063053884f2dc184582fc52c58f8eee"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#415646530143985f4614d82662f6c9e411011562"
 dependencies = [
  "reqwest",
  "semver",
@@ -726,7 +726,7 @@ dependencies = [
 [[package]]
 name = "axiomata-projects"
 version = "0.1.0"
-source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#ece3a5090063053884f2dc184582fc52c58f8eee"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#415646530143985f4614d82662f6c9e411011562"
 dependencies = [
  "axiomata-files",
  "serde",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "glut"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axiomata-files",
  "axiomata-plugin",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "glut-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axiomata-files",
  "axiomata-projects",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "glut-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "glut",
@@ -2789,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "glut-tui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axiomata-files",
  "chrono",
@@ -4177,7 +4177,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -8415,7 +8415,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10215,7 +10215,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

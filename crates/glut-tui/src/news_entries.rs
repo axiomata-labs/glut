@@ -18,6 +18,68 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.2.1",
+        en: &[
+            "A security release — please update. Code mode's JavaScript engine is renewed: the old one had memory \
+             bugs a script could have used to get out of Glut.",
+            "The runtime for plugins is renewed too; it closes three known gaps. And a plugin's update can no \
+             longer bring in another plugin.",
+            "More scripts that run on past their time limit or your stop are ended now, and one that could \
+             crash Glut no longer can.",
+        ],
+        de: &[
+            "Eine Sicherheitsversion — bitte aktualisieren. Die JavaScript-Engine des Code-Modus ist erneuert: \
+             Die alte hatte Speicherfehler, über die ein Skript aus Glut hätte ausbrechen können.",
+            "Auch die Laufzeit für Plugins ist erneuert; sie schließt drei bekannte Lücken. Und das Update \
+             eines Plugins kann kein anderes Plugin mehr hereinbringen.",
+            "Mehr Skripte, die über ihr Zeitlimit oder deinen Stopp hinaus weiterlaufen, werden jetzt beendet; \
+             eines, das Glut abstürzen lassen konnte, kann das nicht mehr.",
+        ],
+        fr: &[
+            "Une version de sécurité — mets à jour, s'il te plaît. Le moteur JavaScript du mode code est \
+             renouvelé : l'ancien avait des erreurs de mémoire par lesquelles un script aurait pu sortir de Glut.",
+            "L'environnement d'exécution des plugins est renouvelé aussi ; il ferme trois failles connues. Et \
+             la mise à jour d'un plugin ne peut plus en apporter un autre.",
+            "Davantage de scripts qui continuent au-delà de leur limite de temps ou de ton arrêt sont \
+             maintenant terminés, et un script qui pouvait faire planter Glut ne le peut plus.",
+        ],
+        it: &[
+            "Una versione di sicurezza — aggiorna, per favore. Il motore JavaScript della modalità codice è \
+             rinnovato: quello vecchio aveva errori di memoria con cui uno script avrebbe potuto uscire da Glut.",
+            "Anche l'ambiente di esecuzione dei plugin è rinnovato; chiude tre falle note. E l'aggiornamento di \
+             un plugin non può più portarne dentro un altro.",
+            "Ora vengono terminati più script che continuano oltre il loro limite di tempo o il tuo stop, e uno \
+             che poteva mandare in crash Glut non può più farlo.",
+        ],
+        es: &[
+            "Una versión de seguridad: actualiza, por favor. El motor de JavaScript del modo código está \
+             renovado: el anterior tenía errores de memoria con los que un script podría haber salido de Glut.",
+            "También está renovado el entorno de ejecución de los plugins; cierra tres fallos conocidos. Y la \
+             actualización de un plugin ya no puede traer otro distinto.",
+            "Ahora se terminan más scripts que siguen más allá de su límite de tiempo o de tu parada, y uno que \
+             podía hacer que Glut se cerrara ya no puede.",
+        ],
+        zh: &[
+            "安全更新，请尽快升级。代码模式的 JavaScript 引擎已更新：旧引擎存在内存错误，脚本可能借此逃出 Glut。",
+            "插件的运行时也已更新，修复了三个已知漏洞；插件更新也不会再带入另一个插件。",
+            "更多超过时间限制或在你停止之后仍继续运行的脚本现在会被终止；一种可能让 Glut 崩溃的脚本也不再起作用。",
+        ],
+        ja: &[
+            "セキュリティ更新です。アップデートしてください。コードモードの JavaScript エンジンを新しくしました。以前のものには、スクリプトが Glut \
+             の外へ抜け出せるおそれのあるメモリの不具合がありました。",
+            "プラグインの実行環境も新しくし、既知の脆弱性を3件修正しました。プラグインの更新で別のプラグインが入り込むこともなくなりました。",
+            "制限時間やあなたの停止を過ぎても動き続けるスクリプトを、より多くの場合に終了するようにしました。Glut を異常終了させるおそれのあったスクリプトも防ぎます。",
+        ],
+        pt: &[
+            "Uma versão de segurança — atualize, por favor. O motor de JavaScript do modo código foi renovado: o \
+             antigo tinha erros de memória que um script poderia ter usado para sair do Glut.",
+            "O ambiente de execução dos plugins também foi renovado; ele fecha três falhas conhecidas. E a \
+             atualização de um plugin não pode mais trazer outro.",
+            "Mais scripts que continuam além do seu limite de tempo ou da sua parada agora são encerrados, e um \
+             que podia derrubar o Glut não pode mais.",
+        ],
+    },
+    Entry {
         version: "0.2.0",
         en: &[
             "Plugins: tools for the model in WebAssembly. `glut plugin add owner/repo` installs one after showing the \

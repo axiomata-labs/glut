@@ -1,6 +1,6 @@
 [package]
 name = "glut-gui"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
 description = "Glut's window: the coding agent on the desktop, its sessions, questions and changes, on Schimmer."
@@ -22,8 +22,8 @@ path = "src/main.rs"
 dev-keys = ["glut/dev-keys", "glut-app/dev-keys"]
 
 [dependencies]
-glut = { version = "0.2.0", path = "../glut" }
-glut-app = { version = "0.2.0", path = "../glut-app" }
+glut = { version = "0.2.1", path = "../glut" }
+glut-app = { version = "0.2.1", path = "../glut-app" }
 # Schimmer, the look and the parts (a library of the Axiomata family on GPUI); gpui-kit pinned exactly as it pins it.
 schimmer = "0.4.1"
 gpui-kit = "=0.13.0"
