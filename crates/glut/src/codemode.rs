@@ -967,7 +967,8 @@ mod tests {
     }
 
     /// Runs `code` with 200 ms to live, on a thread of its own: a script that goes on would hold its thread, with every
-    /// timer on it. `None` if it still runs long after.
+    /// timer on it. `None` if it still runs long after — very long: each interrupt ends one level of a nested script, and
+    /// hundreds of levels take an unoptimised build on a small busy machine 20 seconds.
     fn past_its_deadline(code: &'static str, kept: Kept) -> Option<Ended> {
         let (done, ended) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -987,7 +988,7 @@ mod tests {
                 runtime.block_on(run(code.into(), Arc::default(), kept, store, interrupt, tx));
             let _ = done.send(ended);
         });
-        ended.recv_timeout(std::time::Duration::from_secs(20)).ok()
+        ended.recv_timeout(std::time::Duration::from_secs(120)).ok()
     }
 
     /// The engine turns an interrupt inside an executor or a `then` into a rejected promise, and a native walk over an
