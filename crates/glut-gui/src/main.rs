@@ -83,6 +83,8 @@ gpui_kit::assets::icon_assets!(
         FileText,
         FilePlus,
         Footprints,
+        MessageCircle,
+        SearchX,
     ]
 );
 

@@ -13,14 +13,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::parts::{
     Badge, BadgeTone, Card, EmptyState, Facts, Key, Notice, NoticeTone, Radio, Radios, ScrollArea,
-    SectionHeading, grown, words,
+    SectionHeading, Shelf, ShelfRow, StepState, grown, words,
 };
 use schimmer::shell::{Palette, Slab};
 
 use super::Idea;
 use crate::plans::{self, Listed, Standing};
-use crate::row::{ROW_GAP, ROW_PAD_X, Row, emblem, ring};
-use crate::shelf::Shelf;
+use crate::row::{ROW_GAP, ROW_PAD_X, Row};
+use crate::shelf;
 use crate::texts::{fill, t};
 use crate::window::commands::Question;
 use crate::window::providers::whole_lines;
@@ -30,9 +30,8 @@ use crate::window::{GAP, GlutWindow, PAD, foot_room, mono_of};
 const PAGE_WIDTH: f32 = 680.;
 /// The room for the scrollbar beside them, px.
 const BAR_ROOM: f32 = 14.;
-/// The room every sign takes, px: names under one another stay in line; and the dot of a run that goes on.
+/// The room every sign takes, px: names under one another stay in line.
 const SIGN: f32 = 14.;
-const DOT: f32 = 7.;
 /// The column of a plan's terms, px, and the least beside which they stand.
 const TERMS: f32 = 120.;
 /// The room between keys that stand together, px.
@@ -57,18 +56,7 @@ fn in_sign(sign: impl IntoElement) -> Div {
         .child(sign)
 }
 
-/// How a plan stands, by a sign; its form tells, not its colour alone.
-fn standing_sign(standing: Standing, palette: &Palette) -> Div {
-    let icon = |icon: IconName, ink: Hsla| in_sign(Icon::new(icon).xsmall().text_color(ink));
-    match standing {
-        Standing::Going => in_sign(div().size(px(DOT)).rounded_full().bg(palette.accent)),
-        Standing::Paused => icon(IconName::Pause, palette.quiet),
-        Standing::Failed => icon(IconName::CircleX, palette.danger),
-        Standing::Well => icon(IconName::CalendarClock, palette.quiet),
-    }
-}
-
-/// The same in words, for a screen reader.
+/// How a plan stands, in words.
 fn standing_said(standing: Standing) -> Option<&'static str> {
     let texts = t();
     match standing {
@@ -98,11 +86,21 @@ fn run_said(run: &Record) -> String {
     parts.join(" · ")
 }
 
+/// What the keys of the shelf's rows begin with: a plan's name follows, or the session a loop runs in. A plan's name
+/// holds no `:`.
+const PLAN: &str = "plan:";
+const LOOP: &str = "loop:";
+/// The key of the plan being made.
+const DRAFT: &str = "draft";
+
+fn plan_key(name: &str) -> SharedString {
+    format!("{PLAN}{name}").into()
+}
+
 impl GlutWindow {
     /// The list beside the page; none where there is nothing to list.
     pub(in crate::window) fn plans_side(&self, cx: &mut Context<Self>) -> Option<Slab> {
-        let (texts, palette) = (t(), Palette::of(cx));
-        let (view, line) = (cx.entity().downgrade(), self.plans.place.line());
+        let (texts, view) = (t(), cx.entity().downgrade());
         let shown = self.plans.shown().map(|listed| listed.plan.name);
         let now = Utc::now();
         let listed = self.plans.listed();
@@ -125,58 +123,36 @@ impl GlutWindow {
                 Some(when),
                 next,
             ];
-            let name = plan.name.clone();
-            Row::new(
-                format!("plan-{}", plan.name),
-                plan.name.clone(),
-                &view,
-                move |view, cx| {
-                    view.plans.show(&name);
-                    cx.notify();
-                },
-            )
-            .sign(ring(standing_sign(standing, &palette).mt_0(), &palette))
-            .about(about)
-            .spoken(spoken.into_iter().flatten().collect::<Vec<_>>().join(", "))
-            .chosen(shown.as_ref() == Some(&plan.name))
-            .within(&line)
-            .into_any_element()
+            let row = ShelfRow::new(plan_key(&plan.name), plan.name.clone())
+                .tip(format!("{}\n{about}", plan.name))
+                .about(about)
+                .spoken(spoken.into_iter().flatten().collect::<Vec<_>>().join(", "));
+            match standing {
+                Standing::Going => row.state(StepState::Running),
+                Standing::Failed => row.state(StepState::Failed),
+                Standing::Paused => row.icon(IconName::Pause),
+                Standing::Well => row.icon(IconName::CalendarClock),
+            }
         });
-        let making = self.plans.has_form(&None).then(|| {
-            Row::new("plan-draft", texts.plan_draft, &view, |view, cx| {
-                view.new_plan(None, cx);
-            })
-            .sign(emblem(IconName::Pencil, self.plans.making, &palette))
-            .chosen(self.plans.making)
-            .within(&line)
-            .into_any_element()
-        });
+        let making = self
+            .plans
+            .has_form(&None)
+            .then(|| ShelfRow::new(DRAFT, texts.plan_draft).icon(IconName::Pencil));
         let loops = self.loops_here(cx);
         if listed.is_empty() && loops.is_empty() && making.is_none() {
             return None;
         }
         let loops = loops.into_iter().map(|(id, name, standing)| {
             let shown = text::cut(&text::clean(&name).replace('\n', " "), 80);
-            let spoken = format!("{shown}, {standing}");
-            Row::new(format!("plans-loop-{id}"), shown, &view, {
-                move |view: &mut Self, cx: &mut Context<Self>| {
-                    if view.shown_session().is_some_and(|kept| kept.id == id) {
-                        view.turn_to(crate::window::PageKind::Conversation, cx);
-                    } else {
-                        view.go_to(&id, cx);
-                    }
-                }
-            })
-            .sign(emblem(IconName::Repeat, false, &palette))
-            .about(standing)
-            .spoken(spoken)
-            .within(&line)
-            .into_any_element()
+            ShelfRow::new(format!("{LOOP}{id}"), shown)
+                .icon(IconName::Repeat)
+                .tip(format!("{}\n{standing}", text::clean(&name)))
+                .about(standing)
         });
         let add = Key::icon_only("plan-add", IconName::Plus, texts.plan_new)
             .small()
             .on_click(cx.listener(|view, _, _, cx| view.new_plan(None, cx)));
-        let folding = view.clone();
+        let (picking, folding) = (view.clone(), view);
         let on_fold = move |folded, _: &mut Window, cx: &mut App| {
             folding
                 .update(cx, |view, cx| {
@@ -185,12 +161,37 @@ impl GlutWindow {
                 })
                 .ok();
         };
-        let side = Shelf::new("plans-side", texts.page_plans, &self.plans.place)
+        let chosen = match shown {
+            _ if self.plans.making => Some(DRAFT.into()),
+            shown => shown.map(|name| plan_key(&name)),
+        };
+        let side = Shelf::new("plans-side", texts.page_plans)
             .key(add)
             .rows(making.into_iter().chain(rows))
-            .group(texts.plans_loops, loops, &palette)
-            .slab(self.plans.folded.unwrap_or(self.narrow), on_fold, cx);
-        Some(side)
+            .group(texts.plans_loops, loops)
+            .chosen(chosen)
+            .on_pick(move |key, _, cx| {
+                picking.update(cx, |view, cx| view.pick_plan(key, cx)).ok();
+            });
+        let folded = self.plans.folded.unwrap_or(self.narrow);
+        let name = texts.page_plans;
+        Some(shelf::beside("plans-side", name, side, folded, on_fold, cx))
+    }
+
+    /// The owner picked the row `key` beside the page: the plan being made, a plan, or a session with a loop.
+    fn pick_plan(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == DRAFT {
+            self.new_plan(None, cx);
+        } else if let Some(id) = key.strip_prefix(LOOP) {
+            if self.shown_session().is_some_and(|kept| kept.id == id) {
+                self.turn_to(crate::window::PageKind::Conversation, cx);
+            } else {
+                self.go_to(id, cx);
+            }
+        } else if let Some(name) = key.strip_prefix(PLAN) {
+            self.plans.show(name);
+            cx.notify();
+        }
     }
 
     /// The page: a form, a plan, or what plans are where there is none.

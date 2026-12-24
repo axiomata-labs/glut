@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::parts::{
     Badge, BadgeTone, Card, DiffView, EmptyState, Facts, Key, Notice, NoticeTone, ScrollArea,
-    SectionHeading, Spinner, Tabs, TextArea, TextField, grown, words,
+    SectionHeading, Shelf, ShelfRow, Spinner, StepState, Tabs, TextArea, TextField, grown, words,
 };
 use schimmer::shell::{Palette, Slab, text_scale};
 
@@ -22,8 +22,8 @@ use crate::arena::{Fight, Part, View};
 use crate::blank::blank;
 use crate::diffs;
 use crate::live::Live;
-use crate::row::{ROW_GAP, Row, emblem, ring};
-use crate::shelf::Shelf;
+use crate::row::ROW_GAP;
+use crate::shelf;
 use crate::steps::Outline;
 use crate::texts::{fill, t};
 use crate::window::{GAP, GlutWindow, PAD, PILL_ROOM, foot_room};
@@ -109,12 +109,19 @@ pub(super) fn quietly(says: impl Into<SharedString>, palette: &Palette) -> Div {
     div().text_sm().text_color(palette.quiet).child(says.into())
 }
 
+/// The key of what leads to `view` in the shelf beside the page.
+fn view_key(view: View) -> SharedString {
+    match view {
+        View::All => "arena-all".into(),
+        View::Model(at) => format!("arena-model-{at}").into(),
+        View::Bench => "arena-bench".into(),
+    }
+}
+
 impl GlutWindow {
     /// The list beside the page.
     pub(in crate::window) fn arena_side(&self, cx: &mut Context<Self>) -> Slab {
-        let (texts, palette) = (t(), Palette::of(cx));
-        let (view, line) = (cx.entity().downgrade(), self.arenas.place.line());
-        let shown = self.arena_view();
+        let (texts, view) = (t(), cx.entity().downgrade());
         let fight = self.arenas.fight.as_deref();
         let progress = fight.map(|fight| self.progress_said(fight));
         let name = if self.arenas.runs() {
@@ -122,56 +129,61 @@ impl GlutWindow {
         } else {
             texts.arena_new
         };
-        let to =
-            |there: View| move |view: &mut Self, cx: &mut Context<Self>| view.show_arena(there, cx);
-        let all = Row::new("arena-all", name, &view, to(View::All))
-            .sign(emblem(IconName::Swords, shown == View::All, &palette))
-            .when_some(progress, |row, progress| {
-                row.spoken(format!("{name}, {progress}")).about(progress)
-            })
-            .chosen(shown == View::All)
-            .within(&line);
+        let all = ShelfRow::new(view_key(View::All), name)
+            .icon(IconName::Swords)
+            .when_some(progress, ShelfRow::about);
         let members = fight.into_iter().flat_map(|fight| {
             fight.arena.members.iter().enumerate().map(|(at, member)| {
                 let name = fight.arena.shown_name(at);
                 let said = [Some(state_said(&member.state)), time_of(member)];
                 let said: Vec<String> = said.into_iter().flatten().collect();
                 let said = said.join(" · ");
-                Row::new(
-                    format!("arena-model-{at}"),
-                    name.clone(),
-                    &view,
-                    to(View::Model(at)),
-                )
-                .sign(ring(state_sign(&member.state, &palette).mt_0(), &palette))
-                .spoken(format!("{name}, {said}"))
-                .about(said)
-                .chosen(shown == View::Model(at))
-                .within(&line)
-                .into_any_element()
+                let row = ShelfRow::new(view_key(View::Model(at)), name.clone())
+                    .spoken(format!("{name}, {said}"))
+                    .tip(format!("{name}\n{said}"))
+                    .about(said);
+                match &member.state {
+                    State::Waiting | State::Building | State::Ready => {
+                        row.icon(IconName::Hourglass)
+                    }
+                    State::Working => row.state(StepState::Running),
+                    State::Done(glut::FinishReason::Answered) => row.state(StepState::Done),
+                    State::Done(_) | State::Aborted(_) => row.state(StepState::Failed),
+                }
             })
         });
-        let members: Vec<AnyElement> = members.collect();
+        let models = fight.map_or(0, |fight| fight.arena.members.len());
         let bench = self.arenas.bench.as_ref().map(bench_said);
-        let bench = Row::new("arena-bench", texts.bench, &view, to(View::Bench))
-            .sign(emblem(IconName::ListChecks, shown == View::Bench, &palette))
-            .when_some(bench, |row, said| {
-                row.spoken(format!("{}, {said}", texts.bench)).about(said)
-            })
-            .chosen(shown == View::Bench)
-            .within(&line);
-        let on_fold = move |folded, _: &mut Window, cx: &mut App| {
-            view.update(cx, |view, cx| {
-                view.arenas.folded = Some(folded);
-                cx.notify();
-            })
-            .ok();
+        let bench = ShelfRow::new(view_key(View::Bench), texts.bench)
+            .icon(IconName::ListChecks)
+            .when_some(bench, ShelfRow::about);
+        let (picking, folding) = (view.clone(), view);
+        let on_pick = move |key: &SharedString, _: &mut Window, cx: &mut App| {
+            let mut views = [View::All, View::Bench]
+                .into_iter()
+                .chain((0..models).map(View::Model));
+            if let Some(there) = views.find(|there| view_key(*there) == *key) {
+                picking
+                    .update(cx, |view, cx| view.show_arena(there, cx))
+                    .ok();
+            }
         };
-        Shelf::new("arena-side", texts.page_arena, &self.arenas.place)
-            .rows([all.into_any_element()])
+        let on_fold = move |folded, _: &mut Window, cx: &mut App| {
+            folding
+                .update(cx, |view, cx| {
+                    view.arenas.folded = Some(folded);
+                    cx.notify();
+                })
+                .ok();
+        };
+        let side = Shelf::new("arena-side", texts.page_arena)
+            .rows([all])
             .rows(members)
-            .rows([bench.into_any_element()])
-            .slab(self.arenas.folded.unwrap_or(self.narrow), on_fold, cx)
+            .rows([bench])
+            .chosen(Some(view_key(self.arena_view())))
+            .on_pick(on_pick);
+        let folded = self.arenas.folded.unwrap_or(self.narrow);
+        shelf::beside("arena-side", texts.page_arena, side, folded, on_fold, cx)
     }
 
     /// What the page shows: a model's only while there is that model.

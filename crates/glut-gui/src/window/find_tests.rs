@@ -4,10 +4,10 @@
 use glut::permissions::Answer;
 use glut::{Event, Message};
 use glut_app::store::Session;
-use gpui_kit::{Focusable as _, Modifiers, MouseButton, TestAppContext, px, size};
+use gpui_kit::{App, Focusable as _, Modifiers, MouseButton, TestAppContext, px, size};
 
 use super::card_tests::{Opened, settle};
-use super::{PageKind, Stage};
+use super::{GlutWindow, PageKind, Stage};
 use crate::panel::Asked;
 use crate::talk::{Said, Talk};
 
@@ -350,7 +350,10 @@ fn escape_is_of_what_lies_over_the_search_first(cx: &mut TestAppContext) {
     assert_eq!(opened.at(), "closed");
     // A menu over the panel.
     opened.finds("needle");
-    let row = opened.visual.debug_bounds("project-0").expect("a project");
+    let row = |view: &GlutWindow, cx: &App| view.panel.read(cx).own_row_for_tests();
+    let row = opened.view.read_with(opened.visual, row).expect("a row");
+    let row: &'static str = format!("shelf-row:{row}").leak();
+    let row = opened.visual.debug_bounds(row).expect("its row");
     let right = MouseButton::Right;
     opened
         .visual

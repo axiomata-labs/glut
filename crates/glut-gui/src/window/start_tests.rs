@@ -68,7 +68,7 @@ fn arrows_lead_through_the_parts_of_the_settings(cx: &mut TestAppContext) {
     let mut opened = opened;
     let first = opened
         .visual
-        .debug_bounds("settings-providers")
+        .debug_bounds("shelf-row:settings-providers")
         .expect("the first part");
     opened
         .visual

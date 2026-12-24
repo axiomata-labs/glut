@@ -227,6 +227,22 @@ fn the_models_are_compared_once_all_are_over(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_row_beside_the_arena_leads_to_what_it_names(cx: &mut TestAppContext) {
+    let mut ring = Ring::of("rows", cx);
+    ring.fights();
+    ring.view(|view, cx| view.show_arena(View::All, cx));
+    for (row, view) in [
+        ("shelf-row:arena-model-1", View::Model(1)),
+        ("shelf-row:arena-bench", View::Bench),
+        ("shelf-row:arena-model-0", View::Model(0)),
+        ("shelf-row:arena-all", View::All),
+    ] {
+        ring.opened.clicks(row);
+        assert_eq!(ring.view(|at, _| at.arenas.view), view, "{row}");
+    }
+}
+
+#[gpui_kit::test]
 fn an_answers_changes_go_into_the_folder_by_the_owners_yes_alone(cx: &mut TestAppContext) {
     let mut ring = Ring::of("take", cx);
     ring.compared();

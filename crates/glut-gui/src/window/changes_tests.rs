@@ -21,6 +21,8 @@ use crate::talk::Talk;
 /// The run whose snapshot is the folder as it was before.
 const RUN: &str = "run-one";
 const ASKED: &str = "Fix both lines";
+/// The row of its one step beside the page.
+const STEP_ROW: &str = "shelf-row:changed-step-run-one-1";
 
 /// A folder of a test's own, and Glut's home beside it; both go with it.
 struct Folder {
@@ -209,19 +211,23 @@ fn a_long_list_goes_along_with_the_keys(cx: &mut TestAppContext) {
     });
     opened.visual.run_until_parked();
     let in_sight = |opened: &mut Opened, row: &'static str| {
-        let at = opened.visual.debug_bounds(row).expect(row);
-        at.top() >= px(0.) && at.bottom() <= px(420.)
+        // What is out of sight is not drawn.
+        let at = opened.visual.debug_bounds(row);
+        at.is_some_and(|at| at.top() >= px(0.) && at.bottom() <= px(420.))
     };
-    assert!(!in_sight(&mut opened, "settings-about"), "a low window");
-    opened.clicks("settings-providers");
+    assert!(
+        !in_sight(&mut opened, "shelf-row:settings-about"),
+        "a low window"
+    );
+    opened.clicks("shelf-row:settings-providers");
     for _ in 0..7 {
         opened.strikes("down");
     }
-    assert!(in_sight(&mut opened, "settings-about"));
+    assert!(in_sight(&mut opened, "shelf-row:settings-about"));
     for _ in 0..7 {
         opened.strikes("up");
     }
-    assert!(in_sight(&mut opened, "settings-providers"));
+    assert!(in_sight(&mut opened, "shelf-row:settings-providers"));
 
     let of = |name: usize| {
         let name = format!("{name:02}.rs");
@@ -248,14 +254,14 @@ fn a_long_list_goes_along_with_the_keys(cx: &mut TestAppContext) {
         cx.notify();
     });
     opened.visual.run_until_parked();
-    assert!(!in_sight(&mut opened, "changed-file-20"));
+    assert!(!in_sight(&mut opened, "shelf-row:changed-file-20"));
     for _ in 0..20 {
         opened
             .view
             .update(opened.visual, |view, cx| view.go_file(true, cx));
         opened.visual.run_until_parked();
     }
-    assert!(in_sight(&mut opened, "changed-file-20"));
+    assert!(in_sight(&mut opened, "shelf-row:changed-file-20"));
 }
 
 #[gpui_kit::test]
@@ -380,6 +386,46 @@ fn what_is_written_about_a_part_is_in_sight_in_a_low_window(cx: &mut TestAppCont
         );
         assert!(page.size.height > note.size.height, "{page:?}");
     }
+}
+
+/// The rows stay where they are as a step is looked at, and its files lead to it.
+#[gpui_kit::test]
+fn a_step_is_looked_at_beside_the_page_without_the_rows_moving(cx: &mut TestAppContext) {
+    const FILE: &str = "shelf-row:changed-file-1";
+    let (mut opened, _folder) = changed(cx);
+    opened.sends("/steps");
+    let of = |opened: &mut Opened<'_>| {
+        opened
+            .view
+            .read_with(opened.visual, |view, _| view.changes.of.clone())
+    };
+    let place = |opened: &mut Opened<'_>, row: &'static str| {
+        opened.visual.debug_bounds(row).expect("a row").origin
+    };
+    assert_eq!(of(&mut opened), Of::Turn);
+    let (file, step) = (place(&mut opened, FILE), place(&mut opened, STEP_ROW));
+    assert!(file.y < step.y, "the files stand over the steps");
+    opened.clicks(STEP_ROW);
+    assert!(matches!(of(&mut opened), Of::Step(_)));
+    assert_eq!(opened.paths(), ["a.txt", "b.txt"]);
+    let after = (place(&mut opened, FILE), place(&mut opened, STEP_ROW));
+    assert_eq!(after, (file, step), "nothing goes away under the pointer");
+    opened.clicks(FILE);
+    let chosen = opened.view.read_with(opened.visual, |view, _| {
+        view.changes
+            .chosen()
+            .map(|(_, file)| file.diff.path.clone())
+    });
+    assert_eq!(chosen.as_deref(), Some("b.txt"));
+    assert!(matches!(of(&mut opened), Of::Step(_)), "a file of the step");
+    // A step that the conversation holds no more, as after going back, takes no file with it.
+    opened.view.update(opened.visual, |view, cx| {
+        view.changes.steps.clear();
+        cx.notify();
+    });
+    opened.visual.run_until_parked();
+    assert!(opened.visual.debug_bounds(STEP_ROW).is_none());
+    assert!(opened.visual.debug_bounds(FILE).is_some());
 }
 
 #[gpui_kit::test]

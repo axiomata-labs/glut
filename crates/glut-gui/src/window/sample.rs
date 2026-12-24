@@ -17,6 +17,7 @@ use glut::permissions::AskRequest;
 use glut::planning::{TodoItem, TodoStatus};
 use glut::providers::Providers;
 use glut::{Event, Message};
+use glut_app::marks::Marks;
 use glut_app::session::Report;
 use glut_app::store::{Mark, Session};
 use serde_json::json;
@@ -148,6 +149,9 @@ fn draw(sight: &Sight, home: &Path) -> std::result::Result<(), String> {
     let project = home.join(PROJECT);
     std::fs::create_dir_all(&project).map_err(|err| err.to_string())?;
     keep_samples(home)?;
+    if sight.page == "sessions" {
+        keep_more(home)?;
+    }
     if ["model", "setup-key", "remove"].contains(&sight.page.as_str()) {
         // The card lists the models the providers are known to have.
         let entries = MODELS.map(|(id, model)| (id, json!({"kind": id, "model": model})));
@@ -348,9 +352,16 @@ fn pose(
         }
         "find-none" => view.look_for("camel", cx),
         page if page.starts_with("aside") => aside::pose(view, page),
-        "search" => {
-            view.panel
-                .update(cx, |panel, cx| panel.search_for("upload", window, cx));
+        "search" | "search-none" => {
+            let words = if page == "search" { "upload" } else { "camel" };
+            view.panel.update(cx, |panel, cx| {
+                panel.focus_search(window, cx);
+                panel.search_for(words, window, cx);
+            });
+        }
+        "sessions" => {
+            let other = project.with_file_name("atelier");
+            view.panel.update(cx, |panel, _| panel.peek(other));
         }
         "settings" | "unreadable" => {
             view.page = PageKind::Settings;
@@ -791,31 +802,53 @@ fn keep_samples(home: &Path) -> std::result::Result<(), String> {
         ("notes", "Turn the drafts into one page", 24 * 3),
     ];
     for (project, title, hours) in samples {
-        let folder = home.join(project);
-        std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-        let mut kept = Session::new(&folder, "openrouter", "anthropic/claude-sonnet-5.6");
-        kept.title = title.into();
-        kept.project = Some(folder);
-        kept.updated = Utc::now() - Duration::hours(hours);
-        kept.created = kept.updated;
-        kept.cost = Some(0.12);
-        kept.conversation = vec![Message::user(title)];
-        if let Some((_, says)) = SAID.iter().find(|(of, _)| *of == title) {
-            kept.conversation.push(Message {
-                role: glut::model::Role::Assistant,
-                ..Message::user(*says)
-            });
-        }
-        kept.marks = vec![Mark {
-            at: Some(0),
-            prompt: title.into(),
-            run: None,
-        }];
-        let dir = Session::dir(home);
-        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        let text = serde_json::to_string(&kept).map_err(|err| err.to_string())?;
-        std::fs::write(dir.join(format!("{}.json", kept.id)), text)
-            .map_err(|err| err.to_string())?;
+        keep(home, project, title, hours, None)?;
     }
     Ok(())
+}
+
+/// What a list of sessions holds besides: one pinned, one in a worktree, and a project whose folder is gone.
+fn keep_more(home: &Path) -> std::result::Result<(), String> {
+    let pinned = keep(home, PROJECT, "What we agreed on", 24 * 40, None)?;
+    Marks::pin(home, &pinned, true)?;
+    let branch = Some("glut/translate-the-help-texts");
+    keep(home, PROJECT, "Translate the help texts", 1, branch)?;
+    keep(home, "sketches", "A first sketch of the map", 24 * 12, None)?;
+    std::fs::remove_dir(home.join("sketches")).map_err(|err| err.to_string())
+}
+
+/// Keeps a session of `project` called `title`, last worked in `hours` ago, and returns its id.
+fn keep(
+    home: &Path,
+    project: &str,
+    title: &str,
+    hours: i64,
+    branch: Option<&str>,
+) -> std::result::Result<String, String> {
+    let folder = home.join(project);
+    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
+    let mut kept = Session::new(&folder, "openrouter", "anthropic/claude-sonnet-5.6");
+    kept.branch = branch.map(str::to_owned);
+    kept.title = title.into();
+    kept.project = Some(folder);
+    kept.updated = Utc::now() - Duration::hours(hours);
+    kept.created = kept.updated;
+    kept.cost = Some(0.12);
+    kept.conversation = vec![Message::user(title)];
+    if let Some((_, says)) = SAID.iter().find(|(of, _)| *of == title) {
+        kept.conversation.push(Message {
+            role: glut::model::Role::Assistant,
+            ..Message::user(*says)
+        });
+    }
+    kept.marks = vec![Mark {
+        at: Some(0),
+        prompt: title.into(),
+        run: None,
+    }];
+    let dir = Session::dir(home);
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let text = serde_json::to_string(&kept).map_err(|err| err.to_string())?;
+    std::fs::write(dir.join(format!("{}.json", kept.id)), text).map_err(|err| err.to_string())?;
+    Ok(kept.id)
 }

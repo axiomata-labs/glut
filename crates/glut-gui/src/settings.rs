@@ -23,15 +23,14 @@ use gpui_kit::*;
 use schimmer::font;
 use schimmer::parts::{
     Card, Choice, Divider, FontPicker, Key, Markdown, Notice, NoticeTone, Picker, ScrollArea,
-    SettingRow, Switch, grown,
+    SettingRow, Shelf, ShelfRow, Switch, grown,
 };
 use schimmer::shell::{MASKED_GLASS, Palette, SLAB_PADDING, Slab, text_scale};
 use schimmer::theme::Appearance;
 
 use crate::look::{self, Letters, Look, SIZES};
 use crate::menus::TEXT_KEYS;
-use crate::row::{Place, Row, emblem};
-use crate::shelf::Shelf;
+use crate::shelf;
 use crate::texts::{Texts, fill, t};
 use crate::window::foot_room;
 
@@ -163,7 +162,6 @@ pub struct SettingsPage {
     section: Section,
     /// The owner folded the tree's slab, or opened it; until then the window's width says.
     folded: Option<bool>,
-    list: Place,
     /// Why the last choice could not be kept.
     failed: Option<String>,
     /// Where the file that could not be read lies now.
@@ -186,7 +184,6 @@ impl SettingsPage {
         Self {
             section: Section::Providers,
             folded: None,
-            list: Place::default(),
             failed: None,
             aside: None,
             width: f32::MAX,
@@ -563,32 +560,33 @@ impl SettingsPage {
 
     /// The shelf of the sections, beside the page: it folds away by the tab Schimmer hangs on the page's edge.
     pub fn side(page: &Entity<Self>, narrow: bool, cx: &App) -> Slab {
-        let (texts, palette) = (t(), Palette::of(cx));
+        let texts = t();
         let this = page.read(cx);
-        let (view, line) = (page.downgrade(), this.list.line());
-        let row = |section: Section| {
-            let chosen = section == this.section;
-            let (name, about) = (section.name(), section.about());
-            Row::new(section.key(), name, &view, move |page, cx| {
-                page.turn_to(section, cx);
-            })
-            .sign(emblem(section.icon(), chosen, &palette))
-            .about(about)
-            .spoken(format!("{name}, {about}"))
-            .chosen(chosen)
-            .within(&line)
-            .into_any_element()
+        let row = |section: &Section| {
+            ShelfRow::new(section.key(), section.name())
+                .icon(section.icon())
+                .about(section.about())
         };
         let groups = [
             texts.settings_of_models,
             texts.settings_of_window,
             texts.settings_of_glut,
         ];
-        let mut shelf = Shelf::new("settings-side", texts.page_settings, &this.list);
+        let picking = page.downgrade();
+        let mut side = Shelf::new("settings-side", texts.page_settings)
+            .chosen(Some(this.section.key().into()))
+            .on_pick(move |key, _, cx| {
+                let mut sections = Section::GROUPS.iter().copied().flatten();
+                if let Some(section) = sections.find(|section| section.key() == key.as_ref()) {
+                    picking
+                        .update(cx, |page, cx| page.turn_to(*section, cx))
+                        .ok();
+                }
+            });
         for (name, sections) in groups.into_iter().zip(Section::GROUPS) {
-            shelf = shelf.group(name, sections.iter().copied().map(&row), &palette);
+            side = side.group(name, sections.iter().map(&row));
         }
-        let folding = view.clone();
+        let folding = page.downgrade();
         let on_fold = move |folded, _: &mut Window, cx: &mut App| {
             folding
                 .update(cx, |page, cx| {
@@ -597,7 +595,15 @@ impl SettingsPage {
                 })
                 .ok();
         };
-        shelf.slab(this.folded.unwrap_or(narrow), on_fold, cx)
+        let folded = this.folded.unwrap_or(narrow);
+        shelf::beside(
+            "settings-side",
+            texts.page_settings,
+            side,
+            folded,
+            on_fold,
+            cx,
+        )
     }
 
     #[cfg(test)]

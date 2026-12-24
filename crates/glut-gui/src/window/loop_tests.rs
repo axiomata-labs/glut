@@ -7,6 +7,7 @@ use glut::permissions::{Granted, Mode};
 use glut_app::session::Report;
 use gpui_kit::TestAppContext;
 
+use super::PageKind;
 use super::behind::On;
 use super::card_tests::Opened;
 use super::loops::Round;
@@ -237,6 +238,24 @@ fn a_loop_that_only_begins_is_stopped_by_its_name_beside_one_that_runs(cx: &mut 
     opened.writes("");
     opened.sends("/loop stop read the log");
     assert_eq!((begins(&mut opened), opened.rounds(&runs)), (0, Some(1)));
+}
+
+#[gpui_kit::test]
+fn a_loops_row_beside_the_plans_leads_to_its_session(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    let id = opened.loops("10m run the tests");
+    let row: &str = format!("shelf-row:loop:{id}").leak();
+    // From another session, and from the page over its own.
+    for _ in 0..2 {
+        opened
+            .view
+            .update(opened.visual, |view, cx| view.turn_to(PageKind::Plans, cx));
+        opened.visual.run_until_parked();
+        opened.clicks(row);
+        let page = opened.view.read_with(opened.visual, |view, _| view.page);
+        assert_eq!(page, PageKind::Conversation);
+        assert_eq!(opened.shown(), id);
+    }
 }
 
 #[gpui_kit::test]

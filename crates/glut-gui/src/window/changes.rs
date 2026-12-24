@@ -3,7 +3,6 @@
 //! What it holds is `crate::changes`'.
 
 use std::cell::Cell;
-use std::ops::Range;
 use std::sync::Arc;
 
 use glut_app::rewind;
@@ -16,8 +15,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::parts::{
-    Change, Check, DiffRow, DiffView, DiffWords, HunkAction, Key, Notice, NoticeTone, Tabs,
-    TabsLook, TextField, grown,
+    Change, Check, DiffRow, DiffView, DiffWords, HunkAction, Key, Notice, NoticeTone, Shelf,
+    ShelfRow, Tabs, TabsLook, TextField, grown,
 };
 use schimmer::shell::{Palette, Slab};
 
@@ -26,8 +25,8 @@ use super::{GAP, GlutWindow, PAD, PageKind, Stage, foot_room, mono_of};
 use crate::blank::{blank, waits};
 use crate::changes::{self, Among, Changes, File, Of, State, Writing};
 use crate::live::{Back, Live, Putting, Undo, Work};
-use crate::row::{ROW_GAP, ROW_PAD_X, Row, emblem};
-use crate::shelf::Shelf;
+use crate::row::ROW_GAP;
+use crate::shelf;
 use crate::texts::{fill, t};
 use crate::{diffs, look};
 
@@ -43,8 +42,6 @@ const NOTE_PAD: f32 = 10.;
 const NOTE_CORNER: f32 = 12.;
 /// The width of the window's field for a word about a part, px.
 const NOTE_WIDTH: f32 = 520.;
-/// The most files, or steps, the list draws at once.
-const MOST_ROWS: usize = 200;
 /// How much sooner a file's folder gives way than its name does.
 const FOLDER_SHRINK: f32 = 1000.;
 /// The keys that go from file to file.
@@ -151,12 +148,12 @@ impl GlutWindow {
     pub(super) fn changes_side(&self, cx: &mut Context<Self>) -> Slab {
         let (texts, palette) = (t(), Palette::of(cx));
         let view = cx.entity().downgrade();
-        let (changes, line) = (&self.changes, self.changes.list.line());
-        let (picking, folding) = (view.clone(), view.clone());
+        let (changes, all) = (&self.changes, self.changes.files().len());
+        let [scoping, picking, folding] = [0; 3].map(|_| view.clone());
         let chosen = match changes.of {
             Of::Turn => 0,
             Of::Session => 1,
-            // A single step is neither: its row below is the chosen one.
+            // A single step is neither: the heading over its files names it.
             Of::Step(_) => 2,
         };
         let whose = [texts.changes_turn, texts.changes_session];
@@ -166,98 +163,82 @@ impl GlutWindow {
             .chosen(chosen)
             .on_pick(move |at, _, cx| {
                 let of = if at == 0 { Of::Turn } else { Of::Session };
-                picking
+                scoping
                     .update(cx, |view, cx| view.show_changes(of, cx))
                     .ok();
             });
-        let more = |count: usize| {
-            (count > 0).then(|| {
-                div()
-                    .px(grown(ROW_PAD_X))
-                    .text_xs()
-                    .text_color(palette.quiet)
-                    .child(fill(texts.changes_more, &[("n", &count)]))
-                    .into_any_element()
-            })
+        let sign = |icon: IconName| {
+            svg()
+                .flex_none()
+                .size(grown(SIGN))
+                .path(icon.path())
+                .text_color(palette.quiet)
         };
-        let all = changes.files().len();
-        let shown = near(all, changes.chosen().map_or(0, |(at, _)| at));
-        let (over, under) = (more(shown.start), more(all - shown.end));
-        let files = changes.files()[shown.clone()]
-            .iter()
-            .zip(shown)
-            .map(|(file, at)| {
-                let (name, about) = parted(&file.diff.path);
-                let counts = file.diff.added_removed();
-                let (state, icon) = if file.diff.created {
-                    (Some(texts.changes_new), IconName::FilePlus)
-                } else if file.diff.deleted {
-                    (Some(texts.changes_gone), IconName::Trash)
-                } else {
-                    (None, IconName::FileText)
-                };
-                let shown = changes.chosen().is_some_and(|(chosen, _)| chosen == at);
-                let seen = changes.is_seen(file);
-                let spoken = [
-                    Some(text::clean(&file.diff.path)),
-                    state.map(str::to_owned),
-                    Some(format!("+{} −{}", counts.0, counts.1)),
-                    seen.then(|| texts.changes_seen.to_owned()),
-                ];
-                let about = [state.unwrap_or_default().to_owned(), about]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                Row::new(
-                    format!("changed-file-{at}"),
-                    name,
-                    &view,
-                    move |view, cx| {
-                        view.changes.choose(at);
-                        cx.notify();
-                    },
-                )
-                .sign(emblem(icon, shown, &palette))
-                .about(about)
-                .spoken(spoken.into_iter().flatten().collect::<Vec<_>>().join(", "))
-                .seen(seen)
-                .chosen(shown)
-                .within(&line)
+        let files = changes.files().iter().enumerate().map(|(at, file)| {
+            let (name, about) = parted(&file.diff.path);
+            let counts = file.diff.added_removed();
+            let (state, icon) = if file.diff.created {
+                (Some(texts.changes_new), IconName::FilePlus)
+            } else if file.diff.deleted {
+                (Some(texts.changes_gone), IconName::Trash)
+            } else {
+                (None, IconName::FileText)
+            };
+            let seen = changes.is_seen(file);
+            let spoken = [
+                Some(text::clean(&file.diff.path)),
+                state.map(str::to_owned),
+                Some(format!("+{} −{}", counts.0, counts.1)),
+                seen.then(|| texts.changes_seen.to_owned()),
+            ];
+            let about = [state.unwrap_or_default().to_owned(), about]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let end = h_flex()
+                .gap(grown(ROW_GAP))
                 .child(counted(counts, &palette))
-                .children(seen.then(|| {
-                    svg()
-                        .flex_none()
-                        .size(grown(SIGN))
-                        .path(IconName::Check.path())
-                        .text_color(palette.quiet)
-                }))
-                .into_any_element()
-            });
-        let chosen_step = changes.steps.iter().position(|step| match &changes.of {
-            Of::Step(of) => of == step,
-            _ => false,
+                .children(seen.then(|| sign(IconName::Check)));
+            ShelfRow::new(file_key(at), name)
+                .icon(icon)
+                .tip(text::clean(&file.diff.path))
+                .when(!about.is_empty(), |row| row.about(about))
+                .spoken(spoken.into_iter().flatten().collect::<Vec<_>>().join(", "))
+                .when(seen, ShelfRow::faint)
+                .end(end)
         });
-        let shown = near(changes.steps.len(), chosen_step.unwrap_or_default());
-        let (newer, older) = (more(shown.start), more(changes.steps.len() - shown.end));
-        let steps = changes.steps[shown].iter().map(|step| {
-            let name = fill(texts.changes_step, &[("n", &step.turn)]);
-            let about = since(&step.prompt);
-            let of = Of::Step(step.clone());
-            let chosen = changes.of == of;
-            Row::new(
-                format!("changed-step-{}-{}", step.run, step.turn),
-                name.clone(),
-                &view,
-                move |view, cx| view.show_changes(of.clone(), cx),
-            )
-            .sign(emblem(IconName::Footprints, chosen, &palette))
-            .spoken(format!("{name}, {about}"))
-            .about(about)
-            .chosen(chosen)
-            .within(&line)
-            .into_any_element()
+        let looked_at = match &changes.of {
+            Of::Step(step) => Some(step),
+            Of::Turn | Of::Session => None,
+        };
+        let step_name = |step: &Step| fill(texts.changes_step, &[("n", &step.turn)]);
+        let steps = changes.steps.iter().map(|step| {
+            let (name, about) = (step_name(step), since(&step.prompt));
+            let shown = looked_at == Some(step);
+            let spoken = [
+                Some(name.clone()),
+                shown.then(|| texts.changes_step_shown.to_owned()),
+                Some(about.clone()),
+            ];
+            ShelfRow::new(step_key(step), name)
+                .icon(IconName::Footprints)
+                .spoken(spoken.into_iter().flatten().collect::<Vec<_>>().join(", "))
+                .tip(about.clone())
+                .about(about)
+                .when(shown, |row| row.end(sign(IconName::Eye)))
         });
+        // The files stay where they are as a step is looked at: their heading says whose they are.
+        let whose = looked_at.map_or_else(|| texts.changes_files.to_owned(), step_name);
+        let shown = match changes.chosen() {
+            Some((at, _)) => Some(file_key(at)),
+            None => looked_at.map(step_key),
+        };
+        let on_pick = move |key: &SharedString, _: &mut Window, cx: &mut App| {
+            picking
+                .update(cx, |view, cx| view.pick_change(key, cx))
+                .ok();
+        };
         let named = |name: &str, count: usize| format!("{name} · {count}");
         let on_fold = move |folded, _: &mut Window, cx: &mut App| {
             folding
@@ -267,19 +248,33 @@ impl GlutWindow {
                 })
                 .ok();
         };
-        Shelf::new("changes-side", texts.page_changes, &changes.list)
-            .tools(scope)
-            .group(
-                named(texts.changes_files, all),
-                over.into_iter().chain(files).chain(under),
-                &palette,
-            )
-            .group(
-                named(texts.changes_steps, changes.steps.len()),
-                newer.into_iter().chain(steps).chain(older),
-                &palette,
-            )
-            .slab(changes.folded.unwrap_or(self.narrow), on_fold, cx)
+        let side = Shelf::new("changes-side", texts.page_changes)
+            .fixed(scope)
+            .group(named(&whose, all), files)
+            .group(named(texts.changes_steps, changes.steps.len()), steps)
+            .chosen(shown)
+            .on_pick(on_pick);
+        let folded = changes.folded.unwrap_or(self.narrow);
+        shelf::beside(
+            "changes-side",
+            texts.page_changes,
+            side,
+            folded,
+            on_fold,
+            cx,
+        )
+    }
+
+    /// The owner picked the row `key` beside the page: a file, or a step.
+    fn pick_change(&mut self, key: &SharedString, cx: &mut Context<Self>) {
+        let changes = &mut self.changes;
+        if let Some(at) = (0..changes.files().len()).find(|at| file_key(*at) == *key) {
+            changes.choose(at);
+            cx.notify();
+        } else if let Some(step) = changes.steps.iter().find(|step| step_key(step) == *key) {
+            let step = step.clone();
+            self.show_changes(Of::Step(step), cx);
+        }
     }
 
     /// The page: the chosen file's change.
@@ -844,7 +839,6 @@ impl GlutWindow {
     pub(super) fn go_file(&mut self, forward: bool, cx: &mut Context<Self>) {
         if let Some(to) = self.changes.beside(forward) {
             self.changes.choose(to);
-            self.changes.list.follow();
             cx.notify();
         }
     }
@@ -1050,12 +1044,13 @@ impl GlutWindow {
     }
 }
 
-/// The rows of a long list that are drawn: those round the chosen one, `at`.
-fn near(count: usize, at: usize) -> Range<usize> {
-    let from = at
-        .saturating_sub(MOST_ROWS / 2)
-        .min(count.saturating_sub(MOST_ROWS));
-    from..(from + MOST_ROWS).min(count)
+/// The key of the file at `at` in the shelf beside the page, and that of a step.
+fn file_key(at: usize) -> SharedString {
+    format!("changed-file-{at}").into()
+}
+
+fn step_key(step: &Step) -> SharedString {
+    format!("changed-step-{}-{}", step.run, step.turn).into()
 }
 
 /// What is said of files that went back.

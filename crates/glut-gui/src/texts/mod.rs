@@ -32,6 +32,7 @@ glut::catalog! {
         changes_files: &'static str,
         changes_steps: &'static str,
         changes_step: &'static str,
+        changes_step_shown: &'static str,
         changes_new: &'static str,
         changes_gone: &'static str,
         changes_seen: &'static str,

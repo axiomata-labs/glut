@@ -1,16 +1,17 @@
 //! What the sessions' conversations hold of the words in the panel's search: read once something is looked for, kept as
 //! their searchable text while the field holds words, and let go with them.
 
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glut_app::finder::{self, Corpus, Hit};
 use gpui_kit::*;
-use schimmer::parts::into_sight;
 
 use super::{Asked, SessionsPanel};
-use crate::scroll;
+
+/// How many sessions Page Up and Page Down go at once, as in the list itself.
+const PAGE_ROWS: usize = 10;
 
 /// The search as it stands.
 #[derive(Default)]
@@ -20,6 +21,8 @@ pub(super) struct Finding {
     corpus: Option<Arc<Corpus>>,
     /// The sessions whose conversation holds them, by their id.
     hits: HashMap<String, Hit>,
+    /// The projects whose finds the owner folded away, until they look for something else.
+    shut: HashSet<PathBuf>,
     /// The sessions being read or looked through; newer words take its place.
     work: Option<Task<()>>,
 }
@@ -42,6 +45,19 @@ impl Finding {
 
     pub(super) fn words(&self) -> &str {
         &self.words
+    }
+
+    /// Whether what was found in `project` shows.
+    pub(super) fn is_open(&self, project: &Path) -> bool {
+        !self.shut.contains(project)
+    }
+
+    pub(super) fn set_open(&mut self, project: &Path, open: bool) {
+        if open {
+            self.shut.remove(project);
+        } else {
+            self.shut.insert(project.to_path_buf());
+        }
     }
 }
 
@@ -156,19 +172,20 @@ impl SessionsPanel {
                     });
                 }
             }
-            "up" | "down" => {
+            "up" | "down" | "pageup" | "pagedown" => {
                 let lit = self.lit.as_ref();
                 let at = self.walk.iter().position(|(_, id)| Some(id) == lit);
                 let to = match at {
-                    Some(at) if key == "up" => at.saturating_sub(1),
-                    Some(at) => (at + 1).min(self.walk.len().saturating_sub(1)),
+                    Some(at) => match key {
+                        "up" => at.saturating_sub(1),
+                        "pageup" => at.saturating_sub(PAGE_ROWS),
+                        "down" => at + 1,
+                        _ => at + PAGE_ROWS,
+                    },
                     None => 0,
                 };
+                let to = to.min(self.walk.len().saturating_sub(1));
                 self.lit = self.walk.get(to).map(|(_, id)| id.clone());
-                self.jumps.set(true);
-            }
-            "pageup" | "pagedown" => {
-                scroll::scrolled_by(&self.scroll, key);
             }
             _ => return false,
         }
@@ -185,19 +202,5 @@ impl SessionsPanel {
     #[cfg(test)]
     pub fn words(&self, cx: &App) -> String {
         self.search.read(cx).value().to_string()
-    }
-
-    /// What brings the row the arrows are on into sight, lying over it.
-    pub(super) fn jump(&self) -> impl IntoElement + use<> {
-        let (jumps, area) = (Rc::clone(&self.jumps), self.scroll.clone());
-        let at = canvas(
-            move |bounds, window, cx| {
-                if jumps.replace(false) {
-                    into_sight(&area, bounds, window, cx);
-                }
-            },
-            |_, (), _, _| {},
-        );
-        div().absolute().inset_0().child(at.size_full())
     }
 }

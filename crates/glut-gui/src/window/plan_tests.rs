@@ -421,6 +421,16 @@ fn a_plan_runs_at_once_and_goes_only_after_a_yes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_row_beside_the_plans_leads_to_what_it_names(cx: &mut TestAppContext) {
+    let mut opened = Opened::planning("plan-rows", &["links", "tests"], cx);
+    for name in ["shelf-row:plan:tests", "shelf-row:plan:links"] {
+        opened.clicks(name);
+        let shown = opened.plan_shown().expect("a plan");
+        assert!(name.ends_with(&shown), "{name} led to {shown}");
+    }
+}
+
+#[gpui_kit::test]
 fn what_is_told_of_runs_leads_to_the_one_to_look_at(cx: &mut TestAppContext) {
     let run = |name: &str, outcome| (name.to_owned(), record(outcome));
     let few = runs_told(&News::Ended(vec![

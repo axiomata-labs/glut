@@ -196,14 +196,16 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `/Applications`. Started from there it takes the login shell's `PATH`, so Glut finds what your terminal finds.
 - **Projects and their sessions in the window**: a panel beside the conversation lists every project — pinned ones
   first, then the one worked in last — and under the open one its sessions, pinned first, then today, yesterday, this
-  week, last week and by month; each part folds, and the window keeps how you left it. A click on another project opens
-  it with a new session, kept from its first message on; the window opens the project open last. *New project …* picks a
-  folder; a project's menu starts a session, pins it, shows its folder or takes it off the list by Undo. The search
-  looks through every project. Rename, pin or delete a session by its menu, the bin on its row or ⇧⌘⌫, a whole part by
-  its menu; a deleted one comes back by Undo, and none open elsewhere or pinned goes with a part. Changing the session
-  leaves the agent at work: it goes on behind the window. A project whose folder is gone says so quietly, its sessions
-  can be read; a session whose worktree is gone goes on in the project's main folder, one open elsewhere can be read or
-  gone on with as a copy. ⌘B folds the panel, which folds by itself in a narrow window.
+  week, last week and by month; each part folds, and the window keeps how you left it. The arrow before another project
+  shows its sessions, a click on its name opens it with a new one, kept from its first message on; the window opens the
+  project open last. *New project …* picks a folder; a project's menu starts a session, pins it, shows its folder or
+  takes it off the list by Undo. The search looks through every project, and what it finds in one folds away by the same
+  arrow. A project or part that is folded shows the sign of the session in it that wants you most. Rename, pin or delete
+  a session by its menu, the bin on its row or ⇧⌘⌫, a whole part by its menu; a deleted one comes back by Undo, and none
+  open elsewhere or pinned goes with a part. Changing the session leaves the agent at work: it goes on behind the
+  window. A project whose folder is gone says so quietly, its sessions can be read; a session whose worktree is gone
+  goes on in the project's main folder, one open elsewhere can be read or gone on with as a copy. ⌘B folds the panel,
+  which folds by itself in a narrow window.
 - **The window has a menu bar and keys**: ⌘1 and ⌘2 for the pages, ⌘, for the settings, ⌘N for a new session, ⌘W, ⌘M,
   ⌘H and ⌘Q as everywhere (Ctrl for the window's own on Linux). The pill leaves out the less important on a narrow page,
   and a cut name stands whole in its tip.

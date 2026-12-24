@@ -17,7 +17,6 @@ use gpui_kit::{App, Entity, FocusHandle, Subscription};
 use schimmer::parts::{DiffPlace, DiffRow};
 
 use crate::diffs::{self, Unfolded};
-use crate::row::Place;
 use crate::texts::{fill, t};
 
 /// Whose change the page shows.
@@ -159,7 +158,6 @@ pub struct Changes {
     pub stale: bool,
     /// The files' slab, folded or opened by the owner.
     pub folded: Option<bool>,
-    pub list: Place,
 }
 
 impl Changes {
@@ -183,7 +181,6 @@ impl Changes {
             reading: false,
             stale: false,
             folded: None,
-            list: Place::default(),
         }
     }
 

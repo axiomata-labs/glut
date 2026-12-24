@@ -9,6 +9,7 @@ use glut_app::text;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::*;
+use schimmer::parts::ShelfMark;
 use schimmer::shell::Palette;
 
 use super::{Entry, SessionsPanel};
@@ -61,6 +62,19 @@ impl State {
             Self::Serving => Some(texts.session_job),
             Self::Looping => Some(texts.session_loops),
         }
+    }
+
+    /// Its sign before a row of the shelf, the same as [`Self::sign`] elsewhere; none for one at rest.
+    pub fn mark(self) -> Option<ShelfMark> {
+        Some(match self {
+            Self::Resting => return None,
+            Self::Working => ShelfMark::Working,
+            Self::Waiting => ShelfMark::Waiting,
+            Self::Done { well: true } => ShelfMark::Done,
+            Self::Done { well: false } => ShelfMark::Failed,
+            Self::Serving => ShelfMark::Serving,
+            Self::Looping => ShelfMark::Resting,
+        })
     }
 
     /// Its sign: a dot while it works, a ring while a command of it runs, else a small icon; nothing for one at rest.
@@ -174,18 +188,36 @@ impl Runs {
             .filter(move |one| !one.title.is_empty() && one.project.as_deref() == Some(project))
     }
 
+    /// The running sessions of `project`, and those that ended there unseen.
+    pub(super) fn ids_in<'a>(&'a self, project: &'a Path) -> impl Iterator<Item = &'a str> {
+        let ended = self.ended.iter();
+        let ended = ended.filter(move |(_, ended)| ended.project == project);
+        let running = self.of(project).map(|one| one.id.as_str());
+        running.chain(ended.map(|(id, _)| id.as_str()))
+    }
+
+    /// Which of the sessions `ids` stand for all of them while they are folded away: the one that wants the owner most,
+    /// with how it stands, and the window's own, which makes the closed row the one that holds it. That one is told as
+    /// at rest: a closed row shows a single sign, and picks it in an order of its own.
+    pub(super) fn stand_in<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str> + Clone,
+    ) -> Vec<(&'a str, State)> {
+        let first = ids.clone().min_by_key(|id| self.state_of(id).rank());
+        let shown = self.shown.as_ref().map(|shown| shown.id.as_str());
+        let own = ids.into_iter().find(|id| Some(*id) == shown);
+        let own = own.filter(|own| Some(*own) != first);
+        let first = first.map(|id| (id, self.state_of(id)));
+        let own = own.map(|id| (id, State::Resting));
+        first.into_iter().chain(own).collect()
+    }
+
     /// How the sessions of `project` stand, by the one that wants the owner most.
+    #[cfg(test)]
     pub fn state_in(&self, project: &Path) -> State {
-        let running = self.of(project).map(|one| self.state_of(&one.id));
-        let ended = self
-            .ended
-            .values()
-            .filter(|ended| ended.project == project)
-            .map(|ended| State::Done { well: ended.well });
-        running
-            .chain(ended)
-            .min_by_key(|state| state.rank())
-            .unwrap_or(State::Resting)
+        let ids: Vec<&str> = self.ids_in(project).collect();
+        let first = self.stand_in(ids.into_iter()).into_iter().next();
+        first.map_or(State::Resting, |(_, state)| state)
     }
 }
 
@@ -268,6 +300,38 @@ mod tests {
         runs.behind.push(shown("d", "/x", State::Waiting));
         assert_eq!(runs.state_in(x), State::Waiting);
         assert_eq!(runs.state_in(Path::new("/y")), State::Resting);
+    }
+
+    #[test]
+    fn a_closed_row_shows_the_one_that_is_done_though_the_windows_own_works() {
+        let runs = Runs {
+            shown: Some(shown("own", "/x", State::Working)),
+            behind: vec![shown("done", "/x", State::Resting)],
+            beside: Vec::new(),
+            ended: HashMap::from([(
+                "done".to_owned(),
+                Ended {
+                    project: "/x".into(),
+                    well: true,
+                },
+            )]),
+        };
+        let all = runs.stand_in(["other", "own", "done"].into_iter());
+        assert_eq!(
+            all,
+            [
+                ("done", State::Done { well: true }),
+                ("own", State::Resting)
+            ]
+        );
+        assert_eq!(
+            runs.stand_in(["other", "own"].into_iter()),
+            [("own", State::Working)]
+        );
+        assert_eq!(
+            runs.stand_in(["other", "more"].into_iter()),
+            [("other", State::Resting)]
+        );
     }
 
     #[test]
