@@ -18,6 +18,81 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.2.2",
+        en: &[
+            "A security release — please update. On macOS a command could get at what the sandbox keeps from it \
+             by copying a whole folder or moving it away: `.env` files, sign-ins, git's own settings. Those ways \
+             are closed.",
+            "Taking over a worktree's branch now checks everything the branch brings, however deep it lies. And \
+             the daily clean-up follows no link that a command may have put in its way.",
+            "On macOS a command no longer sees the environment of your other programs, nor the `.env` files of \
+             your other projects. Forty more places with sign-ins and histories are closed to commands.",
+        ],
+        de: &[
+            "Eine Sicherheitsversion — bitte aktualisieren. Auf macOS kam ein Befehl an Dinge heran, die ihm die \
+             Sandbox verwehrt, indem er einen ganzen Ordner kopierte oder verschob: `.env`-Dateien, Anmeldungen, \
+             Gits eigene Einstellungen. Diese Wege sind zu.",
+            "Wird der Zweig eines Worktrees übernommen, prüft Glut jetzt alles, was er mitbringt, egal wie tief \
+             es liegt. Und das tägliche Aufräumen folgt keinem Link mehr, den ein Befehl ihm hingelegt haben \
+             könnte.",
+            "Auf macOS sieht ein Befehl die Umgebung deiner anderen Programme nicht mehr, und auch nicht die \
+             `.env`-Dateien deiner anderen Projekte. Vierzig weitere Orte mit Anmeldungen und Verläufen sind für \
+             Befehle gesperrt.",
+        ],
+        fr: &[
+            "Une version de sécurité — mets à jour, s'il te plaît. Sur macOS, une commande pouvait atteindre ce \
+             que le bac à sable lui interdit en copiant ou en déplaçant un dossier entier : fichiers `.env`, \
+             identifiants, réglages propres à git. Ces chemins sont fermés.",
+            "Quand tu reprends la branche d'un worktree, Glut vérifie désormais tout ce qu'elle apporte, à \
+             n'importe quelle profondeur. Et le nettoyage quotidien ne suit plus aucun lien qu'une commande \
+             aurait pu placer sur son passage.",
+            "Sur macOS, une commande ne voit plus l'environnement de tes autres programmes, ni les fichiers \
+             `.env` de tes autres projets. Quarante emplacements de plus, avec des identifiants et des \
+             historiques, sont fermés aux commandes.",
+        ],
+        it: &[
+            "Una versione di sicurezza — aggiorna, per favore. Su macOS un comando poteva arrivare a ciò che la \
+             sandbox gli nega copiando o spostando un'intera cartella: file `.env`, accessi, le impostazioni \
+             proprie di git. Queste strade sono chiuse.",
+            "Quando riprendi il branch di un worktree, Glut ora controlla tutto ciò che porta, a qualsiasi \
+             profondità. E la pulizia quotidiana non segue più nessun link che un comando potrebbe averle messo \
+             davanti.",
+            "Su macOS un comando non vede più l'ambiente degli altri tuoi programmi, né i file `.env` degli altri \
+             tuoi progetti. Altri quaranta posti con accessi e cronologie sono chiusi ai comandi.",
+        ],
+        es: &[
+            "Una versión de seguridad: actualiza, por favor. En macOS, un comando podía llegar a lo que la \
+             sandbox le niega copiando o moviendo una carpeta entera: archivos `.env`, credenciales, los ajustes \
+             propios de git. Esos caminos están cerrados.",
+            "Al incorporar la rama de un worktree, Glut comprueba ahora todo lo que trae, a cualquier \
+             profundidad. Y la limpieza diaria ya no sigue ningún enlace que un comando le haya podido poner \
+             delante.",
+            "En macOS, un comando ya no ve el entorno de tus otros programas ni los archivos `.env` de tus otros \
+             proyectos. Otros cuarenta lugares con credenciales e historiales quedan cerrados a los comandos.",
+        ],
+        zh: &[
+            "安全更新，请尽快升级。在 macOS 上，命令可以通过整体复制或移动文件夹，接触到沙箱本应禁止的内容：`.env` 文件、登录凭据、git 自身的设置。这些途径现已关闭。",
+            "接管工作树的分支时，Glut 现在会检查它带来的全部内容，无论位于多深的目录。每日清理也不会再跟随命令可能事先放置的链接。",
+            "在 macOS 上，命令不再能看到你其他程序的环境变量，也不再能读取你其他项目的 `.env` 文件。另有四十处存放登录凭据和历史记录的位置对命令关闭。",
+        ],
+        ja: &[
+            "セキュリティ更新です。アップデートしてください。macOS では、コマンドがフォルダーを丸ごとコピーまたは移動することで、サンドボックスが禁じているもの（`.env` ファイル、ログイン情報、git 自身の設定）に届くことがありました。この抜け道をふさぎました。",
+            "ワークツリーのブランチを取り込むとき、どれほど深い場所にあっても、持ち込まれるものをすべて確認するようになりました。毎日の片付けが、コマンドの置いたリンクをたどることもなくなりました。",
+            "macOS では、コマンドからほかのプログラムの環境変数や、ほかのプロジェクトの `.env` ファイルが見えなくなりました。ログイン情報や履歴のある場所を、さらに40か所コマンドに対して閉じました。",
+        ],
+        pt: &[
+            "Uma versão de segurança — atualize, por favor. No macOS, um comando podia chegar ao que a sandbox \
+             lhe nega copiando ou movendo uma pasta inteira: arquivos `.env`, credenciais, as configurações do \
+             próprio git. Esses caminhos estão fechados.",
+            "Ao incorporar o branch de um worktree, o Glut agora verifica tudo o que ele traz, em qualquer \
+             profundidade. E a limpeza diária não segue mais nenhum link que um comando possa ter colocado no \
+             caminho.",
+            "No macOS, um comando não vê mais o ambiente dos seus outros programas, nem os arquivos `.env` dos \
+             seus outros projetos. Mais quarenta lugares com credenciais e históricos estão fechados aos \
+             comandos.",
+        ],
+    },
+    Entry {
         version: "0.2.1",
         en: &[
             "A security release — please update. Code mode's JavaScript engine is renewed: the old one had memory \

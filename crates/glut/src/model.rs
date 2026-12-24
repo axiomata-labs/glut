@@ -758,7 +758,7 @@ pub(crate) fn identified(
     builder: reqwest::ClientBuilder,
     base_url: &str,
 ) -> reqwest::ClientBuilder {
-    let builder = builder.user_agent(USER_AGENT);
+    let builder = direct_to_this_machine(builder, base_url).user_agent(USER_AGENT);
     if !is_opencode(base_url) {
         return builder;
     }
@@ -767,6 +767,19 @@ pub(crate) fn identified(
         headers.insert(OPENCODE_SESSION, value);
     }
     builder.default_headers(headers)
+}
+
+/// `builder` without a proxy where `base_url` is on this machine: one of the environment would carry the key and all
+/// that is said off it.
+pub(crate) fn direct_to_this_machine(
+    builder: reqwest::ClientBuilder,
+    base_url: &str,
+) -> reqwest::ClientBuilder {
+    let here = reqwest::Url::parse(base_url).is_ok_and(|url| {
+        url.host_str()
+            .is_some_and(|host| LOOPBACK_HOSTS.contains(&host))
+    });
+    if here { builder.no_proxy() } else { builder }
 }
 
 /// Whether `base_url` is OpenCode's gateway: its host, parsed as a URL and in any case, is `opencode.ai`; a URL
@@ -2346,5 +2359,22 @@ mod tests {
         );
         let user = serde_json::to_value(Message::user("hi")).unwrap();
         assert_eq!(user, json!({"role": "user", "content": "hi"}));
+    }
+
+    #[tokio::test]
+    async fn no_proxy_stands_before_a_server_on_this_machine() {
+        let api = FakeApi::spawn(vec![Answer::error(200, "{}")]).await;
+        let proxy = FakeApi::spawn(vec![Answer::error(502, "{}")]).await;
+        let client = |root: &str| {
+            let through = reqwest::Proxy::all(&proxy.base_url).unwrap();
+            let builder = reqwest::Client::builder().proxy(through);
+            direct_to_this_machine(builder, root).build().unwrap()
+        };
+        let status = |root: String| {
+            let sent = client(&root).get(root).send();
+            async move { sent.await.unwrap().status().as_u16() }
+        };
+        assert_eq!(status(api.base_url.clone()).await, 200);
+        assert_eq!(status("http://llm.example.org/v1".into()).await, 502);
     }
 }

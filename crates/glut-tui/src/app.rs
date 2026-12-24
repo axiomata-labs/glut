@@ -100,6 +100,8 @@ struct OpenDiff {
     opened: Instant,
     tool: String,
     target: String,
+    /// The whole call it was opened for: the owner's text goes with that one alone, not with another of the same file.
+    arguments: Option<serde_json::Value>,
     /// The file as the model's edit would leave it: what the owner's own text is told against (T91); `None` for a
     /// rename, whose files take no text of the owner's.
     proposed: Option<String>,
@@ -1341,6 +1343,7 @@ impl App {
             opened: Instant::now(),
             tool: request.tool.clone(),
             target: request.target.clone(),
+            arguments: self.asked_arguments(),
             proposed: Some(new.clone()),
             based_on: old.clone(),
         });
@@ -1360,6 +1363,11 @@ impl App {
                 .await;
             let _ = reports.send(Report::EditorDiff(id, outcome));
         });
+    }
+
+    /// The arguments of the call the gate asks about now.
+    fn asked_arguments(&self) -> Option<serde_json::Value> {
+        self.parts.tools.gate()?.asked_arguments()
     }
 
     /// T91: a rename's question shows each file it changes as a diff of its own — as the rename would leave it, read
@@ -1408,6 +1416,7 @@ impl App {
             opened: Instant::now(),
             tool: request.tool.clone(),
             target: request.target.clone(),
+            arguments: self.asked_arguments(),
             proposed: None,
             based_on: None,
         });
@@ -2535,10 +2544,11 @@ impl App {
                 if let Some(bridge) = &self.ide {
                     Self::close_diffs(bridge, std::mem::take(&mut diff.ids));
                 }
-                // Only the question the diff was opened for; an accept sooner than a person reads is no person's.
+                // Only the question the diff was opened for, not another of the same file asked by now; an accept
+                // sooner than a person reads is no person's.
                 let same = self.ask.as_ref().is_some_and(|open| {
                     open.request.tool == diff.tool && open.request.target == diff.target
-                });
+                }) && self.asked_arguments() == diff.arguments;
                 let answer = match outcome {
                     crate::ide::Outcome::Accepted(_) if diff.opened.elapsed() < ASK_SETTLE => {
                         Some(Answer::Deny)
@@ -2546,7 +2556,7 @@ impl App {
                     // T91: the owner changed the right side — their text is written, and the model told so.
                     crate::ide::Outcome::Accepted(Some(text)) if same => {
                         match (&diff.proposed, self.parts.tools.gate()) {
-                            (Some(proposed), Some(gate)) => {
+                            (Some(proposed), Some(gate)) if diff.arguments.is_some() => {
                                 gate.answer_with_text(glut::permissions::OwnersText {
                                     text,
                                     proposed: proposed.clone(),
@@ -9564,6 +9574,7 @@ pub(crate) mod tests {
             opened: Instant::now() - ASK_SETTLE,
             tool: "lsp".into(),
             target: "rename a → b".into(),
+            arguments: None,
             proposed: None,
             based_on: None,
         };
@@ -9589,6 +9600,83 @@ pub(crate) mod tests {
         ));
         assert!(app.ask.is_none() && app.diff.is_none());
         assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
+    }
+
+    /// What the owner typed into a diff belongs to the call it showed: another one of the same file, asked about by
+    /// now, neither takes it nor is allowed by it.
+    #[tokio::test]
+    async fn the_owners_text_answers_the_call_its_diff_showed_and_no_other_of_the_file() {
+        use glut::permissions::{AnswerFuture, Asker, Mode};
+        /// Puts every question on the screen, as a session's own asker does.
+        struct Shown(mpsc::UnboundedSender<Report>);
+        impl Asker for Shown {
+            fn ask<'a>(&'a self, request: &'a AskRequest) -> AnswerFuture<'a> {
+                let (reply, answer) = oneshot::channel();
+                let _ = self.0.send(Report::Ask(request.clone(), reply));
+                Box::pin(async move { answer.await.unwrap_or(Answer::Deny) })
+            }
+        }
+        let (send, mut reports) = mpsc::unbounded_channel();
+        let (mut parts, engine) = session::for_tests();
+        let gate = Arc::new(glut::Gate::new(
+            glut::RuleSet::default(),
+            Mode::Default,
+            Arc::new(Shown(send.clone())),
+        ));
+        parts.tools.set_gate(Arc::clone(&gate));
+        let mut app = App::new(Arc::new(parts), engine, send);
+        let call =
+            |new: &str| serde_json::json!({"path": "a.txt", "old_string": "a", "new_string": new});
+        let own = || Some("mine".to_owned());
+        for (shown, says, taken) in [
+            (call("b"), own(), false),
+            (call("b"), None, false),
+            (call("c"), own(), true),
+        ] {
+            let asked = call("c");
+            let judged = tokio::spawn({
+                let (gate, asked) = (Arc::clone(&gate), asked.clone());
+                async move {
+                    let edit = glut::Access::Edit {
+                        path: "a.txt".into(),
+                    };
+                    gate.judge_call("edit_file", &edit, Some(&asked)).await
+                }
+            });
+            let question = loop {
+                match reports.recv().await.unwrap() {
+                    ask @ Report::Ask(..) => break ask,
+                    _ => continue,
+                }
+            };
+            app.on_report(question);
+            let request = &app.ask.as_ref().unwrap().request;
+            app.diff = Some(OpenDiff {
+                ids: vec!["d".into()],
+                opened: Instant::now() - ASK_SETTLE,
+                tool: request.tool.clone(),
+                target: request.target.clone(),
+                arguments: Some(shown),
+                proposed: Some("the model's".into()),
+                based_on: Some("a".into()),
+            });
+            app.on_report(Report::EditorDiff(
+                "d".into(),
+                crate::ide::Outcome::Accepted(says),
+            ));
+            assert_eq!(
+                app.ask.is_none(),
+                taken,
+                "the card stays where another call is asked about"
+            );
+            // The owner's own answer to a card that stayed.
+            if let Some(open) = app.ask.take() {
+                let _ = open.reply.send(Answer::Allow);
+            }
+            assert!(judged.await.unwrap().is_ok());
+            let text = gate.take_owners_text(&asked).map(|owners| owners.text);
+            assert_eq!(text.as_deref(), taken.then_some("mine"));
+        }
     }
 
     fn app() -> (App, mpsc::UnboundedReceiver<Report>) {

@@ -224,7 +224,7 @@ impl Rule {
                 None => Pattern::Wild(rule_words(p).join(" ")),
             }),
             Some(p) => Some(Pattern::Path(
-                GlobBuilder::new(&normal_path(p))
+                GlobBuilder::new(&normal_path(p.trim()))
                     .literal_separator(true)
                     .case_insensitive(CASE_INSENSITIVE_PATHS)
                     .build()
@@ -494,7 +494,7 @@ fn rule_words(text: &str) -> Vec<String> {
 pub fn normal_path(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let mut above = 0usize;
-    for component in Path::new(path.trim()).components() {
+    for component in Path::new(path).components() {
         match component {
             Component::Normal(name) => parts.push(name.to_str().unwrap_or("")),
             Component::ParentDir => {
@@ -1212,6 +1212,30 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
+/// The most of a name one of Glut's own sentences holds.
+const NAMED_CHARS: usize = 120;
+
+/// A name somebody else chose — a file's, a branch's — within a sentence of Glut's: in backticks where it could be
+/// read as more of the sentence, on one line, its middle left out where it is long.
+pub(crate) fn named(name: &str) -> String {
+    let name = printable(name);
+    let count = name.chars().count();
+    let name = if count > NAMED_CHARS {
+        let half = NAMED_CHARS / 2;
+        let head: String = name.chars().take(half).collect();
+        let tail: String = name.chars().skip(count - half).collect();
+        format!("{head}…{tail}")
+    } else {
+        name
+    };
+    let plain = |c: char| c.is_alphanumeric() || "/._-+@~=%#*$…".contains(c);
+    if name.chars().all(plain) {
+        name
+    } else {
+        format!("`{}`", name.replace('`', "'"))
+    }
+}
+
 pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}'
@@ -1802,6 +1826,14 @@ impl Gate {
 
     fn is_confined(&self) -> bool {
         self.confined.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Why a sandboxed command's connection to `port` is refused whatever its host (T61): an arena's model reaches the
+    /// package registries on the web's own ports alone, and a host's name on the gate's question carries no port.
+    pub(crate) fn refuses_port(&self, port: u16) -> Option<String> {
+        (self.is_contained() && !matches!(port, 80 | 443)).then(|| {
+            format!("an arena's model reaches the package registries on ports 80 and 443 alone, not {port}")
+        })
     }
 
     fn is_contained(&self) -> bool {
@@ -4171,6 +4203,8 @@ mod tests {
         );
         assert_eq!(normal_path("../x"), "../x");
         assert_eq!(normal_path("./"), ".");
+        // Another folder than `docs`, however alike they look: a rule about that one says nothing of it.
+        assert_eq!(normal_path("./ docs/x"), " docs/x");
     }
 
     #[tokio::test]

@@ -20,9 +20,8 @@ use serde::{Deserialize, Serialize};
 const ROOT: &str = ".glut/arena/tasks";
 /// Where the results live below the home folder.
 const DIR: &str = ".glut/arena";
-/// The temporary folder's part holding the runs' start repositories: outside `~/.glut`, as the models' git reads
-/// the repository their worktree belongs to.
-const BENCH: &str = "glut-arena-bench";
+/// The part of [`DIR`] holding the runs' start repositories: a model works in a whole copy of one, never in it.
+const STARTS: &str = "starts";
 /// The results, one JSON line per model and task.
 const RESULTS: &str = "results.jsonl";
 /// The most bytes of results read.
@@ -159,26 +158,11 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Where the runs' start repositories are made: the user's own folder in the temporary one (`/tmp` on Linux is
-/// shared, so the name carries the user and the folder is the user's alone).
-pub fn bench_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("{BENCH}-{}", rustix::process::getuid().as_raw()))
-}
-
-/// [`bench_dir`] made where missing, 0700 — and only when it is the user's own folder, no link.
-fn own_bench_dir() -> Result<PathBuf, String> {
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
-    let dir = bench_dir();
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
-    let meta =
-        std::fs::symlink_metadata(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    if !meta.is_dir()
-        || meta.uid() != rustix::process::getuid().as_raw()
-        || meta.mode() & 0o077 != 0
-    {
-        return Err(tr!(bench_dir_not_own, dir = dir.display()));
-    }
-    Ok(dir)
+/// Where the runs' start repositories are made, below the home folder: inside `~/.glut`, which no command writes. In a
+/// temporary folder a command could put a link in its place, and Glut, cleaning up outside the sandbox, would remove
+/// what it leads to.
+pub fn starts_dir(home: &Path) -> PathBuf {
+    home.join(DIR).join(STARTS)
 }
 
 /// Where the bench's checks run, below the home folder: inside `~/.glut`, which no model's command reads or writes.
@@ -186,16 +170,17 @@ pub fn checks_dir(home: &Path) -> PathBuf {
     home.join(DIR).join("checks")
 }
 
-/// A fresh git repository of `task`'s start in [`bench_dir`], one commit on `main`: the arena's worktrees are made
+/// A fresh git repository of `task`'s start in [`starts_dir`], one commit on `main`: the arena's worktrees are made
 /// from it, and it goes with them. Git runs without the owner's global config or ignore file — a start is taken
 /// whole, never filtered.
 ///
 /// # Errors
 ///
 /// What could not be copied, or git's refusal; nothing is left behind.
-pub fn prepare(set: &str, task: &Task) -> Result<PathBuf, String> {
+pub fn prepare(home: &Path, set: &str, task: &Task) -> Result<PathBuf, String> {
     static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = own_bench_dir()?;
+    let dir = starts_dir(home);
+    glut::providers::make_private_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let place = dir.join(format!(
@@ -259,8 +244,8 @@ fn git_alone(dir: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 /// Removes a run's start repository again — only one [`prepare`] made, by its place.
-pub fn forget(place: &Path) {
-    let ours = place.parent() == Some(bench_dir().as_path())
+pub fn forget(home: &Path, place: &Path) {
+    let ours = place.parent() == Some(starts_dir(home).as_path())
         && std::fs::symlink_metadata(place).is_ok_and(|meta| meta.is_dir());
     if ours {
         let _ = std::fs::remove_dir_all(place);
@@ -865,22 +850,22 @@ mod tests {
         let root = root(&home);
         task(&root, "2026-11", "one", None);
         let tasks = tasks(&root, "2026-11").unwrap();
-        let place = prepare("2026-11", &tasks[0]).unwrap();
+        let place = prepare(&home, "2026-11", &tasks[0]).unwrap();
         assert_eq!(
             std::fs::read_to_string(place.join("src/a.txt")).unwrap(),
             "a\n"
         );
         assert!(crate::worktree::repo_of(&place).unwrap().is_some());
         assert!(!place.join("check.sh").exists(), "the check stays outside");
-        forget(&place);
+        forget(&home, &place);
         assert!(!place.exists());
-        forget(&root);
+        forget(&home, &root);
         assert!(
             root.exists(),
             "only a start repository of its own making goes"
         );
-        forget(&bench_dir());
-        assert!(bench_dir().exists(), "nor their folder");
+        forget(&home, &starts_dir(&home));
+        assert!(starts_dir(&home).exists(), "nor their folder");
         let _ = std::fs::remove_dir_all(&home);
     }
 

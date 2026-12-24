@@ -7,10 +7,13 @@
 //! git touches anything (security audit, 2026-10-24). A take-over never brings in what the sandbox keeps the model from
 //! writing (`.envrc`, `.claude`, …): such a branch is the owner's to merge by hand.
 
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /// Where the worktrees live, below the home folder: out of the project and out of iCloud's `~/Documents`, whose
 /// conflict copies ("<name> 2.ext") a build there would breed.
@@ -89,20 +92,24 @@ const SAFE_KEYS: [&str; 41] = [
     "submodule.*.url",
     "submodule.*.branch",
 ];
-/// Names a merged branch must not bring into the owner's folder at any depth, in any case: git's own attributes,
-/// submodules and lfs settings (a filter or a source of the branch's choosing), and direnv's file.
-const ANY_DEPTH: [&str; 4] = [".gitattributes", ".gitmodules", ".lfsconfig", ".envrc"];
-/// Beside the sandbox's own list, more first names of other tools' settings that run things.
-const MORE_ROOTS: [&str; 8] = [
+/// Beside what the sandbox keeps out ([`glut::sandbox::keeps_out`]), names a merged branch must not bring into the
+/// owner's folder at any depth, in any case: git's own attributes, submodules and lfs settings (a filter or a source of
+/// the branch's choosing), and other tools' settings that run things.
+const MORE_NAMES: [&str; 10] = [
+    ".gitattributes",
+    ".gitmodules",
+    ".lfsconfig",
     ".githooks",
     ".pre-commit-config.yaml",
     ".idea",
-    ".zed",
     ".cursor",
     ".gemini",
     ".codex",
     ".devcontainer",
 ];
+
+/// The most cells of a file's name where the owner is told of it.
+const NAME_CELLS: usize = 60;
 
 /// A repository as Glut pins it: its main folder and its common git folder (`<top>/.git`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,7 +256,7 @@ fn alone(pin: &Pin, args: &[&str]) -> (Command, Duration) {
 
 /// [`git_alone`]'s output as text, trimmed.
 fn git_alone_text(pin: &Pin, args: &[&str]) -> Result<String, String> {
-    git_alone(pin, args, None).map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    git_alone(pin, args, None).map(|out| String::from_utf8_lossy(&out).trim_end().to_owned())
 }
 
 /// Git's command on the pinned folders, and how long it may take.
@@ -309,13 +316,17 @@ fn scrub(command: &mut Command) {
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            // No folder is a repository because a command put a `HEAD` and a `config` into it.
+            "-c",
+            "safe.bareRepository=explicit",
         ]);
 }
 
 /// Runs `command` with its output bounded and its time limited: past `limit` git and what it started (a filter, gpg)
 /// are asked to end, then killed — a lock file it leaves is named in the message.
 fn run(command: Command, limit: Duration) -> Result<String, String> {
-    run_bytes(command, limit, None).map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    // Its end alone: the first name of a list may begin with a blank.
+    run_bytes(command, limit, None).map(|out| String::from_utf8_lossy(&out).trim_end().to_owned())
 }
 
 /// [`run`]'s output as it came.
@@ -884,26 +895,239 @@ pub fn standing(tree: &Tree) -> Result<Standing, String> {
     })
 }
 
-/// Whether a path in a merge is one a model may not bring into the owner's folder: a name the sandbox protects at the
-/// top or one of [`MORE_ROOTS`], or one of [`ANY_DEPTH`] anywhere — in any case, as the owner's disk does not tell
+/// Whether a path in a merge is one a model may not bring into the owner's folder: what the sandbox keeps a command
+/// from making there, or one of [`MORE_NAMES`] — at any depth and in any case, as the owner's disk does not tell
 /// `.Claude` from `.claude`.
 fn protected(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    let first = lower.split('/').next().unwrap_or("");
-    glut::sandbox::PROTECTED_IN_ROOT
-        .iter()
-        .chain(MORE_ROOTS.iter())
-        .any(|name| name.eq_ignore_ascii_case(first))
-        || lower.split('/').any(|part| ANY_DEPTH.contains(&part))
+    glut::sandbox::keeps_out(path)
+        || path
+            .split('/')
+            .any(|part| MORE_NAMES.contains(&glut::sandbox::folded(part).as_str()))
 }
 
-/// The protected paths among git's `-z` list of names.
-fn protected_among(names: &str) -> Vec<String> {
-    names
-        .split('\0')
-        .filter(|path| !path.is_empty() && protected(path))
-        .map(crate::transcript::clean)
+/// The entries of one of git's `-z` lists of names.
+fn names(list: &str) -> Vec<&str> {
+    list.split('\0').filter(|path| !path.is_empty()).collect()
+}
+
+/// What a change leaves at a path: git's mode and the id of its content, `None` where nothing stands there any more.
+struct Change {
+    path: String,
+    now: Option<(String, String)>,
+}
+
+/// What differs between the two sides git's `diff` is told of by `sides`.
+fn differs(pin: &Pin, sides: &[&str]) -> Result<Vec<Change>, String> {
+    let ask = ["diff", "--raw", "-z", "--no-renames", "--no-abbrev"];
+    let ask: Vec<&str> = ask.iter().chain(sides).copied().collect();
+    let said = git(pin, &ask)?;
+    // `:<mode> <mode> <id> <id> <letter>`, then its path.
+    let entries = names(&said);
+    entries
+        .chunks(2)
+        .map(|entry| {
+            let [what, path] = entry else {
+                return Err(format!("git diff: {}", crate::transcript::clean(&said)));
+            };
+            let mut parts = what.trim_start_matches(':').split(' ').skip(1);
+            let (Some(mode), Some(_), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
+                return Err(format!("git diff: {}", crate::transcript::clean(what)));
+            };
+            let gone = mode.bytes().all(|digit| digit == b'0');
+            Ok(Change {
+                path: (*path).to_owned(),
+                now: (!gone).then(|| (mode.to_owned(), id.to_owned())),
+            })
+        })
         .collect()
+}
+
+/// What of `changes` a model may not bring into the owner's folder, where `all` stands afterwards: a [`protected`]
+/// name, a link that leads out of the folder or to such a name, and what makes a folder a repository.
+fn kept_out(repo: &Repo, changes: &[Change], all: &[&str]) -> Result<Vec<String>, String> {
+    let mut found: Vec<String> = changes
+        .iter()
+        .filter(|change| protected(&change.path))
+        .map(|change| change.path.clone())
+        .collect();
+    let links: Vec<(&str, &str)> = changes
+        .iter()
+        .filter_map(|change| match &change.now {
+            Some((mode, id)) if mode == LINK => Some((change.path.as_str(), id.as_str())),
+            _ => None,
+        })
+        .collect();
+    let leads = contents(&repo.pin(), links.iter().map(|(_, id)| *id))?;
+    for ((path, _), to) in links.into_iter().zip(leads) {
+        if leads_out(path, &String::from_utf8_lossy(&to)) {
+            found.push(path.to_owned());
+        }
+    }
+    let brought: Vec<&str> = changes
+        .iter()
+        .filter(|change| change.now.is_some())
+        .map(|change| change.path.as_str())
+        .collect();
+    found.extend(made_repositories(&repo.top, &brought, all));
+    Ok(found
+        .iter()
+        .map(|path| crate::transcript::clean(path))
+        .collect())
+}
+
+/// What git holds under `ids`, one after the other.
+fn contents<'a>(pin: &Pin, ids: impl Iterator<Item = &'a str>) -> Result<Vec<Vec<u8>>, String> {
+    let ask: String = ids.map(|id| format!("{id}\n")).collect();
+    let count = ask.lines().count();
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let said = git_alone(pin, &["cat-file", "--batch"], Some(ask.into_bytes()))?;
+    let unread = || "git cat-file".to_owned();
+    let mut rest = said.as_slice();
+    let mut all = Vec::new();
+    for _ in 0..count {
+        // `<id> blob <size>`, its bytes, a line's end.
+        let line = rest
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or_else(unread)?;
+        let head = String::from_utf8_lossy(&rest[..line]);
+        let size: usize = head
+            .rsplit(' ')
+            .next()
+            .and_then(|size| size.parse().ok())
+            .ok_or_else(unread)?;
+        let from = line + 1;
+        all.push(rest.get(from..from + size).ok_or_else(unread)?.to_vec());
+        rest = rest.get(from + size + 1..).unwrap_or_default();
+    }
+    Ok(all)
+}
+
+/// Whether the link at `path` to `to` leads out of the folder both are read in, or to a [`protected`] name. A `..` that
+/// follows a name counts as out: that name may be another link.
+fn leads_out(path: &str, to: &str) -> bool {
+    let mut at: Vec<&str> = path.split('/').collect();
+    at.pop();
+    let mut named = false;
+    for part in to.split('/').filter(|part| *part != ".") {
+        match part {
+            // An absolute path starts with nothing; a doubled slash is none.
+            "" if at.is_empty() && !named && to.starts_with('/') => return true,
+            "" => {}
+            ".." if named || at.pop().is_none() => return true,
+            ".." => {}
+            name => {
+                at.push(name);
+                named = true;
+            }
+        }
+    }
+    to.starts_with('/') || protected(&at.join("/"))
+}
+
+/// `path` as the owner's disk compares it: APFS tells neither the cases nor the two ways to write an accent apart. For
+/// comparing only.
+fn as_the_disk_reads(path: &str) -> String {
+    if path.is_ascii() {
+        return path.to_ascii_lowercase();
+    }
+    let nfd = DecomposingNormalizerBorrowed::new_nfd();
+    let folded = glut::sandbox::folded(&nfd.normalize(path));
+    nfd.normalize(&folded).into_owned()
+}
+
+/// Of the paths `brought` into the folder at `top`, those that make a folder one git takes for a repository though it
+/// is not named `.git`, whose `config` it would run: by what stands there with them (`all`) and what lies there
+/// already.
+fn made_repositories(top: &Path, brought: &[&str], all: &[&str]) -> Vec<String> {
+    const PARTS: [&str; 4] = ["head", "objects", "refs", "commondir"];
+    let mut folders: HashMap<String, (&str, [bool; 4])> = HashMap::new();
+    for path in brought {
+        for (end, _) in path.match_indices('/') {
+            let folder = &path[..end];
+            let there = |part: &str| std::fs::symlink_metadata(top.join(folder).join(part)).is_ok();
+            folders
+                .entry(as_the_disk_reads(folder))
+                .or_insert_with(|| (path, ["HEAD", "objects", "refs", "commondir"].map(there)));
+        }
+    }
+    for path in all {
+        let path = as_the_disk_reads(path);
+        for (end, _) in path.match_indices('/') {
+            if let Some((_, has)) = folders.get_mut(&path[..end]) {
+                let part = path[end + 1..].split('/').next().unwrap_or_default();
+                for (known, has) in PARTS.iter().zip(has) {
+                    *has |= *known == part;
+                }
+            }
+        }
+    }
+    let mut made: Vec<String> = folders
+        .into_values()
+        .filter(|(_, [head, objects, refs, common])| *head && (*common || *objects && *refs))
+        .map(|(path, _)| path.to_owned())
+        .collect();
+    made.sort();
+    made.dedup();
+    made
+}
+
+/// What of the owner's lies where a merge would put `brought`, though git does not hold it: it takes what is ignored
+/// for something it may overwrite.
+fn overwritten(repo: &Repo, brought: &[&str]) -> Result<Vec<String>, String> {
+    let mut there = Vec::new();
+    for path in brought {
+        let mut at = repo.top.clone();
+        let mut parts = path.split('/').peekable();
+        let mut shown = String::new();
+        while let Some(part) = parts.next() {
+            // As the disk spells it: git compares the letters.
+            let Some(name) = spelled(&at, part) else {
+                break;
+            };
+            at.push(&name);
+            shown.push_str(if shown.is_empty() { "" } else { "/" });
+            shown.push_str(&name);
+            if parts.peek().is_none() || !at.is_dir() || at.is_symlink() {
+                there.push(shown);
+                break;
+            }
+        }
+    }
+    there.sort();
+    there.dedup();
+    let mut own = Vec::new();
+    for some in there.chunks(MOST_ASKED_AT_ONCE) {
+        let mut ask = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+        ask.extend(some.iter().map(String::as_str));
+        let said = git_alone(&repo.pin(), &ask, None)?;
+        let said = String::from_utf8_lossy(&said);
+        own.extend(names(&said).into_iter().map(crate::transcript::clean));
+    }
+    Ok(own)
+}
+
+/// How the entry `name` opens in `folder` is written there; `None` where it opens none.
+fn spelled(folder: &Path, name: &str) -> Option<String> {
+    use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
+    let opened = std::fs::symlink_metadata(folder.join(name)).ok()?;
+    let read = as_the_disk_reads(name);
+    let (mut folded, mut same) = (None, None);
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let written = entry.file_name().to_string_lossy().into_owned();
+        if written == name {
+            return Some(written);
+        }
+        if as_the_disk_reads(&written) == read {
+            folded = Some(written);
+        } else if entry.ino() == opened.ino() {
+            // Read alike by the disk in a way Glut does not know: it is the same file.
+            same = Some(written);
+        }
+    }
+    folded.or(same).or_else(|| Some(name.to_owned()))
 }
 
 /// Refuses protected paths, naming the first few.
@@ -917,6 +1141,21 @@ fn refuse_protected(branch: &str, found: &[String]) -> Result<(), String> {
         branch = branch,
         files = shown.join(", ")
     ))
+}
+
+/// The first few of `files`, and how many more there are.
+fn first_of(files: &[String]) -> String {
+    const NAMED: usize = 3;
+    let named: Vec<String> = files
+        .iter()
+        .take(NAMED)
+        .map(|file| crate::transcript::cut(file, NAME_CELLS))
+        .collect();
+    let named = named.join(", ");
+    match files.len().saturating_sub(NAMED) {
+        0 => named,
+        more => tr!(files_and_more, files = named, n = more),
+    }
 }
 
 /// Merges `tree`'s branch into the branch its repository's folder was on when the worktree was made, then removes
@@ -962,18 +1201,22 @@ pub fn take_over(tree: &Tree) -> Result<String, String> {
             &format!("refs/heads/{}^{{commit}}", tree.branch),
         ],
     )?;
-    let early = git(
-        &repo,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--end-of-options",
-            &format!("{head}...{theirs}"),
-        ],
-    )?;
-    refuse_protected(&tree.branch, &protected_among(&early))?;
+    let early = differs(&repo, &["--end-of-options", &format!("{head}...{theirs}")])?;
+    let all = git(&repo, &["ls-tree", "-r", "-z", "--name-only", &theirs])?;
+    refuse_protected(&tree.branch, &kept_out(&tree.repo, &early, &names(&all))?)?;
+    let brought: Vec<&str> = early
+        .iter()
+        .filter(|change| change.now.is_some())
+        .map(|change| change.path.as_str())
+        .collect();
+    let own = overwritten(&tree.repo, &brought)?;
+    if !own.is_empty() {
+        return Err(tr!(
+            merge_overwrites,
+            branch = tree.branch,
+            files = first_of(&own)
+        ));
+    }
     // Merged without its commit first, then judged by what it really put in the index against the pinned head.
     let merged = git(
         &repo,
@@ -1001,25 +1244,18 @@ pub fn take_over(tree: &Tree) -> Result<String, String> {
         take_back();
         return Err(tr!(merge_stopped, reason = reason));
     }
-    let staged = match git(
-        &repo,
-        &[
-            "diff",
-            "--cached",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--end-of-options",
-            &head,
-        ],
-    ) {
+    let staged = differs(&repo, &["--cached", "--end-of-options", &head]).and_then(|staged| {
+        let all = git(&repo, &["ls-files", "-z"])?;
+        kept_out(&tree.repo, &staged, &names(&all))
+    });
+    let staged = match staged {
         Ok(staged) => staged,
         Err(reason) => {
             take_back();
             return Err(tr!(merge_unreadable, reason = reason));
         }
     };
-    if let Err(refused) = refuse_protected(&tree.branch, &protected_among(&staged)) {
+    if let Err(refused) = refuse_protected(&tree.branch, &staged) {
         take_back();
         return Err(refused);
     }
@@ -1108,7 +1344,9 @@ const MIRROR_FILE_BYTES: u64 = 50 * 1024 * 1024;
 /// The most bytes an arena's worktree takes over in all.
 const MIRROR_BYTES: u64 = 500 * 1024 * 1024;
 /// Git's mode of a link and of a submodule: neither is brought into the owner's folder.
-const LINK_MODES: [&str; 2] = ["120000", "160000"];
+const LINK_MODES: [&str; 2] = [LINK, "160000"];
+/// Git's mode of a link.
+const LINK: &str = "120000";
 /// Names an arena's winner may not bring at any depth (beyond [`protected`]'s): other tools' files that run things
 /// where the owner works.
 const ARENA_ANY_DEPTH: [&str; 8] = [
@@ -1491,12 +1729,9 @@ fn arena_refuses(path: &str) -> bool {
     protected(path)
         || !plain_relative(path)
         || path.split('/').any(|part| {
-            let part = part.to_lowercase();
-            glut::sandbox::PROTECTED_IN_ROOT
-                .iter()
-                .chain(MORE_ROOTS.iter())
-                .chain(ARENA_ANY_DEPTH.iter())
-                .any(|name| name.eq_ignore_ascii_case(&part))
+            let part = glut::sandbox::folded(part);
+            glut::sandbox::PROTECTED_IN_ROOT.contains(&part.as_str())
+                || ARENA_ANY_DEPTH.contains(&part.as_str())
                 || part.ends_with(".git")
                 || key_name(&part)
         })
@@ -1505,7 +1740,7 @@ fn arena_refuses(path: &str) -> bool {
 /// The folders among `paths` laid out as a git folder (one of [`GIT_FILES`] beside `objects/` or `refs/`): a repository the owner's git would run the config of once it stood in the folder.
 fn git_folders(paths: &[String]) -> Vec<String> {
     // In any case: the owner's disk does not tell `HEAD` from `head`.
-    let lowered: Vec<String> = paths.iter().map(|path| path.to_lowercase()).collect();
+    let lowered: Vec<String> = paths.iter().map(|path| as_the_disk_reads(path)).collect();
     lowered
         .iter()
         .zip(paths)
@@ -1616,19 +1851,42 @@ fn arena_patch(tree: &Tree, start: &str, now: Option<&str>) -> Result<(Vec<u8>, 
             refused.push(line.into_owned());
         }
     }
-    let mut executable = Vec::new();
+    let (mut executable, mut deleted) = (Vec::new(), Vec::new());
     for line in summary.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words.iter().any(|word| LINK_MODES.contains(word)) {
+        if line
+            .split_whitespace()
+            .any(|word| LINK_MODES.contains(&word))
+        {
             refused.push(line.trim().to_owned());
         }
-        // ` create mode 100755 path` and ` mode change 100644 => 100755 path`.
-        if let Some(at) = words.iter().position(|word| *word == "100755")
-            && let Some(path) = words.get(at + 1)
+        // The name is the rest of its line, spaces and all.
+        let line = line.trim_start();
+        if let Some(path) = line.strip_prefix("create mode 100755 ").or_else(|| {
+            line.strip_prefix("mode change ")?
+                .split_once(" => 100755 ")
+                .map(|(_, path)| path)
+        }) {
+            executable.push(path.to_owned());
+        } else if let Some((_, path)) = line
+            .strip_prefix("delete mode ")
+            .and_then(|rest| rest.split_once(' '))
         {
-            executable.push((*path).to_owned());
+            deleted.push(path.to_owned());
         }
     }
+    // And what makes one with what stood there before, or came with an earlier model's work.
+    let all = git_alone(
+        &tree.objects_pin(),
+        &["ls-tree", "-r", "-z", "--name-only", &now],
+        None,
+    )?;
+    let brought: Vec<&str> = files
+        .iter()
+        .filter(|file| !deleted.contains(file))
+        .map(String::as_str)
+        .collect();
+    let all = String::from_utf8_lossy(&all);
+    refused.extend(made_repositories(&tree.repo.top, &brought, &names(&all)));
     let refused: Vec<String> = refused
         .iter()
         .map(|path| crate::transcript::clean(path))
@@ -1799,6 +2057,9 @@ pub fn apply(tree: &Tree, start: &str, now: &str, head_then: &str) -> Result<Tak
     .map_err(|reason| tr!(arena_conflict, reason = reason))?;
     Ok(taking)
 }
+
+/// How many paths one call of git is asked about: a command line holds no more than so much.
+const MOST_ASKED_AT_ONCE: usize = 500;
 
 /// A repository to try worktrees on, for this module's tests and the panes'.
 #[cfg(test)]
@@ -2129,6 +2390,15 @@ mod tests {
             &["vendor/bare/HEAD", "vendor/bare/objects/info/packs"],
             &["HEAD", "refs/heads/main"],
             &["vendor/foo/head", "vendor/foo/Objects/x"],
+            // As the owner's disk reads them: a repository, though no name is written as git writes it.
+            &[
+                "fx/HEAD",
+                "fx/con\u{FB01}g",
+                "fx/object\u{17F}/k",
+                "fx/ref\u{17F}/k",
+            ],
+            &["\u{E9}/HEAD", "e\u{301}/objects/k", "e\u{301}/refs/k"],
+            &["web/.lfscon\u{FB01}g"],
         ] {
             for name in files {
                 let path = tree.place.join(name);
@@ -2330,6 +2600,117 @@ mod tests {
             add(&home, &repo, "glut/\u{202e}evil").is_err(),
             "no character that turns text"
         );
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    #[test]
+    fn a_lists_first_name_keeps_the_blank_it_begins_with() {
+        let (_home, top) = repo("blank");
+        commit(&top, " first", "x");
+        let listed = git(&pinned(&top).pin(), &["ls-files", "-z"]).unwrap();
+        assert_eq!(names(&listed)[0], " first");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// What a branch brings is judged by all it holds, not by its first names and what lies in its worktree (security
+    /// audit 2026-12-24).
+    #[test]
+    fn a_take_over_refuses_at_any_depth_what_would_run_or_lead_out() {
+        let (home, top) = repo("deep");
+        let repo = pinned(&top);
+        std::fs::create_dir_all(top.join(".git/info")).unwrap();
+        std::fs::write(
+            top.join(".git/info/exclude"),
+            "late/\nmine.json\nsettings.local\n",
+        )
+        .unwrap();
+        let taken = |name: &str, make: &dyn Fn(&Path)| {
+            let tree = add(&home, &repo, name).unwrap();
+            make(&tree.place);
+            let said = take_over(&tree);
+            if said.is_err() {
+                assert!(plain(&top, &["status", "--porcelain"]).unwrap().is_empty());
+                remove(&tree, true).unwrap();
+            }
+            said
+        };
+        for path in [
+            "sub/.vscode/tasks.json",
+            "sub/.cargo/config.toml",
+            "sub/.v\u{17F}code/tasks.json",
+            "sub/.idea/workspace.xml",
+            "sub/.env",
+            "sub/.lfscon\u{FB01}g",
+            "sub/.pre-commit-con\u{FB01}g.yaml",
+        ] {
+            let refused = taken("glut/one", &|place| commit(place, path, "x")).unwrap_err();
+            assert!(refused.contains(path), "{refused}");
+        }
+        // Only in the index: no file of it ever lay in the worktree.
+        let hidden = |place: &Path, path: &str| {
+            std::fs::write(place.join("blob"), "x").unwrap();
+            let id = plain(place, &["hash-object", "-w", "blob"]).unwrap();
+            std::fs::remove_file(place.join("blob")).unwrap();
+            let entry = format!("100644,{id},{path}");
+            plain(place, &["update-index", "--add", "--cacheinfo", &entry]).unwrap();
+            plain(place, &["update-index", "--skip-worktree", path]).unwrap();
+        };
+        let refused = taken("glut/fx", &|place| {
+            for path in ["fx/HEAD", "fx/config", "fx/objects/a", "fx/refs/a"] {
+                hidden(place, path);
+            }
+            plain(place, &["commit", "-m", "fx"]).unwrap();
+        });
+        assert!(refused.unwrap_err().contains("fx/"));
+        assert!(!top.join("fx").exists());
+        // The rest of a repository lies there already, in no commit.
+        for dir in ["late/objects", "late/refs"] {
+            std::fs::create_dir_all(top.join(dir)).unwrap();
+        }
+        let refused = taken("glut/late", &|place| {
+            hidden(place, "late/HEAD");
+            plain(place, &["commit", "-m", "late"]).unwrap();
+        });
+        assert!(refused.unwrap_err().contains("late/HEAD"));
+        for to in ["/etc", "../..", "a/../../x", "../.git/hooks"] {
+            let refused = taken("glut/link", &|place| {
+                std::fs::create_dir_all(place.join("sub")).unwrap();
+                std::os::unix::fs::symlink(to, place.join("sub/link")).unwrap();
+                plain(place, &["add", "."]).unwrap();
+                plain(place, &["commit", "-m", "link"]).unwrap();
+            });
+            assert!(refused.unwrap_err().contains("sub/link"), "{to}");
+        }
+        // What git ignores it would overwrite unsaid.
+        std::fs::write(top.join("mine.json"), "mine").unwrap();
+        let refused = taken("glut/own", &|place| {
+            std::fs::write(place.join("mine.json"), "theirs").unwrap();
+            plain(place, &["add", "-f", "mine.json"]).unwrap();
+            plain(place, &["commit", "-m", "own"]).unwrap();
+        });
+        assert!(refused.unwrap_err().contains("mine.json"));
+        // Nor one the disk opens by another name.
+        std::fs::write(top.join("settings.local"), "mine").unwrap();
+        if top.join("\u{17F}ettings.local").exists() {
+            let refused = taken("glut/fold", &|place| {
+                commit(place, "\u{17F}ettings.local", "theirs");
+            });
+            assert!(refused.unwrap_err().contains("settings.local"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(top.join("mine.json")).unwrap(),
+            "mine"
+        );
+        // The rest goes on as it did.
+        taken("glut/good", &|place| {
+            commit(place, "sub/.github/ci.yml", "x");
+            commit(place, ".env.example", "KEY=");
+            std::os::unix::fs::symlink("../.env.example", place.join("sub/link")).unwrap();
+            plain(place, &["add", "."]).unwrap();
+            plain(place, &["commit", "-m", "link"]).unwrap();
+        })
+        .unwrap();
+        assert!(top.join("sub/link").exists());
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 

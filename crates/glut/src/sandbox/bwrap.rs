@@ -200,6 +200,10 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
         // A git folder and the folders holding others stay writable: only bound, so they cannot be moved — unless
         // the owner keeps every git folder read-only.
         let write = guard.writable && !policy.git_read_only;
+        // A `HEAD` is written by renaming another file over it, which none mounted by itself takes.
+        if write && path.is_file() {
+            continue;
+        }
         name(path, if write { Mount::Write } else { Mount::Read });
     }
     if policy.git_read_only {

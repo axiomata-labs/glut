@@ -639,17 +639,12 @@ pub fn reaches_out(analysis: &Analysis, command: &str) -> Option<&'static str> {
     let named = analysis.deny_candidates().into_iter().find_map(|words| {
         let first = base(words.first()?).to_ascii_lowercase();
         let args = &words[1..];
-        let has = |word: &str| args.iter().any(|arg| arg == word);
         match first.as_str() {
             "sudo" | "doas" => Some("it runs as another user"),
             name if name.starts_with("mkfs") || HEAVY_PROGRAMS.contains(&name) => {
                 Some("it changes the system")
             }
-            "npm" | "cargo" | "pnpm" | "yarn" | "gem" | "twine"
-                if has("publish") || has("upload") =>
-            {
-                Some("it publishes a package")
-            }
+            name if publishes(name, args) => Some("it publishes a package"),
             "gh" => Some("it acts on GitHub"),
             "git" => without_git_globals(&words)
                 .filter(|core| core.get(1).is_some_and(|sub| sub == "push"))
@@ -676,6 +671,32 @@ pub fn reaches_out(analysis: &Analysis, command: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether the program `name` with `args` puts a package where others get it.
+fn publishes(name: &str, args: &[String]) -> bool {
+    let word = match name {
+        "npm" | "cargo" | "pnpm" | "yarn" | "bun" | "deno" | "jsr" | "uv" | "poetry" | "pdm"
+        | "hatch" | "flit" | "maturin" | "vsce" | "ovsx" => "publish",
+        "twine" => "upload",
+        "gem" | "docker" | "podman" | "helm" => "push",
+        _ => return false,
+    };
+    // `cargo run -- publish`: a word for the project's own program.
+    let own = name == "cargo"
+        && args
+            .iter()
+            .find(|arg| !arg.starts_with('+'))
+            .is_some_and(|sub| ["run", "test", "bench"].contains(&sub.as_str()));
+    !own && args.iter().any(|arg| arg == word)
+        || name == "maturin" && args.iter().any(|arg| arg == "upload")
+        // `docker build --push`, and the same as a word of its `--output`.
+        || ["docker", "podman"].contains(&name)
+            && args.iter().any(|arg| {
+                arg.starts_with("--push") && !arg.ends_with("=false")
+                    || arg.contains("push=true")
+                    || arg.contains("type=registry")
+            })
 }
 
 fn heavy_words(words: &[String]) -> Option<&'static str> {
@@ -717,9 +738,7 @@ fn heavy_words(words: &[String]) -> Option<&'static str> {
         "chmod" | "chown" if flag(&["--recursive"], &['R']) => {
             Some("it changes rights recursively")
         }
-        "npm" | "cargo" | "pnpm" | "yarn" | "gem" | "twine" if has("publish") || has("upload") => {
-            Some("it publishes a package")
-        }
+        name if publishes(name, args) => Some("it publishes a package"),
         name if name.starts_with("mkfs") || HEAVY_PROGRAMS.contains(&name) => {
             Some("it changes the system")
         }
@@ -991,6 +1010,15 @@ mod tests {
             "git restore src/a.rs",
             "find . -delete",
             "cargo publish",
+            "uv publish",
+            "poetry publish --build",
+            "docker push me/image",
+            "docker buildx build --push -t me/image .",
+            "docker buildx build --push=true -t me/image .",
+            "docker buildx build -o type=image,push=true .",
+            "docker buildx build --output=type=registry .",
+            "helm push chart.tgz oci://registry",
+            "vsce publish",
             "xargs rm -r",
             "bash -c \"rm -rf x\"",
             "killall Finder",

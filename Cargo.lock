@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "glut"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axiomata-files",
  "axiomata-plugin",
@@ -1157,13 +1157,14 @@ dependencies = [
 
 [[package]]
 name = "glut-tui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axiomata-files",
  "chrono",
  "clap",
  "crossterm",
  "glut",
+ "icu_normalizer",
  "pulldown-cmark",
  "ratatui",
  "reqwest",

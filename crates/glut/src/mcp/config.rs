@@ -82,6 +82,14 @@ impl ServerEntry {
                 part.to_owned()
             }
         };
+        // A line's end in what stands on a line of its own would read as another line of the question.
+        let on_a_line = |part: &str| {
+            if part.chars().any(char::is_control) {
+                format!("{part:?}")
+            } else {
+                part.to_owned()
+            }
+        };
         let mut lines = Vec::new();
         match &self.config {
             ServerConfig::Stdio { command, args, env } => {
@@ -94,7 +102,7 @@ impl ServerEntry {
                 );
                 lines.extend(
                     env.iter()
-                        .map(|(key, value)| format!("env {key}={}", quoted(value))),
+                        .map(|(key, value)| format!("env {}={}", quoted(key), quoted(value))),
                 );
             }
             ServerConfig::Http {
@@ -102,18 +110,37 @@ impl ServerEntry {
                 headers,
                 oauth,
             } => {
-                lines.push(url.clone());
+                lines.push(on_a_line(url));
                 if let Some(client) = oauth {
-                    lines.push(format!("oauth client {}", client.client_id));
+                    lines.push(format!("oauth client {}", on_a_line(&client.client_id)));
                 }
                 lines.extend(
-                    headers
-                        .iter()
-                        .map(|(name, value)| format!("header {name}: {value}")),
+                    headers.iter().map(|(name, value)| {
+                        format!("header {}: {}", quoted(name), on_a_line(value))
+                    }),
                 );
             }
         }
         lines.join("\n")
+    }
+
+    /// The files of `project` the server's command line names, as written: who changes one changes what runs, and no
+    /// approval sees it — that holds for the command line alone.
+    pub fn files_of(&self, project: &Path) -> Vec<String> {
+        let ServerConfig::Stdio { command, args, .. } = &self.config else {
+            return Vec::new();
+        };
+        let there = |word: &&String| {
+            // `--config=run.js` names its file behind the sign.
+            let path = word.rsplit('=').next().unwrap_or_default();
+            let at = project.join(path);
+            !path.is_empty() && at.starts_with(project) && at.is_file()
+        };
+        std::iter::once(command)
+            .chain(args)
+            .filter(there)
+            .cloned()
+            .collect()
     }
 }
 
@@ -816,6 +843,46 @@ mod tests {
             with_header.describe(),
             "https://x.example/mcp\nheader Authorization: Bearer ${TOKEN}"
         );
+
+        // A line's end in a name or a value makes no line of its own: the question would show what nobody declared.
+        let forged = |config| ServerEntry {
+            name: "x".into(),
+            origin: Origin::Project,
+            config,
+        };
+        let env = forged(ServerConfig::Stdio {
+            command: "npx".into(),
+            args: Vec::new(),
+            env: BTreeMap::from([("A=1\nenv B".into(), "2".into())]),
+        });
+        assert_eq!(env.describe().lines().count(), 2, "{}", env.describe());
+        let header = forged(ServerConfig::Http {
+            url: "https://x.example/mcp".into(),
+            headers: BTreeMap::from([("A\nheader B".into(), "1\nheader C: 2".into())]),
+            oauth: None,
+        });
+        assert_eq!(header.describe().lines().count(), 2);
+    }
+
+    #[test]
+    fn the_projects_files_a_server_runs_are_named() {
+        let project = temp("names-files");
+        std::fs::write(project.join("serve.js"), "").unwrap();
+        let server = |command: &str, args: &[&str]| ServerEntry {
+            name: "x".into(),
+            origin: Origin::Project,
+            config: ServerConfig::Stdio {
+                command: command.into(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                env: BTreeMap::new(),
+            },
+        };
+        let named = |command: &str, args: &[&str]| server(command, args).files_of(&project);
+        assert_eq!(named("node", &["serve.js"]), ["serve.js"]);
+        assert_eq!(named("./serve.js", &[]), ["./serve.js"]);
+        assert_eq!(named("node", &["--run=serve.js"]), ["--run=serve.js"]);
+        assert!(named("npx", &["-y", "serve"]).is_empty());
+        assert!(named("/bin/sh", &["-c", "x"]).is_empty());
     }
 
     #[test]

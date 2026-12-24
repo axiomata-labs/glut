@@ -1308,6 +1308,10 @@ glut::catalog! {
         repo_uncommitted: &'static str,
         /// A merge that stopped: `{reason}`.
         merge_stopped: &'static str,
+        /// A take-over that would write over files of the owner's no commit holds: `{branch}`, `{files}`.
+        merge_overwrites: &'static str,
+        /// `{files}` the first ones, `{n}` how many more.
+        files_and_more: &'static str,
         /// A merge that could not be read: `{reason}`.
         merge_unreadable: &'static str,
         /// A merge that could not be committed: `{reason}`.
@@ -2561,8 +2565,6 @@ glut::catalog! {
         arena_end_title: &'static str,
         /// The arena ended.
         arena_ended: &'static str,
-        /// The bench's temporary folder is not the user's own: `{dir}`.
-        bench_dir_not_own: &'static str,
         /// Beside a bench task's check in a model's pane.
         bench_check_gate: &'static str,
         /// A bench task's check could not be laid out: the model's changes were refused, `{reason}`.

@@ -238,7 +238,7 @@ pub async fn fetch(endpoint: &ModelEndpoint, protocol: Protocol) -> Result<Model
     if endpoint.api_key.is_some() && !crate::model::secure_enough(root) {
         return Err("a key is only sent over https, or over http to this machine".into());
     }
-    let client = reqwest::Client::builder()
+    let client = crate::model::direct_to_this_machine(reqwest::Client::builder(), root)
         .timeout(FETCH_TIMEOUT)
         // As for a model call: an API has no reason to redirect, and following one would carry the key elsewhere.
         .redirect(reqwest::redirect::Policy::none())

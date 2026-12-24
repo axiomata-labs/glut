@@ -143,18 +143,35 @@ What a sandboxed command may do, on both systems:
 **Write** only in the working folder (and folders you added beside it), the temporary folders, the package caches
 (`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. Within those:
 
-- **Protected names at any depth, in any case** are never written: `.glut`, `.claude`, `.vscode`, `.cargo`,
-  `.husky`, `.envrc`, `.mcp.json`, `opencode.json`, `.opencode`, `.axiomata`, `.hg`. These are files your next
+- **Protected names at any depth, in any case** are never written: `.glut`, `.claude`, `.vscode`, `.helix`, `.zed`,
+  `.cargo`, `.husky`, `.envrc`, `.mcp.json`, `opencode.json`, `.opencode`, `.axiomata`, `.hg`. These are files your next
   build, editor, shell or harness would obey. The one exception is a package's `.vscode` inside `node_modules`.
 - **Git's runnable parts** are never written: `config`, `config.worktree`, `hooks`, `info`, `commondir`, `gitdir`,
   in the repository's git folder and in every submodule's or worktree's; no `.git` is created, moved or removed below
   the working folder. Commits still work. `/sandbox git read-only` makes every git folder read-only.
+- **A folder that git would take for a repository** without being called `.git` — one with `HEAD`, `objects` and `refs`,
+  or a `commondir` — runs what its `config` says as soon as you type `git status` in it. No command makes one in the
+  working folder: macOS refuses the file `HEAD` there, and on both systems the check after the command moves such a
+  folder to `~/.glut/quarantine`. So `git init --bare` inside the project does not work; in a temporary folder it does.
+  Glut's own file tools write no file named `HEAD`, nothing that completes such a folder, and no `config` or hook of one
+  that is there.
+- **Jujutsu's own configuration** in a `.jj` is not written, and the `.jj` itself neither made nor moved.
+- **What is held stays where it is** (macOS). Seatbelt's rules go by path, so a folder moved out, changed there and
+  moved back would leave them behind. No command moves, removes or replaces a `.env` file, a protected name, a `.git`,
+  or a folder on the way to one: `git mv web app` is refused while `web/.env` lies there, and Glut tells the model
+  why. Everything beside them moves as before. For the same reason no command clones a whole folder with one system
+  call (a copy file by file works), takes a snapshot of the disk, or mounts an image over a folder; an image goes to
+  `/Volumes`.
 - `~/.glut` is never writable to a command.
 
-**Read** everything except the owner's secrets: about 65 places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
-`~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, `~/.claude`,
-browser, mail and messenger data, password managers, shell histories (see `HOME_SECRETS` in
-`crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder is closed too.
+**Read** everything except the owner's secrets: about a hundred places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
+`~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other agents'
+sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, password managers, shell histories (see
+`HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder
+is closed too; on macOS in your whole home folder, so in your other projects as well, but for the package caches. In
+the working folder a command there sees the size and the time of such a file, which git needs for its `status`, never
+a word of it. That goes by where the file lies: a project you let commands write in (`sandbox.allowWrite`) can be moved
+elsewhere by one, and its `.env` read there. A folder you add with `/folder` is held like the working one.
 You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
 covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 
@@ -162,7 +179,8 @@ covered secret is a mode-000 placeholder, so a read fails instead of returning e
 `security` (the Keychain's tool) are refused on macOS; on Linux `systemctl`, `systemd-run`, `crontab` and `at` are
 covered the same way.
 
-**Signal** only its own processes.
+**Signal** only its own processes, and on macOS see the arguments and the environment of those alone: a key in the
+environment of another program of yours stays there. On Linux a command sees no other process at all.
 
 **Reach the network** only through the run's proxy on localhost (below). Other local services — a database, another
 agent's server, Glut's own window sockets — are closed unless you set `sandbox.allowLocalBinding`.
@@ -335,6 +353,8 @@ Taking a winner: the patch is made once from a recorded tree, checked (no links,
 at any depth, nothing shaped like a git folder) and applied from the same bytes, with all git configuration and
 attributes switched off. What you approved is what is applied.
 
+The folders a bench starts from lie in `~/.glut/arena`, where no command writes.
+
 ## Snapshots and undo
 
 Before every step that may change files, Glut records the working folder in a shadow git store under
@@ -348,7 +368,8 @@ Undo is a convenience, not a security boundary: see the limits below for what it
 **Exfiltration through allowed paths.** A model set on leaking data can do so through anything you let through: a
 host you allowed (or every host, in `auto`), an MCP tool, a `git push` you approved, or the text of its answers,
 which go to the model provider. Commands can read everything on the machine except the read-deny list: other
-projects, documents, and tokens of tools that list does not know. Add those to `sandbox.denyRead`.
+projects (on Linux their `.env` files too), documents, and tokens of tools that list does not know, or that a build
+has to read (`~/.yarnrc.yml`, `~/.bundle/config`, composer's and nuget's settings). Add those to `sandbox.denyRead`.
 
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 
@@ -378,8 +399,14 @@ unlistable. That check is best effort, not a wall:
 - **Between commands.** It sees what one command changed. A process that outlives its command (one that left the
   process group, a background job still running) can bring something in afterwards, and the next command takes it as
   the state it started from.
-- **A folder swapped whole.** Replacing `packages/app` (with its own `.vscode` or a nested `.git`) by a prepared copy of
-  the same name moves no protected name by its path; the check sees the same names before and after.
+- **A job's profile is the one it began with.** What is held is found before a command starts. A folder with a `.env` or
+  a repository that came after a background job began is not held for that job.
+- **Deep in what a tool fills.** In `target/`, `node_modules/` and a virtualenv Glut looks for repositories only where
+  tools put them (`.venv/src/<name>`, `node_modules/@<scope>/<name>`), since every command waits for the search. One
+  that lay deeper before can be moved out, changed and moved back, and one made elsewhere can be moved in as deep. A
+  folder that became such a one only through the command is searched whole.
+- **Inside a bare repository of the project.** Git makes folders with a `HEAD` in one itself (`worktrees/`, `modules/`),
+  so what a command makes there is not looked at: do not run git in a folder below one that you did not make.
 - **A link.** A symbolic link in the project pointing at a prepared folder outside it brings that folder's
   `.cargo/config.toml` or git hooks to any tool you start inside the link.
 - **Very large folders.** Past 500,000 entries the search stops; on macOS the command still runs, without the check
@@ -421,7 +448,8 @@ server needs an audit.
 
 **MCP servers and direct programs run unsandboxed.** Their power is whatever the program has; only the gate's
 decision on each call holds them. A project's server needs your approval once per configuration — read what it
-starts.
+starts. The approval covers the command line, not the file it names: where that file lies in the project, a model's
+command can change it, and Glut's question says so.
 
 **Undo is partial.** Snapshots skip `.git`, `target/`, `node_modules/`, ignored files, files over 2 MiB, folders
 with more than 20,000 files, and the home folder or `/`. Effects outside the working folder (package caches, the

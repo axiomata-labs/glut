@@ -5,6 +5,63 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+## [0.2.2] — 2026-12-24
+
+Security fixes for 0.2.1 and nothing else. Please update.
+
+### Security
+
+The first three are macOS's alone: Linux's sandbox holds files by mounts.
+
+- macOS: a command could read what the sandbox keeps from it by cloning the folder around it: the copy lay where no
+  rule holds (`~/.config` with its sign-ins, another project's `.env`). No folder is cloned whole any more; a copy file
+  by file works.
+- macOS: a command could move a folder out of the project, read its `.env` or change its `.git/config` or
+  `.vscode/tasks.json` there, and move it back. What is held stays where it is now, and so does each folder on the way
+  to it: `git mv web app` is refused while `web/.env` lies there.
+- macOS: a disk image mounted over a folder of the project brought a `.git/config` of its own. Images go to `/Volumes`
+  alone.
+- A folder shaped like a repository under another name (`HEAD`, `objects`, `refs`) ran a command's code at your next
+  `git status` in it. No command makes one in the project any more (`git init --bare` there fails), also inside a
+  `node_modules/` or `target/` that was made to hide one, and in submodules whose name holds a `/`; nor do Glut's own
+  file tools, which write no file named `HEAD` and change no `config` or hook of such a folder. What is moved deep into
+  a `node_modules/` or `target/` that was there before is not found ([docs/security.md](docs/security.md)).
+- Jujutsu's configuration inside a `.jj` is not written by a command.
+- The settings of Helix and Zed in the project (`.helix`, `.zed`) are written by no command and no tool, as VS Code's
+  are not: Helix starts the programs its `languages.toml` names there as soon as a file is opened, your message too.
+- Glut's own `git` calls for worktrees and the arena, and `git` in a command that was given the Keychain, run with
+  `safe.bareRepository=explicit`.
+- **Taking over a worktree's branch is judged by all it brings**, on every system: a protected name at any depth
+  (`sub/.vscode`, `sub/.cargo`; before, only at the top), a folder shaped like a repository, a `.env`, a link that leads
+  out of the folder. A command could commit them through git's index alone, where they lay in no folder to be seen. It
+  also stops where the merge would overwrite a file of yours that git ignores.
+- The question about a project's MCP server shows a line's end in a name as such, and says when the server runs a file
+  of the project.
+- In the arena, a model's commands reach the package registries on the ports 80 and 443 alone.
+- **Cleaning up follows no link**, on every system: the daily `glut clean` looked for a bench's old folders in the
+  temporary folder, under a name any command could make first. A link there, to a folder of yours, had every folder
+  in it that was older than a day deleted. They lie in `~/.glut/arena/starts` now, where no command writes.
+- **Protected names are compared as the disk reads them** by Glut's own file tools too: `.vſcode/tasks.json` opened
+  `.vscode/tasks.json` on APFS and passed as another name. The sandbox knew two such letters, and now all of them.
+- The text you type into an editor's diff goes with the one call it was shown for, and with no other of the same file.
+- macOS: a sandboxed command could read the environment and the arguments of any other program of yours — the shell
+  Glut was started from, with the keys exported there. The sandbox now answers only for what the command started
+  itself.
+- macOS: the `.env` files of your other projects in your home folder are closed to commands. Where you let commands
+  write there as well (`sandbox.allowWrite`), one can still be moved with its folder and read.
+- Forty more places no command reads: the sign-ins of Codex, Gemini, Cursor and Copilot, `~/.claude.json`, `~/.pgpass`,
+  Vercel's, Netlify's, Cloudflare's, Fly's, Railway's, Supabase's, Stripe's and ngrok's, and the histories of vim, node,
+  sqlite and redis.
+- A model server on this machine is spoken to directly: a proxy named in the environment got its key and all that was
+  said.
+- `auto` asks before `uv`, `poetry`, `pdm`, `bun`, `deno`, `vsce` and others publish a package, and before an image is
+  pushed with `docker`, `podman` or `helm`, as it did for `npm` and `cargo`.
+
+### Added
+
+- For programs that build on the crate: `glut::sandbox::keeps_out`, `glut::sandbox::folded` and
+  `mcp::config::ServerEntry::files_of` are public.
+
 ## [0.2.1] — 2026-12-22
 
 Security fixes for 0.2.0 and nothing else. Please update.
@@ -165,6 +222,8 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.2.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.2
+[0.2.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.1
 [0.2.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.0
 [0.1.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.1.2
 [0.1.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.1.1

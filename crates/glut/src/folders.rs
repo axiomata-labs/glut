@@ -394,10 +394,8 @@ fn refuse_reached(
     }
     let protected = real.components().any(|component| match component {
         Component::Normal(name) => {
-            let name = name.to_string_lossy();
-            crate::tools::files::PROTECTED_DIRS
-                .iter()
-                .any(|dir| name.eq_ignore_ascii_case(dir))
+            let name = crate::sandbox::folded(&name.to_string_lossy());
+            crate::tools::files::PROTECTED_DIRS.contains(&name.as_str())
         }
         _ => false,
     });

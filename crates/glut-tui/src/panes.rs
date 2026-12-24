@@ -4282,6 +4282,7 @@ impl Panes {
             let (set, total, times) = (bench.set.clone(), bench.total, bench.times.max(1));
             let background = bench.background;
             let (home_pane, contenders) = (bench.home_pane, bench.contenders.clone());
+            let home = bench.home.clone();
             let Some(task) = self.bench.as_mut().and_then(|bench| bench.left.pop_front()) else {
                 // This run's results alone: an earlier run of the set is `/arena results`' to show.
                 let kept = self
@@ -4293,7 +4294,7 @@ impl Panes {
                 return self.note_in(home_pane, said, Tone::Fine);
             };
             let number = total - self.bench.as_ref().map_or(0, |bench| bench.left.len());
-            let started = crate::bench::prepare(&set, &task).and_then(|place| {
+            let started = crate::bench::prepare(&home, &set, &task).and_then(|place| {
                 let asked = crate::arena::Asked {
                     contenders,
                     task: task.text.clone(),
@@ -4310,7 +4311,7 @@ impl Panes {
                     Err(reason) => Err(reason),
                 };
                 if begun.is_err() {
-                    crate::bench::forget(&place);
+                    crate::bench::forget(&home, &place);
                 }
                 begun.map(|()| place)
             });
@@ -4493,7 +4494,7 @@ impl Panes {
             let _ = std::fs::remove_dir_all(check_place(&home, &arena_now, at));
         }
         self.note_in(home_pane, said, Tone::Fine);
-        crate::bench::forget(&place);
+        crate::bench::forget(&home, &place);
         self.next_task();
     }
 
@@ -5157,8 +5158,8 @@ impl Panes {
                 failed.push(reason);
             }
         }
-        if let Some((place, _)) = stopped {
-            crate::bench::forget(&place);
+        if let Some((place, home)) = stopped {
+            crate::bench::forget(&home, &place);
         }
         if failed.is_empty() {
             self.active().tell(tr!(arena_ended));
@@ -7350,7 +7351,7 @@ mod tests {
         arena.checks = vec![crate::arena::Check::Passed, crate::arena::Check::Running];
         panes.arena = Some(arena);
         let place =
-            crate::bench::bench_dir().join(format!("2026-11-t-test-{}", std::process::id()));
+            crate::bench::starts_dir(&home).join(format!("2026-11-t-test-{}", std::process::id()));
         std::fs::create_dir_all(&place).unwrap();
         let task = crate::bench::Task {
             name: "t".into(),

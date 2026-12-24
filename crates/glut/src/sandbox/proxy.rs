@@ -193,6 +193,9 @@ async fn serve(
         let access = Access::Network {
             host: request.host.clone(),
         };
+        if let Some(reason) = gate.refuses_port(request.port) {
+            return refuse(&mut client, 403, &format!("not permitted: {reason}")).await;
+        }
         // An ask may wait for the owner; a client that went away meanwhile (its command ended) is not asked about.
         let verdict = tokio::select! {
             verdict = gate.judge(NETWORK_TOOL, &access) => verdict,
@@ -571,6 +574,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_arenas_model_reaches_a_registry_on_the_webs_ports_alone() {
+        let arena = Arc::new(Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody)));
+        arena.set_contained(true);
+        let proxy = proxy(Some(arena)).await;
+        let answer = through(&proxy, "CONNECT pypi.org:8080 HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(answer.contains("not 8080"), "{answer}");
+    }
+
+    #[tokio::test]
     async fn a_forwarded_request_names_the_judged_host_and_carries_one_body_only() {
         let (port, seen) = origin("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi").await;
         let proxy = proxy(Some(gate(&["Network(127.0.0.1)"]))).await;
@@ -650,9 +663,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_host_is_a_bad_gateway() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Taken, with nobody listening: given back, the port could be another test's by then.
+        let taken = tokio::net::TcpSocket::new_v4().unwrap();
+        taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = taken.local_addr().unwrap().port();
         let proxy = proxy(None).await;
         let answer = through(
             &proxy,
