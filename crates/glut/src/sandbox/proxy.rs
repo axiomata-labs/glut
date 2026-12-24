@@ -193,6 +193,9 @@ async fn serve(
         let access = Access::Network {
             host: request.host.clone(),
         };
+        if let Some(reason) = gate.refuses_port(request.port) {
+            return refuse(&mut client, 403, &format!("not permitted: {reason}")).await;
+        }
         // An ask may wait for the owner; a client that went away meanwhile (its command ended) is not asked about.
         let verdict = tokio::select! {
             verdict = gate.judge(NETWORK_TOOL, &access) => verdict,
@@ -568,6 +571,16 @@ mod tests {
             b"PING",
             "the tunnel carries the client's bytes as they are"
         );
+    }
+
+    #[tokio::test]
+    async fn an_arenas_model_reaches_a_registry_on_the_webs_ports_alone() {
+        let arena = Arc::new(Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody)));
+        arena.set_contained(true);
+        let proxy = proxy(Some(arena)).await;
+        let answer = through(&proxy, "CONNECT pypi.org:8080 HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(answer.contains("not 8080"), "{answer}");
     }
 
     #[tokio::test]

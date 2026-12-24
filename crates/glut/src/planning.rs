@@ -245,12 +245,26 @@ fn open_lines(items: &[TodoItem]) -> String {
         .collect()
 }
 
+/// How the list a turn before left begins, under the owner's message.
+const CARRIED: &str = "[glut] Your task list from before (";
+
+/// `message` without the list [`carried`] put under it: what the owner wrote.
+pub fn without_carried(message: &str) -> &str {
+    match message.rfind(&format!("\n\n{CARRIED}")) {
+        Some(at) => &message[..at],
+        None => message,
+    }
+}
+
 /// The list a turn before left, as the next turn's model is shown it (T73); `None` when nothing is open.
 pub(crate) fn carried(items: &[TodoItem]) -> Option<String> {
     open(items).then(|| {
-        let done = items.iter().filter(|item| item.status == TodoStatus::Done).count();
+        let done = items
+            .iter()
+            .filter(|item| item.status == TodoStatus::Done)
+            .count();
         format!(
-            "[glut] Your task list from before ({done} of {} done) — go on with it, and keep it current with \
+            "{CARRIED}{done} of {} done) — go on with it, and keep it current with \
              todo_write:{}",
             items.len(),
             open_lines(items)

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
-use glut::plugins::{Installed, Offer, Plugins, ui};
+use glut_app::plugins::{self, Offer, Plugins, Shown, one_line, ui};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use tokio::sync::mpsc;
@@ -44,13 +44,8 @@ pub enum Asking {
     Back(String),
     /// Install an update that asks for more than the installed version, its reasons shown.
     Update(String),
-}
-
-/// One plugin as the tab shows it.
-struct Shown {
-    installed: Installed,
-    /// Its lasting allowances, as rules.
-    allowed: Vec<String>,
+    /// Install what the owner named, what it is and asks for shown.
+    Install(String),
 }
 
 /// The opened plugin's page and what the owner typed into its fields since.
@@ -61,6 +56,8 @@ struct PageShown {
     /// `None` while it is being asked for.
     page: Option<Result<ui::Page, String>>,
     fields: HashMap<String, String>,
+    /// What it offers the model, a line each.
+    tools: Vec<String>,
 }
 
 /// What the cursor of an opened plugin can rest on.
@@ -104,7 +101,7 @@ pub struct Shelf {
     rows: Vec<Shown>,
     read: Option<Instant>,
     page: Option<PageShown>,
-    /// An update that asks for more, waiting for the owner's `y`.
+    /// An update that asks for more, or a plugin to install, waiting for the owner's `y`.
     offer: Option<Offer>,
 }
 
@@ -112,13 +109,13 @@ impl Shelf {
     /// The plugins read again, unless they were a moment ago; the tab's own plugins opened, beside the screen, the
     /// first time — none where the owner has no plugins folder.
     pub fn refresh(&mut self, home: &Path, reports: &mpsc::UnboundedSender<Report>) {
-        let root = glut::plugins::root(home);
+        let root = plugins::root(home);
         self.root = Some(root.clone());
         let Some(plugins) = self.plugins.clone() else {
             if !self.tried && root.is_dir() {
                 self.tried = true;
                 self.opening = true;
-                open(root, reports.clone());
+                beside(reports, move || Step::Opened(plugins::open(root)));
             }
             return;
         };
@@ -127,25 +124,20 @@ impl Shelf {
         }
         self.read = Some(Instant::now());
         let before = self.chosen_id().map(str::to_owned);
-        self.rows = plugins
-            .list()
-            .into_iter()
-            .map(|installed| Shown {
-                allowed: glut::plugins::allowed(&root, &installed.manifest.id),
-                installed,
-            })
-            .collect();
+        self.rows = plugins::list(&plugins, &root);
         // The chosen plugin stays chosen where another window or the shell changed the list; one gone closes.
-        match before.and_then(|id| {
-            self.rows
-                .iter()
-                .position(|shown| shown.installed.manifest.id == id)
-        }) {
-            Some(at) => self.chosen = at,
-            None => {
+        let at = |id: &str| {
+            let mut rows = self.rows.iter();
+            rows.position(|shown| shown.installed.manifest.id == id)
+        };
+        match before.map(|id| at(&id)) {
+            Some(Some(at)) => self.chosen = at,
+            Some(None) => {
                 self.chosen = self.chosen.min(self.rows.len().saturating_sub(1));
                 self.close();
             }
+            // There was none before: a question about the first one stands.
+            None => self.chosen = 0,
         }
         self.clamp();
     }
@@ -156,6 +148,34 @@ impl Shelf {
             self.tried = false;
             self.fault = None;
         }
+    }
+
+    /// Fetches the plugin the owner named (`/plugins add`), to show what it is before anything is installed.
+    pub fn add(&mut self, source: &str, home: &Path, reports: &mpsc::UnboundedSender<Report>) {
+        self.asking = None;
+        self.offer = None;
+        self.busy = Some(tr!(plugins_fetching, source = clean(source)));
+        let (root, source) = (plugins::root(home), source.to_owned());
+        let mine = self.plugins.clone();
+        self.opening |= mine.is_none();
+        self.tried = true;
+        let more = reports.clone();
+        beside(reports, move || {
+            let plugins = match mine {
+                Some(plugins) => plugins,
+                // The first plugin of all: the tab had none to open.
+                None => match plugins::open(root) {
+                    Ok(plugins) => {
+                        let opened = Step::Opened(Ok(Arc::clone(&plugins)));
+                        let _ = more.send(Report::Plugins(opened));
+                        plugins
+                    }
+                    Err(reason) => return Step::Opened(Err(reason)),
+                },
+            };
+            let offer = plugins.fetch(&source).map(Box::new);
+            Step::Fetched(offer.map_err(glut::cli::plugin::in_words))
+        });
     }
 
     /// The cursor of the opened plugin on a row that is there.
@@ -193,6 +213,7 @@ impl Shelf {
                 tr!(plugins_back_ask, version = version)
             }
             Asking::Update(_) => tr!(plugins_update_ask).to_owned(),
+            Asking::Install(_) => tr!(plugins_install_ask).to_owned(),
         })
     }
 
@@ -201,9 +222,9 @@ impl Shelf {
         self.read = None;
     }
 
-    /// How many plugins there are.
-    pub fn len(&self) -> usize {
-        self.rows.len()
+    /// Whether a key has something to act on here: a plugin, or a question.
+    pub fn takes_keys(&self) -> bool {
+        !self.rows.is_empty() || self.asking.is_some()
     }
 
     /// The chosen plugin's id.
@@ -274,11 +295,29 @@ impl Shelf {
                 None
             }
             Step::Opened(Err(reason)) => {
+                self.busy = None;
                 self.opening = false;
                 self.fault = Some(reason);
                 None
             }
-            Step::Page { id, asked, page } => {
+            Step::Fetched(Ok(offer)) => {
+                self.busy = None;
+                self.close();
+                let id = offer.manifest.id.clone();
+                self.offer = Some(*offer);
+                self.ask(Asking::Install(id));
+                None
+            }
+            Step::Fetched(Err(reason)) => {
+                self.busy = None;
+                Some((reason, true))
+            }
+            Step::Page {
+                id,
+                asked,
+                page,
+                tools,
+            } => {
                 if let Some(shown) = self
                     .page
                     .as_mut()
@@ -288,6 +327,7 @@ impl Shelf {
                     // or refused), so the fields show the page's own values again.
                     shown.page = Some(page);
                     shown.fields.clear();
+                    shown.tools = tools.unwrap_or_else(|| std::mem::take(&mut shown.tools));
                 }
                 self.clamp();
                 None
@@ -411,7 +451,21 @@ impl Shelf {
                 (Asking::Update(id), Some(offer)) if offer.manifest.id == id => {
                     self.install(offer, true, reports);
                 }
-                (Asking::Update(_), _) => {}
+                (Asking::Install(id), Some(offer)) if offer.manifest.id == id => {
+                    self.busy = Some(tr!(
+                        plugins_updating,
+                        id = id,
+                        version = offer.manifest.version
+                    ));
+                    beside(reports, move || {
+                        let said = glut::cli::plugin::install_now(&plugins, &root, offer);
+                        if said.is_ok() {
+                            crate::version::plugin_updated(&id);
+                        }
+                        Step::Done { id, said }
+                    });
+                }
+                (Asking::Update(_) | Asking::Install(_), _) => {}
             }
             return Some(None);
         }
@@ -451,7 +505,7 @@ impl Shelf {
                     let offer = plugins
                         .check(&id)
                         .map(|offer| offer.map(Box::new))
-                        .map_err(|err| err.to_string());
+                        .map_err(glut::cli::plugin::in_words);
                     Step::Looked { id, offer }
                 });
             }
@@ -472,6 +526,7 @@ impl Shelf {
             asked: 0,
             page: None,
             fields: HashMap::new(),
+            tools: Vec::new(),
         });
         self.reload_page(None, reports);
     }
@@ -550,7 +605,7 @@ impl Shelf {
                 };
                 let event = ui::Event {
                     action,
-                    fields: fields_of(page, &shown_page.fields),
+                    fields: plugins::fields_of(page, |id| shown_page.fields.get(id).cloned()),
                 };
                 self.reload_page(Some(event), reports);
                 None
@@ -601,7 +656,7 @@ impl Shelf {
                 page.nodes
                     .iter()
                     .enumerate()
-                    .filter(|(_, node)| is_control(&node.block))
+                    .filter(|(_, node)| plugins::is_control(&node.block))
                     .map(|(at, _)| Item::Control(at)),
             );
         }
@@ -630,6 +685,15 @@ impl Shelf {
                 ));
             }
             return lines;
+        }
+        if let (Some(Asking::Install(_)), Some(offer)) = (&self.asking, &self.offer) {
+            for line in glut::cli::plugin::offer_lines(offer) {
+                lines.extend(quiet(&line));
+            }
+            return lines;
+        }
+        if let (true, Some(busy)) = (self.rows.is_empty(), &self.busy) {
+            return quiet(busy);
         }
         if self.rows.is_empty() {
             return if self.opening {
@@ -803,6 +867,13 @@ impl Shelf {
                 vec![Span::raw(cut(&format!("✕ {}", clean(rule)), wide))],
             );
         }
+        let tools = self.page_here().map(|shown| &shown.tools[..]);
+        if let Some(tools) = tools.filter(|tools| !tools.is_empty()) {
+            heading(&mut lines, tr!(plugins_tools));
+            for line in tools {
+                plain(&mut lines, line.trim_start(), theme::quiet());
+            }
+        }
         heading(&mut lines, tr!(plugins_page));
         match self.page_here().and_then(|shown| shown.page.as_ref()) {
             None => plain(&mut lines, tr!(plugins_page_loading), theme::quiet()),
@@ -830,13 +901,10 @@ impl Shelf {
                 }
             }
         }
-        let log: Vec<String> = glut::plugins::log()
-            .into_iter()
-            .filter(|line| line.starts_with(&format!("{}:", manifest.id)))
-            .collect();
+        let log = plugins::log_of(&manifest.id, LOG_LINES);
         if !log.is_empty() {
             heading(&mut lines, tr!(plugins_log));
-            for line in &log[log.len().saturating_sub(LOG_LINES)..] {
+            for line in &log {
                 plain(&mut lines, line, theme::quiet());
             }
         }
@@ -866,31 +934,6 @@ fn window<T>(lines: Vec<T>, at: usize, room: usize) -> Vec<T> {
     lines.into_iter().skip(skip).take(room).collect()
 }
 
-/// Whether the owner acts on a block.
-fn is_control(block: &ui::Block) -> bool {
-    matches!(
-        block,
-        ui::Block::Button(_) | ui::Block::Switch(_) | ui::Block::Field(_) | ui::Block::Choice(_)
-    )
-}
-
-/// Every field's value as the owner sees it: what they typed, else the page's.
-fn fields_of(page: &ui::Page, typed: &HashMap<String, String>) -> Vec<(String, String)> {
-    page.nodes
-        .iter()
-        .filter_map(|node| match &node.block {
-            ui::Block::Field(field) => Some((
-                field.id.clone(),
-                typed
-                    .get(&field.id)
-                    .cloned()
-                    .unwrap_or_else(|| field.value.clone()),
-            )),
-            _ => None,
-        })
-        .collect()
-}
-
 /// A plugin's page drawn in Glut's look: a card's title bold and its blocks indented, a row's blocks side by side, a
 /// list's as its rows, a picture by what it shows. Each line comes with the control it holds, if any; `chosen` is
 /// shown reversed, the field being typed into with its text as typed.
@@ -901,14 +944,7 @@ pub fn page_lines(
     chosen: Option<usize>,
     width: usize,
 ) -> Vec<(Option<usize>, Line<'static>)> {
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); page.nodes.len()];
-    let mut roots = Vec::new();
-    for (at, node) in page.nodes.iter().enumerate() {
-        match node.parent.map(|parent| parent as usize) {
-            Some(parent) if parent < at => children[parent].push(at),
-            _ => roots.push(at),
-        }
-    }
+    let (roots, children) = plugins::tree_of(page);
     let drawing = Drawing {
         page,
         children: &children,
@@ -981,7 +1017,7 @@ impl Drawing<'_> {
                         spans.push(Span::raw("  "));
                     }
                     spans.push(self.inline(child));
-                    if is_control(&self.page.nodes[child].block)
+                    if plugins::is_control(&self.page.nodes[child].block)
                         && (control.is_none() || self.chosen == Some(child))
                     {
                         control = Some(child);
@@ -1006,7 +1042,7 @@ impl Drawing<'_> {
                 }
             }
             _ => {
-                let control = is_control(&self.page.nodes[at].block).then_some(at);
+                let control = plugins::is_control(&self.page.nodes[at].block).then_some(at);
                 lines.push((
                     control,
                     Line::from(vec![Span::raw(indent), self.inline(at)]),
@@ -1078,20 +1114,6 @@ impl Drawing<'_> {
     }
 }
 
-/// The tab's own plugins, opened on a thread of their own; their log goes to the plugins' log.
-fn open(root: PathBuf, reports: mpsc::UnboundedSender<Report>) {
-    beside(&reports, move || {
-        let log: glut::plugins::LogSink = Arc::new(|id, level, line| {
-            glut::plugins::note(&format!("{id}: {level:?}: {line}"));
-        });
-        Step::Opened(
-            glut::plugins::open(root, glut::lang::current().code(), log)
-                .map(Arc::new)
-                .map_err(|err| err.to_string()),
-        )
-    });
-}
-
 /// Plugin `id`'s page, or the page after `event`, asked for beside the screen as request `asked`; one that breaks
 /// off is the page's fault.
 fn page_of(
@@ -1102,42 +1124,26 @@ fn page_of(
     reports: &mpsc::UnboundedSender<Report>,
 ) {
     let Some(plugins) = plugins else { return };
-    beside(reports, move || {
-        let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &event {
-            Some(event) => glut::plugins::handle(&plugins, &id, event),
-            None => glut::plugins::page(&plugins, &id),
-        }))
-        .unwrap_or_else(|_| Err("it broke off".to_owned()));
-        Step::Page { id, asked, page }
+    beside(reports, move || Step::Page {
+        page: plugins::page(&plugins, &id, event.as_ref()),
+        // What it offers does not change with what is done on its page.
+        tools: event.is_none().then(|| plugins::tools(&plugins, &id)),
+        id,
+        asked,
     });
 }
 
-/// `work` on a thread of its own — no task of the runtime's, so closing a window waits for no plugin and no
-/// publisher —, what it came to sent to the screen. Work that breaks off or never starts still comes back, as a
-/// failed change of no plugin's, so the tab never waits for it.
+/// `work` on a thread of its own, what it came to sent to the screen; work that breaks off comes back as a failed
+/// change of no plugin's, so the tab never waits for it.
 fn beside(reports: &mpsc::UnboundedSender<Report>, work: impl FnOnce() -> Step + Send + 'static) {
-    let broke = |why: String| Step::Done {
-        id: String::new(),
-        said: Err(why),
-    };
-    let sender = reports.clone();
-    let started = std::thread::Builder::new()
-        .name("glut-plugins-tab".into())
-        .spawn(move || {
-            let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| broke("the plugins' work broke off".to_owned()));
-            let _ = sender.send(Report::Plugins(step));
+    let reports = reports.clone();
+    plugins::beside(work, move |step| {
+        let step = step.unwrap_or_else(|why| Step::Done {
+            id: String::new(),
+            said: Err(why),
         });
-    if let Err(err) = started {
-        let _ = reports.send(Report::Plugins(broke(format!(
-            "the plugins' work did not start: {err}"
-        ))));
-    }
-}
-
-/// A stranger's text on one line: cleaned, and its line breaks spaces.
-fn one_line(text: &str) -> String {
-    clean(text).replace(['\n', '\r'], " ")
+        let _ = reports.send(Report::Plugins(step));
+    });
 }
 
 #[cfg(test)]
@@ -1252,14 +1258,6 @@ mod tests {
         assert!(text.contains(&"   Command: nex▏".to_owned()), "{text:?}");
         let text = text_of(&page_lines(&page(), &typed, None, None, 60));
         assert!(text.contains(&"   Command: nextest".to_owned()), "{text:?}");
-        assert_eq!(
-            fields_of(&page(), &typed),
-            [("cmd".to_owned(), "nextest".to_owned())]
-        );
-        assert_eq!(
-            fields_of(&page(), &HashMap::new()),
-            [("cmd".to_owned(), "cargo test".to_owned())]
-        );
     }
 
     #[test]
@@ -1292,6 +1290,7 @@ mod tests {
                 asked: 2,
                 page: None,
                 fields: HashMap::new(),
+                tools: vec!["echo: says it again".into()],
             }),
             ..Shelf::default()
         };
@@ -1299,6 +1298,7 @@ mod tests {
             id: "test".into(),
             asked: 1,
             page: Ok(page()),
+            tools: Some(Vec::new()),
         };
         shelf.step(older, &reports);
         assert!(shelf.page.as_ref().unwrap().page.is_none());
@@ -1306,9 +1306,16 @@ mod tests {
             id: "test".into(),
             asked: 2,
             page: Err("gone".into()),
+            tools: None,
         };
         shelf.step(newer, &reports);
-        assert!(matches!(shelf.page.as_ref().unwrap().page, Some(Err(_))));
+        let shown = shelf.page.as_ref().unwrap();
+        assert!(matches!(shown.page, Some(Err(_))));
+        assert_eq!(
+            shown.tools.len(),
+            1,
+            "what was done on the page leaves its tools"
+        );
     }
 
     #[test]
@@ -1321,6 +1328,7 @@ mod tests {
                 asked: 3,
                 page: Some(Ok(page())),
                 fields: HashMap::from([("cmd".to_owned(), "0".to_owned())]),
+                tools: Vec::new(),
             }),
             ..Shelf::default()
         };
@@ -1328,15 +1336,11 @@ mod tests {
             id: "test".into(),
             asked: 3,
             page: Ok(page()),
+            tools: None,
         };
         shelf.step(answer, &reports);
         let shown = shelf.page.as_ref().unwrap();
         assert!(shown.fields.is_empty());
-        let page = shown.page.as_ref().unwrap().as_ref().unwrap();
-        assert_eq!(
-            fields_of(page, &shown.fields),
-            fields_of(page, &HashMap::new())
-        );
     }
 
     #[test]
@@ -1398,6 +1402,7 @@ mod tests {
                 asked: 0,
                 page: Some(Ok(page())),
                 fields: HashMap::new(),
+                tools: Vec::new(),
             }),
             ..Shelf::default()
         };

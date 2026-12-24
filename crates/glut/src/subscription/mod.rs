@@ -127,6 +127,40 @@ impl Lock {
     ///
     /// [`HarnessError::Settings`] when the lock cannot be opened or another holds it too long.
     pub async fn take(home: &Path, account: &str) -> Result<Lock, HarnessError> {
+        let (home, account) = (home.to_path_buf(), account.to_owned());
+        let file = tokio::task::spawn_blocking(move || Self::open(&home, &account))
+            .await
+            .map_err(|err| Self::failed(err.to_string()))??;
+        let began = std::time::Instant::now();
+        while !Self::tried(&file, began)? {
+            tokio::time::sleep(LOCK_RETRY).await;
+        }
+        Ok(Lock(file))
+    }
+
+    /// The same where nothing else has to go on meanwhile: it blocks.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Lock::take`].
+    pub(crate) fn wait(home: &Path, account: &str) -> Result<Lock, HarnessError> {
+        let file = Self::open(home, account)?;
+        let began = std::time::Instant::now();
+        while !Self::tried(&file, began)? {
+            std::thread::sleep(LOCK_RETRY);
+        }
+        Ok(Lock(file))
+    }
+
+    fn failed(reason: String) -> HarnessError {
+        HarnessError::Settings {
+            path: "~/.glut/locks".into(),
+            reason,
+        }
+    }
+
+    fn open(home: &Path, account: &str) -> Result<std::fs::File, HarnessError> {
+        use std::os::unix::fs::OpenOptionsExt as _;
         let dir = home.join(".glut").join(LOCKS);
         // The account is `<id>@<host>`: a provider id and a host, neither of which holds a path separator, but a
         // file's name is made of its safe characters alone.
@@ -140,39 +174,28 @@ impl Lock {
                 }
             })
             .collect();
-        let path = dir.join(format!("{name}.lock"));
-        let fail = |reason: String| HarnessError::Settings {
-            path: "~/.glut/locks".into(),
-            reason,
-        };
-        let file = tokio::task::spawn_blocking(move || {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            crate::providers::make_private_dir(&dir)?;
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-                .open(&path)
-        })
-        .await
-        .map_err(|err| fail(err.to_string()))?
-        .map_err(|err| fail(err.to_string()))?;
-        let began = std::time::Instant::now();
-        loop {
-            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => return Ok(Lock(file)),
-                Err(rustix::io::Errno::WOULDBLOCK) if began.elapsed() < LOCK_WAIT => {
-                    tokio::time::sleep(LOCK_RETRY).await;
-                }
-                Err(rustix::io::Errno::WOULDBLOCK) => {
-                    return Err(fail(
-                        "another Glut holds the sign-in's lock too long".into(),
-                    ));
-                }
-                Err(err) => return Err(fail(err.to_string())),
-            }
+        crate::providers::make_private_dir(&dir)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .mode(0o600)
+                    .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+                    .open(dir.join(format!("{name}.lock")))
+            })
+            .map_err(|err| Self::failed(err.to_string()))
+    }
+
+    /// Whether the lock is had now; another's is waited for as long as it has not been [`LOCK_WAIT`] since `began`.
+    fn tried(file: &std::fs::File, began: std::time::Instant) -> Result<bool, HarnessError> {
+        match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(true),
+            Err(rustix::io::Errno::WOULDBLOCK) if began.elapsed() < LOCK_WAIT => Ok(false),
+            Err(rustix::io::Errno::WOULDBLOCK) => Err(Self::failed(
+                "another Glut holds the sign-in's lock too long".into(),
+            )),
+            Err(err) => Err(Self::failed(err.to_string())),
         }
     }
 }

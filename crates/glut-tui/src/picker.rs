@@ -8,6 +8,7 @@ use std::sync::Arc;
 use glut::Effort;
 
 use crate::finder::Corpus;
+use glut_app::models::{Facts, Sort};
 
 /// What picking an entry does.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,16 +103,6 @@ pub enum Pick {
     },
 }
 
-/// What a model entry is sorted and filtered by.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Facts {
-    pub created: Option<i64>,
-    /// Input and output price per million tokens, added up.
-    pub price: Option<f64>,
-    pub window: Option<u32>,
-    pub free: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct Item {
     pub label: String,
@@ -132,41 +123,6 @@ impl Item {
             dim: false,
             facts: Facts::default(),
         }
-    }
-}
-
-/// How the model picker orders its entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sort {
-    Name,
-    Newest,
-    Cheapest,
-    Largest,
-}
-
-impl Sort {
-    fn next(self) -> Self {
-        match self {
-            Sort::Name => Sort::Newest,
-            Sort::Newest => Sort::Cheapest,
-            Sort::Cheapest => Sort::Largest,
-            Sort::Largest => Sort::Name,
-        }
-    }
-
-    /// How it is said in the language read now (T48).
-    pub fn label(self) -> &'static str {
-        let at = match self {
-            Sort::Name => 0,
-            Sort::Newest => 1,
-            Sort::Cheapest => 2,
-            Sort::Largest => 3,
-        };
-        crate::texts::t()
-            .sort_names
-            .get(at)
-            .copied()
-            .unwrap_or_default()
     }
 }
 
@@ -438,18 +394,9 @@ impl Picker {
             .collect();
         if let Some(sort) = self.sort {
             shown.sort_by(|a, b| {
-                a.dim.cmp(&b.dim).then_with(|| match sort {
-                    Sort::Name => a.label.cmp(&b.label),
-                    // `None` sorts below any `Some` here: what the list does not say comes last.
-                    Sort::Newest => b.facts.created.cmp(&a.facts.created),
-                    Sort::Cheapest => {
-                        let price = |item: &Item| item.facts.price.unwrap_or(f64::INFINITY);
-                        price(a)
-                            .total_cmp(&price(b))
-                            .then_with(|| a.label.cmp(&b.label))
-                    }
-                    Sort::Largest => b.facts.window.cmp(&a.facts.window),
-                })
+                a.dim
+                    .cmp(&b.dim)
+                    .then_with(|| a.facts.compare(&a.label, &b.facts, &b.label, sort))
             });
         }
         shown

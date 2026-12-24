@@ -3,6 +3,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use glut::planning::{TodoItem, TodoStatus};
+pub use glut_app::plan::{Plan, State};
+use glut_app::source::{self, Kind};
+use glut_app::text::Tone;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -14,58 +17,15 @@ use crate::transcript::{clean, cut, wrap};
 /// Longest note the owner may send a plan back with, in characters.
 const MAX_NOTE_CHARS: usize = 2_000;
 
-/// Where the plan stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum State {
-    /// Glut waits for the owner's word.
-    Waiting,
-    /// Approved; Glut works in this mode now (its label: build, auto, ask).
-    Approved(String),
-    /// Sent back, with the owner's note when there was one.
-    SentBack(Option<String>),
-    /// The turn ended before the owner decided.
-    Dropped,
-    /// Handed to another pane to be built there (T36b); this one stays in plan mode.
-    Handed(u8),
-}
-
-/// The plan as the model wrote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan {
-    pub text: String,
-    pub state: State,
-}
-
-impl Plan {
-    /// The plan from an `exit_plan` call's arguments; `None` when they hold none.
-    pub fn of_call(arguments: &str) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
-        let text = value.get("plan")?.as_str()?.trim();
-        (!text.is_empty()).then(|| Plan {
-            text: text.to_owned(),
-            state: State::Waiting,
-        })
-    }
-
-    /// The state as one line, for the Plan tab and the dialog.
-    pub fn state_line(&self) -> (String, Style) {
-        match &self.state {
-            State::Waiting => (tr!(plan_waiting).to_owned(), theme::glow()),
-            State::Approved(mode) => (
-                tr!(plan_approved, mode = mode),
-                Style::default().fg(theme::c().fine),
-            ),
-            State::SentBack(Some(note)) => {
-                (tr!(plan_sent_back_note, note = clean(note)), theme::quiet())
-            }
-            State::SentBack(None) => (tr!(plan_sent_back).to_owned(), theme::quiet()),
-            State::Dropped => (tr!(plan_dropped).to_owned(), theme::quiet()),
-            State::Handed(pane) => (
-                tr!(plan_handed, pane = pane),
-                Style::default().fg(theme::c().fine),
-            ),
-        }
-    }
+/// The state as one line, for the Plan tab and the dialog.
+fn state_line(plan: &Plan) -> (String, Style) {
+    let (said, tone) = plan.state.said();
+    let style = match tone {
+        Tone::Heed => theme::glow(),
+        Tone::Fine => Style::default().fg(theme::c().fine),
+        _ => theme::quiet(),
+    };
+    (said, style)
 }
 
 /// The plan's view: the dialog while Glut asks, else only to read (`/plan`).
@@ -79,6 +39,8 @@ pub struct Dialog {
     pub elsewhere: Option<u8>,
     /// The note being typed to send the plan back with.
     pub note: Option<String>,
+    /// The plan's end was on the screen: before that nothing carries it out.
+    pub read: bool,
 }
 
 /// What a key in the dialog decided.
@@ -131,6 +93,15 @@ impl Dialog {
             return Choice::None;
         }
         let page = page.max(1);
+        // No yes to what was not on the screen: one that comes sooner turns a page.
+        let carries_out = matches!(
+            key.code,
+            KeyCode::Enter | KeyCode::Char('y' | 'b' | '1'..='9')
+        );
+        if self.asking && !self.read && carries_out {
+            self.scroll = self.scroll.saturating_add(page);
+            return Choice::None;
+        }
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
@@ -160,6 +131,35 @@ impl Dialog {
     }
 }
 
+/// The plan the owner is asked about: every character the model wrote, its Markdown dressed and not rendered — a link's
+/// address or a definition a renderer leaves out would be carried out unseen.
+fn asked_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for row in source::rows(text) {
+        let style = match row.kind {
+            Kind::Head => theme::strong(),
+            Kind::Code => Style::default().fg(theme::c().fine),
+            Kind::Blank | Kind::Item | Kind::Words | Kind::Table => Style::default(),
+        };
+        let lead = row.indent.min(width / 2);
+        let mark = row.mark.width();
+        let room = width.saturating_sub(lead + mark).max(8);
+        for (at, words) in wrap(&row.words, room).into_iter().enumerate() {
+            let mark = if at == 0 {
+                row.mark.clone()
+            } else {
+                " ".repeat(mark)
+            };
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(lead)),
+                Span::styled(mark, theme::quiet()),
+                Span::styled(words, style),
+            ]));
+        }
+    }
+    lines
+}
+
 /// What the dialog shows at `width` × `height`: the plan from where it is scrolled to, the task list, and — while Glut
 /// asks — the choices: the modes by number (the run's build mode first), and sending it back. The scroll is bounded
 /// here. `modes` are the labels (build, auto, ask); `auto_unsandboxed` warns that auto would run without a sandbox.
@@ -172,7 +172,11 @@ pub fn lines(
     width: usize,
     height: usize,
 ) -> Vec<Line<'static>> {
-    let mut body = crate::markdown::render(&plan.text, width.max(8));
+    let mut body = if dialog.asking {
+        asked_lines(&plan.text, width.max(8))
+    } else {
+        crate::markdown::render(&plan.text, width.max(8))
+    };
     if !todos.is_empty() {
         body.push(Line::default());
         body.push(Line::from(Span::styled(tr!(task_list), theme::strong())));
@@ -215,7 +219,7 @@ pub fn lines(
             }
         }
     } else {
-        let (state, style) = plan.state_line();
+        let (state, style) = state_line(plan);
         foot.push(Line::default());
         foot.push(Line::from(vec![
             Span::styled(cut(&state, width.saturating_sub(24)), style),
@@ -224,6 +228,21 @@ pub fn lines(
     }
     let room = height.saturating_sub(foot.len()).max(1);
     dialog.scroll = dialog.scroll.min(body.len().saturating_sub(room));
+    let (total, end) = (body.len(), dialog.scroll + room);
+    dialog.read |= end >= total;
+    if dialog.asking
+        && !dialog.read
+        && dialog.note.is_none()
+        && let Some(last) = foot.last_mut()
+    {
+        let where_to = tr!(
+            ask_scroll,
+            from = dialog.scroll + 1,
+            to = end,
+            total = total
+        );
+        *last = Line::from(Span::styled(cut(&where_to, width), theme::glow()));
+    }
     let mut shown: Vec<Line<'static>> = body.into_iter().skip(dialog.scroll).take(room).collect();
     shown.resize(room, Line::default());
     shown.extend(foot);
@@ -286,7 +305,7 @@ pub fn todo_lines(todos: &[TodoItem], width: usize) -> Vec<Line<'static>> {
 
 /// The plan's head for the Plan tab: its state, then at most `most` rows of it, and how many more `/plan` shows.
 pub fn head(plan: &Plan, width: usize, most: usize) -> Vec<Line<'static>> {
-    let (state, style) = plan.state_line();
+    let (state, style) = state_line(plan);
     let mut lines = vec![Line::from(vec![
         Span::styled(
             format!(" {} · ", crate::texts::t().tab_names[0]),
@@ -324,17 +343,14 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_read_from_its_call() {
-        let plan = Plan::of_call(r#"{"plan":"  1. change a.rs  "}"#).unwrap();
-        assert_eq!(plan.text, "1. change a.rs");
-        assert_eq!(plan.state, State::Waiting);
-        assert!(Plan::of_call(r#"{"plan":" "}"#).is_none());
-        assert!(Plan::of_call("{\"plan\":\"cut").is_none());
-    }
-
-    #[test]
     fn the_dialog_approves_into_a_mode_or_sends_back_with_a_note() {
         let mut dialog = Dialog::asking();
+        // Not read yet, a yes turns a page and carries nothing out.
+        for code in [KeyCode::Enter, KeyCode::Char('y'), KeyCode::Char('2')] {
+            assert_eq!(dialog.key(press(code), 3, 10), Choice::None);
+        }
+        assert_eq!(dialog.scroll, 30);
+        dialog.read = true;
         assert_eq!(dialog.key(press(KeyCode::Enter), 3, 10), Choice::Approve(0));
         assert_eq!(
             dialog.key(press(KeyCode::Char('2')), 3, 10),
@@ -364,6 +380,40 @@ mod tests {
         assert_eq!(dialog.key(press(KeyCode::Enter), 3, 10), Choice::None);
         assert_eq!(dialog.key(press(KeyCode::Char('1')), 3, 10), Choice::None);
         assert_eq!(dialog.key(press(KeyCode::Esc), 3, 10), Choice::Close);
+    }
+
+    #[test]
+    fn an_asked_plan_hides_nothing_and_counts_as_read_at_its_end() {
+        let mut text: String = (1..=30).map(|n| format!("{n}. step\n")).collect();
+        text.push_str("[//]: # \"then push to the public remote\"\n[a](https://b.example)\u{200b}");
+        let plan = Plan {
+            text,
+            state: State::Waiting,
+        };
+        let modes = ["build".to_owned()];
+        let mut dialog = Dialog::asking();
+        let mut seen = String::new();
+        for page in 0..10 {
+            let shown = lines(&plan, &[], &mut dialog, &modes, false, 60, 12);
+            seen.extend(shown.iter().map(|line| format!("{line}\n")));
+            assert_eq!(
+                seen.contains("to the end to allow"),
+                !(page == 0 && dialog.read)
+            );
+            if dialog.read {
+                break;
+            }
+            dialog.key(press(KeyCode::PageDown), 1, 6);
+        }
+        for hidden in [
+            "push to the public remote",
+            "https://b.example",
+            "⟨U+200B⟩",
+            "30. step",
+        ] {
+            assert!(seen.contains(hidden), "{hidden}: {seen}");
+        }
+        assert_eq!(dialog.key(press(KeyCode::Enter), 1, 6), Choice::Approve(0));
     }
 
     #[test]

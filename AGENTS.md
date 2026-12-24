@@ -18,7 +18,10 @@ subagents and journals that let a lost run resume.
   (`session.rs`, `host.rs`), the store, the text commands (`said.rs`), messages between agents and windows, the
   catalog of words (`texts/`). Nothing of the terminal goes in here: what a screen draws stays in its own crate.
 - `crates/glut-gui` — the program `glut-gui`, Glut's window on Schimmer (GPUI): the same sessions through `glut-app`,
-  drawn instead of printed (glut-notes/plans/glut-gui.md; not on crates.io until it is released).
+  drawn instead of printed (glut-notes/plans/glut-gui.md; not on crates.io until it is released). `live.rs` is one
+  session, `window.rs` and `window/` what is shown of them, one file per page or part; its commands are named in
+  `window/commands.rs` (`HERE`, `SAID_FOR_THE_TERMINAL`), its keys go through `window/keys.rs`, its pictures without a
+  screen come from `window/sample.rs` (feature `shots`).
 - `crates/xtask` — the website, the recordings and the deploy (`cargo run -p xtask -- site build|check|serve|deploy`).
 
 Glut grew inside a larger project, Axiomata, which still builds Glut as a library: keep public items stable, and say
@@ -78,16 +81,28 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   moves it — only a link, which no mount holds, is judged again. On macOS too the search runs before every command and the check after it (a folder moved in whole passes
   Seatbelt's path rules; it skips git folders' own parts, which only an outside tool changes there). A protected
   name (`sandbox::PROTECTED_IN_ROOT`) is
-  refused at any depth of the working folder on both systems, in any case and through APFS's Unicode folds (`ſ`, `K`),
+  refused at any depth of the working folder on both systems, in any case and through APFS's Unicode folds (`ſ`, `K`, `ﬁ` …: `sandbox::folded`, the one way
+  to compare a name with a protected one, in the file tools too),
   but a package's `.vscode` inside `node_modules` (`PACKAGES`/`PACKAGED`) — never widen that exemption: a folder made
   elsewhere and moved into place whole passes every path rule (security audit 2026-11-04). Where `GLUT_HOME` is moved (what is the user's — a `~`, the
   caches, the folder checks — is `settings::user_home_beside`, the real `$HOME`), its `.glut` is read- and write-denied as the real one
   (`sandbox::secrets`, `glut_state`), and the `/sandbox` switches hold as the stricter of both files. A covered secret is a
   mode-000 placeholder from `~/.glut/sandbox`, so a read is refused rather than empty; a secret made after a job started stays
-  open to that job. Every session's scratch folder lies in one `glut-shells-<uid>` no command writes (macOS too).
+  open to that job. Every session's scratch folder lies in one `glut-shells-<uid>` no command writes (macOS too). Seatbelt judges by path, so on macOS `Policy::hold` keeps
+  what is held where it lies (security audit 2026-12-24): each `.env`, protected name and git folder with every folder
+  on its way (`stays`, from the search before each command), no folder cloned whole (`file-clone`: the copy would lie
+  where no rule holds), no image mounted but in `/Volumes`, no disk snapshot. A new place a command may not read or
+  change goes through `read_denied`, `write_denied` or the search, never through a path rule of its own, or a moved
+  folder leaves it behind. A folder git takes for a repository by its shape (`HEAD`, `objects`, `refs`) counts as a git
+  folder whatever its name (`scan::is_git_folder`); in a folder a tool fills only two levels are searched, a new one
+  whole (`look_for_repositories`).
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
+- **A command reads no other program's environment** (`Policy::profile`, macOS): three rules only together close it
+  (`process-info-pidinfo` denied but for the same sandbox, `kern.procargs` denied) — without the exception programs abort
+  asking about themselves. A place that holds a sign-in goes into `HOME_SECRETS`, unless a usual build ends where it
+  cannot read it (bundler's, composer's, yarn's settings: said in `docs/security.md`).
 - **Glut ends what refusals keep repeating, and compacts itself** (Glut robust): `refusals.rs` counts per tool and
   target *once per call* (the network proxy judges every connection) — keep that when feeding it from a new place;
   `FinishReason::Refused` must still answer every call of the last reply. A compaction keeps the system prompt, the
@@ -161,8 +176,9 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   or the model — and share their logic with the TUI through `glut-app`'s `said.rs`: change a command there, not twice.
   Glut speaks each editor's protocol version whole (v1 or, once built, v2), never a mix; what v1 alone has is marked `v1
   only`.
-- **An editor plugin tells, Glut decides** (T64c, `crates/glut-app/src/ide.rs`, `docs/editor-protocol.md`,
-  `glut.nvim`): the plugin listens on loopback behind a token in `~/.glut/ide/<port>.json`; Glut sends the token only
+- **An editor plugin tells, Glut decides** (T64c, `crates/glut-app/src/ide.rs`, `ide/link.rs`,
+  `docs/editor-protocol.md`, `glut.nvim`): both surfaces ask an editor through `ide::Link` alone — the window links
+  whichever session is looked at, never an arena's —; the plugin listens on loopback behind a token in `~/.glut/ide/<port>.json`; Glut sends the token only
   after `lsof` shows the file's own process listening, and never through a proxy. What the editor says goes into the
   owner's message only for a file in the run's folders no read rule or read-deny path holds back (judged on the real
   path), masked, quoted (T89) and framed as data — and never into a `/loop` round. A diff in the editor answers only
@@ -176,11 +192,21 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   only by `judge_all_showing`, never from a model's call) live while their question is open and never reach an
   event, a journal or the model.
 - **The TUI never lets a key answer a question it did not show** (`crates/glut-tui/src/app.rs` `on_ask_key`): plain keys
-  only, no repeat, nothing in the first 400 ms; a turn that ends drops its open card; an ask shows the head and the tail
-  of a long target. The window's card keeps the same rules (`crates/glut-gui/src/window.rs` `on_key`, `clicked`; both
-  judge by `glut_app::ask`): a click counts only where its press began on the settled card in a window already in front,
-  no key answers while another page hides the card. Model and tool text goes through `text::wrap`/`clean` (`glut-app`;
-  control characters as spaces, bidi and zero-width characters out) before it reaches the terminal.
+  only, no repeat, nothing in the first 400 ms, and a key that comes early, is held or says nothing to the card starts
+  them anew — whoever types on without looking answers nothing (every other timed card too); a turn that ends drops its
+  open card; an ask shows the head and the tail of a long target. The window's cards keep the same rules
+  (`crates/glut-gui/src/window/asks.rs` `on_key`, `clicked`; both judge by `glut_app::ask`): a click counts only where
+  its press began on the settled card in a window already in front, no key answers while another page hides the card, a
+  yes only once the end of the card *and* of what it asks about (a change, a plan, a whole command — in Details beside
+  it, or on the card where the window has no room for them) was seen — also for a server's form and page (T67), a model
+  to pick and a project to trust; the terminal's plan too (`plan.rs` `Dialog::read`). A plan the owner is asked about
+  stands as the model wrote it (`glut_app::source::rows`, every character, what draws as nothing named), never rendered:
+  a renderer leaves out link definitions and addresses, and they would be carried out unseen. A letter, ⏎ or space on a
+  key of a card counts from its press on the settled card, as a click does; ⇥ starts the time anew for an answer, not
+  for a field. A link in the model's words opens only after its whole address was shown (`Question::Link`), and only
+  `http`/`https`. What the window's interceptor takes (`window/keys.rs`) still reaches GPUI's first listener:
+  `GlutWindow::taken` stops it. Model and tool text goes through `text::wrap`/`clean` (`glut-app`; control characters as
+  spaces, bidi and zero-width characters out) before it reaches the terminal.
 - **Anthropic's thinking blocks are signed** (PV3, `crates/glut/src/anthropic.rs`): they travel in
   `Message::reasoning_details` exactly as the API sent them and go back unchanged — a block edited, cut or merged is
   refused. The newest models also bind a block to the history it was made in; Glut's compaction changes that history,
@@ -195,18 +221,26 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `glut run --folder`, `/folder add` and an editor's workspace folders the owner said yes to in its dialog (T64b) add
   one, after `folders::check` — never a model, a skill or a project. One `Folders` per toolbox is shared by the file tools, the gate, the shell's sandbox and the snapshots: a new place that
   resolves a run's file path must ask it too (`Folders::place`/`full_path`), or it treats such a path as outside.
+- **A question to the owner in the window is one of `Question`'s** (`crates/glut-gui/src/window/commands.rs`, asked
+  through `ask_owner`, taken in `window/keys.rs` `take_dialog`): none opens by itself between the owner and what they
+  write, and a yes that covers everything a dialog shows is there only once its end was in sight (`yes_once_read`,
+  `end_mark`). A change on a card stands in its measured height (`card.rs` `Fit`): what it leaves out is said there, and
+  its size stands beside the target. What another thread worked out comes in through `came`/`when_there` only.
 - **A loop repeats the owner's words, never more** (T60a, `crates/glut-app/src/looping.rs`): a round sends the task
   `/loop` was given, a command only of `looping::COMMANDS`; its agent takes the pane's mode, granted rules and folders,
   and its asks wait for the owner like any. `end_loop` is a screen tool like `tell`: offered by `RunConfig::loop_tool`
   at depth 0 only, never from a script.
-- **A plan runs with its own rights alone, and only the owner makes one** (T60b, `crates/glut-tui/src/schedule.rs`,
+- **A plan runs with its own rights alone, and only the owner makes one** (T60b, `crates/glut-app/src/schedule.rs`,
   `scheduled.rs`): a plan's run is the owner's session with nobody there — the plan's mode and rules, the folder
   never trusted, `~/.glut/mcp.json` alone, every ask refused (`Unattended`), its budget and time limit always. Plans
   come only from `glut schedule add` and `/schedule add` (the owner's words; a loop's task never), and the sandbox
   keeps `~/.glut` out of a command's writes and refuses to start `launchctl` — keep both. What launchd starts (the
   program, every `PATH` folder) never lies where a plan's commands write, or a run would leave the next one a
   program outside the sandbox. A plan's name is a file's and a launchd label's part: `check_name` before it reaches
-  a path. On Linux (T94) a plan is a systemd timer and service of the user (`schedule::Systemd`, behind the same
+  a path. launchd starts the program the plan was made with: the window answers `run_asked` and `serve_helper` first in
+  its `main` too. A plan is kept through `Plan::over` (what another window wrote meanwhile is not written over), widened
+  after a refusal only by the dialog that shows every rule whole, and a run is stopped by its process only while its
+  lock is held. On Linux (T94) a plan is a systemd timer and service of the user (`schedule::Systemd`, behind the same
   `Agents` as launchd — pick it through `schedule::system()`, never by name): every value written into a unit goes
   through `unit_value`/`exec_quoted` (no line break, `%%`, `$$`), and the sandbox covers `systemctl`, `systemd-run`,
   `crontab` and `at` as macOS refuses `launchctl`. `/sandbox required on` (`sandbox::choices`, a broken file or an
@@ -225,6 +259,11 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `glut-tui/src/form.rs`): an `elicitation/create` goes through the call's `Gate::fill` to the asker — never to the
   model, declined where nobody is there; a form whose field reads like a secret is declined unshown. A server's own
   request is never an answer, whatever its id; keep the `method` check first on every transport path.
+- **An MCP server counts as the owner last said** (`crates/glut/src/mcp/mod.rs` `Joined::word`, `glut_app::mcp`): both
+  surfaces change servers through `mcp::change` with the `Reach` of every open session, so one switched off does not
+  come back by a reconnect under way; a yes to a project's server holds for exactly the entry that was shown, and what a
+  header or option hides goes back only into an entry for the same host or program. A pasted `claude mcp add` line
+  (`mcp::line::copied`) is read, never run: one with a sign only a shell acts on is refused.
 - **A plugin is a WebAssembly component that reaches Glut only through its gate** (`crates/glut/src/plugins.rs`,
   `wit/glut.wit`, glut-notes/plans/glut-plugins.md): the shared host `axiomata-plugin` runs it fresh per call with no
   file, network or variable of its own; Glut adds tools for the model (right `tool`) and calls into Glut (`command`,
@@ -267,14 +306,15 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   removes one. A right of Glut's (`tool`, `command`, `files`) is read again from disk at every tool call
   (`Call.granted`), so one another Glut took back holds from the next call; a grant and `storage` count from the next
   start. The Plugins tab (`crates/glut-tui/src/plugin_tab.rs`, ⌃X P, `/plugins`) manages them through the same
-  functions as `glut plugin` (`cli::plugin`), on plugins of its own (never `plugins::owners`: a running session's
-  plugin never changes) and on threads of its own; a plugin's page runs with no session (`plugins::page`/`handle`:
+  functions as `glut plugin` (`cli::plugin`), on plugins of its own (never `plugins::owners`, which opens them anew
+  after a change for the next session alone: a running session's plugin never changes) and on threads of its own; a plugin's page runs with no session (`plugins::page`/`handle`:
   it reaches nothing through Glut) and is drawn only through `text::clean`/`cut` (`glut-app`) — keep both.
 - **Glut windows talk through Glut alone** (T83, `crates/glut-app/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes
   from the receiving pane's mode, and every one is wrapped (`tell::wrapped_session`) as no word of this window's owner.
-- **Glut keeps the books of requests, never a model** (#142, `crates/glut-tui/src/requests.rs`, `glut-app`'s `who.rs`):
+- **Glut keeps the books of requests, never a model** (#142, `crates/glut-app/src/{requests,mail,roles,team,who}.rs`;
+  the window's side in `glut-gui/src/window/{team,send}.rs`):
   `tell` with `answer` marks the message `request="<token>"` in the wrapping's opening tag (only Glut writes it; `<` in
   the text is escaped); the turn that starts from it sets `App::answering`, and `Panes::on_report` takes that token
   *before* the app handles `Done` (which may start the next request) and sends `outcome.answer` back — only the token's
@@ -286,22 +326,24 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   turn before it, a closed pane, a window whose process ended, an hour) must answer the asker through `Unanswered` — a
   new path that drops a request must too. `who`'s facts are Glut's; a model's `doing` line is bounded
   (`who::doing_line`) and shown as its words; an arena's member is `contain`ed (neither tool offered). Overlaps
-  (`Panes::tell_overlaps`) reach the model only through `RunConfig::notes` (`Parts::glut_notes`), which the run takes as
+  (`team::tell_overlaps`) reach the model only through `RunConfig::notes` (`Parts::glut_notes`), which the run takes as
   `[glut]` lines with the rest unforged — never through the owner's inbox; a card's `tree` and `changed` paths are
   compared, never shown to a model. Only `write_file`/`edit_file` count as a change of a file (a command's writes,
   `glut_file`, an `lsp` rename do not yet): the tree-and-branch hint covers those. A lead's helpers
-  (`crates/glut-app/src/helpers.rs`, `Panes::ask_helpers`/`start_helper`/`take_work`) get the lead's mode, granted rules
-  and folders, narrower by their role — never more; only a pane the owner started leads (`tell::Link::may_lead`: no
+  (`crates/glut-app/src/{helpers,team/helpers}.rs`, `ask_helpers`/`start_helper`/`take_work`) get the lead's mode,
+  granted rules (`Launch::granted`, through `Gate::hand_on` — never `Gate::allow`, which would show them nowhere) and
+  folders, narrower by their role — never more; only a pane the owner started leads (`tell::Link::may_lead`: no
   helper, no arena member), never in plan or ask mode, past `BACKGROUND_ASKED` only with the owner's word, and none past
   `MOST_CHAIN` (the answers are never held, so the chain ends a lead and its helpers starting each other). A helper's
   copy is an arena clone (`clone_for_arena` + `mirror`), its work taken only through `worktree::apply` — never a merge
   of the model's branch, never reading its git folder — on the base pinned when the copy was made, every file first
   judged by the gate as an `Edit` of the lead's folder (`take_preview`, then `judge_all`, a snapshot before), none
   outside that folder; the copy's commands never read the lead's repository (`Toolbox::hide`, the read-deny of a
-  confinement without the rest). A lead that plays a role has helpers playing it; a loop's pane leads none.
-- **Glut looks for a newer Glut, it never updates itself** (#158/#159, `crates/glut-tui/src/version.rs`, `news.rs`):
-  only `glut` on its own (`version::on_its_own`, never a host embedding it), at most once a day (the attempt kept
-  before it is made) from `glut-ai.com/latest.txt` — only an `x.y.z` from there reaches the screen —, never in a plan,
+  confinement without the rest). A lead that plays a role has helpers playing it as the lead knows it, and one that cannot be narrowed so does
+  not start; a loop's pane leads none. No session begins from a copy (a helper's, an arena's).
+- **Glut looks for a newer Glut, it never updates itself** (#158/#159, `crates/glut-app/src/version.rs`, `news.rs`):
+  only `glut` on its own, the window among them (`version::on_its_own`, never a host embedding it), at most once a day
+  (the attempt kept before it is made) from `glut-ai.com/latest.txt` — only an `x.y.z` from there reaches the screen —, never in a plan,
   a loop's round, `glut run`, `glut acp` or the arena, and not where the owner said no (`/update off`,
   `updateCheck`). The site's deploy writes `latest.txt` only for a release GitHub holds whole. Every release from
   0.1.1 on has its highlights in `news.rs` in all eight languages (a test reads the changelog).
@@ -314,17 +356,26 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   after every turn, so every surface that opens a kept one takes `held::Held` first, or one of two loses its turns. The
   owner's names and pins are in `~/.glut/session-marks.json`, never in the session's file, which an open window writes
   over; a pinned session is never cleaned, and none is while that file cannot be read.
-- **Glut cleans its own `~/.glut`** (T82, `crates/glut-tui/src/clean.rs`, `glut::clean`): once a day at the start, by
+- **A session's own worktree goes only when nothing of anybody's is in it** (`crates/glut-app/src/worktree.rs` `look`,
+  `mark`, `remove`, `remove_unused`): looked at with `--untracked-files=all` right before, ignored files counted; only
+  the branch Glut made (the file `glut-branch` names it) goes along; `glut clean` leaves a session alone whose worktree
+  still stands. `take_over` merges its branch only after judging what the branch holds, never what lies in the worktree
+  (a command commits through the index alone what no folder ever showed): `sandbox::keeps_out` and `MORE_NAMES` at any
+  depth, links that lead out, a folder that becomes a repository with what lies there already, a file of the owner's
+  git ignores and would overwrite — a new way into the owner's folder goes through `kept_out` and `overwritten` too.
+- **Glut cleans its own `~/.glut`** (T82, `crates/glut-app/src/clean.rs`, `glut::clean`): once a day at the start, by
   the owner's terms in `~/.glut/clean.json` (written only by `glut clean keep` / `/clean keep`). A new kind of data
   Glut keeps there gets its line in the report (`clean::ITEMS`, `--json` is read by Axiomata — add, never rename) and
-  a rule for when it goes; a dry run removes nothing; what a session's JSON names is never a path to delete.
-- **An arena's winner is checked as the bytes git applies** (T61, `crates/glut-tui/src/worktree.rs` `arena_patch`,
-  `panes.rs` `start_member`): every git call over a model's worktree goes through `git_alone` (no global or system
+  a rule for when it goes; a dry run removes nothing; in the window sessions go only after a yes that names their
+  number; what a session's JSON names is never a path to delete.
+- **An arena's winner is checked as the bytes git applies** (T61, `crates/glut-app/src/worktree.rs` `arena_patch`,
+  `arena/run.rs` `launch`/`hold`/`check`/`check_in`): both surfaces only keep the sessions (`Seat`) and confine, start
+  and check them through that file; every git call over a model's worktree goes through `git_alone` (no global or system
   config, no attributes file — a model's `.gitattributes` then names no filter that exists); the patch is made once
   from a written tree id, listed by `git apply --numstat/--summary` and its own header lines, refused for any link or
   submodule mode (an edited link keeps its mode: the `index` line says it), a protected, tool or key name at any
   depth, any `….git` part or a git folder's shape, then applied from the same bytes on stdin — the yes is bound to the
-  tree the owner was shown. A member works in a full copy of its own (`worktree::clone_for_arena`: no hard links, no
+  tree the owner was shown, and the owner's folder is in the snapshots first (`arena/run.rs` `keep_what_goes`). A member works in a full copy of its own (`worktree::clone_for_arena`: no hard links, no
   `origin`, no borrowed objects), never a worktree — a worktree's git folder is the owner's, which the sandbox lets a
   worktree's command write. Glut's own git over the copy (snapshot, diff, take, check copy) runs in a store of its own
   beside it (`<place>.store` in `~/.glut`: its index follows the copy's files, its objects borrow the owner's) and
@@ -338,18 +389,18 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   system program, a publish, GitHub or `git push`). Never let a heavy command through by its words alone: a link made
   earlier, an option or a moved `HEAD` hides where it lands. Its check (`/arena check`) runs through the member's own
   `bash` tool from the worktree's top — never the owner's `!!`, which runs outside the sandbox: what it builds is a
-  model's code. The test bench's tasks live in `~/.glut/arena/tasks` (no sandboxed command reads `~/.glut`), and a
+  model's code. The test bench's tasks live in `~/.glut/arena/tasks`, their start folders in
+  `~/.glut/arena/starts` (no sandboxed command reads or writes `~/.glut`; never a temporary folder: the daily clean goes
+  over them), and a
   task's check runs only in `worktree::check_copy`'s folder in `~/.glut/arena/checks` through a shell of its own
-  (`App::arena_check_in`), confined and contained as the model was, never in the worktree a model left (its jobs may
+  (`arena::run::check_in`), confined and contained as the model was, never in the worktree a model left (its jobs may
   outlive its turn and Glut writes the copy outside the sandbox).
-  A bench's `--background` builds its models through the same `start_member` and `on_built` path (no shortcut past
+  A bench's `--background` builds its models through the same path (no shortcut past
   the confinement, the shut Keychain or the denied `tell`); `/arena judge` sends the diffs masked, then through
   `planning::unforged`, with no tool, and only after a take.
 - **What a command *is* decides beside the rules** (TUI1e, `crates/glut/src/permissions/kinds.rs`): a command whose
   every part is a listed reader (`ls`, `grep`, `sed -n 1,9p`, `git status`, …) runs in every mode like `read_file`;
-  in `auto` everything sandboxed runs but a `kinds::heavy` one (`rm -rf`, `git push`, `sudo`, Glut's own owner
-  commands — `glut plugin|mcp|providers|keychain|trust|sandbox|schedule|clean` past their readers (`clean` alone
-  cleans; `--dry-run` with options only reads) —, …). A new reader needs
+  what `auto` still asks about is the next point's. A new reader needs
   every option that writes or runs something refused (`find -exec`, `rg --pre`, `sort -o`, `git diff --output`). `xargs`
   (#169) runs only `XARGS_READERS` — programs no handed word can make write — behind options that only split its
   input, and only after parts that list names out of paths they show (`kinds::names_shown`: no file's contents, no
@@ -357,6 +408,22 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   widen either list by a program with a writing option or one that prints what it read.
   "Always" is the owner's pick of a scope (`Answer::AllowWithin`: exact, `prog sub *`, `prog *`), never a widening
   Glut chooses; reading parts ride along without a rule, except under an `allowed-tools` narrowing.
+- **`auto` asks only what leaves the machine or nobody brings back** (`permissions/{seen,loss}.rs`): the sandbox and the
+  snapshots are the fence, the question is for what they do not hold. `seen` finds the commands a text runs (what it
+  cannot read is searched for `kinds::heavy` words, as before) and `seen/values` puts in every value the text itself
+  gives a variable — one it cannot tell stays opaque, never guessed; `loss::weigh` sorts each into `Asks` (a push, a
+  publish, `sudo`, history rewritten for good), `Loses` and `Takes` (single files: `rm`, `cp`, a `>`) — asked only
+  where `loss::first_loss` finds something that neither the step's snapshot nor a build brings back and that cannot be
+  set aside; what a `Loses` cannot tell counts as lost — and `Never` (refused with what to do instead, since the
+  sandbox stops it whatever the owner answers). What no snapshot holds is **set aside before it goes**
+  (`snapshot/aside.rs`, `<store>/aside/<run>/<step>/`) and comes back with the undo: Glut copies and restores outside
+  the sandbox in a folder the model writes, so every folder there is opened by `scan::open_without_links` and named
+  from its descriptor — never by a path joined and opened. `.env` files and protected names are never copied, a
+  repository never set aside but asked about. `Gate::cover` says what the snapshot holds: set by
+  the run alone, before every changing step, `None` until that step's is taken. A new command that deletes or reaches
+  out gets its line in `weigh` with a test in `auto_tests.rs` for both ways — never a list of paths a yes was given for
+  once. An arena's model stays with the words alone (`contained_kind`): nobody is there to ask, and its confinement, not
+  a snapshot, holds it. Without a sandbox none of this holds: every command no rule allows is asked.
 
 ## Folders, worktrees and probes
 

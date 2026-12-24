@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use glut::permissions::settings::{NotifySection, NotifyWhen};
 use glut_app::notify::ask_kind;
-pub use glut_app::notify::{Choice, DEFAULT_AFTER, MAX_AFTER};
+pub use glut_app::notify::{Choice, DEFAULT_AFTER, MAX_AFTER, parse, word};
 
 /// How long after one message the next waits, gathering what comes in between.
 pub const FOLD_FOR: Duration = Duration::from_secs(5);
@@ -41,27 +41,6 @@ pub fn choice() -> Choice {
     *CHOICE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// `/notify`'s word.
-pub fn parse(word: &str) -> Option<NotifyWhen> {
-    match word {
-        "on" => Some(NotifyWhen::On),
-        "asks" => Some(NotifyWhen::Asks),
-        "off" => Some(NotifyWhen::Off),
-        "system" => Some(NotifyWhen::System),
-        _ => None,
-    }
-}
-
-/// `when` as `/notify` writes it.
-pub fn word(when: NotifyWhen) -> &'static str {
-    match when {
-        NotifyWhen::On => "on",
-        NotifyWhen::Asks => "asks",
-        NotifyWhen::Off => "off",
-        NotifyWhen::System => "system",
-    }
 }
 
 /// How a message reaches the owner.

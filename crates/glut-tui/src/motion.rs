@@ -174,6 +174,8 @@ fn plain(symbol: &str) -> Option<&'static str> {
         '▴' | '▵' | '▲' => "^",
         '●' => "*",
         '○' => "o",
+        '✗' => "x",
+        '⊘' => "!",
         // The meter's bar: what is used, what is free.
         '█' => "#",
         '░' => ".",

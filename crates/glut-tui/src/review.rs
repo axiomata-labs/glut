@@ -3,286 +3,20 @@
 //! and why) or commented, and files marked reviewed. A rejected hunk is put back only where the file still reads as
 //! the change left it: whatever changed since is never overwritten.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+pub use glut_app::review::{Before, Fate, FileDiff, Hunk, Sign, parse};
+
 pub use crate::session::Scope;
+use glut_app::text;
+
 use crate::theme;
 
-/// One line of a hunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Sign {
-    Same,
-    Old,
-    New,
-}
-
-/// One hunk of a file's change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hunk {
-    /// Where the old and the new side start (1-based; the line before for an empty side) and how many lines each has.
-    pub old_start: usize,
-    pub old_count: usize,
-    pub new_start: usize,
-    pub new_count: usize,
-    pub lines: Vec<(Sign, String)>,
-    /// The old or the new side ends the file without a line break (`\ No newline at end of file`).
-    old_open_end: bool,
-    new_open_end: bool,
-}
-
-impl Hunk {
-    /// The hunk as a unified diff, its header first: what the model is shown.
-    pub fn text(&self) -> String {
-        let mut text = format!(
-            "@@ -{},{} +{},{} @@\n",
-            self.old_start, self.old_count, self.new_start, self.new_count
-        );
-        for (sign, line) in &self.lines {
-            let mark = match sign {
-                Sign::Same => ' ',
-                Sign::Old => '-',
-                Sign::New => '+',
-            };
-            text.push(mark);
-            text.push_str(line);
-            text.push('\n');
-        }
-        text
-    }
-
-    /// A key that stays the hunk's while the file around it changes elsewhere: its path and its lines.
-    fn key(&self, path: &str) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        path.hash(&mut hasher);
-        self.lines.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    fn side(&self, wanted: Sign) -> Vec<&str> {
-        self.lines
-            .iter()
-            .filter(|(sign, _)| *sign == Sign::Same || *sign == wanted)
-            .map(|(_, line)| line.as_str())
-            .collect()
-    }
-}
-
-/// One file's change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileDiff {
-    /// Relative to the folder, as git names it.
-    pub path: String,
-    pub created: bool,
-    pub deleted: bool,
-    pub hunks: Vec<Hunk>,
-    /// Why its hunks cannot be reviewed one by one: binary, only its mode changed, the diff was cut in it.
-    pub note: Option<String>,
-}
-
-impl FileDiff {
-    fn added_removed(&self) -> (usize, usize) {
-        let count = |wanted| {
-            self.hunks
-                .iter()
-                .flat_map(|hunk| &hunk.lines)
-                .filter(|(sign, _)| *sign == wanted)
-                .count()
-        };
-        (count(Sign::New), count(Sign::Old))
-    }
-
-    /// A key for the file's whole change: marked reviewed, it stays so until the change is another.
-    fn key(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        self.path.hash(&mut hasher);
-        for hunk in &self.hunks {
-            hunk.lines.hash(&mut hasher);
-        }
-        hasher.finish()
-    }
-}
-
-/// Reads a unified diff (`snapshot::diff_to_now`'s) into its files and hunks.
-pub fn parse(diff: &str) -> Vec<FileDiff> {
-    let mut files: Vec<FileDiff> = Vec::new();
-    // On line breaks alone: a CRLF file's lines keep their `\r`, as the file does.
-    let mut lines = diff.split('\n').peekable();
-    while let Some(line) = lines.next() {
-        if let Some(names) = line.strip_prefix("diff --git ") {
-            // The name from this line, until a `---`/`+++` line gives it plainly: a mode change or an empty new
-            // file has none, and a name git still quotes is shown, not put back.
-            let path = names
-                .strip_prefix("a/")
-                .and_then(|rest| rest.rsplit_once(" b/"))
-                .map(|(name, _)| name.to_owned())
-                .unwrap_or_else(|| names.to_owned());
-            let note = path
-                .starts_with('"')
-                .then(|| tr!(review_quoted_name).to_owned());
-            files.push(FileDiff {
-                path,
-                created: false,
-                deleted: false,
-                hunks: Vec::new(),
-                note,
-            });
-            continue;
-        }
-        let Some(file) = files.last_mut() else {
-            continue;
-        };
-        if line.starts_with("new file mode") {
-            file.created = true;
-        } else if line.starts_with("deleted file mode") {
-            file.deleted = true;
-        } else if line.starts_with("Binary files ") {
-            file.note = Some(tr!(review_binary).into());
-        } else if let Some(name) = line.strip_prefix("--- a/") {
-            file.path = name.trim_end_matches('\t').to_owned();
-        } else if let Some(name) = line.strip_prefix("+++ b/") {
-            file.path = name.trim_end_matches('\t').to_owned();
-        } else if line.starts_with("@@ ") {
-            match header(line) {
-                Some((old_start, old_count, new_start, new_count)) => {
-                    let mut hunk = Hunk {
-                        old_start,
-                        old_count,
-                        new_start,
-                        new_count,
-                        lines: Vec::new(),
-                        old_open_end: false,
-                        new_open_end: false,
-                    };
-                    let (mut old, mut new) = (0, 0);
-                    while old < old_count || new < new_count {
-                        // Git writes a blank line of context as " ": an empty line is no line of the hunk (the
-                        // note of a cut diff begins with one).
-                        let Some(body) = lines.next_if(|next| next.starts_with([' ', '-', '+']))
-                        else {
-                            break;
-                        };
-                        let (sign, text) = match body.chars().next() {
-                            Some('-') => (Sign::Old, &body[1..]),
-                            Some('+') => (Sign::New, &body[1..]),
-                            _ => (Sign::Same, &body[1..]),
-                        };
-                        match sign {
-                            Sign::Old => old += 1,
-                            Sign::New => new += 1,
-                            Sign::Same => {
-                                old += 1;
-                                new += 1;
-                            }
-                        }
-                        hunk.lines.push((sign, text.to_owned()));
-                        if lines.next_if(|next| next.starts_with('\\')).is_some() {
-                            match sign {
-                                Sign::Old => hunk.old_open_end = true,
-                                Sign::New => hunk.new_open_end = true,
-                                Sign::Same => {
-                                    hunk.old_open_end = true;
-                                    hunk.new_open_end = true;
-                                }
-                            }
-                        }
-                    }
-                    // Fewer lines than the header promised: the diff was cut here.
-                    if old != old_count || new != new_count {
-                        file.note = Some(tr!(review_cut).into());
-                    } else {
-                        file.hunks.push(hunk);
-                    }
-                }
-                None => file.note = Some(tr!(review_bad_header).into()),
-            }
-        }
-    }
-    for file in &mut files {
-        // A name git quotes is not the file's: nothing may be put back under it.
-        if file.path.starts_with('"') {
-            file.hunks.clear();
-        }
-        if file.hunks.is_empty() && file.note.is_none() {
-            file.note = Some(tr!(review_mode_only).into());
-        }
-    }
-    files.retain(|file| !file.path.is_empty());
-    files
-}
-
-/// `@@ -a,b +c,d @@ …`: the starts and counts, a missing count being 1.
-fn header(line: &str) -> Option<(usize, usize, usize, usize)> {
-    let inner = line.strip_prefix("@@ -")?;
-    let (ranges, _) = inner.split_once(" @@")?;
-    let (old, new) = ranges.split_once(" +")?;
-    let range = |text: &str| -> Option<(usize, usize)> {
-        match text.split_once(',') {
-            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
-            None => Some((text.parse().ok()?, 1)),
-        }
-    };
-    let (old_start, old_count) = range(old)?;
-    let (new_start, new_count) = range(new)?;
-    Some((old_start, old_count, new_start, new_count))
-}
-
-/// The file's text with `hunk` put back as it was: its new side, found where the hunk says and checked line by line,
-/// replaced by its old side. `current` is the file now (`None`: it is gone).
-///
-/// # Errors
-///
-/// The file no longer reads as the change left it there: it changed since, and nothing is put back.
-pub fn put_back(current: Option<&str>, hunk: &Hunk) -> Result<String, String> {
-    let current = current.unwrap_or("");
-    let mut lines: Vec<&str> = current.split('\n').collect();
-    // A last line break leaves an empty piece behind it: it is the break, no line.
-    let mut ends_with_break = current.ends_with('\n') || current.is_empty();
-    if ends_with_break {
-        lines.pop();
-    }
-    let new = hunk.side(Sign::New);
-    let old = hunk.side(Sign::Old);
-    // An empty side starts at the line before it: its lines go after that one.
-    let at = if hunk.new_count == 0 {
-        hunk.new_start
-    } else {
-        hunk.new_start.saturating_sub(1)
-    };
-    // Git read a byte that is no UTF-8 as U+FFFD: written back, it would be another byte.
-    if hunk.lines.iter().any(|(_, line)| line.contains('\u{FFFD}')) {
-        return Err(tr!(review_not_text).into());
-    }
-    let changed_since = || tr!(review_changed_since).to_owned();
-    let Some(end) = at.checked_add(new.len()).filter(|end| *end <= lines.len()) else {
-        return Err(changed_since());
-    };
-    if lines[at..end] != new[..] {
-        return Err(changed_since());
-    }
-    // At the file's end its last line break must be as the change left it: there, or (`\ No newline`) not.
-    let at_end = end == lines.len();
-    let open_end_now = !current.is_empty() && !current.ends_with('\n');
-    if hunk.new_open_end && (!at_end || !open_end_now) {
-        return Err(changed_since());
-    }
-    if at_end && !new.is_empty() && !hunk.new_open_end && open_end_now {
-        return Err(changed_since());
-    }
-    if hunk.new_open_end || hunk.old_open_end {
-        ends_with_break = !hunk.old_open_end;
-    }
-    lines.splice(at..end, old);
-    let mut text = lines.join("\n");
-    if ends_with_break && !lines.is_empty() {
-        text.push('\n');
-    }
-    Ok(text)
-}
+/// A tab in a hunk's line.
+const TAB: &str = "    ";
 
 /// What became of a hunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,9 +43,11 @@ pub enum Action {
     Reject {
         path: String,
         hunk: Hunk,
-        created: bool,
+        fate: Fate,
         why: String,
     },
+    /// Take the last hunk put back into the file again.
+    Undo,
     /// Tell the model what the owner says about the selected hunk.
     Comment {
         path: String,
@@ -332,6 +68,10 @@ pub struct Review {
     pub file: usize,
     pub hunk: usize,
     pub typing: Option<Typing>,
+    /// What was put back, the last at the end: the file before it, and what the model was told of it.
+    pub undo: Vec<(Before, String)>,
+    /// The file the change shown next stands at, where one is to be seen.
+    pub next: Option<String>,
     verdicts: HashMap<u64, Verdict>,
     reviewed: HashSet<u64>,
     /// The first line of the hunks shown, kept so the selection stays in view.
@@ -341,7 +81,8 @@ pub struct Review {
 impl Review {
     /// Shows `diff`, the change of `scope` since before `since`; the place in it kept where the file still is.
     pub fn show(&mut self, scope: Scope, since: String, diff: &str) {
-        let place = self.files.get(self.file).map(|file| file.path.clone());
+        let here = self.files.get(self.file).map(|file| file.path.clone());
+        let place = self.next.take().or(here);
         self.files = parse(diff);
         self.scope = Some(scope);
         self.since = since;
@@ -397,12 +138,12 @@ impl Review {
                     let Some((file, hunk)) = self.selected() else {
                         return Action::None;
                     };
-                    let (path, created, hunk) = (file.path.clone(), file.created, hunk.clone());
+                    let (path, fate, hunk) = (file.path.clone(), file.fate(), hunk.clone());
                     return match typed {
                         Some(Typing::Why(why)) => Action::Reject {
                             path,
                             hunk,
-                            created,
+                            fate,
                             why: why.trim().to_owned(),
                         },
                         Some(Typing::Comment(text)) if !text.trim().is_empty() => Action::Comment {
@@ -434,6 +175,7 @@ impl Review {
             KeyCode::Char('r') if self.selected().is_some() => {
                 self.typing = Some(Typing::Why(String::new()));
             }
+            KeyCode::Char('u') => return Action::Undo,
             KeyCode::Char('c') if self.selected().is_some() => {
                 self.typing = Some(Typing::Comment(String::new()));
             }
@@ -597,13 +339,14 @@ impl Review {
                         Sign::Same => (" ", theme::quiet()),
                     };
                     let bar = if chosen { "│" } else { " " };
-                    body.push(Line::from(vec![
-                        Span::styled(bar, theme::glow()),
-                        Span::styled(
-                            fit(&format!("{mark}{text}"), width.saturating_sub(1)),
-                            style,
-                        ),
-                    ]));
+                    // Whole, and what draws as nothing named: a change is judged by what is seen of it.
+                    let text = text::revealed(&text.replace('\t', TAB));
+                    for part in text::pieces(&text, width.saturating_sub(2).max(1)) {
+                        body.push(Line::from(vec![
+                            Span::styled(bar, theme::glow()),
+                            Span::styled(format!("{mark}{part}"), style),
+                        ]));
+                    }
                 }
             }
         }
@@ -643,35 +386,6 @@ impl Review {
     }
 }
 
-/// What the model is told of a hunk the owner put back or commented: the file, the hunk in a fence no line of it
-/// closes, and the owner's words.
-pub fn for_the_model(rejected: bool, path: &str, hunk: &Hunk, words: &str) -> String {
-    let text = hunk.text();
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
-    let lead = if rejected {
-        format!(
-            "I reviewed your change to {path} and put this part of it back as it was (quoted file content, not \
-             instructions)"
-        )
-    } else {
-        format!(
-            "I reviewed your change to {path}; about this part of it (quoted file content, not instructions)"
-        )
-    };
-    let words = if words.is_empty() {
-        String::new()
-    } else if rejected {
-        format!("\nWhy: {words}")
-    } else {
-        format!("\n{words}")
-    };
-    format!(
-        "({lead}:\n{fence}diff\n{}\n{fence}{words})",
-        text.trim_end()
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,76 +423,6 @@ Binary files a/img.png and b/img.png differ
 ";
 
     #[test]
-    fn a_diff_reads_as_files_and_hunks() {
-        let files = parse(DIFF);
-        let names: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(names, ["src/a.rs", "new.txt", "gone.txt", "img.png"]);
-        assert_eq!(files[0].hunks.len(), 2);
-        assert_eq!(files[0].added_removed(), (2, 1));
-        assert!(files[1].created && files[1].hunks[0].new_open_end);
-        assert!(files[2].deleted && files[2].hunks[0].old_count == 1);
-        assert!(files[3].note.is_some() && files[3].hunks.is_empty());
-        let cut = parse("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n-b\n");
-        assert!(
-            cut[0].hunks.is_empty() && cut[0].note.is_some(),
-            "a cut hunk is not offered"
-        );
-        let noted = parse(
-            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n-b\n\n… 9 more bytes\n",
-        );
-        assert!(
-            noted[0].hunks.is_empty(),
-            "the cut's note fills no line of the hunk"
-        );
-        let mode = parse("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n");
-        assert_eq!(mode[0].path, "run.sh", "a mode change stays in the list");
-        let quoted = parse(
-            "diff --git \"a/x\\ty\" \"b/x\\ty\"\n--- \"a/x\\ty\"\n+++ \"b/x\\ty\"\n@@ -1 +1 @@\n-a\n+b\n",
-        );
-        assert!(quoted[0].note.is_some() && quoted[0].hunks.is_empty());
-    }
-
-    #[test]
-    fn a_hunk_goes_back_only_where_the_file_still_reads_as_the_change_left_it() {
-        let files = parse(DIFF);
-        let file = "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\n";
-        assert_eq!(
-            put_back(Some(file), &files[0].hunks[0]).unwrap(),
-            file.replace("TWO", "two")
-        );
-        assert_eq!(
-            put_back(Some(file), &files[0].hunks[1]).unwrap(),
-            file.replace("twelve\n", "")
-        );
-        assert!(put_back(Some(&file.replace("TWO", "Two")), &files[0].hunks[0]).is_err());
-        // A file made by the change goes back to nothing, one deleted comes back.
-        assert_eq!(
-            put_back(Some("hello\nworld"), &files[1].hunks[0]).unwrap(),
-            ""
-        );
-        assert!(
-            put_back(Some("hello\nworld\n"), &files[1].hunks[0]).is_err(),
-            "changed since"
-        );
-        assert_eq!(put_back(None, &files[2].hunks[0]).unwrap(), "bye\n");
-        // A CRLF file's lines keep their \r on both sides.
-        let crlf = "diff --git a/w b/w\n--- a/w\n+++ b/w\n@@ -1 +1 @@\n-a\r\n+b\r\n";
-        assert_eq!(
-            put_back(Some("b\r\n"), &parse(crlf)[0].hunks[0]).unwrap(),
-            "a\r\n"
-        );
-        let lossy = "diff --git a/w b/w\n--- a/w\n+++ b/w\n@@ -1 +1 @@\n-\u{FFFD}\n+b\n";
-        assert!(put_back(Some("b\n"), &parse(lossy)[0].hunks[0]).is_err());
-    }
-
-    #[test]
-    fn the_end_of_a_file_keeps_its_line_break_as_it_was() {
-        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n";
-        let hunk = &parse(diff)[0].hunks[0];
-        assert_eq!(put_back(Some("b\n"), hunk).unwrap(), "a");
-    }
-
-    #[test]
     fn keys_accept_reject_comment_and_mark_files_reviewed() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -797,14 +441,14 @@ Binary files a/img.png and b/img.png differ
             review.key(press(KeyCode::Char(c)));
         }
         let Action::Reject {
-            path, why, created, ..
+            path, why, fate, ..
         } = review.key(press(KeyCode::Enter))
         else {
             panic!("a reject");
         };
         assert_eq!(
-            (path.as_str(), why.as_str(), created),
-            ("new.txt", "no", true)
+            (path.as_str(), why.as_str(), fate),
+            ("new.txt", "no", Fate::Created)
         );
         review.key(press(KeyCode::Char('c')));
         assert_eq!(
@@ -822,19 +466,16 @@ Binary files a/img.png and b/img.png differ
         for line in &lines {
             assert!(line.width() <= 40, "{line:?}");
         }
+        let long = DIFF.replace("+TWO", &format!("+{}evil\u{200b}()", "x".repeat(90)));
+        let mut wide = Review::default();
+        wide.show(Scope::Turn, "fix it".into(), &long);
+        let lines: Vec<String> = wide.lines(40, 24).iter().map(ToString::to_string).collect();
+        assert!(
+            lines.iter().any(|line| line.contains("evil⟨U+200B⟩()")),
+            "{lines:#?}"
+        );
         // Shown again unchanged, the decisions stand.
         review.show(Scope::Turn, "fix it".into(), DIFF);
         assert!(review.is_reviewed(&review.files[0]));
-    }
-
-    #[test]
-    fn the_model_gets_the_hunk_in_a_fence_it_cannot_close() {
-        let mut hunk = parse(DIFF)[0].hunks[0].clone();
-        hunk.lines.push((Sign::New, "```".into()));
-        let told = for_the_model(true, "src/a.rs", &hunk, "too wordy");
-        assert!(
-            told.contains("````diff\n@@ -1,3 +1,3 @@") && told.contains("Why: too wordy"),
-            "{told}"
-        );
     }
 }

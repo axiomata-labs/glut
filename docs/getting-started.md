@@ -74,7 +74,7 @@ Answer with a key; "always" offers the scope, and you pick it: this exact comman
 | **plan** | yes | no — it writes a plan and asks you to approve it | readers only |
 | **ask** | yes | asks | readers run, everything else asks |
 | **build** | yes | yes | readers run, everything else asks |
-| **auto** | yes | yes | everything sandboxed runs; heavy commands (`rm -rf`, `git push`, `sudo` …) ask |
+| **auto** | yes | yes | everything sandboxed runs; only what leaves the folder (`git push`, `sudo` …) or cannot be brought back asks |
 
 Every command runs in the sandbox, in every mode: it writes your project and the usual caches, reads no `.env` file,
 leaves git's hooks and the like alone, and reaches the network only through Glut's proxy. See
@@ -136,9 +136,9 @@ the selection you work on and shows Glut's edits as the editor's own diffs, whic
   { "axiomata-labs/glut.nvim", config = function() require("glut").setup() end }
   ```
 
-Glut connects by itself as it starts where one editor fits; `/ide` shows which, and "⧉" in the footer says it is
-connected. The plugins collect nothing and talk only to Glut, on your own machine. Zed and other editors with the
-Agent Client Protocol start Glut as `glut acp`.
+Glut connects by itself where one editor fits, as it starts and whenever you come back to it; `/ide` shows which, and
+"⧉" in the footer says it is connected. The plugins collect nothing and talk only to Glut, on your own machine. Zed and
+other editors with the Agent Client Protocol start Glut as `glut acp`.
 
 ## Where next
 

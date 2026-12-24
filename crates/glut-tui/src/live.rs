@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use glut::Event;
+use glut_app::text::elapsed;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -128,16 +129,6 @@ fn doing_of(name: &str, arguments: &str) -> Doing {
             let name = crate::transcript::clean(name.lines().next().unwrap_or_default());
             Doing::Tool(crate::transcript::cut(&name, TARGET_CHARS), target)
         }
-    }
-}
-
-/// A turn's time as a person reads it: `45s`, `2m 23s`, `1h 02m`.
-pub fn elapsed(time: Duration) -> String {
-    let seconds = time.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),
     }
 }
 

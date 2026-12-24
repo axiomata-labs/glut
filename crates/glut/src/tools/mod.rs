@@ -144,6 +144,14 @@ pub trait Tool: Send + Sync {
     fn here(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// How many background jobs of the tool's run now (the shell's).
+    fn jobs(&self) -> usize {
+        0
+    }
+    /// How many it ever started.
+    fn jobs_started(&self) -> usize {
+        0
+    }
 }
 
 /// The tools of a run.
@@ -251,6 +259,16 @@ impl Toolbox {
     pub fn extend(&mut self, tools: impl IntoIterator<Item = Box<dyn Tool>>) {
         self.tools.extend(tools.into_iter().map(Arc::from));
         self.tie_here();
+    }
+
+    /// How many background jobs its commands left running: they end with the box.
+    pub fn running_jobs(&self) -> usize {
+        self.tools.iter().map(|tool| tool.jobs()).sum()
+    }
+
+    /// How many background jobs its commands ever started.
+    pub(crate) fn jobs_started(&self) -> usize {
+        self.tools.iter().map(|tool| tool.jobs_started()).sum()
     }
 
     /// The MCP servers whose tools this box offers beside its own (T56).

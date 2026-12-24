@@ -38,6 +38,33 @@ impl Choice {
     pub fn tells_asks(self) -> bool {
         self.when != NotifyWhen::Off
     }
+
+    /// Whether the end of a turn that ran this long is told.
+    pub fn tells_end(self, ran: std::time::Duration) -> bool {
+        matches!(self.when, NotifyWhen::On | NotifyWhen::System)
+            && ran.as_secs() >= u64::from(self.after)
+    }
+}
+
+/// `/notify`'s word.
+pub fn parse(word: &str) -> Option<NotifyWhen> {
+    match word {
+        "on" => Some(NotifyWhen::On),
+        "asks" => Some(NotifyWhen::Asks),
+        "off" => Some(NotifyWhen::Off),
+        "system" => Some(NotifyWhen::System),
+        _ => None,
+    }
+}
+
+/// `when` as `/notify` writes it.
+pub fn word(when: NotifyWhen) -> &'static str {
+    match when {
+        NotifyWhen::On => "on",
+        NotifyWhen::Asks => "asks",
+        NotifyWhen::Off => "off",
+        NotifyWhen::System => "system",
+    }
 }
 
 /// The kind of call an ask is about, by its tool — never its target, which may be a secret.
@@ -49,6 +76,7 @@ pub fn ask_kind(tool: &str) -> String {
             tr!(notify_ask_network).to_owned()
         }
         "task" => tr!(notify_ask_agent).to_owned(),
+        glut::planning::EXIT_PLAN => tr!(notify_ask_plan).to_owned(),
         "memory" | "glut_file" => tr!(notify_ask_glut).to_owned(),
         tool if tool.starts_with("mcp__") => tr!(notify_ask_mcp).to_owned(),
         // Another tool's name, as far as it is a name: what else a call names stays off the lock screen.

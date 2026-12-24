@@ -4,6 +4,7 @@
 //! from the session's store and the system prompt. Cleaned: control, bidi and zero-width characters out, the owner's
 //! home as `~`. Nothing is masked yet (T58): what a tool read is there as it read it.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,10 @@ use chrono::{DateTime, Local};
 use glut::Message;
 use glut::model::Role;
 use pulldown_cmark::{Event, Options, Parser, Tag};
+
+use crate::sessions::By;
+use crate::tell::{self, From};
+use crate::text::clean;
 
 /// The folder exports go to, below `~/.glut`: never the project's, where a commit would take one along.
 const DIR: &str = "exports";
@@ -407,8 +412,9 @@ fn markdown(export: &Export) -> String {
             }
             Role::System => {}
             Role::User => {
-                let _ = write!(out, "\n## {}\n\n", tr!(export_owner));
-                let text = cleaned(message.content.as_deref().unwrap_or_default(), home);
+                let (who, text) = who_said(message);
+                let _ = write!(out, "\n## {}\n\n", clean(&who));
+                let text = cleaned(&text, home);
                 out.push_str(text.trim_end());
                 out.push('\n');
                 for image in &message.images {
@@ -587,11 +593,12 @@ fn html(export: &Export) -> String {
             }
             Role::System => {}
             Role::User => {
-                let text = cleaned(message.content.as_deref().unwrap_or_default(), home);
+                let (who, text) = who_said(message);
+                let text = cleaned(&text, home);
                 let _ = write!(
                     out,
                     "<section class=\"owner\"><h2 class=\"who\">{}</h2>{}",
-                    escaped(tr!(export_owner)),
+                    escaped(&clean(&who)),
                     markdown_html(&text)
                 );
                 for image in &message.images {
@@ -668,6 +675,26 @@ fn html(export: &Export) -> String {
     }
     out.push_str("</body></html>\n");
     out
+}
+
+/// Who a message to the model is from, and its text: most are the owner's, others another agent's, without the wrapping
+/// the model reads around those.
+fn who_said(message: &Message) -> (String, Cow<'_, str>) {
+    let said = message.content.as_deref().unwrap_or_default();
+    if let Some(passed) = tell::passed(said) {
+        let who = tr!(export_passed, who = passed.from);
+        return (who, passed.text.into());
+    }
+    let Some(told) = tell::read(said) else {
+        return (tr!(export_owner).to_owned(), said.into());
+    };
+    let who = match told.from {
+        From::Pane(pane) => tr!(export_other, who = pane),
+        From::Window(window, By::Model) => tr!(export_other, who = window),
+        From::Window(window, By::Owner) => tr!(export_passed, who = window),
+        From::Window(_, By::Notice) => tr!(export_glut).to_owned(),
+    };
+    (who, told.text.into())
 }
 
 /// An image inside the page, or its line where its file is gone.
@@ -826,6 +853,44 @@ mod tests {
             serde_json::from_str::<Message>(line).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_another_agent_wrote_is_not_headed_as_the_owners() {
+        let conversation = [
+            Message::user("fix it"),
+            Message::user(tell::wrapped(2, "the parser is mine")),
+            Message::user(tell::passed_on(3, "look at a.rs")),
+        ];
+        let export = Export {
+            title: "t",
+            cwd: Path::new("/tmp"),
+            model: "m",
+            when: None,
+            conversation: &conversation,
+            full: false,
+            home: Path::new("/home/owner"),
+            results: None,
+        };
+        for format in [Format::Markdown, Format::Html] {
+            let whole = render(&export, format);
+            let heads = [
+                tr!(export_owner).to_owned(),
+                tr!(export_other, who = 2),
+                tr!(export_passed, who = 3),
+            ];
+            let ends = if format == Format::Markdown {
+                ("## ", "\n")
+            } else {
+                (">", "</h2>")
+            };
+            for head in heads {
+                let head = format!("{}{head}{}", ends.0, ends.1);
+                assert_eq!(whole.matches(&head).count(), 1, "{head} in {whole}");
+            }
+            assert!(whole.contains("the parser is mine") && !whole.contains("From pane"));
+            assert!(!whole.contains("not the owner"), "{whole}");
+        }
     }
 
     #[test]

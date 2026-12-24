@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use glut::ToolSpec;
-use glut::permissions::Access;
+use glut::permissions::{Access, Granted, Mode};
 use glut::tools::{CallContext, Tool, ToolFuture};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -67,6 +67,12 @@ pub fn wrapped_marked(from: u8, text: &str, mark: Mark) -> String {
 pub fn from(message: &str) -> Option<u8> {
     let rest = message.strip_prefix(OPEN)?;
     rest.split_once('"')?.0.parse().ok()
+}
+
+/// The address a wrapped message of another window came from; `None` for any other message.
+pub fn from_window(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix(OPEN_SESSION)?;
+    rest.split_once('"').map(|(from, _)| from)
 }
 
 /// A wrapping's opening tag, up to its `>`: only Glut writes it, and nothing of the sender's text stands in it (a
@@ -146,38 +152,110 @@ pub fn wrapped_session_marked(
     )
 }
 
+/// Whom a message came from that is no word of the owner's here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From<'a> {
+    /// The model of another session of this window, by its number.
+    Pane(u8),
+    /// Another Glut window, by its address, and who spoke there — or Glut itself, about a request.
+    Window(&'a str, crate::sessions::By),
+}
+
+/// A wrapped message as it is read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told<'a> {
+    pub from: From<'a>,
+    pub mark: Mark,
+    pub text: String,
+}
+
+/// Reads a wrapped message; `None` for any other.
+pub fn read(message: &str) -> Option<Told<'_>> {
+    use crate::sessions::By;
+    let (from, rest, close) = if let Some(rest) = message.strip_prefix(OPEN_SESSION) {
+        let (from, rest) = rest.split_once('"')?;
+        let sender = rest.split_once("sender=\"").map(|(_, rest)| rest);
+        let by = match sender.and_then(|rest| rest.split_once('"')) {
+            Some(("owner", _)) => By::Owner,
+            Some(("glut", _)) => By::Notice,
+            _ => By::Model,
+        };
+        (From::Window(from, by), rest, CLOSE_SESSION)
+    } else {
+        let (from, rest) = message.strip_prefix(OPEN)?.split_once('"')?;
+        (From::Pane(from.parse().ok()?), rest, CLOSE)
+    };
+    let body = rest.split_once(">\n")?.1;
+    let body = body.strip_suffix(close).unwrap_or(body).trim_end();
+    Some(Told {
+        from,
+        mark: mark_of(message),
+        text: body.replace("&lt;", "<"),
+    })
+}
+
+/// How what the owner has the agent of a pane pass on (`/send`) begins, before that pane's number.
+const PASSED: &str = "From pane ";
+/// What stands between the number and a plan so handed over.
+const HANDED: &str = " — its plan, handed over by the owner to be built here:\n\n";
+
+/// The owner's words `text` as the agent they have pane `from` pass them on to reads them.
+pub fn passed_on(from: u8, text: &str) -> String {
+    format!("{PASSED}{from}: {text}")
+}
+
+/// The plan of pane `from` as the agent the owner hands it to reads it: a model wrote it, so its words stay the
+/// planner's.
+pub fn handed_over(from: u8, plan: &str) -> String {
+    format!("{PASSED}{from}{HANDED}{plan}")
+}
+
+/// What the owner had one agent pass on to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Passed<'a> {
+    pub from: u8,
+    /// It is a plan to build.
+    pub plan: bool,
+    pub text: &'a str,
+}
+
+/// Reads [`passed_on`] and [`handed_over`] back; `None` for any other message.
+pub fn passed(message: &str) -> Option<Passed<'_>> {
+    let rest = message.strip_prefix(PASSED)?;
+    let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+    let (from, rest) = rest.split_at(digits);
+    let from = from.parse().ok()?;
+    if let Some(text) = rest.strip_prefix(HANDED) {
+        return Some(Passed {
+            from,
+            plan: true,
+            text,
+        });
+    }
+    let text = rest.strip_prefix(": ")?;
+    Some(Passed {
+        from,
+        plan: false,
+        text,
+    })
+}
+
 /// How a wrapped message shows in the stream: "pane 1's model (not the owner): …"; `None` for any other message.
 pub fn shown(message: &str) -> Option<String> {
+    use crate::sessions::By;
+    let Told { from, mark, text } = read(message)?;
     // A request or an answer says so before its text (#142).
-    let marked = |text: String| match mark_of(message) {
+    let text = match mark {
         Mark::Plain => text,
         Mark::Request(_) => tr!(told_request, text = text),
         Mark::Answer(request) => tr!(told_answer, request = format!("r{request}"), text = text),
     };
-    if let Some(rest) = message.strip_prefix(OPEN_SESSION) {
-        let (from, rest) = rest.split_once('"')?;
-        let sender = rest
-            .split_once("sender=\"")
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .map_or("model", |(sender, _)| sender);
-        let body = rest.split_once(">\n")?.1;
-        let body = body.strip_suffix(CLOSE_SESSION).unwrap_or(body).trim_end();
-        let text = marked(body.replace("&lt;", "<"));
-        return Some(match sender {
-            "owner" => tr!(from_session_owner, session = from, text = text),
-            "glut" => tr!(from_session_notice, session = from, text = text),
-            _ => tr!(from_session_model, session = from, text = text),
-        });
-    }
-    let rest = message.strip_prefix(OPEN)?;
-    let (from, rest) = rest.split_once('"')?;
-    let body = rest.split_once(">\n")?.1;
-    let body = body.strip_suffix(CLOSE).unwrap_or(body).trim_end();
-    Some(tr!(
-        from_pane_model,
-        pane = from,
-        text = marked(body.replace("&lt;", "<"))
-    ))
+    Some(match from {
+        From::Pane(pane) => tr!(from_pane_model, pane = pane, text = text),
+        From::Window(from, By::Owner) => tr!(from_session_owner, session = from, text = text),
+        From::Window(from, By::Notice) => tr!(from_session_notice, session = from, text = text),
+        From::Window(from, By::Model) => tr!(from_session_model, session = from, text = text),
+    })
 }
 
 /// What the screen tells a session's `tell` about the panes, fresh before each turn.
@@ -188,8 +266,11 @@ pub struct Link {
 
 #[derive(Debug, Default, Clone)]
 struct LinkState {
-    /// Another pane is open: the tool is offered.
+    /// Another pane is open.
     split: bool,
+    /// The tools were offered once: they stay so, for each coming and going of the others would cost the provider's
+    /// cache of the whole conversation.
+    offered: bool,
     /// This pane's number.
     number: u8,
     /// One line per other pane: number, role, model, mode, folder.
@@ -223,6 +304,7 @@ impl Link {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.split = !others.is_empty();
+        state.offered |= state.split;
         state.number = number;
         state.others = others;
     }
@@ -233,6 +315,7 @@ impl Link {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.offered |= !sessions.is_empty();
         state.window = window;
         state.sessions = sessions;
     }
@@ -276,7 +359,7 @@ impl Link {
             .lead = lead;
     }
 
-    /// Whether `start_helpers` and `take_work` are offered: never to a contained pane.
+    /// An answer to a request of this session's is still to come, or none is any more (#142).
     pub fn set_awaits(&self, awaits: bool) {
         self.state
             .lock()
@@ -289,6 +372,7 @@ impl Link {
         self.state().awaits
     }
 
+    /// Whether `start_helpers` and `take_work` are offered: never to a contained pane.
     pub fn may_lead(&self) -> bool {
         let state = self.state();
         state.lead && !state.contained
@@ -350,7 +434,13 @@ impl Link {
             .clone()
     }
 
-    /// Whether `tell` is offered: another pane is open, or another Glut window runs on this machine (T83).
+    /// Whether `tell` and `who` are among the session's tools: there is somebody to reach, or was.
+    pub fn offered(&self) -> bool {
+        let state = self.state();
+        state.offered && !state.contained
+    }
+
+    /// Whether `tell` reaches anybody: another pane is open, or another Glut window runs on this machine (T83).
     pub fn split(&self) -> bool {
         let state = self
             .state
@@ -551,7 +641,67 @@ pub struct Sender {
     pub role: Option<Vec<String>>,
 }
 
+/// What a session may do that the one a message comes from may not: the first that keeps it from beginning a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beyond {
+    /// It works in a looser mode.
+    Mode,
+    /// It plays no role, or a wider one.
+    Role,
+    /// The owner allowed something there for good.
+    Rules,
+    /// It writes in another folder.
+    Folder,
+    /// What the other one may do did not come with the message: an older Glut's.
+    Unknown,
+}
+
+/// What the owner allowed for good in the session `parts`, for one that goes on from it ([`crate::host::Launch`]).
+pub fn granted(parts: &crate::session::Parts) -> Vec<Granted> {
+    let gate = parts.tools.gate();
+    gate.map(|gate| gate.granted()).unwrap_or_default()
+}
+
 impl Sender {
+    /// What the model of the session `parts` can do now.
+    pub fn of(parts: &crate::session::Parts) -> Self {
+        let gate = parts.tools.gate();
+        Sender {
+            looseness: gate.map_or(Mode::Default, |gate| gate.mode()).looseness(),
+            granted: granted(parts)
+                .into_iter()
+                .flat_map(|granted| granted.rules)
+                .collect(),
+            role: gate.and_then(|gate| gate.role_rules()),
+        }
+    }
+
+    /// Whether a session that can do this can do no more than `sender` could: no looser mode, no "always" it lacked, no
+    /// wider role.
+    pub fn no_wider_than(&self, sender: &Sender) -> bool {
+        self.beyond(sender).is_none()
+    }
+
+    /// What a session that can do this can do beyond `sender`, if anything.
+    pub fn beyond(&self, sender: &Sender) -> Option<Beyond> {
+        // A role narrows: a sender with one reaches only a session whose role names nothing beyond it.
+        let within_role = match (&sender.role, &self.role) {
+            (None, _) => true,
+            (Some(theirs), Some(ours)) => ours.iter().all(|rule| theirs.contains(rule)),
+            (Some(_), None) => false,
+        };
+        let mut granted = self.granted.iter();
+        if self.looseness > sender.looseness {
+            Some(Beyond::Mode)
+        } else if !within_role {
+            Some(Beyond::Role)
+        } else if granted.any(|rule| !sender.granted.contains(rule)) {
+            Some(Beyond::Rules)
+        } else {
+            None
+        }
+    }
+
     /// A sender that may do nothing (T83): what a message of another window without its rights counts as.
     pub fn nothing() -> Self {
         Sender {
@@ -565,6 +715,24 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_owner_had_passed_on_is_read_back() {
+        let of = |from, plan, text| Some(Passed { from, plan, text });
+        assert_eq!(
+            passed(&passed_on(2, "look: a.rs")),
+            of(2, false, "look: a.rs")
+        );
+        assert_eq!(passed(&handed_over(12, "1. a")), of(12, true, "1. a"));
+        for other in [
+            "From pane two: hi",
+            "From pane 2",
+            "from pane 2: hi",
+            "hello",
+        ] {
+            assert_eq!(passed(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn a_call_names_its_pane_or_none_and_holds_a_text() {

@@ -65,9 +65,15 @@ hooks, editors, a second model and messages from other windows can at most refus
 | `auto` | free | free | allowed, with the exceptions below |
 
 In `auto`, everything sandboxed and every network host and MCP tool that no rule denies or asks about is allowed.
-Still asked: heavy commands, a command naming a protected path, a request to leave the sandbox, a command that would
-get the Keychain, changes to project memory and to Glut's own files (skills, agents, hooks).
-`auto` relies on the sandbox; see the limits for what that means where there is none.
+Still asked:
+
+- a command whose effect leaves the folder: `git push`, publishing a package, merging or releasing on GitHub, `sudo`;
+- a deletion of something that neither undo nor a build brings back (see *Heavy commands* below); the card names what;
+- a program other than git that changes a repository's own store (`rm .git/index`);
+- a request to leave the sandbox, a command that would get the Keychain, changes to project memory and to Glut's own
+  files (skills, agents, hooks).
+
+`auto` relies on the sandbox: where there is none, every command no allow rule of yours covers is asked.
 
 ### Rules
 
@@ -91,11 +97,41 @@ narrow: anything it cannot read is not a reader.
   something make it no reader (`find -exec`, `find -delete`, `rg --pre`, `sort -o`, `git diff --output`). A program
   named by a path (`./cat`) is never a reader: the run may have just written it. This only applies inside the
   sandbox; without one, a reader is asked like any command.
-- **Heavy commands** — `rm -rf`, `git push`, `git reset`, `sudo`, `dd`, `launchctl`, `crontab` and others are asked
-  even in `auto`. Text the lexer cannot read (`$(echo x) rm -rf y`, `eval "git push"`) is searched for such words
-  as well. So are Glut's own commands that change what only the owner decides: `glut plugin`, `mcp`, `providers`,
-  `keychain`, `trust`, `sandbox`, `schedule` and `clean`, past the subcommands that only show (`list`, `show`,
-  `status`, `catalog`, `help`, `wit`, `clean --dry-run`).
+- **Heavy commands** (`permissions/loss.rs`) — in `auto` every command of a chain, a loop, a subshell or a
+  substitution is looked at (`permissions/seen.rs`); a quoted text, a comment and the body of a here-document are
+  data, not commands. Where a text runs words it does not show (`eval`, a variable as the program), the whole of it is
+  searched for heavy words instead. What a script or a program does that the command only starts shows nowhere, and is
+  not looked at. Three kinds are told apart:
+  - *asked*: what reaches past the folder or rewrites history for good — `git push`, publishing, `gh … merge`,
+    `sudo`, `git stash drop`, `git gc --prune`, `diskutil` and others;
+  - *asked only if something would be lost*: `rm`, `find -delete`, `rsync --delete`, `git restore`, `git reset --hard`,
+    `git clean`, `git branch -D`, `truncate`, `dd`, and what `cp`, `mv`, `tee`, `sed -i`, `perl -i`, `sort -o`, `curl
+    -o`, `gzip`, `sqlite3`, `rsync`, `tar`, `zip`, `unzip` and a few more, or a `>` and `>>`, write over — over several
+    files, in a loop, behind `find -exec` and behind `xargs` too —, and what Glut's own `write_file` and `edit_file` do.
+    Glut looks at the paths themselves, links followed, at the values the command itself gives its variables, and at
+    where it moves something before it deletes it; a path whose end does not show (`dist/app-$VERSION`, `data/$f`) is
+    taken for all that begins like it: what the snapshot taken just before holds, what a build or a package manager
+    makes again (`target/`, `node_modules/`, an ignored `dist/` beside a manifest) and what the session itself put into
+    a temporary folder goes unasked. What the snapshot leaves out — a file your `.gitignore` names, one over 2 MB — Glut
+    sets aside first and then lets go: undo brings it back; so is what a `mv` takes from its place. Asked is what it
+    cannot set aside: more than 50,000 files or 512 MB to copy at once, or 4 GB in a run (on APFS and Btrfs a copy costs
+    no room and only the 4 GB count), a nested repository, a branch whose commits no other one knows, something outside
+    the folders, and a `rm -r` whose path the words do not show. Writing over files is asked about only where the words
+    name the file and it cannot be kept, or `find` hands over what git keeps for itself; what is only *perhaps* written
+    over (`> "$OUT"`, `xargs sed -i < list.txt`) is kept as far as there is room, without a word: 2,000 files and 512 MB
+    of a guess about the whole folder (64 MB where a copy costs room), what is too large passed over. Without snapshots nothing is set aside and each
+    deletion is asked;
+  - *refused at once*, with what to do instead: `launchctl`, `crontab` and Glut's own commands that change what only
+    the owner decides (`glut plugin`, `mcp`, `providers`, `keychain`, `trust`, `sandbox`, `schedule`, `clean`, past
+    the subcommands that only show). The sandbox stops them whatever you answer.
+
+  Before a `git restore` or `git clean` Glut reads the repository's index itself and starts no git in your folder:
+  what is tracked, and changed since, it tells from the file alone. An allow rule of yours covers its part of a chain
+  (`cargo test && git tag -d v1`) as long as no `cd` leaves the working folder, but never a command that names `.git`
+  or `.jj`. This is no fence — a script the model writes deletes as well —: the sandbox and the snapshots are.
+- **Protected names** — `.vscode`, `.cargo`, `.envrc` and the like are written by no sandboxed command at any depth,
+  so naming one is no question of its own; `git`'s own folder is the exception, since commits write it. Redirecting
+  into one is refused at once.
 - **"Always"** — when you allow a command for the rest of the session, you pick the scope Glut offers: exactly this
   command, `prog sub *`, or `prog *`. Glut never chooses a wider scope than the one you picked; an answer that names
   no valid scope gets the narrowest.
@@ -149,12 +185,26 @@ What a sandboxed command may do, on both systems:
 - **Git's runnable parts** are never written: `config`, `config.worktree`, `hooks`, `info`, `commondir`, `gitdir`,
   in the repository's git folder and in every submodule's or worktree's; no `.git` is created, moved or removed below
   the working folder. Commits still work. `/sandbox git read-only` makes every git folder read-only.
+- **A folder that git would take for a repository** without being called `.git` — one with `HEAD`, `objects` and `refs`,
+  or a `commondir` — runs what its `config` says as soon as you type `git status` in it. No command makes one in the
+  working folder: macOS refuses the file `HEAD` there, and on both systems the check after the command moves such a
+  folder to `~/.glut/quarantine`. So `git init --bare` inside the project does not work; in a temporary folder it does.
+- **Jujutsu's own configuration** in a `.jj` is not written, and the `.jj` itself neither made nor moved.
+- **What is held stays where it is** (macOS). Seatbelt's rules go by path, so a folder moved out, changed there and
+  moved back would leave them behind. No command moves, removes or replaces a `.env` file, a protected name, a `.git`,
+  or a folder on the way to one: `git mv web app` is refused while `web/.env` lies there, and Glut tells the model
+  why. Everything beside them moves as before. For the same reason no command clones a whole folder with one system
+  call (a copy file by file works), takes a snapshot of the disk, or mounts an image over a folder; an image goes to
+  `/Volumes`.
 - `~/.glut` is never writable to a command.
 
-**Read** everything except the owner's secrets: about 65 places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
-`~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, `~/.claude`,
-browser, mail and messenger data, password managers, shell histories (see `HOME_SECRETS` in
-`crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder is closed too.
+**Read** everything except the owner's secrets: about a hundred places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
+`~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other agents'
+sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, password managers, shell histories (see
+`HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder
+is closed too; on macOS in your whole home folder, so in your other projects as well, but for the package caches. In
+the working folder a command there sees the size and the time of such a file, which git needs for its `status`, never
+a word of it.
 You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
 covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 
@@ -162,7 +212,8 @@ covered secret is a mode-000 placeholder, so a read fails instead of returning e
 `security` (the Keychain's tool) are refused on macOS; on Linux `systemctl`, `systemd-run`, `crontab` and `at` are
 covered the same way.
 
-**Signal** only its own processes.
+**Signal** only its own processes, and on macOS see the arguments and the environment of those alone: a key in the
+environment of another program of yours stays there. On Linux a command sees no other process at all.
 
 **Reach the network** only through the run's proxy on localhost (below). Other local services — a database, another
 agent's server, Glut's own window sockets — are closed unless you set `sandbox.allowLocalBinding`.
@@ -287,8 +338,8 @@ it by what it can reach.
   terminal or `--yes`, never from piped input. An update that asks for more shows every reason first and waits for
   the owner's yes; an update from a folder always waits for it, since a project's command may have written that
   folder, and never installs itself.
-- **Where there are none.** An arena's models and a lead's helpers in a copy of their own get no plugins, and the arena's gate refuses them
-  too. A plan's run gets the owner's plugins, under the plan's mode and rules, with every question refused.
+- **Where there are none.** An arena's models and a lead's helpers in a copy of their own get no plugins, and the
+  arena's gate refuses them too. A plan's run gets the owner's plugins, under the plan's mode and rules, with every question refused.
 
 ## Editors
 
@@ -333,13 +384,28 @@ GitHub tools or `git push`.
 
 Taking a winner: the patch is made once from a recorded tree, checked (no links, no submodules, no protected names
 at any depth, nothing shaped like a git folder) and applied from the same bytes, with all git configuration and
-attributes switched off. What you approved is what is applied.
+attributes switched off. What you approved is what is applied. The question names what would be deleted first, then what
+is written, what becomes executable and what is left out. Your folder is kept in the snapshots before; a file of yours
+that stands in no commit and that no snapshot holds (a large one, one below `target/`) stops the take, which names it.
+
+The copies, their stores and the folders a bench starts from lie in `~/.glut/arena`, where no command writes.
 
 ## Snapshots and undo
 
 Before every step that may change files, Glut records the working folder in a shadow git store under
 `~/.glut/snapshots` (outside the folder, your `.git` untouched, without your global git config, hooks or filters).
 `glut undo` puts the folder back as it was before a run or a step, removing files the run added. Kept for 7 days.
+
+In `auto`, what a command is about to delete or write over and no snapshot holds is copied beside them first
+(`aside/`), up to 4 GB a run; where fewer than 5 GB are free, only small files, 16 MB at once. Undo puts it back, and
+keeps what lies there by then. A file you changed since is written over as well, and kept beside them. What the command left as it was
+is let go of as soon as it ends (a subagent's, once its `task` call has ended), so an undo does not touch it — but for
+the step that starts a background job: the job may still write it, so all of that step stays kept.
+
+Glut does both outside the sandbox, so it opens every folder on the way without following a link. Of a folder it sets
+aside neither a file commands cannot read (`.env`) nor a protected name: no command takes those either. A `.env` that a
+change names itself (`> .env`, `write_file`) is copied like any file — on macOS a command may write one it cannot read.
+The copy lies in `~/.glut/snapshots`, which no sandboxed command reads, for the same 7 days.
 
 Undo is a convenience, not a security boundary: see the limits below for what it does not cover.
 
@@ -348,7 +414,8 @@ Undo is a convenience, not a security boundary: see the limits below for what it
 **Exfiltration through allowed paths.** A model set on leaking data can do so through anything you let through: a
 host you allowed (or every host, in `auto`), an MCP tool, a `git push` you approved, or the text of its answers,
 which go to the model provider. Commands can read everything on the machine except the read-deny list: other
-projects, documents, and tokens of tools that list does not know. Add those to `sandbox.denyRead`.
+projects (on Linux their `.env` files too), documents, and tokens of tools that list does not know, or that a build
+has to read (`~/.yarnrc.yml`, `~/.bundle/config`, composer's and nuget's settings). Add those to `sandbox.denyRead`.
 
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 
@@ -378,8 +445,12 @@ unlistable. That check is best effort, not a wall:
 - **Between commands.** It sees what one command changed. A process that outlives its command (one that left the
   process group, a background job still running) can bring something in afterwards, and the next command takes it as
   the state it started from.
-- **A folder swapped whole.** Replacing `packages/app` (with its own `.vscode` or a nested `.git`) by a prepared copy of
-  the same name moves no protected name by its path; the check sees the same names before and after.
+- **A job's profile is the one it began with.** What is held is found before a command starts. A folder with a `.env` or
+  a repository that came after a background job began is not held for that job.
+- **Deep in what a tool fills.** In `target/`, `node_modules/` and a virtualenv Glut looks for repositories only where
+  tools put them (`.venv/src/<name>`, `node_modules/@<scope>/<name>`), since every command waits for the search. One
+  that lay deeper before can be moved out, changed and moved back. A folder that became such a one only through the command
+  is searched whole.
 - **A link.** A symbolic link in the project pointing at a prepared folder outside it brings that folder's
   `.cargo/config.toml` or git hooks to any tool you start inside the link.
 - **Very large folders.** Past 500,000 entries the search stops; on macOS the command still runs, without the check
@@ -421,14 +492,22 @@ server needs an audit.
 
 **MCP servers and direct programs run unsandboxed.** Their power is whatever the program has; only the gate's
 decision on each call holds them. A project's server needs your approval once per configuration — read what it
-starts.
+starts. The approval covers the command line, not the file it names: where that file lies in the project, a model's
+command can change it, and Glut's question says so.
 
-**Undo is partial.** Snapshots skip `.git`, `target/`, `node_modules/`, ignored files, files over 2 MiB, folders
-with more than 20,000 files, and the home folder or `/`. Effects outside the working folder (package caches, the
-network, a pushed commit, a commit in your `.git`) are not undone.
+**Undo is partial.** Snapshots skip `.git`, `target/`, `node_modules/`, ignored files, files over 2 MiB, folders with
+more than 20,000 files, and the home folder or `/`. Glut sets aside what its own file tools write over of those, and in
+`auto` what a command it can read takes; what a script or a program deletes or writes over on its own (a `make clean`,
+`python tidy.py`) or by options Glut does not know it does not see, and of a guess it keeps only so much (above). A file
+comes back with its text, rights and time, but no longer as the same file under two names (a hard link), and what a
+program put beside it (`results.csv.gz`) stays where your `.gitignore` names it. Effects outside the working folder
+(package caches, the network, a pushed commit, a commit in your `.git`) are not undone.
 
 **The git folder is writable by default.** Commands may commit, rewrite refs and objects; only the runnable parts
 are protected. Use `/sandbox git read-only` if you do not want the model to commit.
+
+**`git reset --hard <commit>` can write over an ignored file** where that commit holds one of the same name. Glut asks
+only about what it sees would go: the files of today.
 
 **The gate reads text.** The command analysis is conservative, but it is an analysis of shell text. The sandbox is
 the boundary that holds when the analysis is wrong; outside it, the rules are all there is.

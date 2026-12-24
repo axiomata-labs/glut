@@ -3,12 +3,13 @@
 //! replaced, kept or not as the owner says. Only the key under `<id>@<host>` changes; what the work beside the screen
 //! comes to arrives as [`Step`]s, as `/mcp`'s does.
 
-use std::sync::Arc;
+use std::path::Path;
 
-use glut::providers::{self, Kept, Providers};
+use glut::ModelEndpoint;
+use glut::providers::{self, Entry, Kept, Providers, models};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::session::{Parts, Report};
+use crate::session::Report;
 use crate::text::Tone;
 
 /// What the key's change came to, for the screen.
@@ -29,32 +30,106 @@ fn note(reports: &mpsc::UnboundedSender<Report>, text: String, tone: Tone) {
     let _ = reports.send(Report::Key(Step::Note(text, tone)));
 }
 
+/// The key the owner typed, as it is sent and kept: the same as a key the terminal reads — nothing empty, nothing
+/// pasted as a whole line (T56).
+///
+/// # Errors
+///
+/// What is wrong with it, and how grave that is.
+pub fn typed(words: &str) -> Result<String, (String, Tone)> {
+    let key = words.trim();
+    if key.chars().any(|c| c.is_control() || c == ' ') {
+        return Err((tr!(secret_odd).to_owned(), Tone::Fault));
+    }
+    if key.is_empty() {
+        return Err((tr!(secret_none).to_owned(), Tone::Quiet));
+    }
+    if key.len() > providers::MAX_KEY_BYTES as usize {
+        let said = tr!(key_too_long, max = providers::MAX_KEY_BYTES);
+        return Err((said, Tone::Fault));
+    }
+    Ok(key.to_owned())
+}
+
+/// Whether provider `id`, as `entry` has it, takes `key` — or, without one, answers at all. Nothing of it is kept, and
+/// the provider need not be added yet.
+///
+/// # Errors
+///
+/// Why not, never holding the key.
+pub async fn proves(id: &str, entry: &Entry, key: Option<&str>) -> Result<(), String> {
+    // Before anything goes out: a key only to where one may go.
+    entry.check()?;
+    let mut providers = Providers::default();
+    providers.providers.insert(id.to_owned(), entry.clone());
+    if let Some(key) = key {
+        return providers::proves(&providers, id, key).await;
+    }
+    let endpoint = ModelEndpoint {
+        base_url: entry.root().trim_end_matches('/').to_owned(),
+        api_key: None,
+        model: String::new(),
+        effort: None,
+        versioned: true,
+    };
+    models::fetch(&endpoint, entry.protocol()).await.map(|_| ())
+}
+
+/// The key a run on provider `id` is sent with now; `None` where it takes none. Blocks on the secret store.
+///
+/// # Errors
+///
+/// Why there is none: it is nowhere, or the store cannot be read.
+pub fn held(home: &Path, id: &str) -> Result<Option<String>, String> {
+    let said = |err: glut::HarnessError| err.to_string();
+    let providers = Providers::load(home).map_err(said)?;
+    let store = providers.store(home).map_err(said)?;
+    // It is asked for no model's sake.
+    let resolved = providers::resolve(&providers, store.as_ref(), Some(id), Some(""), |name| {
+        std::env::var(name).ok()
+    })?;
+    Ok(resolved.endpoint.api_key)
+}
+
+/// Keeps `key` for provider `id`, which stands in the file already: under `account` alone, where it was asked for — an
+/// entry moved since then is not that one. Returns where it lies. Blocks on the secret store.
+///
+/// # Errors
+///
+/// Why it is not kept.
+pub fn keep(home: &Path, id: &str, account: &str, key: &str) -> Result<String, String> {
+    let said = |err: glut::HarnessError| err.to_string();
+    // Nothing typed takes the place of no key.
+    let key = typed(key).map_err(|(said, _)| said)?;
+    let providers = Providers::load(home).map_err(said)?;
+    let store = providers.store(home).map_err(said)?;
+    let same = providers
+        .providers
+        .get(id)
+        .is_some_and(|entry| providers::account(id, entry) == account);
+    if !same {
+        return Err(tr!(key_moved, id = crate::text::clean(id)));
+    }
+    store.set(account, &key).map_err(said)?;
+    Ok(store.place())
+}
+
 /// `/provider key [id]`, after the owner typed the new key hidden: the key checked against the provider's model list
 /// before it replaces the old one, and kept only then — or as the owner says when the check fails (Q1).
 pub fn change(
-    parts: Arc<Parts>,
+    home: &Path,
     id: String,
     account: String,
-    typed: String,
+    words: String,
     reports: mpsc::UnboundedSender<Report>,
 ) {
-    // The same as a key the terminal reads: nothing empty, nothing pasted as a whole line (T56).
-    let typed = typed.trim().to_owned();
-    if typed.chars().any(|c| c.is_control() || c == ' ') {
-        return note(&reports, tr!(secret_odd).to_owned(), Tone::Fault);
-    }
-    if typed.is_empty() {
-        return note(&reports, tr!(secret_none).to_owned(), Tone::Quiet);
-    }
-    if typed.len() > providers::MAX_KEY_BYTES as usize {
-        return note(
-            &reports,
-            tr!(key_too_long, max = providers::MAX_KEY_BYTES),
-            Tone::Fault,
-        );
-    }
+    let typed = match typed(&words) {
+        Ok(typed) => typed,
+        Err((said, tone)) => return note(&reports, said, tone),
+    };
+    let home = home.to_path_buf();
     tokio::spawn(async move {
-        let providers = match Providers::load(&parts.home) {
+        let providers = match Providers::load(&home) {
             Ok(providers) => providers,
             Err(err) => {
                 return note(
@@ -64,7 +139,7 @@ pub fn change(
                 );
             }
         };
-        let store = match providers.store(&parts.home) {
+        let store = match providers.store(&home) {
             Ok(store) => store,
             Err(err) => {
                 return note(
@@ -120,8 +195,8 @@ pub fn change(
 mod tests {
     use super::*;
 
-    fn parts() -> Arc<Parts> {
-        Arc::new(crate::session::for_tests().0)
+    fn home() -> std::path::PathBuf {
+        crate::session::for_tests().0.home
     }
 
     /// What the next report is, when it is a step of the key's change.
@@ -138,7 +213,7 @@ mod tests {
         let long = "k".repeat(providers::MAX_KEY_BYTES as usize + 1);
         for typed in ["two words", "  ", long.as_str()] {
             change(
-                parts(),
+                &home(),
                 "openrouter".into(),
                 "openrouter@openrouter.ai".into(),
                 typed.into(),
@@ -158,8 +233,7 @@ mod tests {
     /// owner's word decides, the old key stays until it is "keep it anyway", and no message holds a key.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_key_that_does_not_check_out_is_asked_about_and_the_old_one_stays_unless_kept() {
-        let parts = parts();
-        let home = parts.home.clone();
+        let home = home();
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         // The file store, so the test never reads the Keychain; a provider that nothing listens at.
         std::fs::write(
@@ -175,7 +249,7 @@ mod tests {
         let mut said = Vec::new();
         for (word, kept) in [(false, "sk-old"), (true, "sk-new-key")] {
             change(
-                Arc::clone(&parts),
+                &home,
                 "box".into(),
                 "box@localhost:9".into(),
                 "sk-new-key".into(),
@@ -222,5 +296,35 @@ mod tests {
                 .contains(r#""model":"m""#)
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn no_key_takes_the_place_of_one_and_none_goes_to_an_entry_that_moved() {
+        let home = home();
+        let entry = |root: &str| {
+            let root = Some(root.to_owned());
+            crate::providers::entry("openai-compatible", root, false)
+        };
+        let first = entry("https://one.example.org/v1");
+        let account = providers::account("box", &first);
+        std::fs::create_dir_all(home.join(".glut")).unwrap();
+        std::fs::write(
+            Providers::path(&home),
+            r#"{"credentialStore":"file","providers":{}}"#,
+        )
+        .unwrap();
+        providers::change::add(&home, "box", first, Some("sk-first"), false).unwrap();
+        let store = || {
+            let list = Providers::load(&home).unwrap();
+            list.store(&home).unwrap().get(&account).unwrap()
+        };
+        for nothing in ["", "  \n"] {
+            assert!(keep(&home, "box", &account, nothing).is_err());
+        }
+        assert_eq!(store().as_deref(), Some("sk-first"));
+        keep(&home, "box", &account, "sk-second").unwrap();
+        assert_eq!(store().as_deref(), Some("sk-second"));
+        assert!(keep(&home, "box", "box@two.example.org", "sk-third").is_err());
+        assert_eq!(store().as_deref(), Some("sk-second"));
     }
 }

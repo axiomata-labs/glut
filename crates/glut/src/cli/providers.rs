@@ -4,19 +4,13 @@
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
 
 use crate::providers::catalog::{CATALOG, CUSTOM, SignIn};
-use crate::providers::{self, Entry, KeyFrom, Providers};
-use crate::{ChatModel, Message, Model};
+use crate::providers::{self, Entry, KeyFrom, Providers, change};
 use clap::Subcommand;
 
 /// The longest key `add` reads: far above any provider's, a stop for a file piped in by mistake.
 const MAX_KEY_BYTES: u64 = providers::MAX_KEY_BYTES;
-/// What `test` gives the model to answer.
-const TEST_PROMPT: &str = "Answer with the single word OK.";
-/// `test`'s output limit: room for a reasoning model's few thoughts before its word.
-const TEST_MAX_TOKENS: u32 = 1024;
 
 #[derive(Subcommand)]
 pub enum ProvidersCommand {
@@ -432,7 +426,7 @@ struct Added {
 }
 
 fn add(home: &Path, added: Added) -> Result<(), String> {
-    let mut providers = load(home)?;
+    let providers = load(home)?;
     let id = added.id.unwrap_or_else(|| added.kind.clone());
     providers::check_id(&id)?;
     let custom = added.kind == CUSTOM;
@@ -445,18 +439,9 @@ fn add(home: &Path, added: Added) -> Result<(), String> {
         model: added.model,
         key_env: added.key_env,
         key: (custom && added.keyless).then_some(false),
-        // A provider added again keeps the windows the owner set for its models.
-        windows: providers
-            .providers
-            .get(&id)
-            .map(|old| old.windows.clone())
-            .unwrap_or_default(),
-        // And the hosts the owner chose for them (T90).
-        routing: providers
-            .providers
-            .get(&id)
-            .map(|old| old.routing.clone())
-            .unwrap_or_default(),
+        // A provider added again keeps what the owner set for its models: `change::add` sees to it.
+        windows: Default::default(),
+        routing: Default::default(),
     };
     // The same checks a load makes, before anything is asked or stored.
     entry.check()?;
@@ -468,37 +453,14 @@ fn add(home: &Path, added: Added) -> Result<(), String> {
     } else {
         None
     };
-    // A key stored for the entry's old root stays bound to that host: it is dropped, never carried to a new one.
-    if let Some(old) = providers.providers.get(&id)
-        && providers::account(&id, old) != providers::account(&id, &entry)
-    {
-        store
-            .delete(&providers::account(&id, old))
-            .map_err(|err| err.to_string())?;
-    }
-    let account = providers::account(&id, &entry);
-    let first = providers.providers.is_empty();
-    providers.providers.insert(id.clone(), entry.clone());
-    if added.default || first || providers.default.is_none() {
-        providers.default = Some(id.clone());
-    }
-    // The file first: a key stored for an entry that never got written would wait for nothing.
-    providers.save(home).map_err(|err| err.to_string())?;
-    match key {
-        Some(key) => {
-            store.set(&account, &key).map_err(|err| err.to_string())?;
-            println!("{}", say!(key_kept, id = id, place = store.place()));
-        }
+    let added = change::add(home, &id, entry, key.as_deref(), added.default)?;
+    match added.place {
+        Some(place) => println!("{}", say!(key_kept, id = id, place = place)),
         // A key of its own, given before, stays: Enter changes nothing stored.
         None if shared => println!("{}", say!(key_shared, id = id)),
-        None if !entry.needs_key() => store.delete(&account).map_err(|err| err.to_string())?,
         None => {}
     }
-    let default = if providers.default.as_deref() == Some(id.as_str()) {
-        say!(the_default)
-    } else {
-        ""
-    };
+    let default = if added.default { say!(the_default) } else { "" };
     println!("{}", say!(provider_added, id = id, default = default));
     Ok(())
 }
@@ -653,25 +615,15 @@ fn keep_anyway() -> bool {
 }
 
 fn remove(home: &Path, id: &str) -> Result<(), String> {
-    let mut providers = load(home)?;
-    let Some(removed) = providers.providers.remove(id) else {
-        return Err(say!(no_such_provider, id = id));
-    };
-    let store = providers.store(home).map_err(|err| err.to_string())?;
-    if providers.default.as_deref() == Some(id) {
-        providers.default = None;
-    }
-    providers.save(home).map_err(|err| err.to_string())?;
-    store
-        .delete(&providers::account(id, &removed))
-        .map_err(|err| err.to_string())?;
+    known(home, id)?;
+    let left = change::remove(home, id)?;
     println!("{}", say!(provider_removed, id = id));
-    match providers.providers.len() {
+    match left.providers.len() {
         0 => {}
-        1 if providers.default.is_none() => {
+        1 if left.default.is_none() => {
             println!("{}", say!(one_left));
         }
-        _ if providers.default.is_none() => {
+        _ if left.default.is_none() => {
             println!("{}", say!(no_default_now));
         }
         _ => {}
@@ -680,58 +632,32 @@ fn remove(home: &Path, id: &str) -> Result<(), String> {
 }
 
 fn make_default(home: &Path, id: &str) -> Result<(), String> {
-    let mut providers = load(home)?;
-    if !providers.providers.contains_key(id) {
-        return Err(say!(no_such_provider, id = id));
-    }
-    providers.default = Some(id.to_owned());
-    providers.save(home).map_err(|err| err.to_string())?;
+    known(home, id)?;
+    change::make_default(home, id)?;
     println!("{}", say!(default_set, id = id));
     Ok(())
 }
 
-async fn test(home: &Path, id: Option<&str>, model: Option<&str>) -> Result<(), String> {
-    let providers = load(home)?;
-    let store = providers.store(home).map_err(|err| err.to_string())?;
-    let resolved = providers::resolve(&providers, store.as_ref(), id, model, |name| {
-        std::env::var(name).ok()
-    })?;
-    let name = format!("{} · {}", resolved.id, resolved.endpoint.model);
-    // A gateway's model needs its list to be routed; without one its API is guessed from its id.
-    let list = if resolved.protocol == crate::providers::catalog::Protocol::Gateway {
-        providers::models::current(home, &resolved.id, &resolved.endpoint, resolved.protocol)
-            .await
-            .ok()
+/// Says in the owner's language that there is no provider `id`.
+fn known(home: &Path, id: &str) -> Result<(), String> {
+    if load(home)?.providers.contains_key(id) {
+        Ok(())
     } else {
-        None
-    };
-    let credential = resolved.credential(home);
-    let (endpoint, protocol) =
-        providers::route(resolved.endpoint, resolved.protocol, list.as_ref())?;
-    let client = Model::signed(endpoint, protocol, credential).map_err(|err| err.to_string())?;
-    let started = Instant::now();
-    let reply = client
-        .complete(&[Message::user(TEST_PROMPT)], &[], Some(TEST_MAX_TOKENS))
-        .await
-        .map_err(|err| format!("{name}: {err}"))?;
-    let text: String = reply
-        .message
-        .content
-        .as_deref()
-        .unwrap_or(say!(test_no_text))
-        .trim()
-        .chars()
-        .take(80)
-        .collect();
+        Err(say!(no_such_provider, id = id))
+    }
+}
+
+async fn test(home: &Path, id: Option<&str>, model: Option<&str>) -> Result<(), String> {
+    let answered = change::try_out(home, id, model).await?;
     println!(
         "{}",
         say!(
             test_answered,
-            name = name,
-            secs = crate::lang::decimal(started.elapsed().as_secs_f64(), 1),
-            text = text,
-            input = reply.usage.input_tokens,
-            output = reply.usage.output_tokens
+            name = format!("{} · {}", answered.id, answered.model),
+            secs = crate::lang::decimal(answered.took.as_secs_f64(), 1),
+            text = answered.text.as_deref().unwrap_or(say!(test_no_text)),
+            input = answered.usage.input_tokens,
+            output = answered.usage.output_tokens
         )
     );
     Ok(())
@@ -748,7 +674,7 @@ pub async fn login(home: &Path, id: &str, setup: bool) -> Result<(), String> {
     if providers::gives_key_by_sign_in(home, id) {
         return login_for_key(home, id, setup).await;
     }
-    let account = providers::signing(home, id)?;
+    let account = providers::signing_account(home, id)?;
     let kept = crate::subscription::load(home, &account).map_err(|err| err.to_string())?;
     let sign_in = chatgpt::begin(home, kept, chatgpt::Server::openai()).await?;
     let heading = say!(plan_sign_in_at, host = sign_in.host());
@@ -757,6 +683,7 @@ pub async fn login(home: &Path, id: &str, setup: bool) -> Result<(), String> {
         .finish(pasted)
         .await
         .map_err(|err| err.to_string())?;
+    providers::signing(home, id)?;
     // Kept under the record's lock: a renewal of another window must not write its older tokens over these.
     let _lock = crate::subscription::Lock::take(home, &account)
         .await

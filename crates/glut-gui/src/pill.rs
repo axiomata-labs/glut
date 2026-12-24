@@ -6,6 +6,8 @@ use glut::permissions::Mode;
 use glut_app::meter::Near;
 use glut_app::text::tokens;
 
+use crate::panel::State;
+
 /// What the pill shows, worked out from the session; the window draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pill {
@@ -22,17 +24,34 @@ pub struct Pill {
     pub share: Option<f32>,
     /// How near the context is to where the run compacts: what colour it wears.
     pub near: Near,
+    /// The role the session plays.
+    pub role: Option<String>,
     /// Whether the provider's cache still holds the prompt; `None` until it said it caches at all.
     pub warm: Option<bool>,
     /// "52 tok/s": how fast the model wrote at the last turn; `None` while one works.
     pub rate: Option<String>,
     pub spend: Option<Spend>,
     pub branch: Option<String>,
+    /// The owner's editor the session is connected to.
+    pub editor: Option<String>,
+    /// The sessions behind the window that work, wait or are done.
+    pub behind: Option<Rest>,
+}
+
+/// Of the sessions behind the window: how many there are, how the one stands that wants the owner most, and a line on
+/// each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rest {
+    pub state: State,
+    pub count: usize,
+    pub lines: Vec<String>,
 }
 
 /// The page's widths, px, from which the pill says everything, and from which it still says the cost and the branch.
 const FULL_FROM: f32 = 780.;
 const SHORT_FROM: f32 = 560.;
+/// And from which it says how full the context is while that is no trouble.
+const LEAST_FROM: f32 = 330.;
 
 /// How much the pill says on a page of some width: a narrow one shortens it instead of letting it reach under its
 /// neighbours (as Lohe's does).
@@ -45,6 +64,8 @@ pub enum Fit {
     Short,
     /// The mode, the Keychain left open, the model and the context.
     Least,
+    /// The mode, the Keychain left open and the model; the context once it runs full.
+    Bare,
 }
 
 impl Fit {
@@ -53,8 +74,10 @@ impl Fit {
             Self::Full
         } else if width >= SHORT_FROM {
             Self::Short
-        } else {
+        } else if width >= LEAST_FROM {
             Self::Least
+        } else {
+            Self::Bare
         }
     }
 }
@@ -109,6 +132,7 @@ mod tests {
         assert_eq!(Fit::of(1020.), Fit::Full);
         assert_eq!(Fit::of(640.), Fit::Short);
         assert_eq!(Fit::of(420.), Fit::Least);
+        assert_eq!(Fit::of(240.), Fit::Bare);
     }
 
     #[test]

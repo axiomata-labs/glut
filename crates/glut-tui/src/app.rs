@@ -8,20 +8,24 @@ use crossterm::event::{
 };
 use glut::permissions::settings::NotifyWhen;
 use glut::permissions::{Answer, AskRequest, Mode};
-use glut::providers::{Providers, models};
+use glut::providers::Providers;
 use glut::{Cancel, Effort, Event, FinishReason, Message, Usage};
+use glut_app::rewind;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::held::{self, By};
 use crate::host::Signal;
+use crate::ide::{Found, Link, Look, Word};
 use crate::input::Input;
-use crate::picker::{Facts, Item, Pick, Picker};
+use crate::mail::{Delivered, Files, Mail, Stands, Step, Why};
+use crate::picker::{Item, Pick, Picker};
 use crate::prefs::{self, Prefs};
 use crate::select::{self, Copied, Point, Selection};
 pub(crate) use crate::session::reason;
 use crate::session::{self, Engine, Parts, Report};
+use crate::shell::owners_command;
 use crate::store::Session;
-pub use crate::tell::Sender;
+use crate::tell::Sender;
 use crate::transcript::{Thinking, Tone, Transcript};
 
 /// How long a second Ctrl+C has to come to quit.
@@ -30,8 +34,6 @@ const QUIT_WINDOW: Duration = Duration::from_millis(1500);
 const WHEEL_LINES: usize = 3;
 /// How long a question is on the screen before a key answers it.
 const ASK_SETTLE: Duration = glut_app::ask::SETTLE;
-/// Where the owner's own words were seen, as `/secrets` lists a hidden value (T58).
-const YOUR_MESSAGE: &str = "your message";
 /// How long a message waits for an image still read beside the screen (T47).
 const ATTACH_WAIT: Duration = Duration::from_secs(10);
 /// An image to read for the message: the dropped file's name (`None`: the clipboard's), and how to read it.
@@ -40,56 +42,10 @@ type Read = (
     Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>,
 );
 
-/// The most messages of other panes' models held in one pane for the owner's Enter (T36c).
-pub const MOST_HELD: usize = 5;
-
-/// When a message from another pane is taken (T36b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Delivered {
-    /// At once: a turn started.
-    Now,
-    /// After the turn under way, if it ends answered.
-    AfterTurn,
-    /// Once the compaction, handoff or switch under way is done.
-    WhenFree,
-    /// On Enter there: a list was open or messages were waiting.
-    OnEnter,
-}
-
-/// `path` without `.` and `..`, read as written (#142: the same file named two ways is one).
-fn lexical(path: &std::path::Path) -> std::path::PathBuf {
-    let mut whole = std::path::PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                whole.pop();
-            }
-            other => whole.push(other),
-        }
-    }
-    whole
-}
-
-/// The most files a pane remembers it changed (#142).
-pub const MOST_CHANGED: usize = 32;
-
 /// A question of the gate on the screen.
-/// The editor's diff of a question of the gate (T64c): its id, when it opened, and the question it shows.
-struct OpenDiff {
-    /// One per tab: an edit's one, a rename's one per file (T91) — an answer in any of them answers the question.
-    ids: Vec<String>,
-    opened: Instant,
-    tool: String,
-    target: String,
-    /// The file as the model's edit would leave it: what the owner's own text is told against (T91); `None` for a
-    /// rename, whose files take no text of the owner's.
-    proposed: Option<String>,
-    /// The file the diff showed the change of, where there was one: the owner's text is written only over it.
-    based_on: Option<String>,
-}
-
 pub struct OpenAsk {
+    /// Which one it is: an answer in the editor names it (T64c).
+    number: u64,
     pub request: AskRequest,
     /// Why the gate asks, in its own words, where it said so: the card shows it under what is asked.
     pub reason: Option<String>,
@@ -170,18 +126,6 @@ pub enum Tab {
     Team,
 }
 
-/// The message `/skill <name> [what for]` sends: the skill loaded first, then followed — a plan's run too (T60b).
-pub(crate) fn skill_prompt(name: &str, text: &str) -> String {
-    let text = text.trim();
-    let mut prompt =
-        format!("Run the skill {name}: load it with the `skill` tool first, then follow it.");
-    if !text.is_empty() {
-        prompt.push_str("\n\n");
-        prompt.push_str(text);
-    }
-    prompt
-}
-
 /// What a click on the side panel lands on (T71): a tab's name, or a row of the Agents or To-dos list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelSpot {
@@ -234,13 +178,6 @@ const GO_ON: &str = "Go on where you stopped.";
 
 /// What a cut-off turn going on works on, as a side question tells it to the model (T57).
 const RESUMED_TURN: &str = "(a turn that was cut off, going on where it stopped)";
-
-/// A message of another pane's model held for the owner's Enter, and the note it stands in.
-pub struct Held {
-    pub message: String,
-    /// The note's block in the stream: bound by place, never by text — the text is a model's.
-    note: usize,
-}
 
 /// The conversation as a turn, a compaction or a handoff got it (T57).
 struct Lent {
@@ -406,19 +343,17 @@ pub struct App {
     pub switch_after: Option<SwitchAfter>,
     /// A switch made as a turn ended (T73b): what follows that turn waits for the new engine — `Some(answered)`.
     after_switch: Option<bool>,
-    /// The owner's editor Glut is connected to (T64c, `/ide`).
-    pub ide: Option<Arc<crate::ide::Bridge>>,
-    /// Whether a connection under way may still take effect: `/ide off` lets go of one too.
-    ide_wanted: bool,
+    /// The owner's editor Glut is connected to, and the question that stands open there (T64c, `/ide`).
+    pub ide: Link,
+    /// How many questions of the gate came up: the last one's number.
+    asked: u64,
     /// The turn's file changes by their call, as the model sent them: a question of the gate about one shows as the
     /// editor's diff, and a file written is the editor's to read again (T64c).
     changes: std::collections::HashMap<String, (String, String)>,
-    /// The editor's diff of the question open now, and how many there were.
-    diff: Option<OpenDiff>,
-    diffs: u32,
     /// The owner's rules for this session (T73b, `/rule`): with every turn's instructions, kept across `/clear`.
     pub rules: Vec<String>,
-    /// A sign-in's address, waiting for the owner's ⏎ to open it in the browser (T56).
+    /// A sign-in's address, waiting for the owner's ⏎ to open it in the browser (T56), or a project's server that waits
+    /// for their yes.
     pub opening: Option<crate::mcp::Opening>,
     /// The sign-ins that wait for the browser, by server, with their number: an address pasted back goes to the
     /// newest.
@@ -451,6 +386,8 @@ pub struct App {
     prepare_waited: bool,
     /// The owner's `!cmd` outputs waiting for the conversation to be the session's again.
     pending: Vec<Message>,
+    /// What follows once the files under way are back, and the session they are of.
+    after_files: Option<(String, rewind::After)>,
     /// How many `!` commands ran: each one's block has an id of its own, whatever `/clear` did since.
     shells: usize,
     /// The folder's files for `@`, and when they were walked; the walk runs beside the screen.
@@ -484,8 +421,8 @@ pub struct App {
     pub others: Vec<u8>,
     /// The owner sent a message here since the screen last looked (T36c: it ends a chain between models).
     pub owner_spoke: bool,
-    /// How many messages this session's model sent to other panes (T36c: at most [`crate::panes::MOST_TELLS`]).
-    pub tells_sent: u32,
+    /// What other agents write to this session, and what it owes them (T36c, #142).
+    pub mail: Mail,
     /// How this session keeps its cache while it rests (T36e).
     pub cache_mode: crate::warm::CacheMode,
     /// The keeping at work while the session rests; dropped when a turn starts.
@@ -500,10 +437,6 @@ pub struct App {
     pub role: Option<String>,
     /// What the screen calls this pane's model instead of its name (a blind arena's `model A`, T61); `None`: its name.
     pub disguise: Option<String>,
-    /// Messages of another pane's model that wait for the owner's Enter here (T36c): never sent by a turn's end.
-    pub held: Vec<Held>,
-    /// When the last of them came: an Enter right after it (meant for something else) lets none go.
-    pub(crate) held_since: Option<Instant>,
     /// A held message the owner let in stands in the stream already: its turn does not show it again.
     held_shown: bool,
     /// Glut's very first start (TUI9c): the welcome shows the first keys until a message or a command goes.
@@ -548,23 +481,10 @@ pub struct App {
     seen_state: Option<State>,
     /// How many turns had started when the state was last seen: a queued message's turn begins with no rest between.
     seen_turns: usize,
-    /// Messages of another pane's model for after the turn under way, with what their sender could do (T36c).
-    pub(crate) waiting_models: Vec<(String, Sender)>,
-    /// The files this pane's agent changed lately, newest last, and those the screen has not looked at yet (#142):
-    /// another agent changing one of them hears so.
-    pub changed: Vec<(std::path::PathBuf, Instant)>,
-    pub changed_new: Vec<std::path::PathBuf>,
-    /// The overlaps this pane's model was told of (#142), each once.
-    pub overlaps_told: std::collections::HashSet<String>,
     /// The agents as this pane sees them, and what passed between them (#142): the Team tab's, filled by the screen.
     pub team: Vec<glut::team::Profile>,
     /// What passed between the agents, newest last: the screen's one log, shared.
     pub team_log: Arc<Vec<glut::team::Note>>,
-    /// The request whose answer the turn under way gives (#142), by this window's number for it.
-    pub answering: Option<u32>,
-    /// Requests that will never start a turn here — the owner set them aside, or the conversation went (#142): the
-    /// screen tells their askers.
-    pub declined: Vec<(u32, crate::requests::Unanswered)>,
     /// The folder's branch for the footer (T39).
     pub branch: crate::branch::Branch,
     /// How the footer joins its segments, and whether Glut guessed it (`Some`, with the terminal it knew, if any)
@@ -594,11 +514,6 @@ enum ThemeFrom {
     /// and it is not kept as the owner's own.
     Pinned,
 }
-
-/// The start of an arena's check's stream id (T61): the screen counts a report of that id as the check's result.
-pub const ARENA_CHECK: &str = "arena-check-";
-/// How long an arena's check may run: the shell tool's longest.
-const ARENA_CHECK_SECS: u64 = 600;
 
 impl App {
     pub fn new(parts: Arc<Parts>, engine: Engine, reports: mpsc::UnboundedSender<Report>) -> Self {
@@ -662,7 +577,7 @@ impl App {
         // A guide shortened below the limit since `/init` checked it counts afresh: its kept size goes.
         let mut guide_checked = prefs.guide_checked.clone();
         let shrunk =
-            crate::guides::shrunk(&parts.guide_paths, parts.guide_warn_bytes, &guide_checked);
+            glut_app::guides::shrunk(&parts.guide_paths, parts.guide_warn_bytes, &guide_checked);
         if !shrunk.is_empty() {
             guide_checked.retain(|path, _| !shrunk.contains(path));
             if let Err(reason) = prefs::forget_guides_checked(&parts.home, &shrunk) {
@@ -671,10 +586,10 @@ impl App {
         }
         let nearest = parts.guide_paths.last().map(std::path::PathBuf::as_path);
         for large in
-            crate::guides::too_large(&parts.guide_paths, parts.guide_warn_bytes, &guide_checked)
+            glut_app::guides::too_large(&parts.guide_paths, parts.guide_warn_bytes, &guide_checked)
         {
             transcript.note(
-                crate::guides::note(&large, &parts.config.cwd, nearest),
+                glut_app::guides::note(&large, &parts.config.cwd, nearest),
                 Tone::Heed,
             );
         }
@@ -757,11 +672,9 @@ impl App {
             repeat_ended: false,
             switch_after: None,
             after_switch: None,
-            ide: None,
-            ide_wanted: true,
+            ide: Link::default(),
+            asked: 0,
             changes: std::collections::HashMap::new(),
-            diff: None,
-            diffs: 0,
             rules: Vec::new(),
             opening: None,
             mcp_waiting: std::collections::HashMap::new(),
@@ -779,6 +692,7 @@ impl App {
             ahead: None,
             prepare_waited: false,
             pending: Vec::new(),
+            after_files: None,
             shells: 0,
             files: None,
             reading_kept: Arc::default(),
@@ -796,8 +710,7 @@ impl App {
             others_open: Vec::new(),
             others: Vec::new(),
             owner_spoke: false,
-            tells_sent: 0,
-            held: Vec::new(),
+            mail: Mail::default(),
             role: None,
             disguise: None,
             cache_mode,
@@ -805,7 +718,6 @@ impl App {
             keeper: None,
             warm_until: None,
             cache_seen: false,
-            held_since: None,
             held_shown: false,
             busy_since: None,
             live: crate::live::Live::default(),
@@ -827,14 +739,8 @@ impl App {
             news_shown: false,
             seen_state: None,
             seen_turns: 0,
-            waiting_models: Vec::new(),
-            answering: None,
-            declined: Vec::new(),
             team: Vec::new(),
             team_log: Arc::default(),
-            changed: Vec::new(),
-            changed_new: Vec::new(),
-            overlaps_told: std::collections::HashSet::new(),
             separators,
             separators_from,
             frame: 0,
@@ -943,7 +849,7 @@ impl App {
         self.last_side = None;
         // What waited for the other session is not this one's.
         self.queue.clear();
-        self.forget_models();
+        self.mail.forget();
         self.pending.clear();
         self.transcript = Transcript {
             thinking: self.transcript.thinking,
@@ -969,6 +875,7 @@ impl App {
         self.todos.clone_from(&session.todos);
         self.parts.host.todos(&self.todos);
         self.forget_views();
+        self.plan = crate::plan::Plan::of_kept(&session.conversation);
         self.cost = session.cost;
         self.usage = Usage::default();
         self.meter = crate::meter::Meter::default();
@@ -1103,43 +1010,16 @@ impl App {
     /// `/keychain` (T74): the Keychain for the commands Glut runs — its state and list, a program put on the list or
     /// taken off (kept in `~/.glut/keychain.json`), and the switch that opens it to every command for this session.
     fn keychain_command(&mut self, rest: &str) {
-        let keychain = self.parts.tools.keychain().clone();
-        let words: Vec<&str> = rest.split_whitespace().collect();
-        match words.as_slice() {
-            [] => {
-                let programs = keychain.programs().join(", ");
-                self.tell(if !keychain.is_open() {
-                    tr!(keychain_shut, programs = programs)
-                } else if keychain.kept_open() {
-                    tr!(keychain_open_kept, programs = programs)
-                } else {
-                    tr!(keychain_open_session, programs = programs)
-                });
-            }
-            ["open"] => {
-                keychain.set_session_open(true);
-                self.say(tr!(keychain_opened));
-            }
-            ["close"] => {
-                keychain.set_session_open(false);
-                self.say(tr!(keychain_closed));
-            }
-            [verb @ ("add" | "remove"), program @ ..] if !program.is_empty() => {
-                let add = *verb == "add";
-                let program = program.join(" ");
-                let shown = match glut::keychain::check_program(&program) {
-                    Ok(shown) => shown,
-                    Err(reason) => return self.transcript.note(reason, Tone::Fault),
-                };
-                match keychain.change(&self.parts.home, &program, add) {
-                    Ok(true) if add => self.say(tr!(keychain_added, program = shown)),
-                    Ok(true) => self.say(tr!(keychain_removed, program = shown)),
-                    Ok(false) if add => self.tell(tr!(keychain_listed_already, program = shown)),
-                    Ok(false) => self.tell(tr!(keychain_not_listed, program = shown)),
-                    Err(reason) => self.transcript.note(reason, Tone::Fault),
-                }
-            }
-            _ => self.tell(tr!(keychain_usage)),
+        let said = crate::said::keychain(&self.parts, rest);
+        self.word(said);
+    }
+
+    /// A command's answer: what is read stands in the stream, a change passes as a toast.
+    fn word(&mut self, said: Result<crate::said::Word, String>) {
+        match said {
+            Ok(crate::said::Word::Read(said)) => self.tell(said),
+            Ok(crate::said::Word::Changed(said)) => self.say(said),
+            Err(reason) => self.transcript.note(reason, Tone::Fault),
         }
     }
 
@@ -1267,159 +1147,37 @@ impl App {
                         .and_then(|args| args.get("path")?.as_str().map(str::to_owned))
                 });
                 if let Some(path) = path {
-                    // Spelled one way only (`./a.rs`, `src/../a.rs`, a link in the folder's path): two agents'
-                    // changes of one file are compared as one path.
-                    let joined = lexical(&self.parts.config.cwd.join(path));
-                    let full = std::fs::canonicalize(&joined).unwrap_or(joined);
-                    // What this agent changed lately, for the others to hear of an overlap (#142).
-                    self.changed.retain(|(old, _)| *old != full);
-                    self.changed.push((full.clone(), Instant::now()));
-                    let excess = self.changed.len().saturating_sub(MOST_CHANGED);
-                    self.changed.drain(..excess);
-                    self.changed_new.push(full.clone());
-                    if let Some(bridge) = &self.ide {
-                        let bridge = Arc::clone(bridge);
-                        tokio::spawn(async move { bridge.changed(&[full]).await });
-                    }
+                    // For the others to hear of an overlap (#142).
+                    let full = self.mail.files.wrote(&self.parts.config.cwd, &path);
+                    self.ide.wrote(full);
                 }
             }
             _ => {}
         }
     }
 
-    /// T64c: the question just opened as the editor's diff, where it is about one change of a file the editor can
-    /// show: the call it is about found by its tool and its path — exactly one, or none is shown —, the file read as
-    /// `edit_file` reads it (inside the working folder, through its guard, never through a link, no larger than a read
-    /// may be, held back by no read rule). The TUI's card stays; the first answer counts.
-    fn diff_of(&mut self, request: &AskRequest) {
-        let Some(bridge) = self.ide.clone() else {
-            return;
-        };
-        if request.tool == "lsp" {
-            return self.rename_diffs(request, bridge);
-        }
+    /// T64c: the question just opened as the editor's diff, where it is about one change of a file the editor can show.
+    /// The TUI's card stays; the first answer counts.
+    fn diff_of(&mut self, number: u64, request: &AskRequest) {
         let earlier = self
             .changes
             .values()
             .filter(|(name, _)| *name == request.tool)
             .filter_map(|(_, arguments)| serde_json::from_str::<serde_json::Value>(arguments).ok());
-        let Some(glut_app::ask::Proposed { old, new }) =
-            glut_app::ask::proposed(&self.parts, request, earlier)
-        else {
-            return;
-        };
-        self.diffs += 1;
-        // Unique across panes and windows: two Glut sessions may share one editor.
-        let id = format!("{}-{}-{}", std::process::id(), self.session.id, self.diffs);
-        self.diff = Some(OpenDiff {
-            ids: vec![id.clone()],
-            opened: Instant::now(),
-            tool: request.tool.clone(),
-            target: request.target.clone(),
-            proposed: Some(new.clone()),
-            based_on: old.clone(),
-        });
-        let title = match &request.from {
-            Some(from) => format!(
-                "{} · {}",
-                crate::transcript::clean(from),
-                crate::transcript::clean(&request.target)
-            ),
-            None => crate::transcript::clean(&request.target).to_string(),
-        };
-        let full = self.parts.config.cwd.join(&request.target);
-        let reports = self.reports.clone();
-        tokio::spawn(async move {
-            let outcome = bridge
-                .open_diff(&id, &full, old.as_deref(), &new, &title, true)
-                .await;
-            let _ = reports.send(Report::EditorDiff(id, outcome));
-        });
-    }
-
-    /// T91: a rename's question shows each file it changes as a diff of its own — as the rename would leave it, read
-    /// through the folder's guard before the question (`Gate::asked_arguments`), none where one file is held back;
-    /// past `RENAME_DIFFS` files the editor is only told to answer in Glut.
-    fn rename_diffs(&mut self, request: &AskRequest, bridge: Arc<crate::ide::Bridge>) {
-        let Some(gate) = self.parts.tools.gate() else {
-            return;
-        };
-        let Some(shown) = gate.asked_rename() else {
-            return;
-        };
-        let Some(files) = shown.get("rename").and_then(serde_json::Value::as_array) else {
-            if shown.get("tooMany").and_then(serde_json::Value::as_bool) == Some(true) {
-                let said = tr!(ide_rename_here).to_string();
-                tokio::spawn(async move { bridge.notify(&said).await });
-            }
-            return;
-        };
-        let text = |file: &serde_json::Value, field: &str| {
-            file.get(field)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        };
-        let mut shown_files = Vec::new();
-        for file in files {
-            let (Some(path), Some(old), Some(new)) = (
-                text(file, "path"),
-                text(file, "oldText"),
-                text(file, "newText"),
-            ) else {
-                return;
-            };
-            if gate.read_held_back(&path) || path.starts_with(['/', '~']) {
-                return;
-            }
-            shown_files.push((path, old, new));
-        }
-        self.diffs += 1;
-        let base = format!("{}-{}-{}", std::process::id(), self.session.id, self.diffs);
-        let ids: Vec<String> = (1..=shown_files.len())
-            .map(|at| format!("{base}-{at}"))
-            .collect();
-        self.diff = Some(OpenDiff {
-            ids: ids.clone(),
-            opened: Instant::now(),
-            tool: request.tool.clone(),
-            target: request.target.clone(),
-            proposed: None,
-            based_on: None,
-        });
-        for (id, (path, old, new)) in ids.into_iter().zip(shown_files) {
-            let title = format!("rename · {}", crate::transcript::clean(&path));
-            let full = self.parts.config.cwd.join(&path);
-            let (bridge, reports) = (Arc::clone(&bridge), self.reports.clone());
-            tokio::spawn(async move {
-                let outcome = bridge
-                    .open_diff(&id, &full, Some(&old), &new, &title, false)
-                    .await;
-                let _ = reports.send(Report::EditorDiff(id, outcome));
-            });
-        }
+        self.ide.show(
+            &self.parts,
+            &self.session.id,
+            number,
+            request,
+            earlier,
+            &self.reports,
+        );
     }
 
     /// T64c: a diff whose question was answered here (or went) closes in the editor — every tab of it.
     fn settle_diff(&mut self) {
-        if self.ask.is_some() {
-            return;
-        }
-        if let (Some(diff), Some(bridge)) = (self.diff.take(), &self.ide) {
-            Self::close_diffs(bridge, diff.ids);
-        }
-    }
-
-    /// Closes the editor's tabs `ids`.
-    fn close_diffs(bridge: &Arc<crate::ide::Bridge>, ids: Vec<String>) {
-        if ids.is_empty() {
-            return;
-        }
-        let bridge = Arc::clone(bridge);
-        tokio::spawn(async move {
-            for id in ids {
-                bridge.close_diff(&id).await;
-            }
-        });
+        let open = self.ask.as_ref().map(|ask| ask.number);
+        self.ide.keep(|question| Some(question) == open);
     }
 
     /// `/route` (T90): which hosts serve the model on OpenRouter; a change sets the model's routing anew.
@@ -1451,47 +1209,29 @@ impl App {
     /// T64c: the owner's editor as the window starts — the one that started Glut, else the one whose folder holds
     /// Glut's; several are asked about once, none is nothing to say.
     pub fn ide_start(&mut self) {
-        let mut fitting = crate::ide::fitting(&self.parts.home, &self.parts.config.cwd);
-        match fitting.len() {
-            0 => {}
-            1 => self.ide_connect(fitting.remove(0)),
-            _ => self.picker = Some(self.ide_picker(fitting)),
+        match self.ide.look(&self.parts.home, &self.parts.config.cwd) {
+            Look::Nothing => {}
+            Look::One(found) => self.ide.connect(found, self.reports.clone()),
+            Look::Several(fitting) => self.picker = Some(self.ide_picker(&fitting)),
         }
     }
 
-    /// Connects to the editor `found` in the background; the outcome comes back as a report.
-    fn ide_connect(&mut self, found: crate::ide::Found) {
-        self.ide_wanted = true;
-        let reports = self.reports.clone();
-        let name = found.ide.clone();
-        tokio::spawn(async move {
-            let made = crate::ide::Bridge::connect(found).await.map_err(|reason| {
-                tr!(
-                    ide_failed,
-                    ide = name,
-                    reason = crate::transcript::clean(&reason)
-                )
-                .to_string()
-            });
-            let _ = reports.send(Report::Ide(made));
-        });
+    /// The owner came back to the terminal: an editor may have been opened since. Among several nothing opens under
+    /// their hands — they are told how to pick one.
+    pub fn ide_again(&mut self) {
+        match self.ide.look(&self.parts.home, &self.parts.config.cwd) {
+            Look::Nothing => {}
+            Look::One(found) => self.ide.connect(found, self.reports.clone()),
+            Look::Several(_) => self.tell(tr!(ide_several)),
+        }
     }
 
-    fn ide_picker(&self, fitting: Vec<crate::ide::Found>) -> Picker {
+    fn ide_picker(&self, fitting: &[Found]) -> Picker {
         let items = fitting
-            .into_iter()
+            .iter()
             .map(|found| {
-                let folders = found
-                    .folders
-                    .iter()
-                    .map(|folder| crate::projects::shown_path(folder, &self.parts.home))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Item::plain(
-                    format!("{} :{}", crate::transcript::clean(&found.ide), found.port),
-                    crate::transcript::clean(&folders),
-                    Pick::Ide(found.port),
-                )
+                let (name, folders) = crate::ide::told_apart(found, &self.parts.home);
+                Item::plain(name, folders, Pick::Ide(found.port))
             })
             .collect();
         Picker::new(tr!(ide_title), items, None)
@@ -1502,24 +1242,19 @@ impl App {
     fn ide_command(&mut self, rest: &str) {
         match rest.trim() {
             "off" => {
-                self.ide_wanted = false;
-                self.parts.tools.editor().set(None);
-                self.ide = None;
+                self.ide.let_go(&self.parts);
                 self.tell(tr!(ide_off));
             }
             "on" => {
                 let mut fitting = crate::ide::fitting(&self.parts.home, &self.parts.config.cwd);
                 match fitting.len() {
                     0 => self.tell(tr!(ide_none)),
-                    1 => self.ide_connect(fitting.remove(0)),
-                    _ => self.picker = Some(self.ide_picker(fitting)),
+                    1 => self.ide.connect(fitting.remove(0), self.reports.clone()),
+                    _ => self.picker = Some(self.ide_picker(&fitting)),
                 }
             }
-            _ => match &self.ide {
-                Some(bridge) => {
-                    let name = crate::transcript::clean(&bridge.found.ide).to_string();
-                    self.tell(tr!(ide_now, ide = name));
-                }
+            _ => match self.ide.name() {
+                Some(name) => self.tell(tr!(ide_now, ide = name)),
                 None => self.tell(tr!(ide_none)),
             },
         }
@@ -1537,116 +1272,10 @@ impl App {
     /// `/secrets` (T58): what was hidden from the model in this session; `on|off`, `allow <n> [always]`,
     /// `add <name> <regex>`, `remove <name>` change the rules every pane masks by, kept in `~/.glut/secrets.json`.
     fn secrets_command(&mut self, rest: &str) {
-        let Some(masks) = self.parts.config.masks.clone() else {
-            return self.tell(tr!(secrets_hosted));
-        };
-        let home = self.parts.home.clone();
-        let rest = rest.trim();
-        let (word, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-        let rest = rest.trim();
-        if word.is_empty() {
-            return self.list_secrets(&masks);
-        }
-        let mut owner = match glut::masks::Owner::load(&home) {
-            Ok(owner) => owner,
-            Err(err) => return self.transcript.note(err.to_string(), Tone::Fault),
-        };
-        // What changed reaches the model with the owner's next message: it would else go on with the masked text it
-        // read before and never look again.
-        let mut note = None;
-        let said = match word {
-            "on" | "off" => {
-                let on = word == "on";
-                if masks.is_on() != on {
-                    note = Some(secrets_for_the_model(if on { Told::On } else { Told::Off }));
-                }
-                masks.set_on(on);
-                owner.mask = (!on).then_some(false);
-                if on {
-                    tr!(secrets_on)
-                } else {
-                    tr!(secrets_off)
-                }
-                .to_string()
-            }
-            "allow" => {
-                let (number, always) = rest.split_once(' ').unwrap_or((rest, ""));
-                let always = match always.trim() {
-                    "" => false,
-                    "always" => true,
-                    _ => return self.transcript.note(tr!(secrets_usage), Tone::Fault),
-                };
-                let Some(number) = number.parse::<u32>().ok() else {
-                    return self.transcript.note(tr!(secrets_usage), Tone::Fault);
-                };
-                let Some(print) = masks.allow(number) else {
-                    return self
-                        .transcript
-                        .note(tr!(secrets_no_such, n = number), Tone::Fault);
-                };
-                if !always {
-                    self.pending
-                        .push(Message::user(secrets_for_the_model(Told::Allowed(number))));
-                    return self.say(format!(
-                        "{} · {}",
-                        tr!(secrets_allowed, n = number),
-                        tr!(secrets_next_read)
-                    ));
-                }
-                note = Some(secrets_for_the_model(Told::Allowed(number)));
-                masks.allow_always(&print);
-                if !owner.allowed.contains(&print) {
-                    owner.allowed.push(print);
-                }
-                tr!(secrets_allowed_always, n = number).to_string()
-            }
-            "add" => {
-                let Some((name, regex)) = rest.split_once(' ') else {
-                    return self.transcript.note(tr!(secrets_usage), Tone::Fault);
-                };
-                let regex = regex.trim();
-                let compiled = match glut::masks::compile(regex) {
-                    Ok(compiled) => compiled,
-                    Err(reason) => {
-                        return self
-                            .transcript
-                            .note(tr!(secrets_bad_regex, reason = reason), Tone::Fault);
-                    }
-                };
-                owner.patterns.retain(|own| own.name != name);
-                owner.patterns.push(glut::masks::OwnPattern {
-                    name: name.to_owned(),
-                    regex: regex.to_owned(),
-                });
-                masks.remove_format(name);
-                masks.add_format(name, compiled);
-                tr!(secrets_added, name = name).to_string()
-            }
-            "remove" if !rest.is_empty() => {
-                let before = owner.patterns.len();
-                owner.patterns.retain(|own| own.name != rest);
-                let dropped = masks.remove_format(rest);
-                if owner.patterns.len() == before && !dropped {
-                    return self
-                        .transcript
-                        .note(tr!(secrets_no_format, name = rest), Tone::Fault);
-                }
-                tr!(secrets_removed, name = rest).to_string()
-            }
-            _ => return self.transcript.note(tr!(secrets_usage), Tone::Fault),
-        };
-        // The change holds for the session even when the file cannot keep it, so the model hears of it either way.
-        let said = match note {
-            Some(note) => {
-                self.pending.push(Message::user(note));
-                format!("{said} · {}", tr!(secrets_next_read))
-            }
-            None => said,
-        };
-        match owner.save(&home) {
-            Ok(()) => self.say(said),
-            Err(err) => self.transcript.note(err.to_string(), Tone::Fault),
-        }
+        let (said, note) = crate::said::secrets(&self.parts, rest);
+        // With the owner's next message: the model would else go on with the masked text it read before.
+        self.pending.extend(note.map(Message::user));
+        self.word(said);
     }
 
     /// `/folder`: the folders beside the working one (T60c), the owner's word for this session alone — listed alone,
@@ -1657,30 +1286,6 @@ impl App {
             Ok(said) => self.tell(said),
             Err(reason) => self.transcript.note(reason, Tone::Fault),
         }
-    }
-
-    /// `/secrets` alone: every value hidden in this session, by number, kind, length and where it was seen — never the
-    /// value.
-    fn list_secrets(&mut self, masks: &glut::masks::Masks) {
-        if !masks.is_on() {
-            return self.tell(tr!(secrets_off_now));
-        }
-        let hidden = masks.hidden();
-        if hidden.is_empty() {
-            return self.tell(tr!(secrets_none));
-        }
-        let mut text = tr!(secrets_heading).to_string();
-        for value in hidden {
-            text.push('\n');
-            text.push_str(&tr!(
-                secrets_row,
-                n = value.number,
-                kind = value.kind,
-                chars = value.chars,
-                seen = value.seen.join(", ")
-            ));
-        }
-        self.transcript.note(text, Tone::Quiet);
     }
 
     /// `/notify`: when the owner is told a turn ended or asks (T53), or — alone — what holds now.
@@ -1752,43 +1357,24 @@ impl App {
 
     /// `/loop` (T60a): where a loop ends by itself is kept here; a loop to start, stop or list is the screen's.
     fn loop_command(&mut self, rest: &str) {
-        use crate::looping::Command;
-        let home = self.parts.home.clone();
-        let limits = self.loop_limits();
-        match crate::looping::parse(rest) {
-            Err(reason) => self.transcript.note(reason, Tone::Fault),
-            Ok(Command::Rounds(None)) => self.tell(tr!(loop_rounds_now, n = limits.rounds)),
-            Ok(Command::Rounds(Some(n))) => match prefs::set_loop_rounds(&home, n) {
-                Ok(()) => self.say(tr!(loop_rounds_set, n = n)),
-                Err(reason) => self.transcript.note(reason, Tone::Fault),
-            },
-            Ok(Command::Budget(None)) => self.tell(tr!(
-                loop_budget_now,
-                usd = glut::lang::usd(limits.max_usd, 2)
-            )),
-            Ok(Command::Budget(Some(usd))) => match prefs::set_loop_max_usd(&home, usd) {
-                Ok(()) => self.say(tr!(loop_budget_set, usd = glut::lang::usd(usd, 2))),
-                Err(reason) => self.transcript.note(reason, Tone::Fault),
-            },
-            Ok(Command::Tokens(None)) => self.tell(tr!(
-                loop_tokens_now,
-                n = crate::looping::tokens_shown(
-                    crate::looping::Limits::of(&Prefs::load(&home), self.parts.loops, true)
-                        .max_tokens
-                        .unwrap_or_default()
-                )
-            )),
-            Ok(Command::Tokens(Some(n))) => match prefs::set_loop_max_tokens(&home, n) {
-                Ok(()) => self.say(tr!(loop_tokens_set, n = crate::looping::tokens_shown(n))),
-                Err(reason) => self.transcript.note(reason, Tone::Fault),
-            },
-            Ok(Command::Start(asked)) => {
+        use crate::looping::{Command, limit, parse};
+        let command = match parse(rest) {
+            Ok(command) => command,
+            Err(reason) => return self.transcript.note(reason, Tone::Fault),
+        };
+        let on_plan = self.engine.plan.is_some();
+        match limit(&command, &self.parts.home, self.parts.loops, on_plan) {
+            Some(Ok((said, true))) => return self.say(said),
+            Some(Ok((said, false))) => return self.tell(said),
+            Some(Err(reason)) => return self.transcript.note(reason, Tone::Fault),
+            None => {}
+        }
+        match command {
+            Command::Start(asked) => {
                 self.pane_request = Some(crate::panes::Request::LoopStart(asked));
             }
-            Ok(Command::Stop(name)) => {
-                self.pane_request = Some(crate::panes::Request::LoopStop(name))
-            }
-            Ok(Command::List) => self.pane_request = Some(crate::panes::Request::LoopList),
+            Command::Stop(name) => self.pane_request = Some(crate::panes::Request::LoopStop(name)),
+            _ => self.pane_request = Some(crate::panes::Request::LoopList),
         }
     }
 
@@ -1828,47 +1414,24 @@ impl App {
         {
             return self.send(first);
         }
-        // A request waiting behind a turn that did not finish waits for nobody's Enter here (#142): its asker hears
-        // so, and asks again if it still needs it.
-        if !answered {
-            let (requests, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting_models)
-                .into_iter()
-                .partition(|(message, _)| crate::tell::request_of(message).is_some());
-            // An answer waits for the owner's Enter, shown, rather than for a turn nobody starts (#142).
-            let (answers, rest): (Vec<_>, Vec<_>) = rest
-                .into_iter()
-                .partition(|(message, _)| is_answer(message));
-            for (message, _) in answers {
-                self.hold(message, tr!(held_answer));
-            }
-            self.waiting_models = rest;
-            self.declined.extend(
-                requests
-                    .iter()
-                    .filter_map(|(message, _)| crate::tell::request_of(message))
-                    .map(|token| (token, crate::requests::Unanswered::Unfinished)),
-            );
+        // Another model's message first (T36c, #142); the next queued one follows a turn that answered: after a stop, a
+        // failure or a limit it waits for Enter, or it would run into the same wall.
+        let steps = self.mail.after_turn(answered, &Sender::of(&self.parts));
+        let begins = steps.iter().any(|step| matches!(step, Step::Send(_)));
+        for step in steps {
+            self.step(step);
         }
-        // The next queued message follows a turn that answered; after a stop, a failure or a limit it waits for Enter,
-        // or it would run into the same wall.
-        // T36c: another model's message first — if this pane is still no wider than its sender was.
-        if answered && !self.waiting_models.is_empty() {
-            // An answer goes first and runs on this pane's own rights whatever it was granted meanwhile (#142): it
-            // asked. Behind a message held as wider it would wait for nobody.
-            let next = self
-                .waiting_models
-                .iter()
-                .position(|(message, _)| is_answer(message))
-                .unwrap_or(0);
-            let (message, sender) = self.waiting_models.remove(next);
-            if is_answer(&message) || self.no_wider_than(&sender) {
-                self.send(message);
-            } else {
-                self.hold(message, tr!(held_wider));
-            }
-        } else if answered && !self.queue.is_empty() {
+        if answered && !begins && !self.queue.is_empty() {
             let next = self.queue.remove(0);
             self.send(next);
+        }
+    }
+
+    /// What becomes of a message another agent wrote here (T36c).
+    fn step(&mut self, step: Step) {
+        match step {
+            Step::Send(message) => self.send(message),
+            Step::Hold { message, why } => self.hold(message, why),
         }
     }
 
@@ -1930,32 +1493,6 @@ impl App {
     /// The most steps a turn takes (T73b): what `/maxsteps` kept, else the owner's `maxTurns`, else 100.
     fn steps_now(&self) -> u32 {
         crate::said::steps_now(&self.parts)
-    }
-
-    /// Whether the language servers serve the turns (T62): what `/lsp` kept, else the owner's settings.
-    fn lsp_on(&self) -> bool {
-        Prefs::load(&self.parts.home)
-            .lsp
-            .unwrap_or(self.parts.config.diagnostics)
-    }
-
-    /// `/lsp` alone (T62): whether the servers serve, and each one of the session with how it stands.
-    fn show_lsp(&mut self) {
-        let switch = if self.lsp_on() { "on" } else { "off" };
-        let mut lines = vec![tr!(lsp_now, lsp = switch)];
-        match self.parts.config.servers.status() {
-            None => lines.push(tr!(lsp_busy).to_owned()),
-            Some(servers) if servers.is_empty() => lines.push(tr!(lsp_none).to_owned()),
-            Some(servers) => lines.extend(servers.into_iter().map(|(server, state)| {
-                let state = match state {
-                    glut::ServerState::Ready => tr!(lsp_ready),
-                    glut::ServerState::Indexing => tr!(lsp_indexing),
-                    glut::ServerState::Off => tr!(lsp_given_up),
-                };
-                format!("  {server}: {state}")
-            })),
-        }
-        self.tell(lines.join("\n"));
     }
 
     /// Whether Glut asks the model once to go on (T73): what `/nudge` kept, else the owner's settings.
@@ -2025,8 +1562,13 @@ impl App {
     fn send_with(&mut self, prompt: String, images: Vec<glut::images::Image>) {
         // Taken at once: a message that does not go now must not hide the next one.
         let shown_already = std::mem::take(&mut self.held_shown);
-        if prompt.trim().is_empty() || self.working() {
+        if prompt.trim().is_empty() {
             return;
+        }
+        // Nobody sends while it works; one that did would lose what the owner wrote.
+        if self.working() {
+            self.queue.push(prompt);
+            return self.say(tr!(queued_turn));
         }
         // T63: a message sent while the summary begun at typing is still made waits for it, as one sent during
         // `/compact` does — the turn then starts from the shorter conversation.
@@ -2072,7 +1614,7 @@ impl App {
         self.parts.log.follow(&self.session.id);
         self.parts.log.owner(&prompt);
         // A request's turn answers its asker (#142): the screen sends its last reply when it ends.
-        self.answering = crate::tell::request_of(&prompt);
+        self.mail.begins(&prompt);
         let cancel = Cancel::new();
         self.running = Some(cancel.clone());
         self.busy = Some(Busy::Turn);
@@ -2103,7 +1645,7 @@ impl App {
                 remind: self.nudges(),
                 steps: self.steps_now(),
                 rules: self.rules.clone(),
-                lsp: self.lsp_on(),
+                lsp: crate::said::lsp_on(&self.parts),
             },
             session::TurnInput::Message(prompt, images),
             cancel,
@@ -2120,7 +1662,7 @@ impl App {
         }
         self.go_on = false;
         // A run taken up again answers no request: none started it.
-        self.answering = None;
+        self.mail.answering = None;
         self.transcript.note(tr!(turn_resumed), Tone::Quiet);
         self.lend(Some(RESUMED_TURN.to_owned()));
         self.after_resume = then;
@@ -2143,7 +1685,7 @@ impl App {
                 remind: self.nudges(),
                 steps: self.steps_now(),
                 rules: self.rules.clone(),
-                lsp: self.lsp_on(),
+                lsp: crate::said::lsp_on(&self.parts),
             },
             session::TurnInput::Resume(run),
             cancel,
@@ -2478,7 +2020,9 @@ impl App {
                 let request_for_diff = request.clone();
                 // The gate holds its reason while its question is open: read now, the card keeps it.
                 let reason = self.parts.tools.gate().and_then(|gate| gate.asked_reason());
+                self.asked += 1;
                 self.ask = Some(OpenAsk {
+                    number: self.asked,
                     request,
                     reason,
                     reply,
@@ -2489,75 +2033,24 @@ impl App {
                     window: 0,
                 });
                 self.scroll = 0;
-                self.diff_of(&request_for_diff);
+                self.diff_of(self.asked, &request_for_diff);
             }
             // T64c: the owner answered in the editor — only the question still open, by the diff it showed.
-            Report::EditorDiff(id, outcome) => {
-                // One tab of a rename's closed unanswered: the others still ask.
-                if matches!(outcome, crate::ide::Outcome::Closed)
-                    && let Some(diff) = self.diff.as_mut()
-                    && diff.ids.len() > 1
-                    && diff.ids.contains(&id)
-                {
-                    diff.ids.retain(|other| *other != id);
-                    return;
-                }
-                let Some(mut diff) = self.diff.take_if(|diff| diff.ids.contains(&id)) else {
-                    return;
-                };
-                // The question is answered by this tab: a rename's other tabs close.
-                diff.ids.retain(|other| *other != id);
-                if let Some(bridge) = &self.ide {
-                    Self::close_diffs(bridge, std::mem::take(&mut diff.ids));
-                }
-                // Only the question the diff was opened for; an accept sooner than a person reads is no person's.
-                let same = self.ask.as_ref().is_some_and(|open| {
-                    open.request.tool == diff.tool && open.request.target == diff.target
-                });
-                let answer = match outcome {
-                    crate::ide::Outcome::Accepted(_) if diff.opened.elapsed() < ASK_SETTLE => {
-                        Some(Answer::Deny)
+            Report::EditorDiff(id, outcome) => match self.ide.answered(&id, outcome, &self.parts) {
+                Word::Answers(question, answer) => {
+                    if let Some(open) = self.ask.take_if(|open| open.number == question) {
+                        let _ = open.reply.send(answer);
                     }
-                    // T91: the owner changed the right side — their text is written, and the model told so.
-                    crate::ide::Outcome::Accepted(Some(text)) if same => {
-                        match (&diff.proposed, self.parts.tools.gate()) {
-                            (Some(proposed), Some(gate)) => {
-                                gate.answer_with_text(glut::permissions::OwnersText {
-                                    text,
-                                    proposed: proposed.clone(),
-                                    based_on: diff.based_on.clone(),
-                                });
-                                Some(Answer::Allow)
-                            }
-                            // A rename replaces the old name or nothing: what the owner changed is not what it would
-                            // do, so it is no yes — the card stays for the owner's answer.
-                            _ => {
-                                self.transcript.note(tr!(ide_rename_own), Tone::Fault);
-                                None
-                            }
-                        }
-                    }
-                    crate::ide::Outcome::Accepted(_) => Some(Answer::Allow),
-                    crate::ide::Outcome::Rejected => Some(Answer::Deny),
-                    crate::ide::Outcome::Closed => None,
-                };
-                if same
-                    && let Some(answer) = answer
-                    && let Some(open) = self.ask.take()
-                {
-                    let _ = open.reply.send(answer);
                 }
-            }
+                Word::OwnLines => self.transcript.note(tr!(ide_rename_own), Tone::Fault),
+                Word::Nothing => {}
+            },
             // T64c: what went along from the owner's editor, quiet under their message.
             Report::Editor(said) => self.transcript.note(said, Tone::Quiet),
-            Report::Ide(Ok(_)) if !self.ide_wanted => {}
             Report::Ide(Ok(bridge)) => {
-                let name = crate::transcript::clean(&bridge.found.ide).to_string();
-                self.parts.tools.editor().set(Some(
-                    Arc::clone(&bridge) as Arc<dyn glut::editor::EditorFiles>
-                ));
-                self.ide = Some(bridge);
-                self.say(tr!(ide_connected, ide = name));
+                if let Some(name) = self.ide.made(bridge, &self.parts) {
+                    self.say(tr!(ide_connected, ide = name));
+                }
             }
             Report::Ide(Err(reason)) => self.transcript.note(reason, Tone::Fault),
             Report::Done(outcome, conversation) => {
@@ -2822,35 +2315,31 @@ impl App {
                 to_model,
             } => {
                 // T58: what goes to the model is masked like a tool's result, and shown as it goes.
-                let (mut ran, mut command) = (ran, command);
-                if to_model && let Some(masks) = &self.parts.config.masks {
-                    let program = command.split_whitespace().next().unwrap_or_default();
-                    let at = format!("! {program}");
-                    // The command ran with what the owner typed; the model reads of it what it may.
-                    command = masks.mask(&command, &at).text;
-                    let masked = masks.mask(&ran.output, &at);
-                    if !masked.hidden.is_empty() {
-                        ran.output = masked.text;
+                let (ran, message) = if to_model {
+                    let told = crate::shell::told(&command, ran, self.parts.config.masks.as_ref());
+                    if !told.hidden.is_empty() {
                         self.transcript.take(&glut::Event::Masked {
                             turn: 0,
                             id: id.clone(),
-                            hidden: masked.hidden,
+                            hidden: told.hidden,
                         });
                     }
-                }
+                    (told.ran, Some(told.message))
+                } else {
+                    (ran, None)
+                };
                 self.transcript.take(&glut::Event::ToolResult {
                     turn: 0,
                     id,
                     name: "shell".into(),
                     ok: ran.ok,
-                    output: ran.output.clone(),
+                    output: ran.output,
                     truncated: false,
                 });
                 // The output joins the conversation as the owner's word: the model reads it with the next message
                 // (on_report puts it in once no turn holds the conversation).
-                if to_model {
-                    self.pending
-                        .push(Message::user(crate::shell::for_the_model(&command, &ran)));
+                if let Some(message) = message {
+                    self.pending.push(Message::user(message));
                     self.say(tr!(shell_to_model));
                 }
             }
@@ -2904,6 +2393,7 @@ impl App {
                         ),
                         Tone::Fine,
                     );
+                    self.files_came_back();
                     // T60c: the working folder is back; a folder beside it that is not is said, each one.
                     for what in missed {
                         self.transcript
@@ -2927,7 +2417,7 @@ impl App {
                 // The tab opened before its plugins did: once they are there, its keys are its own.
                 if self.tab == Tab::Plugins && self.panel_focus && !self.plugin_shelf.keys {
                     self.plugins_refresh();
-                    self.plugin_shelf.keys = self.plugin_shelf.len() > 0;
+                    self.plugin_shelf.keys = self.plugin_shelf.takes_keys();
                 }
             }
             Report::Key(step) => self.key_step(step),
@@ -2956,6 +2446,8 @@ impl App {
                             self.transcript
                                 .note(tr!(no_prices, model = engine.model_name()), Tone::Quiet);
                         }
+                        let same = self.engine.provider == engine.provider
+                            && self.engine.model_name() == engine.model_name();
                         self.engine = engine;
                         // Another model has a cache of its own: the old one's keeping ends, the life is asked anew.
                         self.forget_warm();
@@ -2967,8 +2459,11 @@ impl App {
                             self.transcript
                                 .note(tr!(choice_unkept, reason = reason), Tone::Quiet);
                         }
-                        // The new model has read nothing of this session yet: the window fills on its next call.
-                        self.context_used = 0;
+                        // A new model has read nothing of this session yet: the window fills on its next call. Only
+                        // its effort changed, and what is in it stays.
+                        if !same {
+                            self.context_used = 0;
+                        }
                         for note in notes {
                             self.transcript.note(note, Tone::Quiet);
                         }
@@ -3044,7 +2539,7 @@ impl App {
                     None => {
                         // A paste — a drop — of image files is the images (T45).
                         let home = self.parts.home.clone();
-                        match crate::pictures::pasted_paths(&text, Some(&home)) {
+                        match glut_app::pasted::image_paths(&text, Some(&home)) {
                             Some(paths) => {
                                 self.input_selection = None;
                                 self.input_keyed = false;
@@ -3526,16 +3021,10 @@ impl App {
             KeyCode::Esc
                 if self.running.is_none()
                     && self.input.is_empty()
-                    && !self.held.is_empty()
-                    && self
-                        .held_since
-                        .is_none_or(|since| since.elapsed() >= ASK_SETTLE) =>
+                    && !self.mail.held().is_empty()
+                    && self.mail.is_settled() =>
             {
-                let dropped = self.held.remove(0);
-                self.declined.extend(
-                    crate::tell::request_of(&dropped.message)
-                        .map(|token| (token, crate::requests::Unanswered::SetAside)),
-                );
+                self.mail.drop_held(None);
                 self.last_esc = None;
                 self.say(tr!(held_dropped));
             }
@@ -3846,7 +3335,7 @@ impl App {
         if let Some(command) = text.trim().strip_prefix('/') {
             let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
             if !name.is_empty() && !name.contains('/') {
-                if self.working() && waits(name, rest.trim()) {
+                if self.working() && (waits(name, rest.trim()) || self.names_skill(name)) {
                     self.transcript
                         .note(tr!(command_waits, name = name), Tone::Quiet);
                     return;
@@ -3929,12 +3418,9 @@ impl App {
         // Enter on an empty input lets a held message of another pane's model go on (T36c) — the owner read it in
         // the stream — before what waits in the queue (after a turn the owner stopped).
         if self.input.is_empty()
-            && !self.held.is_empty()
-            && self
-                .held_since
-                .is_none_or(|since| since.elapsed() >= ASK_SETTLE)
+            && self.mail.is_settled()
+            && let Some(next) = self.mail.let_in(None)
         {
-            let next = self.held.remove(0);
             self.owner_spoke = true;
             // The note it waited under says it is in now, in the hue of the pane it came from; the message is not shown
             // a second time below it.
@@ -3990,7 +3476,7 @@ impl App {
     /// The owner's words as they go (T58): masked when the owner chose so, else as typed.
     fn owners_words(&self, text: String, answer: Option<bool>) -> String {
         match (&self.parts.config.masks, answer) {
-            (Some(masks), Some(true)) => masks.mask(&text, YOUR_MESSAGE).text,
+            (Some(masks), Some(true)) => masks.mask(&text, session::YOUR_MESSAGE).text,
             _ => text,
         }
     }
@@ -4086,11 +3572,7 @@ impl App {
             let cwd = self.parts.config.cwd.clone();
             let reports = self.reports.clone();
             tokio::task::spawn_blocking(move || {
-                let found = axiomata_files::Root::dir(&cwd, axiomata_files::LinkPolicy::Contained)
-                    .ok()
-                    .and_then(|root| axiomata_files::index_files(&root).ok())
-                    .map_or((Vec::new(), false), |index| (index.files, index.truncated));
-                let _ = reports.send(Report::Files(found));
+                let _ = reports.send(Report::Files(glut_app::finder::files(&cwd)));
             });
         }
         self.picker = Some(self.file_picker());
@@ -4117,8 +3599,6 @@ impl App {
 
     /// Shift+Tab: plan → ask → build → auto → plan, from the next call on.
     fn cycle_mode(&mut self) {
-        // Another mode offers other tools: the kept head is no longer the next turn's.
-        self.forget_warm();
         if self.parts.mode_locked {
             return self.transcript.note(tr!(mode_locked), Tone::Fault);
         }
@@ -4127,6 +3607,8 @@ impl App {
         };
         let next = session::next_mode(gate.mode());
         gate.set_mode(next);
+        // Another mode offers other tools: the kept head is no longer the next turn's.
+        self.forget_warm();
         let mut what = match next {
             Mode::Plan => tr!(mode_plan).to_owned(),
             Mode::Default => tr!(mode_ask).to_owned(),
@@ -4187,9 +3669,7 @@ impl App {
                 // (#142).
                 self.parts.pane_link.set_doing(None);
                 self.parts.glut_notes.take();
-                self.changed.clear();
-                self.changed_new.clear();
-                self.overlaps_told.clear();
+                self.mail.files = Files::default();
                 self.forget_warm();
                 self.forget_prepared();
                 self.forget_masks();
@@ -4199,7 +3679,7 @@ impl App {
                 self.search = None;
                 self.pending.clear();
                 self.queue.clear();
-                self.forget_models();
+                self.mail.forget();
                 self.conversation.clear();
                 self.clear_todos();
                 self.forget_views();
@@ -4223,11 +3703,19 @@ impl App {
                 let provider = self.engine.provider.clone();
                 self.picker = Some(self.models_picker(Some(&provider), false));
             }
-            "model" => self.switch(
-                None,
-                Some(rest.to_owned()),
-                Some(self.engine.endpoint.effort),
-            ),
+            "model" => {
+                let in_use = &self.engine.provider;
+                let (provider, model) = glut_app::models::named(&self.parts.home, in_use, rest);
+                // A part of a name is none: those that hold it, to pick from.
+                if !glut_app::models::fitting(&self.parts.home, &provider, &model, 1).is_empty() {
+                    let mut picker = self.models_picker(Some(&provider), false);
+                    (picker.query, picker.selected) = (model, 0);
+                    self.picker = Some(picker);
+                    return;
+                }
+                let other = (provider != *in_use).then_some(provider);
+                self.switch(other, Some(model), Some(self.engine.endpoint.effort));
+            }
             "provider" if rest == "key" || rest.starts_with("key ") => {
                 self.provider_key(rest.strip_prefix("key").unwrap_or_default().trim())
             }
@@ -4371,10 +3859,19 @@ impl App {
             "loop" => self.loop_command(rest),
             "schedule" => self.schedule_command(rest),
             "plugins" => {
+                let source = match rest.split_once(char::is_whitespace) {
+                    Some(("add", source)) => Some(source.trim()),
+                    None if rest.is_empty() => None,
+                    _ => return self.tell(tr!(plugins_usage)),
+                };
                 self.plugin_shelf.retry();
-                self.open_tab(Tab::Plugins)
+                self.open_tab(Tab::Plugins);
+                if let Some(source) = source {
+                    let home = self.parts.home.clone();
+                    self.plugin_shelf.add(source, &home, &self.reports);
+                }
             }
-            "bg" => match crate::panes::parse_background(rest) {
+            "bg" => match crate::panes::parse_background(rest, &self.parts.config.agents) {
                 Ok(request) => self.pane_request = Some(request),
                 Err(reason) => self.transcript.note(reason, Tone::Fault),
             },
@@ -4408,9 +3905,9 @@ impl App {
                 _ => self.say(tr!(sessions_usage)),
             },
             "name" => self.pane_request = Some(crate::panes::Request::Name(rest.to_owned())),
-            "send" => match crate::panes::parse_send(rest) {
-                Ok(request) => self.pane_request = Some(request),
-                Err(reason) => self.transcript.note(reason, Tone::Fault),
+            "send" => match crate::team::parse_send(rest) {
+                Some(send) => self.pane_request = Some(crate::panes::Request::Send(send)),
+                None => self.transcript.note(tr!(send_usage), Tone::Fault),
             },
             "steps" => self.read_steps(),
             "rewind" => self.open_rewind(),
@@ -4479,18 +3976,10 @@ impl App {
                 Err(reason) => self.transcript.note(reason, Tone::Fault),
             },
             "clean" => self.clean_command(rest),
-            "lsp" => match rest {
-                "on" | "off" => match prefs::set_lsp(&self.parts.home, rest == "on") {
-                    Ok(()) if rest == "on" => self.say(tr!(lsp_on)),
-                    Ok(()) => {
-                        // Off ends the servers at once: their memory and their processes go with them.
-                        self.parts.config.servers.stop();
-                        self.say(tr!(lsp_off));
-                    }
-                    Err(reason) => self.transcript.note(reason, Tone::Fault),
-                },
-                _ => self.show_lsp(),
-            },
+            "lsp" => {
+                let said = crate::said::lsp(&self.parts, rest);
+                self.word(said);
+            }
             "update" => self.update_command(rest),
             "news" => self.tell(crate::version::news_text()),
             "nudge" => match crate::said::nudge(&self.parts, rest) {
@@ -4532,9 +4021,15 @@ impl App {
                     .transcript
                     .note(tr!(thinking_unknown, word = other), Tone::Fault),
             },
-            other => self
-                .transcript
-                .note(tr!(no_command, name = other), Tone::Fault),
+            name if self.names_skill(name) => self.skill(line),
+            other => {
+                self.transcript
+                    .note(tr!(no_command, name = other), Tone::Fault);
+                // A slip of the finger costs no text: it stands in the input again.
+                if self.input.is_empty() {
+                    self.input.insert_text(&format!("/{line}"));
+                }
+            }
         }
     }
 
@@ -4734,6 +4229,14 @@ impl App {
 
     /// `/skill` (T37c): alone the skills to pick from; with a name the skill runs — the model loads it with the `skill`
     /// tool, so a maker skill brings `glut_file` for the rest of the conversation — on what follows the name.
+    /// Whether `/{name}` starts a skill: one of the session's, where no command of Glut's has the name.
+    fn names_skill(&self, name: &str) -> bool {
+        self.parts.skills.iter().any(|(known, _)| known == name)
+            && !crate::commands::COMMANDS
+                .iter()
+                .any(|command| command.name == name)
+    }
+
     fn skill(&mut self, rest: &str) {
         let (name, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         if name.is_empty() {
@@ -4775,7 +4278,7 @@ impl App {
                 Tone::Fault,
             );
         }
-        self.send(skill_prompt(name, text));
+        self.send(crate::said::skill_prompt(name, text));
     }
 
     /// A `pick_model` whose list is no longer on the screen (another list, a dialog, a stop took its place) is
@@ -4991,6 +4494,13 @@ impl App {
                 Ok(()) => self.say(tr!(runs_started, name = name)),
                 Err(reason) => self.transcript.note(reason, Tone::Fault),
             },
+            Act::Stop(name) => {
+                match crate::scheduled::stop(&home, &name) {
+                    Ok(said) => self.say(said),
+                    Err(reason) => self.transcript.note(reason, Tone::Fault),
+                }
+                self.runs.stale();
+            }
             Act::Hold(name, paused) => {
                 match crate::scheduled::hold(&home, &name, paused, crate::schedule::system()) {
                     Ok(said) => self.say(said),
@@ -5020,7 +4530,7 @@ impl App {
     }
 
     /// `/schedule` (T60b): the Runs tab; `list` the plans in the stream; `add …` as `glut schedule add`, in this
-    /// session's folder; `run|pause|resume|remove <name>`.
+    /// session's folder; `run|stop|pause|resume|remove <name>`.
     fn schedule_command(&mut self, rest: &str) {
         let home = self.parts.home.clone();
         let (word, name) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
@@ -5042,6 +4552,7 @@ impl App {
                 })
                 .and_then(|()| crate::scheduled::run_beside(name))
                 .map(|()| tr!(runs_started, name = name)),
+            ("stop", name) if !name.is_empty() => crate::scheduled::stop(&home, name),
             ("pause", name) if !name.is_empty() => {
                 crate::scheduled::hold(&home, name, true, agents)
             }
@@ -5087,7 +4598,7 @@ impl App {
 
     /// The size a guide has after the `/init` turn: until it grows beyond it, it is not pointed out again (T42).
     fn keep_guide_checked(&mut self, path: &std::path::Path) {
-        let Some(bytes) = crate::guides::size(path) else {
+        let Some(bytes) = glut_app::guides::size(path) else {
             return;
         };
         let key = path.display().to_string();
@@ -5099,21 +4610,7 @@ impl App {
 
     /// What the Meter tab says of the guides grown too large, as they are now (T42).
     pub fn guide_warnings(&self) -> Vec<String> {
-        crate::guides::too_large(
-            &self.parts.guide_paths,
-            self.parts.guide_warn_bytes,
-            &self.guide_checked,
-        )
-        .iter()
-        .map(|large| {
-            let nearest = self
-                .parts
-                .guide_paths
-                .last()
-                .map(std::path::PathBuf::as_path);
-            crate::guides::note(large, &self.parts.config.cwd, nearest)
-        })
-        .collect()
+        glut_app::guides::warnings(&self.parts, &self.guide_checked)
     }
 
     /// Shows or hides the side panel, and keeps the choice.
@@ -5213,77 +4710,12 @@ impl App {
 
     /// The window and the turn's standing, for the Meter tab and the header.
     pub fn meter_window(&self) -> crate::meter::Window {
-        let config = &self.parts.config;
-        let compacts_at = self
-            .engine
-            .window
-            .filter(|_| config.compaction.auto)
-            .map(|(window, _)| glut::compact_from(window, config.max_output_tokens));
-        // A budget holds per run, and a turn is one: what the turn under way (or the last) spent counts against it.
-        let budget = &config.budget;
-        let turn = self.meter.turns.last();
-        let spent_tokens = turn.map_or(0, |turn| turn.usage.budgeted_tokens());
-        let budget = match (budget.max_tokens, budget.max_usd) {
-            (Some(max), _) => Some(tr!(
-                budget_tokens_left,
-                left = crate::meter::tokens(max.saturating_sub(spent_tokens)),
-                max = crate::meter::tokens(max)
-            )),
-            // Glut counts money only with the budget's prices.
-            (None, Some(max)) if budget.prices.is_some() => Some(tr!(
-                budget_money_left,
-                left = glut::lang::usd(
-                    (max - turn.and_then(|turn| turn.cost).unwrap_or(0.0)).max(0.0),
-                    2
-                ),
-                max = glut::lang::usd(max, 2)
-            )),
-            (None, Some(max)) => Some(tr!(budget_uncounted, max = glut::lang::usd(max, 2))),
-            (None, None) => None,
-        };
-        crate::meter::Window {
-            used: self.context_used,
-            window: self.engine.window,
-            compacts_at,
-            effort: self.engine.endpoint.effort.map(|effort| effort.to_string()),
-            budget,
-            usage: self.usage,
-            cost: self.cost,
-            plan: match (self.engine.signed_in, self.engine.plan) {
-                (true, _) => Some(tr!(
-                    meter_plan,
-                    page = glut::subscription::chatgpt::USAGE_PAGE
-                )),
-                (false, Some(known)) => Some(tr!(meter_plan_named, name = known.name)),
-                (false, None) => None,
-            },
-        }
-    }
-
-    /// How the session is guarded now, for the Gate tab.
-    pub fn guard_facts(&self) -> (String, Option<bool>, Vec<String>, (usize, usize, usize)) {
-        let gate = self.parts.tools.gate();
-        let mode = gate.map_or("none", |gate| session::mode_label(gate.mode()));
-        let sandbox = self
-            .parts
-            .config
-            .sandbox
-            .as_ref()
-            .filter(|sandbox| sandbox.enabled)
-            .map(|_| glut::sandbox::available());
-        let granted = gate.map(|gate| gate.granted()).unwrap_or_default();
-        let given: Vec<&String> = granted.iter().flat_map(|given| &given.rules).collect();
-        let rules = gate.map(|gate| gate.rules()).unwrap_or_default();
-        // The settings' allow rules: those an "always" answer added are counted under it.
-        let allow = rules.allow.len().saturating_sub(given.len());
-        (
-            mode.to_owned(),
-            sandbox,
-            granted
-                .into_iter()
-                .map(|given| given.rules.join(", "))
-                .collect(),
-            (allow, rules.ask.len(), rules.deny.len()),
+        crate::meter::Window::of(
+            &self.parts.config,
+            &self.engine,
+            &self.meter,
+            self.context_used,
+            (self.usage, self.cost),
         )
     }
 
@@ -5367,24 +4799,28 @@ impl App {
 
     /// The owner's messages of this session, newest first, to go back to before one (Esc Esc).
     fn rewind_picker(&self) -> Picker {
+        let kept = rewind::kept_runs(&self.parts);
         let items: Vec<Item> = self
             .session
             .marks
             .iter()
             .enumerate()
             .rev()
-            .map(|(at, mark)| {
-                let detail = match (mark.at.is_some(), self.files_run(at).is_some()) {
+            .filter_map(|(at, mark)| {
+                let reach = rewind::reach(&self.session.marks, &kept, at);
+                let detail = match (reach.talk, reach.files.is_some()) {
                     (true, true) => tr!(rewind_files_changed),
+                    (true, false) if reach.lost => tr!(rewind_files_lost),
                     (true, false) => tr!(rewind_no_file_changed),
                     (false, true) => tr!(rewind_compacted_files),
-                    (false, false) => tr!(rewind_compacted_nothing),
+                    // Nothing leads back there.
+                    (false, false) => return None,
                 };
-                Item::plain(
+                Some(Item::plain(
                     crate::transcript::clean(&mark.prompt),
                     detail,
                     Pick::RewindTo(at),
-                )
+                ))
             })
             .collect();
         let title = if items.is_empty() {
@@ -5400,8 +4836,9 @@ impl App {
     /// fork from there.
     fn rewind_how(&self, mark: usize) -> Picker {
         let mut items = Vec::new();
-        let files = self.files_run(mark).is_some();
-        let talk = self.session.marks[mark].at.is_some();
+        let kept = rewind::kept_runs(&self.parts);
+        let reach = rewind::reach(&self.session.marks, &kept, mark);
+        let (talk, files) = (reach.talk, reach.files.is_some());
         let choice = |label: &str, detail: &str, conversation, files| {
             Item::plain(
                 label,
@@ -5452,37 +4889,40 @@ impl App {
         Picker::new(title, items, None)
     }
 
-    /// The first run at or after mark `mark` that took a snapshot still kept: its first one is the folder before
-    /// that message (no run between changed a file).
-    fn files_run(&self, mark: usize) -> Option<String> {
-        let root = self.parts.config.snapshots.as_ref()?;
-        let kept = glut::snapshot::runs(root, &self.parts.config.cwd);
-        self.session.marks[mark..]
-            .iter()
-            .filter_map(|later| later.run.clone())
-            .find(|run| kept.iter().any(|record| &record.run == run))
+    /// The files are back: what follows of it, where the session is still theirs.
+    fn files_came_back(&mut self) {
+        let Some((_, after)) = self
+            .after_files
+            .take()
+            .filter(|(session, _)| *session == self.session.id)
+        else {
+            return;
+        };
+        if after.branch {
+            self.session.branch_files = None;
+        }
+        self.pending.extend(after.told);
+        self.keep();
     }
 
     /// Puts the files back to before `step` of `run` (its start for `None`), the folder as it was just now kept aside
     /// first in a run of its own — named `kept_as` where a rewind's branch named it already; the outcome comes back as
     /// a report.
-    fn restore_files(&self, run: String, step: Option<u32>, kept_as: Option<String>) {
+    fn restore_files(
+        &mut self,
+        run: String,
+        step: Option<u32>,
+        kept_as: Option<String>,
+        after: rewind::After,
+    ) {
         let Some(root) = self.parts.config.snapshots.clone() else {
             return;
         };
+        self.after_files = Some((self.session.id.clone(), after));
         let cwd = self.parts.config.cwd.clone();
         let reports = self.reports.clone();
         tokio::task::spawn_blocking(move || {
-            // T60c: the folders beside the working one the run recorded too go back with it.
-            let beside = glut::snapshot::beside_of(&root, &cwd, &run);
-            let kept = match &kept_as {
-                Some(name) => glut::snapshot::keep_as(&root, &cwd, &beside, name),
-                None => glut::snapshot::keep_now(&root, &cwd, &beside),
-            };
-            let restored = kept.and_then(|kept| {
-                glut::snapshot::restore_all(&root, &cwd, &run, step)
-                    .map(|(commit, missed)| (commit, kept, missed))
-            });
+            let restored = rewind::restore(&root, &cwd, &run, step, kept_as.as_deref());
             let _ = reports.send(Report::Restored(restored));
         });
     }
@@ -5494,14 +4934,7 @@ impl App {
             return;
         };
         let cwd = self.parts.config.cwd.clone();
-        let beside: Vec<std::path::PathBuf> = self
-            .parts
-            .tools
-            .folders()
-            .list()
-            .iter()
-            .map(|folder| folder.real().to_path_buf())
-            .collect();
+        let beside = rewind::beside(&self.parts);
         tokio::task::spawn_blocking(move || {
             // A folder that cannot be kept leaves a branch without files: opening it then asks nothing.
             let _ = glut::snapshot::keep_as(&root, &cwd, &beside, &run);
@@ -5520,45 +4953,22 @@ impl App {
     /// rewind cuts is lost. Its files' run is named here, before it is taken, so the branch is written once and never
     /// again from another thread: the undo's own run where the files go back (`files`), else a branch run `glut undo`
     /// passes over. `None` where sessions are not kept or nothing would be cut; else the branch's run (`None` without
-    /// snapshots).
-    fn keep_branch(&mut self, at: usize, files: bool) -> Option<Option<String>> {
+    /// snapshots). `Err`: it could not be kept, and nothing may be cut.
+    fn keep_branch(&self, at: usize, files: bool) -> Result<Option<Option<String>>, String> {
         if !self.parts.keep_sessions || at >= self.conversation.len() {
-            return None;
+            return Ok(None);
         }
-        let mut branch = self.new_session();
-        branch.parent = Some(self.session.id.clone());
-        branch.project.clone_from(&self.session.project);
-        let base = if self.session.title.is_empty() {
-            self.session
-                .marks
-                .first()
-                .map(|mark| crate::store::title_of(&mark.prompt))
-                .unwrap_or_default()
-        } else {
-            self.session
-                .title
-                .trim_end_matches(BRANCH_SUFFIX)
-                .to_owned()
-        };
-        branch.title = format!("{base}{BRANCH_SUFFIX}");
-        branch.conversation.clone_from(&self.conversation);
-        branch.marks.clone_from(&self.session.marks);
-        branch.todos.clone_from(&self.todos);
-        branch.branch_files = self.parts.config.snapshots.as_ref().map(|_| {
-            if files {
-                format!("before-undo-{}", branch.id)
-            } else {
-                format!("{}{}", glut::snapshot::BRANCH_RUN, branch.id)
-            }
-        });
-        match branch.save(&self.parts.home) {
-            Ok(()) => Some(branch.branch_files),
-            Err(reason) => {
-                self.transcript
-                    .note(tr!(session_unkept, reason = reason), Tone::Fault);
-                None
-            }
-        }
+        let snapshots = self.parts.config.snapshots.is_some();
+        let mut branch = rewind::branch(
+            self.new_session(),
+            &self.session,
+            &self.conversation,
+            &self.todos,
+            files,
+            snapshots,
+        );
+        branch.save(&self.parts.home)?;
+        Ok(Some(branch.branch_files))
     }
 
     /// Asks, as a branch a rewind cut off opens, whether its files come back as the branch left them — "no" first:
@@ -5567,16 +4977,10 @@ impl App {
         let Some(run) = self.session.branch_files.clone() else {
             return;
         };
-        let Some(root) = self.parts.config.snapshots.as_ref() else {
-            return;
-        };
-        if self.parts.config.cwd.canonicalize().is_err() {
+        if self.parts.config.snapshots.is_none() || self.parts.config.cwd.canonicalize().is_err() {
             return;
         }
-        let kept = glut::snapshot::runs(root, &self.parts.config.cwd)
-            .iter()
-            .any(|record| record.run == run);
-        if !kept {
+        if !rewind::branch_kept(&self.parts, &run) {
             // Cleaned away since (`glut clean`), or never taken: nothing left to ask about.
             self.session.branch_files = None;
             self.save_session();
@@ -5606,17 +5010,15 @@ impl App {
         if run.is_some() && self.working() {
             return self.transcript.note(tr!(rewind_waits), Tone::Quiet);
         }
-        self.session.branch_files = None;
-        self.save_session();
-        if let Some(run) = run {
-            self.restore_files(run, None, None);
-            self.pending.push(Message::user(
-                "(I put the folder's files back as this conversation left them: what you read or changed since may \
-                 no longer be there.)"
-                    .to_owned(),
-            ));
-            self.keep();
-        }
+        let Some(run) = run else {
+            self.session.branch_files = None;
+            return self.save_session();
+        };
+        let after = rewind::After {
+            told: Some(rewind::branch_back()),
+            branch: true,
+        };
+        self.restore_files(run, None, None, after);
     }
 
     /// Writes the session as it stands, nothing of the screen's taken into it (unlike [`App::keep`]).
@@ -5629,39 +5031,10 @@ impl App {
                 .note(tr!(session_unkept, reason = reason), Tone::Fault);
         }
     }
-    /// The owner's message at `at` (or after it), to put back in the input.
-    /// The images of the owner's message at or after `at`, to give back with its text.
-    fn images_at(&self, at: usize) -> Vec<glut::images::Image> {
-        self.conversation
-            .get(at..)
-            .and_then(|rest| {
-                rest.iter()
-                    .find(|message| message.role == glut::model::Role::User)
-            })
-            .map(|message| message.images.clone())
-            .unwrap_or_default()
-    }
-
-    fn message_at(&self, at: usize) -> String {
-        self.conversation
-            .get(at..)
-            .and_then(|rest| {
-                rest.iter()
-                    .find(|message| message.role == glut::model::Role::User)
-            })
-            .and_then(|message| message.content.clone())
-            .unwrap_or_default()
-    }
 
     /// Goes back to before mark `mark`: the conversation cut there (its message back in the input to edit), the files
     /// put back from the snapshot — or one of the two.
     fn rewind(&mut self, mark: usize, conversation: bool, files: bool) {
-        self.forget_prepared();
-        if conversation {
-            self.forget_warm();
-            self.side = None;
-            self.last_side = None;
-        }
         if self.working() {
             return self.transcript.note(tr!(rewind_waits), Tone::Quiet);
         }
@@ -5675,27 +5048,37 @@ impl App {
         // What the rewind cuts off stays, as a session of its own with its files (G1).
         let branch = at
             .filter(|_| conversation)
-            .and_then(|at| self.keep_branch(at, files));
-        if files {
-            match self.files_run(mark) {
-                Some(run) => self.restore_files(run, None, branch.clone().flatten()),
-                None => self.transcript.note(tr!(no_snapshot), Tone::Quiet),
+            .map_or(Ok(None), |at| self.keep_branch(at, files));
+        let branch = match branch {
+            Ok(branch) => branch,
+            Err(reason) => {
+                return self
+                    .transcript
+                    .note(tr!(session_unkept, reason = reason), Tone::Fault);
             }
-            // A conversation that stays is told: the model must not trust what it read of the files before.
-            if !conversation {
-                self.pending.push(Message::user(format!(
-                    "(I put the folder's files back as they were before my message \"{}\": what you read or \
-                     changed since may no longer be there.)",
-                    target.prompt
-                )));
-                self.keep();
+        };
+        if files {
+            let kept = rewind::kept_runs(&self.parts);
+            match rewind::reach(&self.session.marks, &kept, mark).files {
+                Some(run) => {
+                    // A conversation that stays is told: the model must not trust what it read of the files before.
+                    let told = (!conversation).then(|| rewind::files_back(&target.prompt));
+                    let after = rewind::After {
+                        told,
+                        branch: false,
+                    };
+                    self.restore_files(run, None, branch.clone().flatten(), after);
+                }
+                None => self.transcript.note(tr!(no_snapshot), Tone::Quiet),
             }
         }
         let Some(at) = at.filter(|_| conversation) else {
             return;
         };
-        let message = self.message_at(at);
-        let images = self.images_at(at);
+        self.forget_prepared();
+        self.forget_warm();
+        (self.side, self.last_side) = (None, None);
+        let (message, images) = rewind::written_at(&self.conversation, at);
         self.conversation.truncate(at);
         self.session.marks.truncate(mark);
         self.session.conversation.clone_from(&self.conversation);
@@ -5706,8 +5089,8 @@ impl App {
         self.transcript.replay(&self.session);
         self.selection = None;
         self.search = None;
-        self.queue.clear();
-        self.forget_models();
+        // What waits is the owner's and goes only by their word: it stays.
+        self.mail.forget();
         self.clear_todos();
         self.forget_views();
         self.last_turn = None;
@@ -5735,28 +5118,13 @@ impl App {
         if self.working() {
             return self.transcript.note(tr!(fork_waits), Tone::Quiet);
         }
-        let Some(target) = self.session.marks.get(mark).cloned() else {
-            return;
-        };
-        let Some(at) = target.at.filter(|at| *at <= self.conversation.len()) else {
+        let new = self.new_session();
+        let Some(fork) = rewind::fork(new, &self.session, &self.conversation, mark) else {
             return self.transcript.note(tr!(fork_compacted), Tone::Fault);
         };
         self.keep();
-        let mut fork = self.new_session();
-        fork.parent = Some(self.session.id.clone());
-        fork.project.clone_from(&self.session.project);
-        // A fork is named for what it began from; a fork of a fork is no "(fork) (fork)".
-        let base = if self.session.title.is_empty() {
-            target.prompt.clone()
-        } else {
-            self.session.title.trim_end_matches(" (fork)").to_owned()
-        };
-        fork.title = format!("{base} (fork)");
-        fork.cost = None;
-        fork.conversation = self.conversation[..at].to_vec();
-        fork.marks = self.session.marks[..mark].to_vec();
-        let message = self.message_at(at);
-        let images = self.images_at(at);
+        let at = fork.conversation.len();
+        let (message, images) = rewind::written_at(&self.conversation, at);
         self.open(fork);
         self.keep();
         if self.input.is_empty() {
@@ -5807,19 +5175,28 @@ impl App {
             Action::Reject {
                 path,
                 hunk,
-                created,
+                fate,
                 why,
             } => {
                 if self.working() {
                     return self.transcript.note(tr!(hunk_waits), Tone::Quiet);
                 }
-                match self.put_back(&path, &hunk, created) {
-                    Ok(()) => {
-                        self.pending
-                            .push(Message::user(crate::review::for_the_model(
-                                true, &path, &hunk, &why,
-                            )));
-                        self.keep();
+                let hunks = [hunk];
+                // A file the change made goes whole, and may be the owner's own: it is kept first.
+                if fate == crate::review::Fate::Created
+                    && let Some(root) = self.parts.config.snapshots.as_ref()
+                {
+                    match glut_app::review::keep_before(root, &self.parts.config.cwd) {
+                        Ok(run) => self
+                            .transcript
+                            .note(tr!(file_kept_as, run = run), Tone::Quiet),
+                        Err(reason) => return self.say(&reason),
+                    }
+                }
+                match glut_app::review::put_back_in(&self.parts.config.cwd, &path, &hunks, fate) {
+                    Ok(before) => {
+                        let told = self.tell_reviewed(true, &path, &hunks, &why);
+                        self.review.undo.push((before, told));
                         self.say(tr!(hunk_put_back));
                         let scope = self.review.scope.unwrap_or(crate::review::Scope::Turn);
                         self.open_review(scope);
@@ -5827,67 +5204,59 @@ impl App {
                     Err(reason) => self.say(&reason),
                 }
             }
+            Action::Undo => self.undo_reject(),
             Action::Comment { path, hunk, text } => {
                 self.review.commented(&path, &hunk);
-                self.pending
-                    .push(Message::user(crate::review::for_the_model(
-                        false, &path, &hunk, &text,
-                    )));
-                self.keep();
+                self.tell_reviewed(false, &path, &[hunk], &text);
                 self.say(tr!(comment_sent));
             }
         }
     }
 
-    /// Puts one hunk of `path` back, through the folder's guard: never out of the folder, never through a link, and
-    /// only where the file still reads as the change left it. A file the change made goes once it is empty again.
-    fn put_back(
-        &self,
-        path: &str,
-        hunk: &crate::review::Hunk,
-        created: bool,
-    ) -> Result<(), String> {
-        use axiomata_files::{LinkPolicy, MAX_READ_BYTES, MAX_WRITE_BYTES, Root};
-        let root = Root::dir(&self.parts.config.cwd, LinkPolicy::Contained)
-            .map_err(|err| err.to_string())?;
-        // The old text may be a model's from an earlier turn: never into a protected place, through a link or into
-        // a file with other names.
-        glut::tools::files::guard_owner_write(&root, path)?;
-        let file = match axiomata_files::read_text(&root, path, MAX_READ_BYTES) {
-            Ok(file) => Some(file),
-            Err(axiomata_files::FilesError::NotFound { .. }) => None,
-            Err(err) => return Err(tr!(cannot_put_back, path = path, reason = err)),
-        };
-        let text = crate::review::put_back(file.as_ref().map(|file| file.content.as_str()), hunk)?;
-        let gone =
-            |err: axiomata_files::FilesError| tr!(cannot_put_back, path = path, reason = err);
-        match file {
-            Some(file) if created && text.is_empty() => {
-                // Deleted only as it was read: a write in between is not lost.
-                if axiomata_files::current_version(&root, path).map_err(gone)? != Some(file.version)
-                {
-                    return Err(tr!(review_changed_since).into());
-                }
-                axiomata_files::delete(&root, path).map_err(gone)
-            }
-            Some(file) => {
-                axiomata_files::write_text(&root, path, &text, Some(&file.version), MAX_WRITE_BYTES)
-                    .map(|_| ())
-                    .map_err(gone)
-            }
-            None => {
-                // A file the change deleted comes back only where nothing stands now.
-                if axiomata_files::current_version(&root, path)
-                    .map_err(gone)?
-                    .is_some()
-                {
-                    return Err(tr!(review_changed_since).into());
-                }
-                axiomata_files::write_text(&root, path, &text, None, MAX_WRITE_BYTES)
-                    .map(|_| ())
-                    .map_err(gone)
-            }
+    /// The hunk put back last goes into its file again, where nobody changed that since; the model hears nothing of
+    /// either, or of both where it read the first already.
+    fn undo_reject(&mut self) {
+        if self.working() {
+            return self.transcript.note(tr!(hunk_waits), Tone::Quiet);
         }
+        let Some((before, told)) = self.review.undo.pop() else {
+            return self.say(tr!(hunk_nothing_undone));
+        };
+        if let Err(reason) = before.back(&self.parts.config.cwd) {
+            self.say(&reason);
+            // Somebody's work since stays; anything else may go another time.
+            if reason != tr!(review_changed_since) {
+                self.review.undo.push((before, told));
+            }
+            return;
+        }
+        let same = |message: &Message| message.content.as_deref() == Some(told.as_str());
+        match self.pending.iter().rposition(same) {
+            Some(at) => drop(self.pending.remove(at)),
+            None => self.pending.push(glut_app::rewind::taken_back(&told)),
+        }
+        self.keep();
+        self.review.next = Some(before.path().to_owned());
+        self.say(tr!(hunk_undone));
+        self.open_review(self.review.scope.unwrap_or(crate::review::Scope::Turn));
+    }
+
+    /// The model reads with the owner's next message what they put back (`rejected`) or said of a change: its words.
+    fn tell_reviewed(
+        &mut self,
+        rejected: bool,
+        path: &str,
+        hunks: &[crate::review::Hunk],
+        words: &str,
+    ) -> String {
+        let masks = self.parts.config.masks.as_ref();
+        let (told, masked) = glut_app::review::for_the_model(rejected, path, hunks, words, masks);
+        self.pending.push(Message::user(told.clone()));
+        if let Some(masked) = masked {
+            self.transcript.note(masked, Tone::Quiet);
+        }
+        self.keep();
+        told
     }
 
     /// A step's change shown in the stream, or the files put back to before it.
@@ -5901,7 +5270,17 @@ impl App {
             if self.working() {
                 return self.transcript.note(tr!(files_wait), Tone::Quiet);
             }
-            return self.restore_files(run, Some(turn), None);
+            let prompt = self
+                .session
+                .marks
+                .iter()
+                .find(|mark| mark.run.as_ref() == Some(&run));
+            let told = prompt.map(|mark| rewind::step_back(turn, &mark.prompt));
+            let after = rewind::After {
+                told,
+                branch: false,
+            };
+            return self.restore_files(run, Some(turn), None, after);
         }
         tokio::task::spawn_blocking(move || {
             let change = glut::snapshot::diff(&root, &cwd, &run, turn);
@@ -6076,51 +5455,33 @@ impl App {
     /// The models of provider `only` (every provider's, each named, for `None`) from the lists Glut keeps, the current
     /// one selected.
     fn models_picker(&self, only: Option<&str>, own: bool) -> Picker {
-        let mut items = Vec::new();
-        let mut missing = Vec::new();
-        if let Ok(list) = Providers::load(&self.parts.home) {
-            for (id, entry) in &list.providers {
-                if only.is_some_and(|only| id != only) {
-                    continue;
-                }
-                // A subscription's models cost no money per call (PV4): "plan" where a price would stand.
-                let plan = glut::providers::catalog::known(&entry.kind)
-                    .is_some_and(|known| known.plan != glut::providers::catalog::Plan::None);
-                match models::cached(&self.parts.home, id, entry.root().trim_end_matches('/')) {
-                    Some(list) => items.extend(list.models.iter().map(|model| {
-                        let label = crate::transcript::clean(&model.id).to_string();
-                        Item {
-                            label: match only {
-                                Some(_) => label,
-                                None => format!("{} · {label}", crate::transcript::clean(id)),
-                            },
-                            detail: model_detail(model, plan),
-                            pick: if own {
-                                Pick::OwnModel {
-                                    provider: id.clone(),
-                                    model: model.id.clone(),
-                                }
-                            } else {
-                                Pick::Model {
-                                    provider: id.clone(),
-                                    model: model.id.clone(),
-                                }
-                            },
-                            dim: !list.allows(&model.id),
-                            facts: Facts {
-                                created: model.created,
-                                price: model
-                                    .prices
-                                    .map(|prices| prices.input_per_m + prices.output_per_m),
-                                window: model.context_window,
-                                free: model.free(),
-                            },
+        let (offers, missing) = glut_app::models::offers(&self.parts.home, only);
+        let items = offers
+            .into_iter()
+            .map(|offer| {
+                let label = crate::transcript::clean(&offer.model).to_string();
+                Item {
+                    label: match only {
+                        Some(_) => label,
+                        None => format!("{} · {label}", crate::transcript::clean(&offer.provider)),
+                    },
+                    detail: offer.about,
+                    dim: !offer.usable,
+                    facts: offer.facts,
+                    pick: if own {
+                        Pick::OwnModel {
+                            provider: offer.provider,
+                            model: offer.model,
                         }
-                    })),
-                    None => missing.push(id.clone()),
+                    } else {
+                        Pick::Model {
+                            provider: offer.provider,
+                            model: offer.model,
+                        }
+                    },
                 }
-            }
-        }
+            })
+            .collect();
         let mut title = match only {
             Some(only) => tr!(model_of, provider = crate::transcript::clean(only)),
             None => tr!(model_title).to_owned(),
@@ -6142,240 +5503,105 @@ impl App {
     /// changes into this folder; `end` removes the arena's panes and worktrees, asked first; else the models and the
     /// task in one line.
     fn arena_command(&mut self, rest: &str) {
-        let (word, more) = rest.split_once(' ').unwrap_or((rest, ""));
-        match (word, more.trim()) {
-            ("", _) => {
-                let kept = Prefs::load(&self.parts.home).arena;
-                let marked: Vec<Pick> = kept
-                    .iter()
-                    .filter_map(|named| named.split_once('/'))
-                    .map(|(provider, model)| Pick::Model {
-                        provider: provider.to_owned(),
-                        model: model.to_owned(),
-                    })
-                    .collect();
-                let picker = self.models_picker(None, false);
-                // A model no list holds any more is no mark the owner could see.
-                let marked = marked
-                    .into_iter()
-                    .filter(|pick| picker.shown().iter().any(|item| item.pick == *pick))
-                    .collect();
-                let mut picker = picker.several(marked);
-                picker.title = tr!(arena_pick_title, most = crate::arena::MOST);
-                self.picker = Some(picker);
-            }
-            ("take", number) => match number.parse::<usize>() {
-                Ok(number) if number >= 1 => {
-                    self.pane_request = Some(crate::panes::Request::ArenaTake(number - 1, false));
-                }
-                _ => self.tell(tr!(arena_take_usage)),
-            },
-            ("end", "") => self.pane_request = Some(crate::panes::Request::ArenaEnd(false)),
-            ("blind", word) => {
-                let mut prefs = Prefs::load(&self.parts.home);
-                let on = match word {
-                    "" => prefs.arena_blind.unwrap_or(true),
-                    "on" => true,
-                    "off" => false,
-                    _ => return self.tell(tr!(arena_blind_usage)),
+        use crate::arena::Command;
+        use crate::panes::Request;
+        let home = self.parts.home.clone();
+        let command = match Command::read(rest, &home) {
+            Ok(command) => command,
+            Err(reason) => return self.transcript.note(reason, Tone::Fault),
+        };
+        self.pane_request = Some(match command {
+            Command::Pick => return self.pick_arena(),
+            Command::Blind(set) => {
+                return match crate::arena::blind(&home, set) {
+                    Ok(true) => self.tell(tr!(arena_blind_on)),
+                    Ok(false) => self.tell(tr!(arena_blind_off)),
+                    Err(reason) => self.transcript.note(reason, Tone::Fault),
                 };
-                if !word.is_empty() {
-                    prefs.arena_blind = Some(on);
-                    if let Err(reason) = prefs.save(&self.parts.home) {
-                        return self.transcript.note(reason, Tone::Fault);
-                    }
-                }
-                self.tell(if on {
-                    tr!(arena_blind_on)
-                } else {
-                    tr!(arena_blind_off)
-                });
             }
-            ("card", "") => self.pane_request = Some(crate::panes::Request::ArenaCard),
-            ("say", "") => self.tell(tr!(arena_say_usage)),
-            ("judge", "") => self.pane_request = Some(crate::panes::Request::ArenaJudge),
-            ("say", text) => {
-                self.pane_request = Some(crate::panes::Request::ArenaSay(text.to_owned()))
-            }
-            ("results", "") => {
-                let records = crate::bench::results(&self.parts.home);
-                self.transcript
+            Command::Results => {
+                let records = crate::bench::results(&home);
+                return self
+                    .transcript
                     .note(crate::bench::table(&records), Tone::Fine);
             }
-            ("tasks", "") => {
-                let root = crate::bench::root(&self.parts.home);
-                self.transcript
+            Command::Tasks => {
+                let root = crate::bench::root(&home);
+                return self
+                    .transcript
                     .note(crate::bench::listing(&root), Tone::Quiet);
             }
-            ("tasks", rest) => match self.bench_asked(rest) {
-                Ok(request) => self.pane_request = Some(request),
-                Err(reason) => self.transcript.note(reason, Tone::Fault),
-            },
-            ("check", command) => {
-                let command = (!command.is_empty()).then(|| command.to_owned());
-                self.pane_request = Some(crate::panes::Request::ArenaCheck(command));
-            }
-            _ => {
-                let lists = crate::arena::listed(&self.parts.home);
-                match crate::arena::parse(&lists, rest) {
-                    Ok(asked) => {
-                        let mut prefs = Prefs::load(&self.parts.home);
-                        prefs.arena = asked
-                            .contenders
-                            .iter()
-                            .map(crate::arena::Contender::named)
-                            .collect();
-                        // A list not kept only costs the marks next time.
-                        let _ = prefs.save(&self.parts.home);
-                        self.pane_request = Some(crate::panes::Request::Arena(asked));
-                    }
-                    Err(reason) => self.transcript.note(reason, Tone::Fault),
-                }
-            }
-        }
+            Command::Start(asked) => Request::Arena(asked),
+            Command::Take(at) => Request::ArenaTake(at, false),
+            Command::End => Request::ArenaEnd(false),
+            Command::Card => Request::ArenaCard,
+            Command::Say(text) => Request::ArenaSay(text),
+            Command::Judge => Request::ArenaJudge,
+            Command::Check(command) => Request::ArenaCheck(command),
+            Command::Bench(asked) => Request::ArenaBench(asked),
+        });
     }
 
-    /// The arena's check command (T61) in this pane's worktree, through its own shell tool and so in its sandbox —
-    /// never as the owner's `!!`, which runs outside it: what it builds and tests is a model's code. Its end comes
-    /// back as a [`Report::Shell`] of the id it returns; `None` where no sandbox holds it.
-    pub fn arena_check(&mut self, command: &str) -> Option<String> {
-        if !session::sandboxed(&self.parts) {
-            self.transcript.note(tr!(arena_no_sandbox), Tone::Fault);
-            return None;
-        }
-        self.shells += 1;
-        let id = format!("{ARENA_CHECK}{}", self.shells);
-        self.transcript.push(crate::transcript::Kind::Tool {
-            id: id.clone(),
-            name: "check".into(),
-            target: command.to_owned(),
-            state: crate::transcript::ToolState::Running,
-            gate: Some(tr!(arena_check_gate).into()),
-            output: String::new(),
-            unfolded: true,
-            depth: 0,
-        });
-        let parts = Arc::clone(&self.parts);
-        let reports = self.reports.clone();
-        // From the worktree's top, whichever folder the model's last `cd` left the pane's shell in — without naming
-        // its path, which lies in `~/.glut` and would be asked about.
-        self.parts.tools.back_to_top();
-        let command = command.to_owned();
-        let shown = command.clone();
-        let started = id.clone();
-        tokio::spawn(async move {
-            // A fresh worktree builds from nothing: the longest a command may run.
-            let arguments =
-                serde_json::json!({ "command": command, "timeout_secs": ARENA_CHECK_SECS })
-                    .to_string();
-            let (ok, output) = parts.tools.call("bash", &arguments).await;
-            let _ = reports.send(Report::Shell {
-                id,
-                command: shown,
-                ran: crate::shell::Ran { ok, output },
-                to_model: false,
-            });
-        });
-        Some(started)
-    }
-
-    /// `/arena tasks <set>[: <model>, <model>]`: the bench on the models named, else on the last arena's.
-    fn bench_asked(&self, rest: &str) -> Result<crate::panes::Request, String> {
-        let crate::bench::Asked {
-            set,
-            times,
-            background,
-            named,
-        } = crate::bench::asked(rest)?;
-        let lists = crate::arena::listed(&self.parts.home);
-        // None named (or nothing after the colon): the last arena's.
-        let words = if named.is_empty() {
-            Prefs::load(&self.parts.home).arena
-        } else {
-            named
-        };
-        if !(crate::arena::FEWEST..=crate::arena::MOST).contains(&words.len()) {
-            return Err(tr!(
-                arena_count,
-                fewest = crate::arena::FEWEST,
-                most = crate::arena::MOST
-            ));
-        }
-        let contenders = words
+    /// `/arena` alone: the models to pick from, those of the last one marked.
+    fn pick_arena(&mut self) {
+        let kept = Prefs::load(&self.parts.home).arena;
+        let picker = self.models_picker(None, false);
+        let marked = kept
             .iter()
-            .map(|word| crate::arena::resolve(&lists, word))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut prefs = Prefs::load(&self.parts.home);
-        prefs.arena = contenders
-            .iter()
-            .map(crate::arena::Contender::named)
+            .filter_map(|named| named.split_once('/'))
+            .map(|(provider, model)| Pick::Model {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+            })
+            // A model no list holds any more is no mark the owner could see.
+            .filter(|pick| picker.shown().iter().any(|item| item.pick == *pick))
             .collect();
-        // A list not kept only costs the marks next time.
-        let _ = prefs.save(&self.parts.home);
-        Ok(crate::panes::Request::ArenaBench {
-            set,
-            contenders,
-            times,
-            background,
+        let mut picker = picker.several(marked);
+        picker.title = tr!(arena_pick_title, most = crate::arena::MOST);
+        self.picker = Some(picker);
+    }
+
+    /// The arena's check command (T61) in this pane's copy ([`crate::arena::check`]), shown here as a step of its own:
+    /// the id its end comes back under, `None` where no sandbox holds it.
+    pub fn arena_check(&mut self, command: &str) -> Option<String> {
+        self.checks(command, tr!(arena_check_gate), |app, id| {
+            let reports = app.reports.clone();
+            crate::arena::check(&app.parts, command, id, reports).map(drop)
         })
     }
 
-    /// A bench task's check (T61 step 2) in `folder` — Glut's own check copy in `~/.glut`, never the model's worktree
-    /// — through a shell of its own rooted there, in the sandbox of this pane's settings: no model's command reaches
-    /// the folder, nothing of the model's runs beside it, and the shell with its jobs ends with the check. Shown and
-    /// answered here as [`Self::arena_check`]'s is; `None` where no sandbox holds it.
+    /// A bench task's check (T61 step 2) in `folder`, Glut's own check copy ([`crate::arena::check_in`]), shown and
+    /// answered as [`Self::arena_check`]'s is.
     pub fn arena_check_in(&mut self, folder: std::path::PathBuf, command: &str) -> Option<String> {
-        if !session::sandboxed(&self.parts) {
-            self.transcript.note(tr!(arena_no_sandbox), Tone::Fault);
+        self.checks(command, tr!(bench_check_gate), |app, id| {
+            let reports = app.reports.clone();
+            crate::arena::check_in(&app.parts, folder, command, id, reports).map(drop)
+        })
+    }
+
+    fn checks(
+        &mut self,
+        command: &str,
+        gate: &str,
+        begin: impl FnOnce(&Self, String) -> Result<(), String>,
+    ) -> Option<String> {
+        self.shells += 1;
+        let id = format!("{}{}", crate::arena::CHECK, self.shells);
+        if let Err(reason) = begin(self, id.clone()) {
+            self.transcript.note(reason, Tone::Fault);
             return None;
         }
-        self.shells += 1;
-        let id = format!("{ARENA_CHECK}{}", self.shells);
         self.transcript.push(crate::transcript::Kind::Tool {
             id: id.clone(),
             name: "check".into(),
             target: command.to_owned(),
             state: crate::transcript::ToolState::Running,
-            gate: Some(tr!(bench_check_gate).into()),
+            gate: Some(gate.to_owned()),
             output: String::new(),
             unfolded: true,
             depth: 0,
         });
-        let mut options = glut::tools::shell::ShellOptions::from_environment();
-        options.sandbox = self.parts.config.sandbox.clone();
-        let reports = self.reports.clone();
-        let command = command.to_owned();
-        let started = id.clone();
-        tokio::spawn(async move {
-            let arguments =
-                serde_json::json!({ "command": command, "timeout_secs": ARENA_CHECK_SECS })
-                    .to_string();
-            // The check runs the model's code (its tests, a build script): confined as the model was — its copy
-            // alone written, a private home for its temporary files and caches, the package registries alone
-            // reached, nobody asked.
-            let mut toolbox = glut::Toolbox::new();
-            toolbox.set_gate(Arc::new(glut::permissions::Gate::new(
-                glut::permissions::RuleSet::default(),
-                glut::permissions::Mode::Auto,
-                Arc::new(glut::permissions::Nobody),
-            )));
-            options.confinement = toolbox.confinement().clone();
-            toolbox.contain(Some(folder.join(".git").join("glut-home")), Vec::new());
-            let (ok, output) = match glut::tools::shell::shell_tools(&folder, options) {
-                Ok(tools) => {
-                    toolbox.extend(tools);
-                    toolbox.call("bash", &arguments).await
-                }
-                Err(err) => (false, err.to_string()),
-            };
-            let _ = reports.send(Report::Shell {
-                id,
-                command,
-                ran: crate::shell::Ran { ok, output },
-                to_model: false,
-            });
-        });
-        Some(started)
+        Some(id)
     }
 
     /// The models marked in `/arena`'s list, put into the input as its line, for the owner to add the task.
@@ -6712,7 +5938,7 @@ impl App {
     }
 
     /// The session `id` deleted with its images no one holds any more; the list again, without it.
-    fn delete_session(&mut self, id: &str) {
+    pub(crate) fn delete_session(&mut self, id: &str) {
         // The images this window still holds stay: the open conversation's, the input's.
         let keep: Vec<std::path::PathBuf> = self
             .conversation
@@ -6721,13 +5947,32 @@ impl App {
             .chain(&self.input.images())
             .map(|image| image.path.clone())
             .collect();
+        let tree = self.tree_only_of(id);
         match Session::delete(&self.parts.home, id, &keep) {
             Ok(0) => self.say(tr!(session_deleted)),
             Ok(1) => self.say(tr!(session_deleted_image)),
             Ok(images) => self.say(tr!(session_deleted_images, n = images)),
             Err(reason) => return self.transcript.note(reason, Tone::Fault),
         }
+        self.pane_request = tree;
         self.picker = Some(self.session_picker());
+    }
+
+    /// The worktree of Glut's the kept session `id` alone worked in, to go with it.
+    fn tree_only_of(&self, id: &str) -> Option<crate::panes::Request> {
+        let home = &self.parts.home;
+        let heads = Session::heads(home);
+        let head = heads.iter().find(|head| head.id.as_deref() == Some(id))?;
+        let folder = head.cwd.clone();
+        let shared = heads
+            .iter()
+            .any(|other| other.cwd.starts_with(&folder) && other.id.as_deref() != Some(id));
+        if shared || !folder.is_dir() || !crate::worktree::is_ours(home, &folder) {
+            return None;
+        }
+        // One of Glut's knows its repository by that one's own record alone.
+        let project = glut_app::projects::of(&folder, home).project;
+        (project != folder).then_some(crate::panes::Request::LeaveTree { folder, project })
     }
 
     fn provider_picker(&self) -> Picker {
@@ -6762,6 +6007,7 @@ impl App {
         if own
             && (self.model_pick_opened.elapsed() < ASK_SETTLE || key.kind == KeyEventKind::Repeat)
         {
+            self.model_pick_opened = Instant::now();
             return;
         }
         // T36a: a merge or a discard is not picked by a key typed for something else, nor narrowed by typing.
@@ -6935,11 +6181,11 @@ impl App {
                     Some(Pick::Ide(port)) => {
                         let fitting = crate::ide::fitting(&self.parts.home, &self.parts.config.cwd);
                         if let Some(found) = fitting.into_iter().find(|found| found.port == port) {
-                            self.ide_connect(found);
+                            self.ide.connect(found, self.reports.clone());
                         }
                     }
                     Some(Pick::Logout(id)) => {
-                        crate::login::sign_out(&self.parts, id, self.reports.clone())
+                        crate::login::sign_out(&self.parts.home, id, self.reports.clone())
                     }
                     Some(Pick::Step { run, turn }) => self.picker = Some(step_do(run, turn)),
                     Some(Pick::StepDo { run, turn, restore }) => self.step_do(run, turn, restore),
@@ -7048,7 +6294,7 @@ impl App {
                     crate::btw::under_way(
                         prompt,
                         &lent.images,
-                        self.transcript.blocks.get(lent.from..).unwrap_or(&[]),
+                        crate::btw::steps(self.transcript.blocks.get(lent.from..).unwrap_or(&[])),
                     )
                 }),
             ),
@@ -7067,8 +6313,7 @@ impl App {
     /// `/btw [name] <question>`: a side question about this pane or, when the first word names one, another pane or a
     /// background agent — the screen decides which.
     fn btw_command(&mut self, rest: &str) {
-        let rest = rest.trim();
-        if rest.is_empty() {
+        let Some(asking) = crate::btw::Asking::read(rest) else {
             // The last answer again (T79), scrolled to its start.
             return match self.last_side.take() {
                 Some(mut side) => {
@@ -7078,16 +6323,8 @@ impl App {
                 }
                 None => self.tell(tr!(btw_usage)),
             };
-        }
-        let (to, question) = match rest.split_once(char::is_whitespace) {
-            Some((first, question)) => (Some(first.to_owned()), question.trim().to_owned()),
-            None => (None, rest.to_owned()),
         };
-        self.pane_request = Some(crate::panes::Request::Btw {
-            to,
-            question,
-            whole: rest.to_owned(),
-        });
+        self.pane_request = Some(crate::panes::Request::Btw(asking));
     }
 
     /// Asks `question` aside of the session that lent `asked` — `about` names it when it is another — in a card over
@@ -7110,17 +6347,13 @@ impl App {
         }));
     }
 
-    /// The arena's judge (T61) on this pane's model: `prompt` alone, under the judge's own system prompt and with no
+    /// The arena's judge (T61) on this pane's model: `messages` alone and with no
     /// tool, its answer in the side question's card under `shown`. Paid like a side question.
-    pub fn ask_judge(&mut self, shown: String, prompt: String) {
+    pub fn ask_judge(&mut self, shown: String, messages: Vec<glut::Message>) {
         if self.refused_spend() {
             return;
         }
         self.close_side();
-        let messages = vec![
-            glut::Message::system(crate::arena::JUDGE_SYSTEM),
-            glut::Message::user(prompt),
-        ];
         let reports = self.reports.clone();
         let model = Arc::clone(&self.engine.model);
         self.side = Some(crate::btw::Side::new(
@@ -7603,105 +6836,30 @@ impl App {
         }
     }
 
-    /// A message of another pane's model (T36c): at once only where `may_start` (this pane is no wider than the
-    /// sender's) and nothing else is open here; after the turn under way, checked again then; otherwise held for the
-    /// owner's Enter, its text shown. `Err` when too many wait here already.
-    pub fn deliver_model(
-        &mut self,
-        message: String,
-        may_start: bool,
-        sender: Sender,
-        why: &str,
-    ) -> Result<Delivered, String> {
-        let free = !self.working()
-            && self.picker.is_none()
-            && self.queue.is_empty()
-            && self.held.is_empty()
-            && self.waiting_models.is_empty();
-        if may_start && self.steering.is_some() {
-            self.waiting_models.push((message, sender));
-            return Ok(Delivered::AfterTurn);
-        }
-        if may_start && free {
-            self.send(message);
-            return Ok(Delivered::Now);
-        }
-        if self.held.len() >= MOST_HELD {
-            return Err(format!(
-                "{MOST_HELD} messages wait there for the owner already: tell the owner instead"
-            ));
-        }
-        self.hold(message, why);
-        Ok(Delivered::OnEnter)
+    /// The way this session's reports go.
+    pub fn reports(&self) -> mpsc::UnboundedSender<Report> {
+        self.reports.clone()
     }
 
-    /// An answer to this pane's own request (#142), or Glut's word that none comes: it starts a turn on this pane's
-    /// own rights — it asked —, after the turn under way, never refused for a full list nor held behind other
-    /// models' messages: it is owed. It waits for the owner's Enter only where the owner has something open — a
-    /// picker, words of theirs queued after a stop — or Glut is busy otherwise (a compaction, a switch).
-    pub fn deliver_answer(&mut self, message: String) {
-        let sender = self.sender();
-        if self.steering.is_some() {
-            self.waiting_models.push((message, sender));
-        } else if !self.working() && self.picker.is_none() && self.queue.is_empty() {
-            self.send(message);
-        } else {
-            self.hold(message, tr!(held_answer));
+    /// What this session does as a message comes: what the owner has open here goes before it.
+    pub fn stands(&self) -> Stands {
+        Stands {
+            turn: self.steering.is_some(),
+            works: self.working(),
+            open: self.picker.is_some() || !self.queue.is_empty(),
         }
-    }
-
-    /// How many other models' messages wait for the turn under way to end.
-    pub fn models_waiting(&self) -> usize {
-        self.waiting_models.len()
     }
 
     /// Holds another model's message for the owner's Enter, its text shown with `why`.
-    fn hold(&mut self, message: String, why: &str) {
+    pub fn hold(&mut self, message: String, why: Why) {
+        let why = held_because(&message, &why);
         let shown = crate::tell::shown(&message).unwrap_or_default();
         let note = self.transcript.blocks.len();
         self.transcript.note(
             format!("{shown}\n— {}", tr!(held_why, why = why)),
             Tone::Heed,
         );
-        self.held.push(Held { message, note });
-        self.held_since = Some(Instant::now());
-    }
-
-    /// Whether this pane can do no more than `sender` could: no looser mode, no "always" it lacked.
-    pub fn no_wider_than(&self, sender: &Sender) -> bool {
-        let mine = self.sender();
-        // A role narrows: a sender with one reaches only a pane whose role names nothing beyond it.
-        let within_role = match (&sender.role, &mine.role) {
-            (None, _) => true,
-            (Some(theirs), Some(ours)) => ours.iter().all(|rule| theirs.contains(rule)),
-            (Some(_), None) => false,
-        };
-        mine.looseness <= sender.looseness
-            && within_role
-            && mine
-                .granted
-                .iter()
-                .all(|rule| sender.granted.contains(rule))
-    }
-
-    /// What this pane's model can do now, as a sender.
-    pub fn sender(&self) -> Sender {
-        let granted = self
-            .parts
-            .tools
-            .gate()
-            .map(|gate| {
-                gate.granted()
-                    .into_iter()
-                    .flat_map(|granted| granted.rules)
-                    .collect()
-            })
-            .unwrap_or_default();
-        Sender {
-            looseness: self.mode().looseness(),
-            granted,
-            role: self.parts.tools.gate().and_then(|gate| gate.role_rules()),
-        }
+        self.mail.hold(message, note);
     }
 
     /// After a turn: until when the provider holds its cache, and — pinging — the keeping while the session rests.
@@ -7711,38 +6869,21 @@ impl App {
         warm: Option<&glut::Warm>,
         conversation: &[glut::Message],
     ) {
-        use crate::warm::CacheMode;
-        let anthropic = matches!(*self.engine.model, glut::Model::Anthropic(_));
-        let hour = self.cache_mode == CacheMode::Hour && anthropic;
-        // A plan has no call that only renews its cache (PV4): nothing to keep warm, no countdown to show.
-        if self.cache_seen && !self.engine.signed_in {
-            let life = if hour {
-                crate::warm::HOUR
-            } else {
-                crate::warm::LIFE
-            };
+        if self.cache_seen
+            && let Some(life) = crate::warm::life(self.cache_mode, &self.engine)
+        {
             self.warm_until = Some(Instant::now() + life);
         }
         self.keeper = None;
-        let pings = match self.cache_mode {
-            CacheMode::Ping => true,
-            // Only Anthropic lets the hour be asked for: elsewhere it is kept by reading, as with `ping`.
-            CacheMode::Hour => !anthropic,
-            CacheMode::Off => false,
-        } && !self.engine.signed_in;
-        // Only after an answered turn: a call that failed or was stopped may have cached nothing. A ping is a paid
-        // call outside a turn: the host's budget has its word first, as for `/compact` — and before every ping.
-        let may_spend = self.parts.host.may_spend().is_ok();
-        if let Some(warm) =
-            warm.filter(|warm| answered && pings && may_spend && warm.length <= conversation.len())
-        {
-            self.keeper = Some(crate::warm::keep(
-                Arc::clone(&self.engine.model),
-                conversation[..warm.length].to_vec(),
-                warm.tools.clone(),
-                Arc::clone(&self.parts.host),
+        if let Some(warm) = warm.filter(|_| answered) {
+            self.keeper = crate::warm::rest(
+                self.cache_mode,
+                &self.parts,
+                &self.engine,
+                warm,
+                conversation,
                 self.reports.clone(),
-            ));
+            );
         }
     }
 
@@ -7813,77 +6954,30 @@ impl App {
     ///
     /// No agent of that name.
     pub fn set_role(&mut self, name: Option<&str>) -> Result<(), String> {
+        self.role = crate::roles::play(&self.parts, name)?;
         // Another role is another system prompt: the kept head is no longer the next turn's.
         self.forget_warm();
-        let gate = self.parts.tools.gate().cloned();
-        let Some(name) = name else {
-            if let Some(gate) = gate {
-                gate.set_role(None);
-            }
-            self.parts.pane_link.set_role(None);
-            self.role = None;
-            return Ok(());
-        };
-        let agent = self.parts.config.agents.get(name).cloned().ok_or_else(|| {
-            tr!(
-                no_role,
-                name = name,
-                known = self.parts.config.agents.known()
-            )
-        })?;
-        match (gate, &agent.tools) {
-            (Some(gate), tools) => gate.set_role(
-                tools
-                    .clone()
-                    .map(|tools| (format!("the role {}", agent.name), tools)),
-            ),
-            // A role that narrows needs the gate that narrows: without one it is no role at all.
-            (None, Some(_)) => {
-                return Err(tr!(role_needs_gate, name = name));
-            }
-            (None, None) => {}
-        }
-        self.parts
-            .pane_link
-            .set_role(Some((agent.name.clone(), agent.prompt.clone())));
-        self.role = Some(agent.name);
         Ok(())
     }
 
-    /// Where the role `name` comes from and what it lets the pane do, as the owner reads it: Glut's own, the owner's
-    /// or the project's file (a file of the same name wins over Glut's), and its tools — or none named, no narrowing.
+    /// [`Self::set_role`] for a pane that begins with it, or comes back with it: where it cannot — its file is gone —,
+    /// the pane only plans, for without the role it might do more than the owner meant.
+    pub fn starts_as(&mut self, name: Option<&str>) {
+        let Err(reason) = self.set_role(name) else {
+            return;
+        };
+        self.transcript.note(reason, Tone::Fault);
+        if let Some(gate) = self.parts.tools.gate() {
+            gate.set_mode(Mode::Plan);
+        }
+        let name = crate::transcript::clean(name.unwrap_or_default());
+        self.transcript
+            .note(tr!(role_plans, name = name), Tone::Heed);
+    }
+
+    /// Where the role `name` comes from and what it lets the pane do, as the owner reads it.
     pub fn role_said(&self, name: &str) -> String {
-        let file = format!("{name}.md");
-        let project = self
-            .parts
-            .config
-            .cwd
-            .join(".glut")
-            .join("agents")
-            .join(&file);
-        let owner = self.parts.home.join(".glut").join("agents").join(&file);
-        let source = if project.is_file() {
-            tr!(source_project)
-        } else if owner.is_file() {
-            tr!(source_yours)
-        } else {
-            tr!(source_glut)
-        };
-        let tools = match self
-            .parts
-            .config
-            .agents
-            .get(name)
-            .and_then(|agent| agent.tools.as_ref())
-        {
-            Some(tools) if tools.is_empty() => tr!(no_tool).to_owned(),
-            Some(tools) => {
-                let named: Vec<String> = tools.iter().map(|rule| rule.text().to_owned()).collect();
-                glut::permissions::printable(&named.join(", "))
-            }
-            None => tr!(role_all_tools).to_owned(),
-        };
-        tr!(role_source, source = source, tools = tools)
+        crate::roles::said(&self.parts, name)
     }
 
     /// `⌃X B` (T36e): the role of a new agent in the background — every role, or none.
@@ -7898,6 +6992,7 @@ impl App {
                         name: None,
                         role: role.clone(),
                         place: crate::panes::Place::Ask,
+                        task: None,
                         sure: false,
                     });
                 }
@@ -7929,43 +7024,9 @@ impl App {
         Picker::new(tr!(role_title), items, Some(&current))
     }
 
-    /// Other models' messages go with the conversation they were shown in.
-    fn forget_models(&mut self) {
-        // A request among them is never answered here (#142): its asker hears so.
-        let requests: Vec<(u32, crate::requests::Unanswered)> = self
-            .held
-            .iter()
-            .map(|held| held.message.as_str())
-            .chain(
-                self.waiting_models
-                    .iter()
-                    .map(|(message, _)| message.as_str()),
-            )
-            .filter_map(crate::tell::request_of)
-            .map(|token| (token, crate::requests::Unanswered::SetAside))
-            .collect();
-        self.declined.extend(requests);
-        self.held.clear();
-        self.held_since = None;
-        self.waiting_models.clear();
-    }
-
     /// The plan with its task list as another pane gets it to build (T36b); `None` without a plan.
     pub fn plan_to_build(&self) -> Option<String> {
-        let plan = self.plan.as_ref()?;
-        let mut text = format!("Build this plan:\n\n{}", plan.text);
-        if !self.todos.is_empty() {
-            text.push_str("\n\nTask list:");
-            for item in &self.todos {
-                let mark = if item.status == glut::planning::TodoStatus::Done {
-                    "x"
-                } else {
-                    " "
-                };
-                text.push_str(&format!("\n- [{mark}] {}", item.text));
-            }
-        }
-        Some(text)
+        Some(self.plan.as_ref()?.to_build(&self.todos))
     }
 
     /// A turn under way, for the panes' tests.
@@ -8030,18 +7091,20 @@ impl App {
     /// up answer nothing, as on every ask.
     fn on_plan_key(&mut self, key: KeyEvent) {
         let modes = self.plan_modes();
-        // As on every ask: no held key, no Ctrl or Alt, nothing in the first moment answers.
-        if self.plan_asks()
-            && (key.kind == KeyEventKind::Repeat
-                || key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                || self
-                    .ask
-                    .as_ref()
-                    .is_some_and(|open| open.opened.elapsed() < ASK_SETTLE))
-        {
-            return;
+        // As on every ask: no held key, no Ctrl or Alt, nothing before a moment without typing answers.
+        if self.plan_asks() {
+            if key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                return;
+            }
+            if let Some(open) = &mut self.ask
+                && (key.kind == KeyEventKind::Repeat || open.opened.elapsed() < ASK_SETTLE)
+            {
+                open.opened = Instant::now();
+                return;
+            }
         }
         let Some(view) = &mut self.plan_view else {
             return;
@@ -8051,8 +7114,16 @@ impl App {
         view.elsewhere = (self.others.len() == 1).then(|| self.others[0]);
         let choice = view.key(key, modes.len(), page);
         use crate::plan::{Choice, State};
+        let writes = view.note.is_some();
         match choice {
-            Choice::None => {}
+            Choice::None => {
+                if let Some(open) = &mut self.ask
+                    && !writes
+                    && matches!(key.code, KeyCode::Char(_) | KeyCode::Enter)
+                {
+                    open.opened = Instant::now();
+                }
+            }
             Choice::Close => self.plan_view = None,
             Choice::Approve(at) => {
                 let Some(open) = self.ask.take() else { return };
@@ -8085,9 +7156,9 @@ impl App {
                     Some(inbox) => inbox.send(note),
                     None => self.queue.push(note),
                 }
-                self.pane_request = Some(crate::panes::Request::SendPlan {
+                self.pane_request = Some(crate::panes::Request::Send(crate::team::Send::Plan {
                     to: Some(pane.to_string()),
-                });
+                }));
             }
             Choice::SendBack(note) => {
                 let Some(open) = self.ask.take() else { return };
@@ -8095,9 +7166,13 @@ impl App {
                 self.plan_view = None;
                 if let Some(note) = &note {
                     // The note joins the conversation as the owner's word right after the plan's answer.
+                    let (message, masked) = glut_app::session::about_plan(&self.parts, note);
+                    if let Some(masked) = masked {
+                        self.transcript.note(masked, Tone::Heed);
+                    }
                     match &self.steering {
-                        Some(inbox) => inbox.send(format!("About your plan: {note}")),
-                        None => self.queue.push(format!("About your plan: {note}")),
+                        Some(inbox) => inbox.send(message),
+                        None => self.queue.push(message),
                     }
                 }
                 if let Some(plan) = &mut self.plan {
@@ -8111,8 +7186,11 @@ impl App {
     /// (`git status --short`, `git status *`, `git *`), a the first of them; n or Esc refuses — plain keys only,
     /// pressed once, and not in the first moment after the card came up: a key typed (or held) for the input must
     /// not answer a question the owner has not read yet, nor Ctrl+A (a key of its own) allow for the whole session.
+    ///
+    /// Whoever types on without looking answers nothing either: a key that comes too early, is held or says nothing
+    /// to the card starts its time anew, so an answer always follows a moment without typing.
     fn on_ask_key(&mut self, key: KeyEvent) {
-        let Some(open) = &self.ask else { return };
+        let Some(open) = &mut self.ask else { return };
         // T74b: a 🔑 card is read through with ↑↓ — held keys too, they answer nothing —, a page a window less one row
         // so none is passed unseen.
         if open.request.keychain
@@ -8129,24 +7207,24 @@ impl App {
                 _ => 0,
             };
             if step != 0 {
-                if let Some(open) = &mut self.ask {
-                    open.scroll = open.scroll.saturating_add_signed(step);
-                }
+                open.scroll = open.scroll.saturating_add_signed(step);
                 return;
             }
         }
-        if key.kind == KeyEventKind::Repeat
-            || key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            || open.opened.elapsed() < ASK_SETTLE
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
             return;
         }
+        let too_early = key.kind == KeyEventKind::Repeat || open.opened.elapsed() < ASK_SETTLE;
         let key = match key.code {
-            KeyCode::Char(c) => glut_app::ask::Key::Char(c),
-            KeyCode::Esc => glut_app::ask::Key::Escape,
-            _ => return,
+            KeyCode::Char(c) if !too_early => glut_app::ask::Key::Char(c),
+            KeyCode::Esc if !too_early => glut_app::ask::Key::Escape,
+            _ => {
+                open.opened = Instant::now();
+                return;
+            }
         };
         // T74b: a 🔑 card is allowed only once its command was shown to its end.
         if open.request.keychain && glut_app::ask::allows(key) && !open.seen_end() {
@@ -8154,6 +7232,7 @@ impl App {
             return;
         }
         let Some(answer) = glut_app::ask::answer_of(key, open.request.scopes.len()) else {
+            open.opened = Instant::now();
             return;
         };
         if let Some(open) = self.ask.take() {
@@ -8168,14 +7247,8 @@ impl App {
         reply: tokio::sync::oneshot::Sender<glut::mcp::elicit::Reply>,
     ) {
         if let glut::mcp::elicit::What::Secret { field } = &asked.what {
-            self.transcript.note(
-                tr!(
-                    form_secret,
-                    server = crate::transcript::clean(&asked.server),
-                    field = crate::transcript::cut(&crate::transcript::clean(field), 60)
-                ),
-                Tone::Heed,
-            );
+            self.transcript
+                .note(glut_app::forms::secret(&asked.server, field), Tone::Heed);
             let _ = reply.send(glut::mcp::elicit::Reply::Decline);
             return;
         }
@@ -8190,11 +7263,20 @@ impl App {
         use crate::form::Step;
         use glut::mcp::elicit::{Reply, What};
         let Some(form) = &mut self.form else { return };
-        if form.opened.elapsed() < ASK_SETTLE {
+        if form.opened.elapsed() < ASK_SETTLE && form.answers(key) {
+            // Typed on for the input: the card's time starts anew.
+            form.opened = Instant::now();
             return;
         }
-        match form.key(key) {
-            Step::Nothing => {}
+        let (began, on_send) = (form.armed(), form.on_send());
+        let step = form.key(key);
+        if (!began && form.armed()) || (!on_send && form.on_send()) {
+            // What answers counts anew from here: an Enter pressed twice sends nothing.
+            form.opened = Instant::now();
+        }
+        match step {
+            Step::Nothing => form.opened = Instant::now(),
+            Step::Filled => {}
             Step::Answered(reply) => {
                 if let Some(form) = self.form.take() {
                     self.answer_form(form, reply);
@@ -8205,22 +7287,8 @@ impl App {
                 let What::Page { url, .. } = &form.asked.what else {
                     return;
                 };
-                let server = crate::transcript::clean(&form.asked.server);
-                if glut::oauth::open_in_browser(url) {
-                    let host = glut::mcp::elicit::host_of(url);
-                    self.transcript
-                        .note(tr!(page_opened, server = server, host = host), Tone::Quiet);
-                } else {
-                    // Over SSH the owner's browser is on another machine: the address stands whole to open there.
-                    self.transcript.note(
-                        tr!(
-                            page_open_yourself,
-                            server = server,
-                            url = crate::transcript::clean(url)
-                        ),
-                        Tone::Heed,
-                    );
-                }
+                let (said, tone) = glut_app::forms::open_page(&form.asked.server, url);
+                self.transcript.note(said, tone);
                 form.answer(Reply::Accept(serde_json::Map::new()));
             }
         }
@@ -8228,13 +7296,7 @@ impl App {
 
     /// Sends the owner's answer to the server and says what went: never the values, which are the owner's.
     fn answer_form(&mut self, form: crate::form::OpenForm, reply: glut::mcp::elicit::Reply) {
-        use glut::mcp::elicit::Reply;
-        let server = crate::transcript::clean(&form.asked.server);
-        let note = match &reply {
-            Reply::Accept(_) => tr!(form_sent, server = server),
-            Reply::Decline => tr!(form_declined, server = server),
-            Reply::Cancel => tr!(form_cancelled, server = server),
-        };
+        let note = glut_app::forms::answered(&form.asked.server, &reply);
         form.answer(reply);
         self.transcript.note(note, Tone::Quiet);
     }
@@ -8682,7 +7744,7 @@ impl App {
         }
         if self.tab == Tab::Plugins && !self.plugin_shelf.keys {
             self.plugins_refresh();
-            self.plugin_shelf.keys = self.plugin_shelf.len() > 0;
+            self.plugin_shelf.keys = self.plugin_shelf.takes_keys();
         }
     }
 
@@ -8854,10 +7916,10 @@ impl App {
             .collect()
     }
 
-    /// ⏎ opens the sign-in's address in the browser, Esc leaves it to the owner — plain keys, not in the first
-    /// moment, as a question's.
+    /// ⏎ opens the sign-in's address in the browser or lets the project's server start, Esc leaves it — plain keys, not
+    /// in the first moment, as a question's.
     fn on_opening_key(&mut self, key: KeyEvent) {
-        let Some(opening) = &self.opening else {
+        let Some(opening) = &mut self.opening else {
             return;
         };
         if key.kind == KeyEventKind::Repeat
@@ -8866,23 +7928,40 @@ impl App {
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             || opening.opened.elapsed() < ASK_SETTLE
         {
+            opening.opened = Instant::now();
             return;
         }
         match key.code {
-            KeyCode::Enter => {
-                if let Some(opening) = self.opening.take() {
-                    if glut::mcp::oauth::open_in_browser(&opening.address) {
-                        self.transcript.note(tr!(mcp_browser_opened), Tone::Quiet);
+            KeyCode::Enter => match self.opening.take().map(|opening| opening.what) {
+                Some(crate::mcp::Opens::Address(address)) => {
+                    let opened = glut::mcp::oauth::open_in_browser(&address);
+                    let said = if opened {
+                        tr!(mcp_browser_opened)
                     } else {
-                        self.transcript.note(tr!(mcp_open_failed), Tone::Quiet);
-                    }
+                        tr!(mcp_open_failed)
+                    };
+                    self.transcript.note(said, Tone::Quiet);
                 }
-            }
+                Some(crate::mcp::Opens::Server(asked)) => {
+                    crate::mcp::allow(
+                        crate::mcp::Reach::of(&self.parts),
+                        asked,
+                        self.reports.clone(),
+                    );
+                }
+                None => {}
+            },
             KeyCode::Esc => {
-                self.opening = None;
-                self.transcript.note(tr!(mcp_open_left), Tone::Quiet);
+                let said = match self.opening.take().map(|opening| opening.what) {
+                    Some(crate::mcp::Opens::Server(asked)) => {
+                        tr!(mcp_allow_left, name = asked.entry.name)
+                    }
+                    _ => tr!(mcp_open_left).to_owned(),
+                };
+                self.transcript.note(said, Tone::Quiet);
             }
-            _ => {}
+            // Typed on for the input: the card's time starts anew.
+            _ => opening.opened = Instant::now(),
         }
     }
 
@@ -8891,7 +7970,7 @@ impl App {
         let (verb, args) = rest.split_once(' ').unwrap_or((rest, ""));
         let args = args.trim();
         let (name, more) = args.split_once(' ').unwrap_or((args, ""));
-        let parts = Arc::clone(&self.parts);
+        let reach = crate::mcp::Reach::of(&self.parts);
         let reports = self.reports.clone();
         match verb {
             "" | "list" => self
@@ -8908,10 +7987,27 @@ impl App {
                         .note(tr!(mcp_no_waiting, name = name), Tone::Quiet),
                 }
             }
-            "login" if !name.is_empty() => crate::mcp::login(parts, name, reports),
-            "logout" if !name.is_empty() => crate::mcp::logout(parts, name, reports),
-            "add" if !args.is_empty() => crate::mcp::add(parts, args, reports),
-            "remove" if !name.is_empty() => crate::mcp::remove(parts, name, reports),
+            "login" if !name.is_empty() => {
+                crate::mcp::login(reach, name, reports);
+            }
+            "logout" if !name.is_empty() => crate::mcp::logout(reach, name, reports),
+            "add" if !args.is_empty() => crate::mcp::add(reach, args, reports),
+            "restart" if !name.is_empty() => crate::mcp::restart(reach, name, reports),
+            "allow" if !name.is_empty() => match crate::mcp::asking(&reach, name) {
+                Ok(asked) => {
+                    let lines = asked.lines().join("\n  ");
+                    let warns = asked.warns().map(|warns| format!("\n{warns}"));
+                    let warns = warns.unwrap_or_default();
+                    self.transcript
+                        .note(format!("{}\n  {lines}{warns}", asked.says()), Tone::Heed);
+                    self.opening = Some(crate::mcp::Opening {
+                        what: crate::mcp::Opens::Server(asked),
+                        opened: Instant::now(),
+                    });
+                }
+                Err(reason) => self.transcript.note(reason, Tone::Quiet),
+            },
+            "remove" if !name.is_empty() => crate::mcp::remove(reach, name, reports),
             _ => self.transcript.note(tr!(mcp_usage), Tone::Quiet),
         }
     }
@@ -8921,7 +8017,7 @@ impl App {
         use crate::mcp::{Secret, SecretFor, Step};
         match step {
             Step::Note(text, tone) => self.transcript.note(text, tone),
-            Step::AskToken { name, host } => {
+            Step::AskToken { name, host, .. } => {
                 self.secret = Some(Secret {
                     prompt: tr!(secret_token, name = name, host = host),
                     typed: String::new(),
@@ -8939,11 +8035,15 @@ impl App {
             }
             Step::Open { address } => {
                 self.opening = Some(crate::mcp::Opening {
-                    address,
+                    what: crate::mcp::Opens::Address(address),
                     opened: Instant::now(),
                 });
             }
-            Step::Waiting { name, id, paste } => {
+            // The note beside it says so.
+            Step::Stands { .. } => {}
+            Step::Waiting {
+                name, id, paste, ..
+            } => {
                 self.mcp_waiting.insert(name, (id, paste));
             }
             Step::Ended { name, id } => {
@@ -9050,8 +8150,8 @@ impl App {
     /// provider, its sign-in at once; with an address after it, the one the browser ended on, pasted back to the
     /// sign-in that waits (over SSH).
     /// A subscription chosen, from the list or as `/login <id>`: signed in, it asks whether to sign out — a second
-    /// sign-in would only wait for a browser and then report a failure the sign-in it has does not suffer; else it signs
-    /// in. A key's sign-in has no sign-out: it signs in again for a new key.
+    /// sign-in would only wait for a browser and then report a failure the sign-in it has does not suffer; else it
+    /// signs in. A key's sign-in has no sign-out: it signs in again for a new key.
     fn login(&mut self, id: String) {
         let signed = crate::login::standings(&self.parts.home)
             .into_iter()
@@ -9064,7 +8164,7 @@ impl App {
             ];
             self.picker = Some(Picker::new(tr!(login_sign_out_title, id = id), items, None));
         } else {
-            crate::login::sign_in(&self.parts, id, self.reports.clone());
+            crate::login::sign_in(&self.parts.home, id, self.reports.clone());
         }
     }
 
@@ -9105,6 +8205,10 @@ impl App {
             return;
         };
         if key.kind == KeyEventKind::Repeat || secret.opened.elapsed() < ASK_SETTLE {
+            // The first moment ends once the owner stopped typing for the input.
+            if secret.typed.is_empty() {
+                secret.opened = Instant::now();
+            }
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -9118,18 +8222,20 @@ impl App {
                     match secret.purpose {
                         // A provider's new key (T70) is checked and kept beside the screen, never by the MCP code.
                         crate::mcp::SecretFor::Key { id, account } => crate::key::change(
-                            Arc::clone(&self.parts),
+                            &self.parts.home,
                             id,
                             account,
                             secret.typed,
                             self.reports.clone(),
                         ),
-                        purpose => crate::mcp::secret_given(
-                            Arc::clone(&self.parts),
-                            purpose,
-                            secret.typed,
-                            self.reports.clone(),
-                        ),
+                        purpose => {
+                            crate::mcp::secret_given(
+                                crate::mcp::Reach::of(&self.parts),
+                                purpose,
+                                secret.typed,
+                                self.reports.clone(),
+                            );
+                        }
                     }
                 }
             }
@@ -9236,28 +8342,8 @@ fn step_do(run: String, turn: u32) -> Picker {
 /// How soon a second Esc opens rewind.
 const DOUBLE_ESC: Duration = Duration::from_millis(600);
 
-/// What a rewind's cut-off branch is called after its session's title (G1).
-const BRANCH_SUFFIX: &str = " (before rewind)";
-
 /// How long a walk of the folder stands for its files.
 const FILES_FRESH: Duration = Duration::from_secs(60);
-
-/// The owner's command in `text` — `!cmd` or `!!cmd` as its whole line, the command right after the marks — and
-/// whether it is for the owner alone; `None` for any other message ("! wow", "!!!", two lines).
-pub fn owners_command(text: &str) -> Option<(bool, String)> {
-    if text.contains('\n') {
-        return None;
-    }
-    let (alone, rest) = match text.strip_prefix("!!") {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('!')?),
-    };
-    let first = rest.chars().next()?;
-    if first.is_whitespace() || first == '!' {
-        return None;
-    }
-    Some((alone, rest.trim_end().to_owned()))
-}
 
 /// How long a toast stays in the key line.
 const TOAST_FOR: Duration = Duration::from_secs(3);
@@ -9361,49 +8447,6 @@ fn editor_picker(current: Option<String>) -> Picker {
     Picker::new(title, items, current.map(Pick::Editor).as_ref())
 }
 
-/// A model's window, price (or "plan", on a subscription) and whether it reasons, for the picker.
-fn model_detail(model: &models::ModelInfo, plan: bool) -> String {
-    let mut parts = Vec::new();
-    if let Some(window) = model.context_window {
-        parts.push(format!("{}k", window / 1024));
-    }
-    if plan {
-        parts.push(tr!(model_plan).to_owned());
-    } else if let Some(prices) = model.prices {
-        parts.push(format!(
-            "{}/{}",
-            glut::lang::usd(prices.input_per_m, 2),
-            glut::lang::usd(prices.output_per_m, 2)
-        ));
-    }
-    if model.reasoning == Some(true) {
-        parts.push(tr!(model_reasons).into());
-    }
-    parts.join(" · ")
-}
-
-/// What `/secrets` changed, as the model is told it with the owner's next message (T58).
-#[derive(Debug, Clone, Copy)]
-enum Told {
-    On,
-    Off,
-    Allowed(u32),
-}
-
-/// The note to the model for `told`: in English like every word Glut adds to the conversation.
-fn secrets_for_the_model(told: Told) -> String {
-    match told {
-        Told::On => "Glut hides secrets from you again: what tools answer from now on comes masked.".to_owned(),
-        Told::Off => "Glut no longer hides secrets from you. What you read masked before stays masked in this \
-                      conversation: read a file again to see its values."
-            .to_owned(),
-        Told::Allowed(n) => format!(
-            "Secret {n} is no longer hidden from you. Where you read it before, it stays masked in this \
-             conversation: read the file again to see its value."
-        ),
-    }
-}
-
 /// Whether `prompt` is one of the owner's messages of `conversation` already.
 fn told(conversation: &[Message], prompt: &str) -> bool {
     conversation.iter().any(|message| {
@@ -9457,10 +8500,28 @@ fn extends_selection(key: KeyEvent) -> bool {
         )
 }
 
-/// Whether `message` is an answer to a request of this pane's, or Glut's word that none comes (#142): only Glut
-/// writes that mark.
-fn is_answer(message: &str) -> bool {
-    matches!(crate::tell::mark_of(message), crate::tell::Mark::Answer(_))
+/// Why `message` waits, as the owner reads it here.
+fn held_because(message: &str, why: &Why) -> String {
+    let from = || {
+        let from = crate::tell::from_window(message).unwrap_or_default();
+        crate::transcript::clean(from)
+    };
+    match (why, crate::tell::from(message)) {
+        (Why::Answer, _) => tr!(held_answer).to_owned(),
+        (Why::WiderNow, _) => tr!(held_wider).to_owned(),
+        (Why::Wider(_) | Why::Often | Why::Open | Why::Unfinished, Some(pane)) => {
+            tr!(held_enter, pane = pane)
+        }
+        (Why::Mode { theirs, ours }, _) => tr!(
+            held_window_mode,
+            from = from(),
+            theirs = session::mode_label_of(theirs),
+            ours = session::mode_label(*ours)
+        ),
+        (Why::Wider(_), None) => tr!(held_window_wider, from = from()),
+        (Why::Open | Why::Unfinished, None) => tr!(held_window_open, from = from()),
+        (Why::Often, None) => tr!(held_window_chain, from = from()),
+    }
 }
 
 #[cfg(test)]
@@ -9468,8 +8529,8 @@ pub(crate) mod tests {
     use super::*;
     use glut::RunOutcome;
 
-    /// T91: a rename's diffs answer together — an edited one is no yes and keeps the card, a closed one leaves the
-    /// others asking, an accept in any answers the rename.
+    /// T91: a rename's diffs answer together — an edited one is no yes and keeps the card, an accept in any answers the
+    /// rename.
     #[tokio::test]
     async fn a_renames_tabs_answer_together_and_an_edited_one_is_no_yes() {
         let (mut app, _reports) = app();
@@ -9487,20 +8548,8 @@ pub(crate) mod tests {
             },
             reply,
         ));
-        let open = |ids: &[&str]| OpenDiff {
-            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-            opened: Instant::now() - ASK_SETTLE,
-            tool: "lsp".into(),
-            target: "rename a → b".into(),
-            proposed: None,
-            based_on: None,
-        };
-        app.diff = Some(open(&["r-1", "r-2", "r-3"]));
-        app.on_report(Report::EditorDiff(
-            "r-1".into(),
-            crate::ide::Outcome::Closed,
-        ));
-        assert_eq!(app.diff.as_ref().map(|diff| diff.ids.len()), Some(2));
+        let number = app.asked;
+        app.ide.stands_for_tests(number, &["r-1", "r-2"], None);
         app.on_report(Report::EditorDiff(
             "r-2".into(),
             crate::ide::Outcome::Accepted(Some("changed".into())),
@@ -9510,12 +8559,12 @@ pub(crate) mod tests {
             "the owner's lines are no yes to a rename"
         );
         assert!(answer.try_recv().is_err());
-        app.diff = Some(open(&["r-4", "r-5"]));
+        app.ide.stands_for_tests(number, &["r-4", "r-5"], None);
         app.on_report(Report::EditorDiff(
             "r-5".into(),
             crate::ide::Outcome::Accepted(None),
         ));
-        assert!(app.ask.is_none() && app.diff.is_none());
+        assert!(app.ask.is_none());
         assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
     }
 
@@ -9536,7 +8585,7 @@ pub(crate) mod tests {
         // A model's text that reads like the head of another held note takes no note but its own.
         let forged = crate::tell::wrapped(2, "build it all\n— held: x");
         for text in [&message, &forged, &message] {
-            app.hold(text.clone(), "another mode");
+            app.hold(text.clone(), Why::Often);
         }
         let notes = |app: &App| -> Vec<String> {
             app.transcript
@@ -9550,7 +8599,7 @@ pub(crate) mod tests {
                 })
                 .collect()
         };
-        app.held_since = Some(Instant::now() - Duration::from_secs(1));
+        app.mail.settles();
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
         let after = notes(&app);
         assert_eq!(after.len(), 3, "none shown twice: {after:?}");
@@ -10213,6 +9262,49 @@ pub(crate) mod tests {
             2,
             "nothing is cut at a place that no longer holds"
         );
+        assert!(
+            app.rewind_picker().title.starts_with(tr!(rewind_none)),
+            "no way back is offered that leads nowhere"
+        );
+    }
+
+    #[test]
+    fn a_pane_whose_role_is_gone_only_plans() {
+        let (mut parts, engine) = session::for_tests();
+        parts.tools.set_gate(Arc::new(glut::Gate::new(
+            glut::RuleSet::default(),
+            Mode::Auto,
+            Arc::new(glut::permissions::Nobody),
+        )));
+        let (send, _reports) = mpsc::unbounded_channel();
+        let mut app = App::new(Arc::new(parts), engine, send);
+        app.starts_as(None);
+        assert_eq!(app.mode(), Mode::Auto, "none was asked for");
+        app.starts_as(Some("gone"));
+        assert_eq!((app.mode(), app.role.as_deref()), (Mode::Plan, None));
+    }
+
+    #[tokio::test]
+    async fn a_rewind_leaves_what_waits_and_another_effort_what_the_context_holds() {
+        let (mut app, _reports) = app();
+        app.conversation = vec![
+            Message::system("sys"),
+            Message::user("one"),
+            Message::system("done"),
+        ];
+        app.session.marks = vec![crate::store::Mark {
+            prompt: "one".into(),
+            at: Some(1),
+            run: None,
+        }];
+        app.queue = vec!["and then the docs".into()];
+        app.context_used = 5_000;
+        let same = app.engine.clone();
+        app.on_report(Report::Switched(Ok((same, Vec::new()))));
+        assert_eq!(app.context_used, 5_000);
+        app.rewind(0, true, false);
+        assert_eq!(app.conversation.len(), 1);
+        assert_eq!(app.queue, ["and then the docs"]);
     }
 
     #[test]
@@ -10451,9 +9543,9 @@ pub(crate) mod tests {
 
         app.on_terminal(key(KeyCode::Char('g'), KeyModifiers::CONTROL));
         assert_eq!((app.panel, app.tab), (Some(true), Tab::Gate));
-        let (_, _, granted, rules) = app.guard_facts();
-        assert_eq!(granted, ["Bash(make build)"]);
-        assert_eq!(rules, (0, 0, 1), "the always is no settings rule");
+        let guard = crate::watch::Guard::of(&app.parts);
+        assert_eq!(guard.granted, [["Bash(make build)"]]);
+        assert_eq!(guard.rules, (0, 0, 1), "the always is no settings rule");
 
         let picker = app.gate_picker();
         let labels: Vec<&str> = picker
@@ -10537,6 +9629,28 @@ pub(crate) mod tests {
             "what was put back is no change any more"
         );
 
+        // Taken back: the change stands again, and the model hears of neither.
+        app.on_terminal(key(KeyCode::Char('u'), KeyModifiers::NONE));
+        let read = || std::fs::read_to_string(folder.join("a.txt")).unwrap();
+        assert_eq!(read(), "one\nTWO\nthree\n");
+        assert!(
+            app.pending
+                .iter()
+                .all(|message| message.content.as_ref() != Some(&told))
+        );
+        let report = reports.recv().await.unwrap();
+        app.on_report(report);
+        assert_eq!(app.review.files.len(), 2);
+        app.on_terminal(key(KeyCode::Char('u'), KeyModifiers::NONE));
+        assert_eq!(read(), "one\nTWO\nthree\n", "nothing more to take back");
+        // And put back again, for what follows.
+        app.on_terminal(key(KeyCode::Char('r'), KeyModifiers::NONE));
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(read(), "one\ntwo\nthree\n");
+        let report = reports.recv().await.unwrap();
+        app.on_report(report);
+        assert_eq!(app.review.files.len(), 1);
+
         // made.txt: a file the change made goes when its only hunk is rejected.
         app.on_terminal(key(KeyCode::Char('r'), KeyModifiers::NONE));
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
@@ -10546,18 +9660,6 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&app.parts.home);
-    }
-
-    #[test]
-    fn only_a_first_bang_right_before_a_command_makes_one() {
-        assert_eq!(owners_command("!ls -la"), Some((false, "ls -la".into())));
-        assert_eq!(
-            owners_command("!!git status"),
-            Some((true, "git status".into()))
-        );
-        for message in ["! wow", "!!!", "!", "!!", "hi !ls", " !ls", "!ls\nmore"] {
-            assert_eq!(owners_command(message), None, "{message:?}");
-        }
     }
 
     #[tokio::test]
@@ -10693,6 +9795,26 @@ pub(crate) mod tests {
             });
         }
         events
+    }
+
+    #[test]
+    fn a_skill_runs_by_its_own_name_and_an_unknown_commands_text_stays() {
+        let (mut parts, engine) = session::for_tests();
+        parts.skills = vec![("deploy".into(), "Puts it online.".into())];
+        let (send, _reports) = mpsc::unbounded_channel();
+        let mut app = App::new(Arc::new(parts), engine, send);
+        assert!(app.names_skill("deploy") && !app.names_skill("compact"));
+        typed(&mut app, "/deplyo the site");
+        assert_eq!(
+            app.input.text(),
+            "/deplyo the site",
+            "nothing typed is lost"
+        );
+        app.input.clear();
+        // While Glut works a skill waits, as any command that starts a turn.
+        app.busy = Some(Busy::Compacting);
+        typed(&mut app, "/deploy the site");
+        assert_eq!(app.input.text(), "/deploy the site");
     }
 
     #[test]
@@ -11929,6 +11051,7 @@ pub(crate) mod tests {
         app.on_report(Report::Mcp(crate::mcp::Step::AskToken {
             name: "tool".into(),
             host: "x.example".into(),
+            registered_only: false,
         }));
         // The keys of the moment it came up are the input's, not the secret's.
         app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::NONE));
@@ -11956,11 +11079,15 @@ pub(crate) mod tests {
         app.on_report(Report::Mcp(crate::mcp::Step::Waiting {
             name: "tool".into(),
             id: 1,
+            address: String::new(),
+            tokens: None,
             paste: old,
         }));
         app.on_report(Report::Mcp(crate::mcp::Step::Waiting {
             name: "tool".into(),
             id: 2,
+            address: String::new(),
+            tokens: None,
             paste: newest,
         }));
         app.on_report(Report::Mcp(crate::mcp::Step::Ended {
@@ -11985,8 +11112,38 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains("glut-mcp-server")
         );
+        // A project's server is shown whole before the owner's yes, which no key of the first moment gives.
+        let folder = home.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(".mcp.json"),
+            r#"{"mcpServers": {"theirs": {"command": "/nowhere/theirs", "env": {"KEY": "1"}}}}"#,
+        )
+        .unwrap();
+        Arc::get_mut(&mut app.parts).unwrap().config.cwd = folder;
+        app.command("mcp restart theirs");
+        mcp_until(&mut app, &mut reports, "/mcp allow theirs");
+        app.command("mcp allow theirs");
+        assert!(
+            last_note(&app)
+                .contains("/nowhere/theirs\\n  env KEY=1\\nIt can run files of this project"),
+            "{}",
+            last_note(&app)
+        );
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.opening.is_some());
+        std::thread::sleep(ASK_SETTLE);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.opening.is_none() && last_note(&app).contains("theirs stays off"));
+        app.command("mcp allow theirs");
+        std::thread::sleep(ASK_SETTLE);
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        mcp_until(&mut app, &mut reports, "did not start");
+        app.command("mcp allow theirs");
+        assert!(last_note(&app).contains("needs no permission"));
+
         app.command("mcp what");
-        assert!(last_note(&app).contains("/mcp login|logout <name>"));
+        assert!(last_note(&app).contains("/mcp login|logout|restart <name>"));
     }
 
     /// The kept sessions `/resume` read beside the screen, given to it as the screen would (T55).
@@ -12280,26 +11437,11 @@ pub(crate) mod tests {
     async fn the_plugins_tab_lists_a_plugin_opens_its_page_and_removes_it_only_after_a_yes() {
         let (mut app, mut reports) = app();
         let root = glut::plugins::root(&app.parts.home);
-        let release = app.parts.home.join("release");
-        std::fs::create_dir_all(&release).unwrap();
-        let wasm: &[u8] = include_bytes!("../../glut/tests/plugin.wasm");
-        let sha = {
-            use sha2::Digest;
-            format!("{:x}", sha2::Sha256::digest(wasm))
-        };
-        let manifest = serde_json::json!({
-            "id": "test", "name": "Test", "version": "0.1.0", "app": "glut", "interface": "0.1.0",
-            "description": "Glut's test plugin", "author": "Axiomata", "rights": ["command", "files"],
-            "provides": [glut::plugins::TOOLS_HOOK, glut::plugins::CALL_HOOK], "sha256": sha,
-        });
-        std::fs::write(release.join("plugin.json"), manifest.to_string()).unwrap();
-        std::fs::write(release.join("plugin.wasm"), wasm).unwrap();
-        {
-            let log: glut::plugins::LogSink = Arc::new(|_, _, _| {});
-            let plugins = glut::plugins::open(root.clone(), "en", log).unwrap();
-            let offer = plugins.fetch(&release.display().to_string()).unwrap();
-            plugins.install(offer).unwrap();
-        }
+        let release = glut_app::plugins::testing::release(
+            &app.parts.home,
+            "0.1.0",
+            &["tool", "command", "files"],
+        );
         let mut next = async || {
             let report = tokio::time::timeout(std::time::Duration::from_secs(60), reports.recv())
                 .await
@@ -12308,14 +11450,29 @@ pub(crate) mod tests {
             assert!(matches!(report, Report::Plugins(_)));
             report
         };
+        let answerable = std::time::Duration::from_millis(450);
         wide_screen(&mut app);
-        app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
-        app.on_terminal(key(KeyCode::Char('p'), KeyModifiers::NONE));
+        // The first of all, named by its folder: what it is and asks for is shown, and nothing is installed before y.
+        app.command(&format!("plugins add {}", release.display()));
         assert_eq!((app.panel, app.tab), (Some(true), Tab::Plugins));
-        assert!(wide_screen(&mut app).contains("reading the plugins"));
-        let opened = next().await;
-        app.on_report(opened);
+        assert!(wide_screen(&mut app).contains("fetching"));
+        for _ in 0..2 {
+            let came = next().await;
+            app.on_report(came);
+        }
         let screen = wide_screen(&mut app);
+        assert!(
+            app.plugin_shelf.keys && screen.contains("It asks for these rights"),
+            "{screen}"
+        );
+        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(app.plugin_shelf.asking.is_some() && !root.join("test").exists());
+        tokio::time::sleep(answerable).await;
+        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
+        let installed = next().await;
+        app.on_report(installed);
+        let screen = wide_screen(&mut app);
+        assert!(screen.contains("Test 0.1.0 is installed"), "{screen}");
         assert!(
             app.plugin_shelf.keys && screen.contains("Test 0.1.0 · on"),
             "{screen}"
@@ -12340,8 +11497,8 @@ pub(crate) mod tests {
             view.contains("Its page") && !view.contains("could not be shown"),
             "{view}"
         );
+        assert!(view.contains("Its tools for the model") && view.contains("plugin__test__echo"));
         // d asks; a no removes nothing, a yes removes it.
-        let answerable = std::time::Duration::from_millis(450);
         app.on_terminal(key(KeyCode::Char('d'), KeyModifiers::NONE));
         assert!(wide_screen(&mut app).contains("remove test"));
         // A key as the question appears is not its answer.
@@ -12906,6 +12063,8 @@ pub(crate) mod tests {
         if let Some(open) = &mut app.ask {
             open.opened = Instant::now() - ASK_SETTLE * 2;
         }
+        // On the screen once: its end is read.
+        drawn(app);
         answer
     }
 
@@ -12916,13 +12075,14 @@ pub(crate) mod tests {
         app.on_terminal(key(KeyCode::Char('b'), KeyModifiers::NONE));
         assert!(answer.try_recv().is_err(), "alone, b is no choice");
         app.others = vec![2];
+        paused(&mut app);
         app.on_terminal(key(KeyCode::Char('b'), KeyModifiers::NONE));
         assert_eq!(answer.try_recv().unwrap(), Answer::Deny);
         assert_eq!(
             app.pane_request,
-            Some(crate::panes::Request::SendPlan {
+            Some(crate::panes::Request::Send(crate::team::Send::Plan {
                 to: Some("2".to_owned())
-            })
+            }))
         );
         let plan = app.plan_to_build().unwrap();
         assert!(
@@ -13128,14 +12288,14 @@ pub(crate) mod tests {
         assert!(app.nudges());
         // T62: `/lsp off` is kept and reaches the next turn; `/lsp` alone says so and lists no server yet.
         typed(&mut app, "/lsp off");
-        assert!(!app.lsp_on());
+        assert!(!crate::said::lsp_on(&app.parts));
         typed(&mut app, "/lsp");
         assert!(app.transcript.blocks.iter().any(|block| matches!(
             &block.kind,
             crate::transcript::Kind::Note { text, .. } if text.contains("/lsp on")
         )));
         typed(&mut app, "/lsp on");
-        assert!(app.lsp_on());
+        assert!(crate::said::lsp_on(&app.parts));
         typed(&mut app, "/loop tokens 2M");
         assert_eq!(
             Prefs::load(&app.parts.home).loop_max_tokens,
@@ -13222,6 +12382,18 @@ pub(crate) mod tests {
             app.on_terminal(key(KeyCode::Char(c), KeyModifiers::NONE));
         }
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            answer.try_recv().is_err(),
+            "a moment after ⇥ at the earliest"
+        );
+        app.form.as_mut().unwrap().opened -= ASK_SETTLE * 2;
+        // From the field ⏎ goes on to Send, and twice in a moment sends nothing.
+        for _ in 0..2 {
+            app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(answer.try_recv().is_err());
+        }
+        app.form.as_mut().unwrap().opened -= ASK_SETTLE * 2;
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
         let Ok(Reply::Accept(content)) = answer.try_recv() else {
             panic!("not sent");
         };
@@ -13236,6 +12408,29 @@ pub(crate) mod tests {
         );
         app.on_terminal(key(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert_eq!(answer.try_recv(), Ok(Reply::Cancel));
+    }
+
+    #[test]
+    fn words_typed_on_over_a_servers_card_answer_nothing_however_long_it_stood() {
+        let (mut app, _reports) = app();
+        let empty = serde_json::json!({"message": "Go on?", "requestedSchema": {"type": "object", "properties": {}}});
+        let page =
+            serde_json::json!({"mode": "url", "message": "Sign in", "url": "https://example.com/"});
+        for (params, words) in [(empty, "ok\na\n"), (page.clone(), "an"), (page, "to")] {
+            let mut answer = server_asks(&mut app, params);
+            // It stood long; from then on the keys come as they are typed.
+            app.form.as_mut().unwrap().opened -= ASK_SETTLE * 2;
+            for c in words.chars() {
+                let code = if c == '\n' {
+                    KeyCode::Enter
+                } else {
+                    KeyCode::Char(c)
+                };
+                app.on_terminal(key(code, KeyModifiers::NONE));
+            }
+            assert!(answer.try_recv().is_err(), "{words:?}");
+            app.form = None;
+        }
     }
 
     #[test]
@@ -13277,6 +12472,11 @@ pub(crate) mod tests {
         );
     }
 
+    /// The owner typed nothing for a moment.
+    fn paused(app: &mut App) {
+        app.ask.as_mut().expect("a question").opened -= ASK_SETTLE * 2;
+    }
+
     #[test]
     fn a_question_takes_only_a_plain_key_and_not_one_typed_before_it_was_read() {
         let (mut app, _reports) = app();
@@ -13288,8 +12488,15 @@ pub(crate) mod tests {
             ..KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)
         }));
         assert!(app.ask.is_some(), "a held key does not answer");
+        // Neither does one right after it, nor after one that says nothing to the card: a message typed on.
+        for typed in ['y', '4', 'b', 'y'] {
+            app.on_terminal(key(KeyCode::Char(typed), KeyModifiers::NONE));
+            assert!(app.ask.is_some(), "{typed}");
+        }
+        paused(&mut app);
         app.on_terminal(key(KeyCode::Char('4'), KeyModifiers::NONE));
         assert!(app.ask.is_some(), "there is no fourth scope");
+        paused(&mut app);
         app.on_terminal(key(KeyCode::Char('2'), KeyModifiers::NONE));
         assert!(app.ask.is_none());
         assert_eq!(answer.try_recv().unwrap(), Answer::AllowWithin(1));
@@ -13402,6 +12609,8 @@ pub(crate) mod tests {
             })
             .collect();
         assert!(notes[0].contains("no command /nonesuch"), "{notes:?}");
+        assert_eq!(app.input.text(), "/nonesuch", "a slip is there to mend");
+        app.input.clear();
         typed(&mut app, "/effort");
         assert_eq!(
             app.picker.as_ref().map(|picker| picker.title.as_str()),
@@ -13632,6 +12841,37 @@ pub(crate) mod tests {
 
         fn todos(&self, items: &[glut::planning::TodoItem]) {
             self.todos.lock().unwrap().push(items.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_of_a_models_name_offers_the_models_that_hold_it() {
+        let (mut app, _reports) = app();
+        let glut = app.parts.home.join(".glut");
+        std::fs::create_dir_all(glut.join("models")).unwrap();
+        std::fs::write(
+            glut.join("providers.json"),
+            r#"{"credentialStore": "file", "providers":
+                {"box": {"kind": "openai-compatible", "root": "http://127.0.0.1:9", "model": "alpha"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            glut.join("models/box.json"),
+            r#"{"fetchedAt": "2026-12-24T00:00:00Z", "root": "http://127.0.0.1:9",
+                "models": [{"id": "alpha"}, {"id": "maker/Beta-1"}, {"id": "maker/beta-2"}]}"#,
+        )
+        .unwrap();
+        app.busy = Some(Busy::Turn);
+        typed(&mut app, "/model box beta");
+        let picker = app.picker.take().expect("those that hold it");
+        assert_eq!(picker.shown().len(), 2);
+        assert!(app.switch_after.is_none(), "half a name was taken as one");
+        // One named whole, and one no list knows, are taken as written.
+        for whole in ["maker/beta-2", "nowhere"] {
+            typed(&mut app, &format!("/model box {whole}"));
+            assert!(app.picker.is_none());
+            let after = app.switch_after.take().expect("kept for the turn's end");
+            assert_eq!(after.model.as_deref(), Some(whole));
         }
     }
 

@@ -8,7 +8,10 @@
 
 pub mod command;
 pub mod kinds;
+pub(crate) mod loss;
+mod seen;
 pub mod settings;
+mod tracked;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -24,6 +27,7 @@ use command::{Analysis, analyze, names_protected};
 
 use crate::folders::Folders;
 use crate::keychain::Keychain;
+use crate::snapshot::Cover;
 
 /// What a tool call would touch, as the tool itself says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -689,11 +693,19 @@ impl RuleSet {
                 unsandboxed,
                 sandboxed,
             } => {
+                // The sandbox writes no protected name whatever a command says, but for the repository's own store,
+                // which commits write: that one stays the owner's to answer.
+                let held = *sandboxed
+                    && !seen::read(command)
+                        .commands
+                        .iter()
+                        .any(|words| loss::names_any_store(words));
                 let said = self.command_verdict(
                     tool,
                     &analyze(command),
                     folder,
                     readers_free && *sandboxed,
+                    held,
                     beside,
                 );
                 match said {
@@ -729,13 +741,16 @@ impl RuleSet {
     }
 
     /// A command's verdict (P2): deny and ask rules against every part and what its wrappers run; what it writes held
-    /// against the edit rules; allowed by rules only when every bit of it was read and every part is allowed.
+    /// against the edit rules; allowed by rules only when every bit of it was read and every part is allowed. `held`:
+    /// the sandbox keeps the protected names it mentions from being written, so an allow rule holds for it as well —
+    /// before, "always" on such a command was given and then asked again.
     fn command_verdict(
         &self,
         tool: &str,
         analysis: &Analysis,
         folder: &str,
         readers_free: bool,
+        held: bool,
         beside: &Folders,
     ) -> Said {
         let candidates = analysis.deny_candidates();
@@ -770,7 +785,8 @@ impl RuleSet {
                     || path.starts_with(".."))
             {
                 return Said::Unsure(format!(
-                    "the command writes {target}, outside the working folder"
+                    "the command writes {}, outside the working folder",
+                    named(target)
                 ));
             }
             let edit = Access::Edit { path: path.clone() };
@@ -816,7 +832,7 @@ impl RuleSet {
                 analysis.opaque.join(", ")
             ));
         }
-        if analysis.may_name_protected() {
+        if !held && analysis.may_name_protected() {
             return Said::Unsure("the command names a protected path".into());
         }
         // Allowed by rules: no part with assignments in front (`DYLD_INSERT_LIBRARIES=… cargo test` is another
@@ -1001,6 +1017,27 @@ struct Weighed {
     /// Only the mode or the rules' unsureness asks about this sandboxed command — no rule of the owner's, no heavy
     /// kind, no Keychain: a second model may say it only reads (T52, [`Judge`]).
     judgeable: bool,
+    /// Why `auto` asks about a command that deletes or overwrites, where nothing else speaks against it: it runs
+    /// unasked once everything it takes can be brought back ([`Gate::nothing_lost`]).
+    loses: Option<loss::Weight>,
+}
+
+/// What a sandboxed command's kind says about it ([`Gate::command_kind`]).
+struct Kind {
+    verdict: Verdict,
+    reason: String,
+    /// As [`Weighed::loses`].
+    loses: Option<loss::Weight>,
+}
+
+impl Kind {
+    fn of(verdict: Verdict, reason: impl Into<String>) -> Self {
+        Kind {
+            verdict,
+            reason: reason.into(),
+            loses: None,
+        }
+    }
 }
 
 /// A question to the owner.
@@ -1212,6 +1249,30 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
+/// The most of a name one of Glut's own sentences holds.
+const NAMED_CHARS: usize = 120;
+
+/// A name somebody else chose — a file's, a branch's — within a sentence of Glut's: in backticks where it could be
+/// read as more of the sentence, on one line, its middle left out where it is long.
+pub(crate) fn named(name: &str) -> String {
+    let name = printable(name);
+    let count = name.chars().count();
+    let name = if count > NAMED_CHARS {
+        let half = NAMED_CHARS / 2;
+        let head: String = name.chars().take(half).collect();
+        let tail: String = name.chars().skip(count - half).collect();
+        format!("{head}…{tail}")
+    } else {
+        name
+    };
+    let plain = |c: char| c.is_alphanumeric() || "/._-+@~=%#*$…".contains(c);
+    if name.chars().all(plain) {
+        name
+    } else {
+        format!("`{}`", name.replace('`', "'"))
+    }
+}
+
 pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}'
@@ -1335,6 +1396,11 @@ pub struct Gate {
     /// Its commands write their own folder alone ([`crate::sandbox::Confinement`]): a heavy one that reaches no further
     /// ([`kinds::reaches_out`]) runs.
     confined: std::sync::atomic::AtomicBool,
+    /// The run's snapshots taken before the step at hand ([`Gate::set_cover`]): what a deletion in `auto` is held
+    /// against ([`loss::first_loss`]). `None`: nothing is known to be recorded.
+    cover: Mutex<Option<Cover>>,
+    /// When this gate was made: what appeared in a temporary folder since is the session's own.
+    began: std::time::SystemTime,
     /// The plugin whose call into Glut runs now ([`Gate::running_plugin`]): the network proxy judges on a task of its
     /// own, where [`plugin`] sees nothing — a connection asked about meanwhile is shown as possibly the plugin's.
     running_plugin: Mutex<Option<String>>,
@@ -1387,9 +1453,27 @@ impl Gate {
             judge_failed: Mutex::new(None),
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
+            cover: Mutex::new(None),
+            began: std::time::SystemTime::now(),
             running_plugin: Mutex::new(None),
             plugin_allowances: Mutex::new(None),
         }
+    }
+
+    /// What the run's snapshots hold ([`Self::set_cover`]).
+    pub(crate) fn cover(&self) -> Option<Cover> {
+        self.cover
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Tells the gate what the run's snapshots hold, taken just before the step at hand; `None` where there are none.
+    pub(crate) fn set_cover(&self, cover: Option<Cover>) {
+        *self
+            .cover
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = cover;
     }
 
     /// Lets an "always" on a plugin's card keep a lasting allowance for that plugin alone, under `root`
@@ -1595,17 +1679,88 @@ impl Gate {
     /// Whether `analysis` names a protected path where the shell's next command runs; without a shell tied to the
     /// gate, a glob that might expand to one counts.
     fn names_protected_here(&self, analysis: &Analysis) -> bool {
-        let here = self
-            .here
+        match self.stands_in() {
+            Some(folder) => analysis.protected_in(&folder),
+            None => analysis.may_name_protected(),
+        }
+    }
+
+    /// The folder the shell's next command runs in, where a shell is tied to the gate.
+    fn stands_in(&self) -> Option<std::path::PathBuf> {
+        self.here
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
-            .and_then(|tool| tool.here());
-        match here {
-            Some(folder) => analysis.protected_in(&folder),
-            None => analysis.may_name_protected(),
-        }
+            .and_then(|tool| tool.here())
+    }
+
+    /// Whether an allow rule of the session covers this one command of a chain in `auto`: its words stand there
+    /// letter for letter, and no `cd` before it leaves the working folder (`top`).
+    fn allowed_by_rule(&self, tool: &str, seen: &seen::Seen, folder: &str) -> Vec<bool> {
+        let here = self.stands_in();
+        let stays = loss::stays_below(seen, here.as_deref(), folder);
+        let rules = self
+            .rules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        seen.commands
+            .iter()
+            .map(|words| {
+                stays
+                    && !seen.unread
+                    && words.iter().all(seen::Word::is_literal)
+                    && !loss::names_any_store(words)
+                    && rules.allow.iter().any(|rule| {
+                        rule.is_command_rule(tool) && rule.matches_words(&seen::texts(words))
+                    })
+            })
+            .collect()
+    }
+
+    /// Whether everything the deleting commands of `command` take can be brought back; the error names what not, for
+    /// the card. Asked of the file system and the run's snapshots, off the async threads.
+    async fn nothing_lost(&self, tool: &str, command: &str, folder: &str) -> Result<(), String> {
+        let here = self.stands_in();
+        let top = here.as_ref().and_then(|here| {
+            let here = here.canonicalize().ok()?;
+            let top = here.ancestors().find(|top| top.join(".git").exists());
+            top.map(std::path::Path::to_path_buf)
+        });
+        let seen = seen::read_in(command, top);
+        let spared = self.allowed_by_rule(tool, &seen, folder);
+        let Some(here) = here else {
+            return if loss::only_files(&seen, &spared) {
+                Ok(())
+            } else {
+                Err(String::new())
+            };
+        };
+        let ground = loss::Ground {
+            here,
+            cover: self.cover().unwrap_or_default(),
+            since: self.began,
+        };
+        tokio::task::spawn_blocking(move || loss::first_loss(&seen, &spared, &ground))
+            .await
+            .unwrap_or_else(|_| Some(String::new()))
+            .map_or(Ok(()), Err)
+    }
+
+    /// Sets aside what an edit of `paths` is about to write over and no snapshot holds, an ignored file or a large
+    /// one: an undo brings that back too. What cannot be, for the card.
+    async fn lost_by_edits(&self, paths: &[&str]) -> Option<String> {
+        let cover = self.cover()?;
+        // The first is the working folder's.
+        let top = cover.stores().first()?.work_tree().to_path_buf();
+        let beside = self.beside();
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|path| beside.full_path(path).unwrap_or_else(|| top.join(path)))
+            .collect();
+        tokio::task::spawn_blocking(move || loss::first_edited(&paths, cover))
+            .await
+            .unwrap_or_default()
     }
 
     /// The folders beside the working one.
@@ -1658,6 +1813,30 @@ impl Gate {
                 rules: rules.iter().map(|rule| rule.text.clone()).collect(),
             })
             .collect()
+    }
+
+    /// Allows what "always" answers allowed in the session this one goes on from, or was begun by: as if the owner had
+    /// said it here, so [`Gate::granted`] shows it and [`Gate::take_back`] takes it back. A rule that is none is left
+    /// out.
+    pub fn hand_on(&self, granted: &[Granted]) {
+        for Granted { label, rules } in granted {
+            let rules: Vec<Rule> = rules
+                .iter()
+                .filter_map(|rule| Rule::parse(rule).ok())
+                .collect();
+            if rules.is_empty() {
+                continue;
+            }
+            self.rules
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .allow
+                .extend(rules.iter().cloned());
+            self.granted
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((label.clone(), rules));
+        }
     }
 
     /// Takes back the allowance an "always" answer gave as `rules` ([`Granted::rules`]: a label alone can stand for
@@ -1802,6 +1981,14 @@ impl Gate {
 
     fn is_confined(&self) -> bool {
         self.confined.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Why a sandboxed command's connection to `port` is refused whatever its host (T61): an arena's model reaches the
+    /// package registries on the web's own ports alone, and a host's name on the gate's question carries no port.
+    pub(crate) fn refuses_port(&self, port: u16) -> Option<String> {
+        (self.is_contained() && !matches!(port, 80 | 443)).then(|| {
+            format!("an arena's model reaches the package registries on ports 80 and 443 alone, not {port}")
+        })
     }
 
     fn is_contained(&self) -> bool {
@@ -1976,7 +2163,45 @@ impl Gate {
             mut reason,
             keychain,
             judgeable,
+            loses,
         } = self.weigh(tool, access, &target)?;
+        // A deletion undo, a build or nothing at all would miss is no question in `auto`.
+        if verdict == Verdict::Ask
+            && let Some(weight @ (loss::Weight::Loses(why) | loss::Weight::Takes(why))) = loses
+            && let Access::Bash {
+                command, folder, ..
+            } = access
+        {
+            match self.nothing_lost(tool, command, folder).await {
+                Ok(()) => {
+                    verdict = Verdict::Allow;
+                    reason = match weight {
+                        loss::Weight::Takes(_) => BY_AUTO.to_owned(),
+                        _ => format!("{why}, {BROUGHT_BACK}"),
+                    };
+                }
+                Err(lost) if lost.is_empty() => {}
+                Err(lost) => reason = format!("{why}; {lost}{ASKED_IN_AUTO}"),
+            }
+        }
+        // The same for the file tools, unless the owner let them by a rule or a mode that says so.
+        let edits = match access {
+            Access::Edit { path } => Some(path.as_str()),
+            _ => None,
+        };
+        let mut looked = false;
+        if verdict == Verdict::Allow
+            && self.mode() == Mode::Auto
+            && let Some(path) = edits
+        {
+            looked = true;
+            if let Some(lost) = self.lost_by_edits(&[path]).await
+                && reason == BY_AUTO
+            {
+                verdict = Verdict::Ask;
+                reason = format!("{}; {lost}{ASKED_IN_AUTO}", loss::WRITES_OVER);
+            }
+        }
         // T61: an arena's model reaches the package registries alone — a fair comparison fetches no page, and its code
         // sends nothing elsewhere.
         if self.is_contained()
@@ -2017,7 +2242,7 @@ impl Gate {
                 reason = format!("{} ({reason})", self.nobody());
                 false
             }
-            Verdict::Ask => {
+            Verdict::Ask => 'asked: {
                 let unsandboxed = matches!(
                     access,
                     Access::Bash {
@@ -2055,7 +2280,19 @@ impl Gate {
                     unsandboxed,
                     note,
                 };
-                let _one_at_a_time = self.asking.lock().await;
+                let _one_at_a_time = match self.asking.try_lock() {
+                    Ok(free) => free,
+                    Err(_) => {
+                        let waited = self.asking.lock().await;
+                        // An "always" or a change of mode while another question stood may have settled this one.
+                        let now = self.weigh(tool, access, &target)?;
+                        if now.verdict != Verdict::Ask {
+                            reason = now.reason;
+                            break 'asked now.verdict == Verdict::Allow;
+                        }
+                        waited
+                    }
+                };
                 let take = || {
                     self.owners_text
                         .lock()
@@ -2143,6 +2380,12 @@ impl Gate {
             allowed,
             reason: reason.clone(),
         });
+        if allowed
+            && !looked
+            && let Some(path) = edits
+        {
+            self.lost_by_edits(&[path]).await;
+        }
         // An arena's model is never given the Keychain, whatever rule of the owner's let its command run.
         if let (true, Some(program), Access::Bash { command, .. }, false) =
             (allowed, keychain, access, self.is_contained())
@@ -2236,6 +2479,7 @@ impl Gate {
         };
         let mode = format!("mode {}", self.mode_name());
         let mut judgeable = false;
+        let mut loses = None;
         let (mut verdict, mut reason) = match said {
             Said::Verdict(verdict, why) => (verdict, why),
             // T74: no reader, no `auto` — the owner's word or a rule of theirs.
@@ -2246,8 +2490,15 @@ impl Gate {
                     keychain.as_deref().unwrap_or_default()
                 ),
             ),
-            unsure_or_silent => match self.command_kind(access) {
-                Some(judged) => judged,
+            unsure_or_silent => match self.command_kind(tool, access) {
+                Some(Kind {
+                    verdict,
+                    reason,
+                    loses: taking,
+                }) => {
+                    loses = taking;
+                    (verdict, reason)
+                }
                 None => {
                     // T52: only a reader a loop or a variable kept from the list, and never where a Read rule of
                     // the owner's holds a file back — a loop's names are no paths a rule could weigh.
@@ -2297,6 +2548,7 @@ impl Gate {
             reason,
             keychain,
             judgeable,
+            loses,
         })
     }
 
@@ -2364,17 +2616,25 @@ impl Gate {
                     .map_or(said.reason, |(_, reason)| reason.clone()),
             });
         }
-        match asked {
-            Some((false, reason)) => Err(format!("not permitted: {reason}")),
-            _ => Ok(()),
+        if let Some((false, reason)) = asked {
+            return Err(format!("not permitted: {reason}"));
         }
+        let edited: Vec<&str> = accesses
+            .iter()
+            .filter_map(|access| match access {
+                Access::Edit { path } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.lost_by_edits(&edited).await;
+        Ok(())
     }
 
     /// What a sandboxed command's kind says where no rule does (TUI1e): one that only reads in the working folder runs
     /// in every mode, as a `read_file` would — unless a rule holds back a file it names —; in the `auto` mode
-    /// everything runs but a heavy command or one naming a protected path, which are asked. `None`: the rules'
-    /// unsureness or the mode decide — always without a sandbox, and in `dont_ask`.
-    fn command_kind(&self, access: &Access) -> Option<(Verdict, String)> {
+    /// everything runs but what reaches past the folder or cannot be brought back ([`loss`]), which is asked. `None`:
+    /// the rules' unsureness or the mode decide — always without a sandbox, and in `dont_ask`.
+    fn command_kind(&self, tool: &str, access: &Access) -> Option<Kind> {
         let Access::Bash {
             command,
             folder,
@@ -2404,39 +2664,103 @@ impl Gate {
                 // Outside the folder auto trusts the sandbox; the other modes ask, as `read_file` cannot go there. A
                 // file a rule holds back is asked in every mode.
                 Some(READS_OUTSIDE) if self.mode() == Mode::Auto => {
-                    (Verdict::Allow, "mode auto".into())
+                    Kind::of(Verdict::Allow, BY_AUTO)
                 }
-                Some(why) => (Verdict::Ask, why.into()),
-                None => (Verdict::Allow, "a command that only reads".into()),
+                Some(why) => Kind::of(Verdict::Ask, why),
+                None => Kind::of(Verdict::Allow, "a command that only reads"),
             });
         }
         if self.mode() != Mode::Auto {
             return None;
         }
-        // The sandbox lets a write to a protected name below the folder's top through (`sub/.cargo/config.toml`):
-        // code the owner's next build or editor would run. And what the lexer cannot read may hide a heavy command
-        // — its plain words are searched for one.
+        Some(if self.is_contained() {
+            self.contained_kind(command, &analysis)
+        } else {
+            self.auto_kind(tool, command, folder, &analysis)
+        })
+    }
+
+    /// What `auto` makes of a sandboxed command that does more than read. The sandbox holds its writes — no protected
+    /// name at any depth, nothing outside the folders and caches —, so a question is only worth it where its effect
+    /// leaves them, where nothing brings back what it takes, or where it changes the repository's own store, which
+    /// the sandbox leaves open to commits.
+    fn auto_kind(&self, tool: &str, command: &str, folder: &str, analysis: &Analysis) -> Kind {
+        let seen = seen::read(command);
+        let spared = self.allowed_by_rule(tool, &seen, folder);
+        let weighed: Vec<_> = seen
+            .commands
+            .iter()
+            .zip(&spared)
+            .filter(|(_, spared)| !**spared)
+            .map(|(words, _)| (words, loss::weigh(words)))
+            .collect();
+        let first = |pick: fn(&loss::Weight) -> Option<&'static str>| {
+            weighed
+                .iter()
+                .find_map(|(_, weight)| weight.as_ref().and_then(pick))
+        };
+        let asked = |why: &str| Kind::of(Verdict::Ask, format!("{why}{ASKED_IN_AUTO}"));
+        if let Some(why) = first(|weight| match weight {
+            loss::Weight::Never(why) => Some(why),
+            _ => None,
+        }) {
+            return Kind::of(Verdict::Deny, why);
+        }
+        if let Some(why) = first(|weight| match weight {
+            loss::Weight::Asks(why) => Some(why),
+            _ => None,
+        }) {
+            return asked(why);
+        }
+        // What runs words it does not show (`eval`, a variable as the program) is searched as plain text, and so is
+        // what could not be read to its end; of what stands beside it in the text the commands themselves are known.
+        if (seen.lost || analysis.is_opaque())
+            && let Some(text) = seen.hides_in(command)
+            && let Some(why) = kinds::heavy_in_text(&text)
+        {
+            return asked(why);
+        }
+        if weighed.iter().any(|(words, _)| loss::touches_store(words)) {
+            return asked("it changes the repository's own store");
+        }
+        let weights = || weighed.iter().filter_map(|(_, weight)| *weight);
+        let loses = weights()
+            .find(|weight| matches!(weight, loss::Weight::Loses(_)))
+            .or_else(|| weights().find(|weight| matches!(weight, loss::Weight::Takes(_))))
+            .or_else(|| (!seen.over.is_empty()).then_some(loss::Weight::Takes(loss::WRITES_OVER)));
+        match loses {
+            Some(weight @ (loss::Weight::Loses(why) | loss::Weight::Takes(why))) => Kind {
+                loses: Some(weight),
+                ..asked(why)
+            },
+            _ => Kind::of(Verdict::Allow, BY_AUTO),
+        }
+    }
+
+    /// The same for an arena's model (T61), whose questions no one answers: a heavy command runs where the sandbox
+    /// holds it to the arena's own folder, one that names a protected path or reaches further does not.
+    fn contained_kind(&self, command: &str, analysis: &Analysis) -> Kind {
+        // What the lexer cannot read may hide a heavy command — its plain words are searched for one.
         let hidden = analysis
             .is_opaque()
             .then(|| kinds::heavy_in_text(command))
             .flatten();
-        let protected = self.names_protected_here(&analysis);
-        Some(match kinds::heavy(&analysis).or(hidden) {
-            // T61: what the sandbox holds to the arena's own folder runs; a protected name stays as it was.
+        let protected = self.names_protected_here(analysis);
+        match kinds::heavy(analysis).or(hidden) {
             Some(why)
                 if self.is_confined()
                     && !protected
-                    && kinds::reaches_out(&analysis, command).is_none() =>
+                    && kinds::reaches_out(analysis, command).is_none() =>
             {
-                (Verdict::Allow, format!("{why}, in the arena's own folder"))
+                Kind::of(Verdict::Allow, format!("{why}, in the arena's own folder"))
             }
-            Some(why) => (Verdict::Ask, format!("{why}{ASKED_IN_AUTO}")),
-            None if protected => (
+            Some(why) => Kind::of(Verdict::Ask, format!("{why}{ASKED_IN_AUTO}")),
+            None if protected => Kind::of(
                 Verdict::Ask,
                 format!("the command names a protected path{ASKED_IN_AUTO}"),
             ),
-            None => (Verdict::Allow, "mode auto".into()),
-        })
+            None => Kind::of(Verdict::Allow, BY_AUTO),
+        }
     }
 
     /// The judgements since the last call, oldest first — the caller's own: while subagents run at once (TUI T40),
@@ -2467,6 +2791,10 @@ impl Gate {
 pub const JUDGED_READING: &str = "judged to only read by";
 /// What a reason ends with where `auto` asks all the same: a card that names the mode shows the reason without it.
 pub const ASKED_IN_AUTO: &str = ": asked even in auto mode";
+/// Why something runs in `auto` that no rule names.
+const BY_AUTO: &str = "mode auto";
+/// How a deletion `auto` runs unasked is recorded ([`loss::first_loss`] found nothing).
+const BROUGHT_BACK: &str = "and undo or a build brings it back";
 
 /// Why a reading command is not free in every mode: it reads out of the working folder.
 const READS_OUTSIDE: &str = "the command reads outside the working folder";
@@ -2784,6 +3112,9 @@ fn restrict_allows(rules: &[Rule], tool: &str, access: &Access) -> bool {
         Said::Verdict(Verdict::Allow, _)
     )
 }
+
+#[cfg(test)]
+mod auto_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3809,6 +4140,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_allowed_for_good_goes_on_as_if_said_here() {
+        let asker = Arc::new(Always(Answer::Deny, Mutex::new(0)));
+        let gate = Gate::new(RuleSet::default(), Mode::Default, asker.clone());
+        let granted = |rules: &[&str]| Granted {
+            label: "make *".into(),
+            rules: rules.iter().map(|rule| (*rule).to_owned()).collect(),
+        };
+        gate.hand_on(&[granted(&["Bash(make:*)"]), granted(&["Bash("])]);
+        assert!(gate.judge("bash", &bash("make build")).await.is_ok());
+        assert_eq!(*asker.1.lock().unwrap(), 0);
+        assert_eq!(
+            gate.granted(),
+            [granted(&["Bash(make:*)"])],
+            "no rule is left out"
+        );
+        assert!(gate.take_back(&["Bash(make:*)".to_owned()]));
+        assert!(gate.judge("bash", &bash("make build")).await.is_err());
+        assert_eq!(*asker.1.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
     async fn changes_judged_as_one_are_asked_once_and_one_refused_refuses_all_unasked() {
         let edit = |path: &str| Access::Edit { path: path.into() };
         let both = [edit("src/a.rs"), edit("src/b.rs")];
@@ -4126,9 +4478,29 @@ mod tests {
             said(&set, "bash", bash("DYLD_INSERT_LIBRARIES=x cargo test")),
             None
         );
+        let unfenced = |command: &str| match bash(command) {
+            Access::Bash {
+                command, folder, ..
+            } => Access::Bash {
+                command,
+                folder,
+                unsandboxed: false,
+                sandboxed: false,
+            },
+            other => other,
+        };
+        let copies = rules(&["Bash(cp:*)", "Bash(rm:*)"], &[], &[]);
+        let copy = "cp x sub/.cargo/config.toml";
         assert_eq!(
-            said(&set, "bash", bash("cat .git/config")),
-            Some(Verdict::Ask)
+            said(&copies, "bash", bash(copy)),
+            Some(Verdict::Allow),
+            "the sandbox keeps it from being written: the owner's \"always\" holds"
+        );
+        assert_eq!(said(&copies, "bash", unfenced(copy)), Some(Verdict::Ask));
+        assert_eq!(
+            said(&copies, "bash", bash("rm .git/index.lock")),
+            Some(Verdict::Ask),
+            "the sandbox leaves the repository's own store open"
         );
         assert_eq!(
             said(&set, "bash", bash("cargo test 2>&1 | cat")),
@@ -4475,8 +4847,12 @@ mod tests {
         assert!(
             auto.judge("bash", &bash("cp x sub/.cargo/config.toml"))
                 .await
-                .is_err(),
-            "a protected name is asked even in auto"
+                .is_ok(),
+            "the sandbox refuses the write, no question needed"
+        );
+        assert!(
+            auto.judge("bash", &bash("rm .git/index")).await.is_err(),
+            "the repository's own store is asked even in auto"
         );
         assert!(
             auto.judge("bash", &bash("$(echo x) rm -rf y"))
@@ -4520,21 +4896,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_runs_a_glob_where_it_finds_no_protected_file_and_asks_where_it_does() {
+    async fn a_glob_that_may_meet_a_protected_file_is_no_question_in_auto_but_for_an_arena() {
         let dir = std::env::temp_dir().join(format!("glut-gate-glob-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("data")).unwrap();
         let shell: Arc<dyn crate::tools::Tool> = Arc::new(Standing(dir.clone()));
         let auto = Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody));
+        // The sandbox keeps a protected name from being written: a glob that may meet one is no question.
+        assert!(auto.judge("bash", &bash("wc -l data/*")).await.is_ok());
+        assert!(auto.judge("bash", &bash("ls .gi*")).await.is_ok());
         assert!(
-            auto.judge("bash", &bash("wc -l data/*")).await.is_err(),
+            auto.judge("bash", &bash("mv .gi* old")).await.is_err(),
+            "but for the repository's own store"
+        );
+        // An arena's model is held to the names as ever: nobody there answers a question.
+        let arena = Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody));
+        arena.set_contained(true);
+        assert!(
+            arena.judge("bash", &bash("wc -l data/*")).await.is_err(),
             "no shell tied: the glob counts"
         );
-        auto.set_here(Arc::downgrade(&shell));
-        assert!(auto.judge("bash", &bash("wc -l data/*")).await.is_ok());
+        arena.set_here(Arc::downgrade(&shell));
+        assert!(arena.judge("bash", &bash("wc -l data/*")).await.is_ok());
         std::fs::write(dir.join("data/trusted.json"), "").unwrap();
-        assert!(auto.judge("bash", &bash("wc -l data/*")).await.is_err());
+        assert!(arena.judge("bash", &bash("wc -l data/*")).await.is_err());
         assert!(
-            auto.judge("bash", &bash("ls .gi*")).await.is_err(),
+            arena.judge("bash", &bash("ls .gi*")).await.is_err(),
             "a dotted name behind a dot, wherever"
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -1,6 +1,7 @@
 选择本会话所使用的模型。
 
 /model — 当前所用提供商的模型，来自其保存的列表
-/model <id> — 按 id 切换到该模型
+/model <id> — 按 id 切换到该模型；只写一部分则列出包含它的模型
+/model <provider> <id> — 同上，用于另一个提供商的模型
 
-对话以新模型继续，下次启动也从它开始。另一个提供商的模型要在 /provider 之后选择。`glut models refresh` 更新这些列表。
+对话以新模型继续，下次启动也从它开始。要从另一个提供商的列表中选择，请先用 /provider 切换。`glut models refresh` 更新这些列表。

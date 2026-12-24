@@ -4,10 +4,11 @@
 
 use std::collections::HashMap;
 
-use glut::Event;
 use glut::config::Prices;
 use glut::model::Usage;
+use glut::{Event, RunConfig};
 
+use crate::session::Engine;
 pub use crate::text::tokens;
 
 /// One turn of the owner's: one run, its subagents included.
@@ -81,7 +82,8 @@ impl Meter {
     }
 }
 
-/// What the Meter tab says beside the sums: the window and how the turn under way stands.
+/// What the meter says beside the sums: the window and how the turn under way stands.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     /// The prompt's tokens at the last model call.
     pub used: u64,
@@ -98,7 +100,98 @@ pub struct Window {
     pub plan: Option<String>,
 }
 
+impl Window {
+    /// How a session on `engine` stands: `used` the prompt's tokens at its last call, `sums` what it used and cost.
+    pub fn of(
+        config: &RunConfig,
+        engine: &Engine,
+        meter: &Meter,
+        used: u64,
+        (usage, cost): (Usage, Option<f64>),
+    ) -> Self {
+        let compacts_at = engine
+            .window
+            .filter(|_| config.compaction.auto)
+            .map(|(window, _)| glut::compact_from(window, config.max_output_tokens));
+        Self {
+            used,
+            window: engine.window,
+            compacts_at,
+            effort: engine.endpoint.effort.map(|effort| effort.to_string()),
+            budget: budget_left(config, meter),
+            usage,
+            cost,
+            plan: match (engine.signed_in, engine.plan) {
+                (true, _) => Some(tr!(
+                    meter_plan,
+                    page = glut::subscription::chatgpt::USAGE_PAGE
+                )),
+                (false, Some(known)) => Some(tr!(meter_plan_named, name = known.name)),
+                (false, None) => None,
+            },
+        }
+    }
+
+    /// Where the window's size came from, in the language read now; `None` where the window is unknown.
+    pub fn source(&self) -> Option<&'static str> {
+        self.window.map(|(_, source)| match source {
+            crate::session::WINDOW_SET_HERE => tr!(window_set_here),
+            crate::session::WINDOW_FROM_LIST => tr!(window_from_list),
+            other => other,
+        })
+    }
+}
+
+/// What is left of the owner's budget, which holds per run, and a turn is one: what the turn under way (or the last)
+/// spent counts against it. `None` where none is set.
+fn budget_left(config: &RunConfig, meter: &Meter) -> Option<String> {
+    let budget = &config.budget;
+    let turn = meter.turns.last();
+    let spent = turn.map_or(0, |turn| turn.usage.budgeted_tokens());
+    match (budget.max_tokens, budget.max_usd) {
+        (Some(max), _) => Some(tr!(
+            budget_tokens_left,
+            left = tokens(max.saturating_sub(spent)),
+            max = tokens(max)
+        )),
+        // Glut counts money only with the budget's prices.
+        (None, Some(max)) if budget.prices.is_some() => {
+            let spent = turn.and_then(|turn| turn.cost).unwrap_or(0.0);
+            Some(tr!(
+                budget_money_left,
+                left = glut::lang::usd((max - spent).max(0.0), 2),
+                max = glut::lang::usd(max, 2)
+            ))
+        }
+        (None, Some(max)) => Some(tr!(budget_uncounted, max = glut::lang::usd(max, 2))),
+        (None, None) => None,
+    }
+}
+
+/// The cached part of the input, with its share.
+pub fn cached_share(usage: &Usage) -> String {
+    if usage.cached_input_tokens == 0 {
+        return "0".to_owned();
+    }
+    format!(
+        "{} ({}%)",
+        tokens(usage.cached_input_tokens),
+        usage.cached_input_tokens * 100 / usage.input_tokens.max(1)
+    )
+}
+
 impl Meter {
+    /// The tools called, the most called first.
+    pub fn most_called(&self) -> Vec<(&str, ToolCount)> {
+        let mut tools: Vec<(&str, ToolCount)> = self
+            .tools
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect();
+        tools.sort_by(|a, b| b.1.calls.cmp(&a.1.calls).then(a.0.cmp(b.0)));
+        tools
+    }
+
     /// Takes in one event of the session's runs, its cost at `prices`.
     pub fn take(&mut self, event: &Event, prices: Option<Prices>) {
         self.take_at(event, prices, 0);

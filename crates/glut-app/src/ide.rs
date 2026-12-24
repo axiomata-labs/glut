@@ -5,6 +5,8 @@
 //! messages carry where they work, the model may ask what is open and what the language servers say, and the gate's
 //! questions about edits show as the editor's own diffs.
 
+mod link;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +16,8 @@ use glut::editor::{Context, Diagnostic, OpenFile, Selection};
 use glut::mcp::Client;
 use glut::mcp::config::ServerConfig;
 use serde_json::{Value, json};
+
+pub use link::{Link, Look, Word, told_apart};
 
 /// The server name Glut gives the editor's connection.
 pub const SERVER: &str = "ide";
@@ -460,13 +464,13 @@ impl glut::editor::EditorFiles for Bridge {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use glut::editor::EditorFiles;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     /// An editor as the protocol says one answers: a token on every request, the tools on a buffer it holds.
-    async fn editor(token: &'static str) -> u16 {
+    pub(crate) async fn editor(token: &'static str) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -548,7 +552,7 @@ mod tests {
         port
     }
 
-    fn found(port: u16, token: &str) -> Found {
+    pub(crate) fn found(port: u16, token: &str) -> Found {
         Found {
             pid: i32::try_from(std::process::id()).unwrap(),
             port,

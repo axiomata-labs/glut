@@ -238,7 +238,7 @@ pub async fn fetch(endpoint: &ModelEndpoint, protocol: Protocol) -> Result<Model
     if endpoint.api_key.is_some() && !crate::model::secure_enough(root) {
         return Err("a key is only sent over https, or over http to this machine".into());
     }
-    let client = reqwest::Client::builder()
+    let client = crate::model::direct_to_this_machine(reqwest::Client::builder(), root)
         .timeout(FETCH_TIMEOUT)
         // As for a model call: an API has no reason to redirect, and following one would carry the key elsewhere.
         .redirect(reqwest::redirect::Policy::none())
@@ -520,10 +520,13 @@ async fn get_capped(
         body.extend_from_slice(&chunk);
     }
     if !status.is_success() {
-        let text: String = String::from_utf8_lossy(&body).chars().take(300).collect();
+        // The key out first, then cut: a cut through it would leave its beginning.
+        let text = String::from_utf8_lossy(&body);
+        let text = crate::model::redact(&text, endpoint.api_key.as_deref());
+        let text: String = text.chars().take(300).collect();
         return Err(format!(
             "the provider answered {status}: {}",
-            printable(&crate::model::redact(&text, endpoint.api_key.as_deref()))
+            printable(&text)
         ));
     }
     serde_json::from_slice(&body).map_err(|err| format!("no model list: {err}"))
@@ -680,6 +683,7 @@ fn prices(pricing: &Value) -> Option<Prices> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::fake::{Answer, FakeApi};
     use serde_json::json;
 
     #[test]
@@ -883,5 +887,28 @@ mod tests {
             "only what the account may use"
         );
         assert_eq!(back.get("a/b").unwrap().created, Some(1_700_000_000));
+    }
+
+    /// A provider that repeats the key it refused: a cut through it would show its beginning.
+    #[tokio::test]
+    async fn a_refusal_shows_no_part_of_the_key_it_repeats() {
+        let key = "sk-abcdefghijklmnopqrstuvwxyz";
+        for before in [280, 295, 299] {
+            let body = format!("{}{key}", "x".repeat(before));
+            let api = FakeApi::spawn(vec![Answer::error(401, body)]).await;
+            let endpoint = ModelEndpoint {
+                base_url: api.base_url.clone(),
+                api_key: Some(key.into()),
+                model: String::new(),
+                effort: None,
+                versioned: true,
+            };
+            let said = fetch(&endpoint, Protocol::ChatCompletions)
+                .await
+                .unwrap_err();
+            assert!(said.contains("401"), "{said}");
+            assert!(!said.contains("sk-"), "{said}");
+            assert!(!said.ends_with('s'), "{said}");
+        }
     }
 }

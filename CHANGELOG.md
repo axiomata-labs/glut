@@ -13,37 +13,237 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   session: the mode (click for the next), the Keychain left open, provider, model and effort, the context with the
   cache's warmth, the last turn's speed, the cost (a plan's name on a subscription) and the branch. In all eight
   languages.
+- **The window shows the work, not only the words**: every step stands under its answer as a row that says what it did
+  and to what — read, edit, run, search, an MCP server's tool by the server's name — and unfolds to the whole command
+  and what came back, both to copy. The model's thinking folds away; a subagent's own steps, model calls and answer lie
+  inside its step; a host a command was kept from, a refusal's reason and secrets Glut hid are said beside it. Over the
+  field stand the task list and what the turn does right now, for how long and with how many tokens. Everything
+  unfolds by the keyboard and speaks to a screen reader.
+- **The window takes commands**: `/` in the field lists them with what each does, `@` the project's files, and what a
+  command still wants stands pale behind it. `/help`, `/model`, `/provider`, `/effort`, `/theme` and the like answer
+  with a list to click; `/compact`, `/handoff`, `/init`, `/skill`, `/export`, `/memory`, `/gate`, `/secrets`,
+  `/sandbox`, `/trust` and more work as in the terminal, and one the window does not have yet says that the terminal
+  does. While Glut works, ⏎ gives a message to the turn under way and ⇥ queues it for after; what waits stands over the
+  field, to take back or drop, and after a stop it goes on only by your word (⏎ in the empty field, or its key); what
+  waits behind another model, or a list to pick one from, waits until it is there. ↑ and ↓ bring back what you sent. A
+  message that looks like it holds a secret is asked about first: send it masked (⏎), as it is, or edit it; one a hook
+  refuses stands in the field again. Quitting asks first while an agent works or something you wrote was not sent. A
+  turn that ends while the window is not in front says so (`/notify`).
 - **The window asks before Glut acts**: a question of the gate stands on a card over the input — the tool, its target
   (head and tail of a long one), why Glut asks, and the answers as keys to click or press, as in the terminal — with the
-  change an edit would make, or the whole plan, in Details beside it. Nothing answers in the card's first 400 ms, nor a
-  held key, nor the click that brings the window forward; a question in a window behind others says so by a system
-  notification (as `/notify` has it), which names the project and the kind of question, never the command. A change of
-  line ends, tabs or characters that draw as nothing is marked in the change, a long line goes on below, and where no
-  change can be shown the card says so. A project whose own `.glut/` brings rules, skills or commands is asked about
-  before its session starts: trust it, open it without, or go back. Questions about the Keychain or a command outside
-  the sandbox, and a server's forms, are still refused and said — answer those in the terminal.
-- **The window's settings**, in two panels: the sections at the left, the chosen one's settings at the right. So far the
-  theme — Paper, Graphite, or whichever your system shows — and, on macOS, the glass, through which the desktop shows
-  blurred. Both hold at once. The window opens as it was closed: they, the folded rail and the window's size and place
-  are kept in `~/.glut/gui.json`. Settings stand apart at the rail's foot.
+  change an edit would make, or the whole plan, in Details beside it, or on the card itself in a narrow window. Nothing
+  answers in the card's first 400 ms, nor a held key, nor words typed on without looking, nor the click that brings the
+  window forward; a yes counts only once the question and what it is about were seen to their end; a question in a
+  window behind others says so by a system notification (as `/notify` has it), which names the project and the kind of
+  question, never the command. A change of line ends, tabs or characters that draw as nothing is marked in the change, a
+  long line goes on below, what did not change unfolds, a rename shows every file it touches, and where no change can be
+  shown the card says so. A command with the Keychain open or outside the sandbox stands whole under a warning. A plan
+  is carried out in the mode you pick, or goes back with a note; a server's form is filled in on the card, its page
+  opened by a key of its own; the model for an agent or a skill is searched for. A project whose own `.glut/` brings
+  rules, skills or commands is asked about before its session starts: trust it, open it without, or go back.
+- **Pictures and your own commands in the window**: the plus, ⌘V or a drop onto the window puts pictures over the field,
+  each with a small view and a key to take it off; other files go in as their path. `!cargo test` runs a command of
+  yours outside the sandbox and Glut reads what came back; `!!` keeps it to yourself. What it
+  printed stands under its line, where a key stops it while it runs.
+- **The changes on a page of their own** (⌘2, `/diff`, `/steps`): what the last turn or the whole session changed, file
+  by file, each with its lines that came and went. A part, or a whole file, goes back with a key and a word why; a
+  comment stands under the change it is about; Glut reads both with your next message, or at once by the key below. What
+  went back can be undone, part after part, and undoing it loses nothing you did since. A file you went over is marked
+  seen until it changes again. The single steps stand under the files: what each changed, and the files back to before
+  it, asked first. While Glut or a command of yours works nothing goes back, nor where a file is no longer what the page
+  shows.
+- **Going back in the window** (`/rewind`, ⎋⎋, or the key at your message): the conversation and the files, one of the
+  two, or a new session from there. The message stands in the field again with its pictures; what is cut off stays as a
+  session of its own, which asks for its files when you open it.
+- **A side question in the window** (`/btw <question>`, `/btw <name> <question>` for another session): answered in a
+  card over the field from what the session knows, with no tool, while what runs goes on undisturbed. One that would need a
+  tool can be asked as a message with one key.
+- **The arena in the window** (⌘4, `/arena`): two to four models do one task, each in a copy of the repository that
+  only it can write. Their work goes on side by side with what each costs; your check runs over all of them; you read
+  their changes, take one over checked, or none, and may have a model judge them after. One key puts your folder back
+  to how it was before, and another may be taken. The test bench's tasks are listed, run and tallied there too.
+- **The editor beside the window** (`/ide`): VS Code, Cursor, a JetBrains IDE or Neovim with Glut's plugin tells the
+  session you look at which file and lines you have before you, and an edit Glut asks about opens there as a diff that
+  answers that one question — as in the terminal.
+- **Folders beside the project, picked in the window** (`/folder`): a list with a key to add one through the system's
+  own dialog and one to take each off again.
+- **The provider's cache in the window** (`/cache`, and a card on the providers' page): whether a resting session is
+  read now and then so that the next turn stays cheap, for how long and what that costs.
+- **Storage and *About Glut* in the window's settings**: what Glut keeps in `~/.glut`, kind by kind with its size and
+  how long it stays; clean at once, with the number of sessions named before any goes. *About Glut* says whether there
+  is a newer one and how to get it, what is new in this one, and whether Glut looks at all.
+- **Search in the window**: the field over the sessions finds what was said in them, not only their names, in every
+  project, and shows the words where they stand; a click opens the session at them. ⌘F searches the conversation: it
+  begins at the newest place, ⏎ goes on up and ⇧⏎ back down, ⌘G and ⇧⌘G do so from anywhere, a step or thought that
+  holds the place unfolds for it and folds again as you go on, and the search goes along while Glut works. ⇧⌘F searches
+  all sessions.
+- **The overview beside the conversation** (⌥⌘B, `/panel`): five tabs for what a session holds besides its words.
+  *Plan*: the plan with whether you took it, and the task list. *To-dos*: the project's `TODO.md`, to tick, to add to
+  and to clear of what is done; a file changed meanwhile is never written over. *Agents*: every subagent of the session
+  with what it does right now — a click shows its order, its steps and its answer, a key stops it alone. *Permissions*:
+  the mode, the sandbox, how near the refusals are to ending the turn, what you allowed from now on — each to take back
+  —, the hosts reached and refused, and the last judgements with their reasons. *Usage*: how full the context is and
+  where Glut will compact it, tokens, cost, what short outputs spared, the turns and the tools. `/plan`, `/todo`,
+  `/agents`, `/gate` and `/meter` open their tab, a click on the context or the cost in the pill the last. In a narrow
+  window it stands in the conversation's place, until you leave it or Glut asks something. A to-do you tick stays where
+  it is until you go on; a question that comes while you write one leaves the field under your hands.
+- **Several sessions at once in the window**: leave a session at work for another, and its agent goes on. A sign at its
+  name — and at its project's, where that is folded — says whether it works, waits for you, is done or stopped early;
+  the pill counts them, and a click on it goes to the one that wants you most. A question of a session you do not see is
+  never put over the one you do: a short notice leads there, and its card stands anew once you look. ⌃⇥ and ⇧⌃⇥ go
+  through the running sessions, *Stop* in a session's menu calls its work off. `/bg <message>` begins a new session
+  behind the window, `/show` lists those there or goes to one by name. *End* in a session's menu, `/close` for the one
+  you see or `/close <name>` ends one: at once where nothing goes with it, else asked first — a turn, a command its
+  agent left running, a message that waits, a note you began. One that rests for ten minutes ends by itself and stays in
+  the list. Quitting says how many are still at work.
+- **The window's sessions work together**: their agents write to each other, ask and answer, as in the terminal, and
+  with those of other Glut windows. What another agent writes stands in the conversation under its session's name, never
+  as yours, in an export too. A message from a session that may less than the one it goes to waits on a card for you:
+  let it in, or drop it. An agent may begin helpers, each behind the window, in a copy of the repository if it wants,
+  whose work it takes over checked; a session ends with its helpers, asked first. `/send` has the session you see pass
+  on a message or its plan, `/role` gives it a role, `/bg <message> as <role>` a new one, `/name` and `/sessions` say
+  what this window is called for others and whether they may reach it. The overview's Agents tab lists who works beside,
+  with a key to write to each, and what went between them.
+- **A session in a git worktree of its own, in the window**: *New session in its own worktree* (⇧⌘N, or a project's
+  menu) and `/bg --tree <message>` begin one on a branch of its own, below `~/.glut`, so that what it changes is in
+  nobody's way. A session's menu takes its commits over into the project's folder, begins another session beside it, or
+  deletes the worktree — saying first what lies in it, and asking the agent to commit where something is not. Ending a
+  session keeps its worktree; a new one nobody wrote in takes it along.
+- **Loops in the window** (`/loop 10m run the tests`): a session behind the window does the task again and again, the
+  interval counted from a round's end, with what the session it was begun from may do. A sign at its name and a line
+  over its field say which round it is, when the next begins and what it cost; *End loop* stands beside it, `/loop` lists
+  them all, `/loop rounds|budget|tokens` sets where one ends. With `fresh` every round has a session of its own, with
+  `notify` each one is told. Quitting asks first.
+- **Schedules in the window** (⌘3): what `glut schedule` and the terminal's Runs tab do, on a page of its own. A plan
+  is written or changed in a form — the task, the folder, when, the mode, the model, the budget and the time limit —
+  and says when it runs next; paused, run now, stopped and deleted from there, `/schedule add <when> <task>` begins one
+  with what you typed. Its runs stand under it with what each cost and what it was refused; *Allow from now on …* on
+  such a refusal shows every rule whole before it becomes the plan's. A plan changed elsewhere meanwhile is never
+  written over, and quitting asks about one half written.
+- **MCP servers in the window's settings**: every server with how it stands and how many tools it has; added by its
+  address or its command line — with its variables and headers —, changed, tried again, signed in to in the browser or
+  with a token, signed out of, removed. A project's own server starts only once you read its whole command and said
+  yes, and a change of it asks again. What you change reaches every open session. `/mcp` opens it.
+- **Plugins in the window's settings**: installed from GitHub, an address or a folder once you read what one asks for,
+  switched, updated, set back to the version before, removed, each right given or taken back by itself. A plugin's own
+  page is drawn with the window's controls, inside a frame that says whose words these are. `/plugins`, `/plugins add
+  <owner/repo>`.
+- **The language in the window's settings**, as `/language` has it, for the open window at once.
+- **`/mcp restart` and `/mcp allow`** in the terminal: a server started anew without a new session, and a project's
+  server allowed from the prompt once its whole command was shown. `/mcp add` and `glut mcp add` take variables before
+  the command (`KEY=value npx …`) and headers.
+- **`/plugins add <owner/repo>`** in the terminal fetches a plugin and shows its offer; the Plugins tab lists the tools
+  each plugin offers the model.
+- **`glut schedule stop`**, `/schedule stop` and `s` in the Runs tab end a plan's run under way.
+- **A link in an answer opens after you saw where it leads**: the window shows the host and the whole address first, and
+  opens web pages alone.
+- **Your providers in the window**: the first time, it asks which model Glut should work with — your ChatGPT plan, a
+  key, Ollama on this computer, or a server of your own — and your session begins once that is settled. The settings
+  list your providers with the model each starts with and where its key comes from; from there, or by `/provider add`,
+  `/provider key` and `/login`, you add one, change its key, sign in or out, try it out or remove it. A key is checked
+  with its provider before it is kept, and one that is refused is kept only if you say so. A sign-in shows the address
+  first and opens the browser on your key alone. The models are searched by typing (`/model`, or the model in the pill
+  at the foot): with price and context, sorted by ⌃S, the free ones alone by ⌃F, and a name no list has is taken as
+  you wrote it.
+- **The window's settings**, in two panels: the sections at the left, the chosen one's settings at the right. The theme
+  — Paper, Graphite, or whichever your system shows — and, on macOS, the glass, through which the desktop shows blurred;
+  the typeface and the size of the interface, and apart from them those of what you read and write — the conversation, a
+  change, the field — with a typeface for code, each picked from what your system has and shown in a sample. ⌘+, ⌘− and
+  ⌘0 size what you read from any page. All of it holds at once; in a window too small for the size you chose the words
+  stand as large as it holds, and a typeface no longer installed is named and stood in for. The window opens as it was
+  closed: that, the folded rail and the window's size and place are kept in `~/.glut/gui.json`, which is never written
+  over where it cannot be read — the settings say so and set it aside when you ask. Settings stand apart at the rail's
+  foot.
 - **The window as a macOS app, from the checkout**: `scripts/build-app.sh --install` puts `Glut.app` with its icon into
   `/Applications`. Started from there it takes the login shell's `PATH`, so Glut finds what your terminal finds.
 - **Projects and their sessions in the window**: a panel beside the conversation lists every project — pinned ones
   first, then the one worked in last — and under the open one its sessions, pinned first, then today, yesterday, this
   week, last week and by month; each part folds, and the window keeps how you left it. A click on another project opens
-  it with a new session, kept from its first message on; the window opens the project open last. *New project …* picks
-  a folder; a project's menu starts a session, pins it, shows its folder or takes it off the list by Undo. The search
-  looks through every project. Rename, pin or delete a session by its menu, the bin on its row or ⌘⌫, a whole part by
+  it with a new session, kept from its first message on; the window opens the project open last. *New project …* picks a
+  folder; a project's menu starts a session, pins it, shows its folder or takes it off the list by Undo. The search
+  looks through every project. Rename, pin or delete a session by its menu, the bin on its row or ⇧⌘⌫, a whole part by
   its menu; a deleted one comes back by Undo, and none open elsewhere or pinned goes with a part. Changing the session
-  while the agent works asks first. A project whose folder is gone says so quietly, its sessions can be read; a session
-  whose worktree is gone goes on in the project's main folder, one open elsewhere can be read or gone on with as a
-  copy. ⌘B folds the panel, which folds by itself in a narrow window.
+  leaves the agent at work: it goes on behind the window. A project whose folder is gone says so quietly, its sessions
+  can be read; a session whose worktree is gone goes on in the project's main folder, one open elsewhere can be read or
+  gone on with as a copy. ⌘B folds the panel, which folds by itself in a narrow window.
 - **The window has a menu bar and keys**: ⌘1 and ⌘2 for the pages, ⌘, for the settings, ⌘N for a new session, ⌘W, ⌘M,
   ⌘H and ⌘Q as everywhere (Ctrl for the window's own on Linux). The pill leaves out the less important on a narrow page,
   and a cut name stands whole in its tip.
 
 ### Changed
 
+- **`auto` asks only what is worth a question.** It asked before every `rm -rf`, `git restore` or `git reset --hard`;
+  now it looks at what would really go. What the snapshot taken just before holds, what a build makes again (`target/`,
+  `node_modules/`, an ignored `dist/`) and what the session itself put into a temporary folder goes unasked. What no
+  snapshot holds — a file `.gitignore` names, a large one — **is set aside first and comes back with the undo**, also
+  where a plain `rm`, `cp`, `tee`, `>`, `>>` or `sed -i` over many files takes it, behind `find -exec` and `grep -rl … |
+  xargs` as well, which nobody was asked about before, and what a `mv` takes from its place. What the command then left
+  as it was is let go of again, so an undo leaves it alone. Glut's own `write_file` and `edit_file` do the same in every
+  mode, and a `.env` that is written over comes back too. Still asked about is what cannot be set aside: a nested
+  repository, more than there is room for, a file outside the folders, a `rm -r` whose path the words do not show; the
+  card says what would be lost. Variables the command sets itself, `$(mktemp -d)`, `trap`, loops, `{a,b}` and `**` are
+  read for what they are. Naming a protected path is no question any more, as the sandbox writes none of them whatever a
+  command says — but for a repository's own `.git`, where only git itself goes unasked. A commit message, a
+  here-document or a comment that merely mentions `rm -rf` or `git push` is read as the text it is. `pkill`, `chmod -R`,
+  `git rebase`, `git branch -d` and a `git branch -D` whose commits another branch knows go unasked: the sandbox holds
+  the first two, git's own log the others. `gem push`, `docker push`, `uv publish` and their like are asked as `npm
+  publish` is, and so is `git prune`. `launchctl`, `crontab` and Glut's own owner commands are refused at once with what
+  to do instead, since a yes could never have made them work in the sandbox. `git push`, publishing, GitHub, `sudo`,
+  leaving the sandbox and the Keychain are asked as before. An allow rule of yours now covers its part of a chain
+  (`cargo test && git tag -d v1`), and a question an "always" settled while it waited is not asked again.
+- **A card says why Glut asks in your language**, in the terminal, the window and an editor, and so does the reason a
+  folder is refused; before, both were English.
+- A step that failed has a mark of its own in the terminal (`✗`), and one at work a ring (`○`) that fills when it is
+  done; before, only the colour told them apart.
+- **The terminal's first start tries the key before it keeps it**, as the window does, and says why a provider did not
+  take it; a slip in the provider's name is asked about again instead of ending the program.
+- An editor opened after Glut is found as you come back to the terminal, not only as Glut starts.
+- `u` in the terminal's review takes the last rejection back, as “Undo” does in the window.
+- `/arena end` stops the models at work and closes the arena by itself once they rest; it had to be called twice.
+- **A session deleted in the terminal takes its worktree along** where nothing lies in it and no other session works
+  there, as in the window; one that holds work stays, and Glut says where.
+- **Where the sandbox keeps a folder in place, the model hears what holds it**: `web` cannot be moved while `web/.env`
+  lies in it, and what to do instead. The system's own words were only `Operation not permitted`.
+- **The terminal's plan stands as the model wrote it while Glut asks about it**, every character of it — a rendered one
+  leaves out link addresses and definitions — and `y`, ⏎ and the numbers carry it out only once its end was on the
+  screen; before, they turn the page.
+- **Whoever types on without looking answers no card**: a key that says nothing to a card starts its 400 ms anew, in the
+  terminal's cards of a server's form, a sign-in and the arena too. Characters that draw as nothing are named where Glut
+  asks (`⟨U+200B⟩`).
+- **⏎ in a field of a server's form sends nothing any more** but goes on to a line *Send* of its own, which takes it
+  once it stood a moment: words typed on for Glut never leave for a server. What looks like a secret in your note on a
+  plan is masked before the model reads it, and Glut says so.
+- **The search through the sessions** (`/resume`, `/search`, `glut search`) finds what a conversation shows and nothing
+  else: the texts Glut's tools were called with rather than their names and fields, no task lists, no summaries, no
+  notes of Glut's to the model; an MCP server's tools are still found by name. `finder::CONTENT_FROM` is private now:
+  ask `finder::enough`.
+- In the terminal a rewind leaves the messages that wait, and its list names only those it can go back to; `/bg`
+  starts its agent in the mode and the role of the pane it was asked in and takes its task at once (`/bg review the
+  last commit as reviewer`, as in the window); a pane whose role is gone only plans when it comes back, instead of doing more;
+  `/quit` asks once more while the pane's own turn runs; another effort no longer empties the context's gauge.
+- **A rewind cuts nothing it could not keep**: where the conversation as it was cannot be written down first, it stays
+  whole and Glut says why; before, the rest was lost.
+- **A kept session shows who said what**: another pane's or window's message stands as that one's, a command of yours as
+  the command, what Glut told the model of your review as a note — in the terminal, the window and an editor alike. For
+  library users: `glut::compact::is_summary` is new, as are `glut_app::{spoken, review, rewind, pasted, source}`.
+- **The conversation in the window keeps your place**: what you read stays where it is while Glut writes on, a key
+  brings you to the end, and a message you send goes there by itself. Changes are shown with line numbers, the words
+  that changed marked, unchanged lines folded; a change on a card is as tall as it is, up to what the window holds, and
+  says what it leaves out.
+- **What you agree to is read to its end first**: where a dialog shows more than fits — a plan's new rules, a server's
+  command, a plugin's rights — its *Yes* reads *Read on* until the last line was in sight. On a card a jump by the wheel
+  or the scrollbar over a piece leaves that piece unread; ↓ goes on where the reading stopped.
+- **`/btw <name>`** with a session's name alone asks nothing any more but says what is missing.
+- **Cleaning up leaves a session alone that has a worktree**, whatever its age, and a picture an open draft still needs.
+- **`glut mcp add` takes a whole copied line** — `claude mcp add` and `add-json`, `codex mcp add … --url`, `gemini mcp
+  add`, over several lines and with the prompt's `$` before it —, and refuses one with signs only a shell would act on
+  or that Glut cannot take over whole. The last word on a server counts: one you switched off does not come back by a
+  reconnect under way. A server whose program is not installed says which one is missing.
+- **`/ide off`** closes the diffs Glut has open in the editor.
+- **A long line of a change goes on after a blank or a sign**, not in the middle of a word.
+- **In the terminal a skill runs by its own name** (`/deploy the site` for `/skill deploy the site`, where no command
+  has the name), `/model <provider> <model>` switches both at once, a part of a model's name lists the models that hold
+  it, and a command Glut does not know stays in the input to mend, where its text was lost.
 - **A project is a git repository**: `/projects` gathers the sessions of a repository's subfolders and worktrees under
   its main folder, where each folder stood as a project of its own. A folder without git stays its own. A session keeps
   the project it was made in, also once its worktree or folder is gone; a helper's in a copy is its lead's project's.
@@ -51,9 +251,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   whose folder is gone with the rest.
 - **A session is open in one place at a time**: the terminal, the window and an editor's session mark the one they have
   open, as two would write over each other's turns. Opened in a second terminal it goes on there as a copy, and an
-  editor is told to close it there first; one that is open is neither deleted nor cleaned away. A session renamed or pinned keeps that in `~/.glut/session-marks.json`; a pinned one is never
-  cleaned away. For library users: `glut_app::{held, marks, roster}` are new, and `glut_app::store`'s `Session` and
-  `Head` have the fields `project` and `branch` (`Head` its `cost` too).
+  editor is told to close it there first; one that is open is neither deleted nor cleaned away. A session renamed or
+  pinned keeps that in `~/.glut/session-marks.json`; a pinned one is never cleaned away. For library users:
+  `glut_app::{held, marks, roster}` are new, and `glut_app::store`'s `Session` and `Head` have the fields `project` and
+  `branch` (`Head` its `cost` too).
 - **A crate of its own for what every surface shares**: `glut-app` holds what the terminal UI, an editor's session and
   the coming window have in common — a session's turns and questions, the store, the text commands, the messages between
   agents and windows, the catalog of words. Glut does nothing differently. For library users: `glut_tui::host` and
@@ -64,6 +265,24 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   come from the terminal UI, and so does the meter's counting (`glut_app::meter`, with `near` for how close the context
   is to where the run compacts): `glut_tui::meter` re-exports it, and the Meter tab's lines are the trait method
   `glut_tui::meter::Lines::lines`.
+- **A change to a plugin counts from the next session on, in every open window**; before, from the next start of Glut.
+  A running session keeps the plugins it began with.
+- **Deleting a plan ends its run under way**, a run by hand (`glut schedule run`) takes the plan's own `PATH`, and a
+  change of a plan's rules no longer puts off its next run. Two Gluts that write plans at the same time lose none.
+- **`glut clean` counts `worktrees`**, the copies and worktrees below `~/.glut/worktrees`, as an item of its own; it
+  removes none.
+- **For library users, new in this release**: `glut::permissions::Gate::hand_on`, `glut::providers::{change,
+  signing_account}`, `glut::mcp::{line, missing_program}` and `glut::mcp::config::{add_whole, change, valid_name}`,
+  `glut::planning::without_carried`, `glut::cli::plugin::{install_now, tool_lines, offered, in_words}`,
+  `glut::plugins::{Stand, stand}`, `glut::hooks::{held_back, is_held_back}`, `glut::images::renew`,
+  `glut::snapshot::recorded`, `glut::sandbox::{keeps_out, folded}`, `glut::mcp::config::ServerEntry::files_of` and
+  `glut::tools::Toolbox::running_jobs` (a tool of your own may answer `Tool::jobs`); in `glut_app` the modules `arena`,
+  `bench`, `btw`, `clean`, `guides`, `key`, `login`, `mail`, `mcp`, `news`, `plan`, `plugins`, `requests`, `roles`,
+  `schedule`, `scheduled`, `team`, `todos`, `version`, `watch` and `worktree`, most of them from the terminal UI, and
+  the field `Launch::granted`. The arena runs through `glut_app::arena::run` and an editor is spoken to through
+  `glut_app::ide::Link`, in the terminal and the window alike. `glut_app::reasons` says the gate's reasons in the
+  owner's language. `glut::snapshot::restore_all` names in its second value what was set aside and did not come back,
+  beside the folders.
 - **A long command in an editor's question shows its tail too** (`glut acp`): head and tail, as the terminal's card cuts
   it, so nothing hides behind the cut. What a question shows and which press answers it is shared now: `glut_app::ask`
   (with `SETTLE`, the 400 ms), `glut_app::diff`, a line diff, and `glut_app::notify` are new, and so is
@@ -72,6 +291,33 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- "Always" on a command that names a protected path (`cp x .cargo/config.toml`) was kept and then asked again each
+  time; inside the sandbox, which writes no such path, it now holds.
+- From a run's second step on, a snapshot recorded files over 2 MB and nested repositories it had rightly left out at
+  the first, and a nested repository without a commit ended the snapshots of the run.
+- An arena's model reached the package registries on any port; now on 80 and 443 alone, as said.
+- The words for `auto` without a sandbox said only heavy commands are asked there; every command no rule allows is.
+- **A helper in a copy of its own plays its lead's role**: the copy is no trusted folder and did not know a role of the
+  project's, so the helper went on with every tool its mode gives. The role now goes along as the lead has it; where it
+  cannot narrow the helper, the helper does not start and the lead hears so.
+- **A lead closes no helper that holds words of yours**: `take_work` with `close` leaves it open and says so.
+- **A message between agents that waits says why it does**: that something else was open there, instead of that the
+  agents wrote to each other too often. One that waited behind a turn you stopped is shown at once. What Glut says of
+  two agents changing the same file, or of a request nobody answers, reads in your language in the Team tab.
+- **What you allowed for good can be taken back where it went along**: a helper, a loop or a session begun from another
+  has its "always" too, but did not show it among what you allowed.
+- **A worktree's branch of your own stays** when Glut removes the worktree, and one with files git ignores is not
+  removed as unused. Taking work over names the files in conflict.
+- **A session that ends lets go of what it started**: its background commands and MCP servers, in the terminal too.
+- **A plan's schedule no longer offers to allow what its rules cannot reach**: a file outside the plan's folders stays
+  refused whatever is allowed, and the page says so.
+- **A plan's name keeps its umlauts readable** (`Prüfe Löhne` → `pruefe-loehne`).
+- **A read-only `TODO.md` is not replaced** by a tick, and the terminal shows a kept session's plan once it is opened
+  again.
+- **A copy a helper left behind** — Glut ended all at once — no longer keeps the next one of its name from starting.
+- **A message typed on while a question comes up answers nothing**: a key pressed before the question stood for 400 ms,
+  held down, or saying nothing to it starts that time anew, so a letter in the middle of a word allows no command — in
+  the terminal and the window.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 - **The footer reads in a light terminal**: its fields were tinted from the theme's dark background while their text
   is the terminal's own colour, dark in a light terminal — dark on dark. They, and the reading mode's underlay, are now
@@ -86,6 +332,46 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `model::Reply` has a new field, `cut` (a struct literal needs it, `None` for a finished answer), and
   `model::CUT_AT_LIMIT` is new.
 
+### Security
+
+These gaps are in 0.2.1 and earlier on macOS as well; Linux's sandbox holds files by mounts and had none of the first
+three.
+
+- macOS: a command could read what the sandbox keeps from it by cloning the folder around it: the copy lay where no
+  rule holds (`~/.config` with its sign-ins, another project's `.env`). No folder is cloned whole any more; a copy file
+  by file works.
+- macOS: a command could move a folder out of the project, read its `.env` or change its `.git/config` or
+  `.vscode/tasks.json` there, and move it back. What is held stays where it is now, and so does each folder on the way
+  to it: `git mv web app` is refused while `web/.env` lies there.
+- macOS: a disk image mounted over a folder of the project brought a `.git/config` of its own. Images go to `/Volumes`
+  alone.
+- A folder shaped like a repository under another name (`HEAD`, `objects`, `refs`) ran a command's code at your next
+  `git status` in it. None is made in the project any more (`git init --bare` there fails), also inside a
+  `node_modules/` or `target/` that was made to hide one, and in submodules whose name holds a `/`.
+- Jujutsu's configuration inside a `.jj` is not written by a command.
+- `git` runs with `safe.bareRepository=explicit` in every command and wherever Glut asks it about a repository of yours.
+- **Taking over a worktree's branch is judged by all it brings**, on every system: a protected name at any depth
+  (`sub/.vscode`, `sub/.cargo`; before, only at the top), a folder shaped like a repository, a `.env`, a link that leads
+  out of the folder. A command could commit them through git's index alone, where they lay in no folder to be seen. It
+  also stops where the merge would overwrite a file of yours that git ignores.
+- A stored MCP header no longer follows its server from `https` to `http`. The question about a project's server shows a
+  line's end in a name as such, and says when the server runs a file of the project.
+- **Cleaning up follows no link**, on every system: the daily `glut clean` looked for a bench's old folders in the
+  temporary folder, under a name any command could make first. A link there, to a folder of yours, had every folder
+  in it that was older than a day deleted. They lie in `~/.glut/arena/starts` now, where no command writes.
+- **Protected names are compared as the disk reads them** by Glut's own file tools too: `.vſcode/tasks.json` opened
+  `.vscode/tasks.json` on APFS and passed as another name. The sandbox knew two such letters, and now all of them.
+- **The arena keeps your folder before it takes a winner's changes**, says first what they delete, and stops where a
+  file of yours stands in no commit and in no snapshot.
+- The text you type into an editor's diff goes with the one call it was shown for, and with no other of the same file.
+- macOS: a sandboxed command could read the environment and the arguments of any other program of yours — the shell
+  Glut was started from, with the keys exported there. The sandbox now answers only for what the command started
+  itself.
+- macOS: the `.env` files of your other projects are closed to commands, as the working folder's own are.
+- Forty more places no command reads: the sign-ins of Codex, Gemini, Cursor and Copilot, `~/.claude.json`, `~/.pgpass`,
+  Vercel's, Netlify's, Cloudflare's, Fly's, Railway's, Supabase's, Stripe's and ngrok's, and the histories of vim, node,
+  sqlite and redis.
+
 ## [0.2.1] — 2026-12-22
 
 Security fixes for 0.2.0 and nothing else. Please update.
@@ -98,7 +384,8 @@ Security fixes for 0.2.0 and nothing else. Please update.
 - **A script ends at its deadline and at your stop in the cases known to have held Glut up**: a loop inside a promise's
   executor or a `then`, and a walk over an array of absurd length (arrays past 5,000,000 entries are refused now). One
   written for it may still find a way ([docs/security.md](docs/security.md)).
-- **A script can no longer end Glut's process** by setting `Error.stackTraceLimit`; it and `prepareStackTrace` are fixed.
+- **A script can no longer end Glut's process** by setting `Error.stackTraceLimit`; it and `prepareStackTrace` are
+  fixed.
 - An interrupted script counts as failed even if it returned all the same, and what it stored is dropped. A thrown value
   that is no `Error` no longer shows its address in Glut's memory.
 - **A plugin's update is only ever that plugin**: a source whose newest release carried another plugin's id could bring
@@ -117,35 +404,34 @@ Security fixes for 0.2.0 and nothing else. Please update.
 
 ### Added
 
-- **Plugins**: the tools of WebAssembly plugins in `~/.glut/plugins` are offered to the model as
-  `plugin__<id>__<tool>`, called without a question in every mode — a rule `plugin__<id>` (or one tool) denies or
-  asks. What a plugin does through Glut — a command, reading a file or a folder — goes the way of the model's own: the
-  gate judges it (its question names the plugin), the sandbox holds it, hooks see it, the refusals count it, a
-  snapshot comes first. `glut plugin add owner/repo` installs one after showing what it is and the rights it asks
-  for; `list`, `update`, `back`, `remove`, `on`/`off`, `right` and `auto` manage them. Glut looks for their updates
-  once a day as it does for its own (`/update off` stops both); one that asks for nothing more installs itself
-  where you allowed it, the footer shows those that wait. `glut clean` counts them. The Plugins tab (⌃X P,
-  `/plugins`) shows each plugin with its rights, updating by itself, one step back, its lasting allowances and its own
-  page; an "always" on a plugin's card holds for that plugin alone, in the sessions you sit at, until the tab takes
-  it back or the plugin's code changes — never wider than `prog sub *`, never for a heavy command.
-  For library users: `permissions::Access` has a new variant, `Plugin` — an exhaustive `match` on it needs an arm;
-  `permissions::AskRequest` has a new field, `plugin` (a struct literal needs it, `None` for every ask but a plugin's);
-  the module `glut::plugins`, `permissions::as_plugin`/`plugin` and `setup::owner_plugins`/`add_plugins` are new.
-  `cli::Command` has a new variant, `Plugin` (a `match` over it needs the arm); `plugins::root`, `FOLDER`, `note` and
-  the shared host's `Plugins`, `Installed`, `Offer`, `Checked`, `LogSink` re-exported there are new. `glut clean --json`
-  has a new item, `plugins`, before `other`. `permissions::Gate::with_plugin_allowances`, `setup::weigh_plugin_allowances`,
-  `plugins::{ALLOWED, MAX_ALLOWED, allowed, keep_allowed, take_back_allowed, clear_allowed, page, handle}`, the re-exports
-  `plugins::{Source, ui}` and the module `cli::plugin` (the functions `glut plugin` and the tab share) are new.
-  `glut_tui::Launch` has two new fields, `plugins` and `plugin_allowances` (a struct literal needs them; `false` for
-  both keeps a host as it was, `true` for the second only in a session its owner sits at).
-  A plugin's command may name its time limit (`command.run(command, timeout-secs)`, 120 s where none, at most 600 s,
-  as the model's); `glut plugin wit <folder>` writes the interface a plugin is built against. The first plugin,
-  `axiomata-labs/glut-test-summary`, runs a project's tests through Glut and hands the model only what failed; the
-  template `axiomata-labs/axiomata-plugin-template` has a folder `glut/`. `plugins::Host::run` and `plugins::Asked::Run`
-  carry the time limit (`Option<u32>`); a plugin built against the interface before it must be built again.
-  `plugins::call_tool` takes the plugins as `&Arc<Plugins>` (it reads a plugin's rights again before each call into
-  Glut). Lasting allowances are bound to the plugin's code: a file an earlier build wrote holds none. An update from
-  a folder always asks first.
+- **Plugins**: the tools of WebAssembly plugins in `~/.glut/plugins` are offered to the model as `plugin__<id>__<tool>`,
+  called without a question in every mode — a rule `plugin__<id>` (or one tool) denies or asks. What a plugin does
+  through Glut — a command, reading a file or a folder — goes the way of the model's own: the gate judges it (its
+  question names the plugin), the sandbox holds it, hooks see it, the refusals count it, a snapshot comes first. `glut
+  plugin add owner/repo` installs one after showing what it is and the rights it asks for; `list`, `update`, `back`,
+  `remove`, `on`/`off`, `right` and `auto` manage them. Glut looks for their updates once a day as it does for its own
+  (`/update off` stops both); one that asks for nothing more installs itself where you allowed it, the footer shows
+  those that wait. `glut clean` counts them. The Plugins tab (⌃X P, `/plugins`) shows each plugin with its rights,
+  updating by itself, one step back, its lasting allowances and its own page; an "always" on a plugin's card holds for
+  that plugin alone, in the sessions you sit at, until the tab takes it back or the plugin's code changes — never wider
+  than `prog sub *`, never for a heavy command. For library users: `permissions::Access` has a new variant, `Plugin` —
+  an exhaustive `match` on it needs an arm; `permissions::AskRequest` has a new field, `plugin` (a struct literal needs
+  it, `None` for every ask but a plugin's); the module `glut::plugins`, `permissions::as_plugin`/`plugin` and
+  `setup::owner_plugins`/`add_plugins` are new. `cli::Command` has a new variant, `Plugin` (a `match` over it needs the
+  arm); `plugins::root`, `FOLDER`, `note` and the shared host's `Plugins`, `Installed`, `Offer`, `Checked`, `LogSink`
+  re-exported there are new. `glut clean --json` has a new item, `plugins`, before `other`.
+  `permissions::Gate::with_plugin_allowances`, `setup::weigh_plugin_allowances`, `plugins::{ALLOWED, MAX_ALLOWED,
+  allowed, keep_allowed, take_back_allowed, clear_allowed, page, handle}`, the re-exports `plugins::{Source, ui}` and
+  the module `cli::plugin` (the functions `glut plugin` and the tab share) are new. `glut_tui::Launch` has two new
+  fields, `plugins` and `plugin_allowances` (a struct literal needs them; `false` for both keeps a host as it was,
+  `true` for the second only in a session its owner sits at). A plugin's command may name its time limit
+  (`command.run(command, timeout-secs)`, 120 s where none, at most 600 s, as the model's); `glut plugin wit <folder>`
+  writes the interface a plugin is built against. The first plugin, `axiomata-labs/glut-test-summary`, runs a project's
+  tests through Glut and hands the model only what failed; the template `axiomata-labs/axiomata-plugin-template` has a
+  folder `glut/`. `plugins::Host::run` and `plugins::Asked::Run` carry the time limit (`Option<u32>`); a plugin built
+  against the interface before it must be built again. `plugins::call_tool` takes the plugins as `&Arc<Plugins>` (it
+  reads a plugin's rights again before each call into Glut). Lasting allowances are bound to the plugin's code: a file
+  an earlier build wrote holds none. An update from a folder always asks first.
 
 ### Changed
 
@@ -197,14 +483,14 @@ Security fixes for 0.2.0 and nothing else. Please update.
 - **Overlaps told**: an agent at work in the same working tree and branch as another at work there, or one that
   changes a file another changed in the last quarter hour, hears it once before its next step as Glut's own note; the
   owner sees it in the stream and the Team tab.
-- **A lead and its helpers**: a session the owner started can lead — `start_helpers` starts helpers in the
-  background, each with a role, a model, its first task (a request whose answer comes back), in the lead's folder or
-  in a copy of the repository of its own (which reads nothing of the lead's repository); `take_work` brings a
-  helper's work over from its copy, checked as an arena's winner is, every file judged as an edit of the lead's
-  folder with a snapshot before, uncommitted, and closes it. A helper has its lead's mode and "always" rules, plays
-  its lead's role if it has one, and starts no helpers; one in a copy gets no MCP server, no folder beside it and no
-  Keychain, and runs only where the sandbox does. Build mode asks once for the whole team, auto starts it, ask and plan mode only
-  propose; past six agents in the background the owner decides.
+- **A lead and its helpers**: a session the owner started can lead — `start_helpers` starts helpers in the background,
+  each with a role, a model, its first task (a request whose answer comes back), in the lead's folder or in a copy of
+  the repository of its own (which reads nothing of the lead's repository); `take_work` brings a helper's work over from
+  its copy, checked as an arena's winner is, every file judged as an edit of the lead's folder with a snapshot before,
+  uncommitted, and closes it. A helper has its lead's mode and "always" rules, plays its lead's role if it has one, and
+  starts no helpers; one in a copy gets no MCP server, no folder beside it and no Keychain, and runs only where the
+  sandbox does. Build mode asks once for the whole team, auto starts it, ask and plan mode only propose; past six agents
+  in the background the owner decides.
 - `RunConfig::notes`: an inbox for the host's own `[glut]` notes, taken before the run's next model call beside the
   owner's steering, never shown as the owner's word.
 

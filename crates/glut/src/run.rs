@@ -472,6 +472,8 @@ async fn run_inner<M: ChatModel>(
             Vec::new()
         },
         snapshots: SnapshotState::Unopened,
+        covered: None,
+        job_in: None,
         chain: None,
         shown: std::collections::HashMap::new(),
         refusals: Ledger::new(config.refusals),
@@ -859,6 +861,10 @@ struct Loop<'a, M: ChatModel> {
     todos: Vec<planning::TodoItem>,
     /// Glut 2, D: the work folder's snapshots of this run, opened at its first change.
     snapshots: SnapshotState,
+    /// The step the gate's cover was taken for, where this run took it.
+    covered: Option<u32>,
+    /// The last step that started a background job.
+    job_in: Option<u32>,
     /// Durable runs: the run's journal, when it keeps one (depth 0 only).
     journal: Option<Journal>,
     /// How many of `messages` the journal holds.
@@ -1052,6 +1058,11 @@ struct Taken {
 }
 
 impl Taken {
+    /// What the folders recorded now could be put back to.
+    fn cover(&self) -> snapshot::Cover {
+        snapshot::Cover::of(std::iter::once(&self.working).chain(&self.beside))
+    }
+
     fn new(working: Snapshots) -> Self {
         Taken {
             working,
@@ -1814,8 +1825,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         Ok(true)
     }
 
-    /// Compacts the older part of the conversation (K3, K5): `true` when it did. A failure leaves the conversation as it
-    /// was, says so, and is not tried again before the conversation grew.
+    /// Compacts the older part of the conversation (K3, K5): `true` when it did. A failure leaves the conversation as
+    /// it was, says so, and is not tried again before the conversation grew.
     async fn compact_now(
         &mut self,
         keep: u64,
@@ -1927,9 +1938,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             return Ok(Ending::Done);
         }
         let reason = planning::unforged(refusal(outcome, "a hook refused to end the run"));
-        self.messages.push(Message::user(format!(
-            "A Stop hook blocked ending the run: {reason}\nContinue, and address what it asked for."
-        )));
+        self.messages
+            .push(Message::user(crate::hooks::held_back(&reason)));
         // Saved now: a run lost before the next reply must not look as if it had answered.
         self.flush_journal(sink);
         Ok(Ending::Refused)
@@ -2153,6 +2163,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 Err((ok, text, refused)) => steps.push(Step::Stopped(ok, text, refused)),
             }
         }
+        let jobs = self.tools.jobs_started();
         let mut outcomes: Vec<Option<(Vec<Refusal>, RunOutcome)>> = self
             .run_subagents(&ready, sink)
             .await
@@ -2160,6 +2171,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             .zip(ready)
             .map(|(outcome, task)| Some((task.refused, outcome)))
             .collect();
+        self.let_go_untouched(jobs).await;
         let mut calls = calls.into_iter().zip(steps);
         while let Some((call, step)) = calls.next() {
             let answered = match step {
@@ -2474,7 +2486,9 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         if let Some(text) = self.perform_before(call, sink).await? {
             return Ok((false, text));
         }
+        let jobs = self.tools.jobs_started();
         let (ok, output) = self.execute(call, sink).await?;
+        self.let_go_untouched(jobs).await;
         if ok && asks_back(call) {
             self.awaits_answer = true;
         }
@@ -2698,8 +2712,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
     }
 
     /// `output` with Glut's word on the task list after it — at the end, so the cached conversation stays as it was:
-    /// the reading hint (T73b), the reminder when the list has items open and [`REMIND_AFTER_STEPS`] steps passed without
-    /// `todo_write` (T73), or the request for a list when the run wrote none (T80, [`Self::asked_for_list`]).
+    /// the reading hint (T73b), the reminder when the list has items open and [`REMIND_AFTER_STEPS`] steps passed
+    /// without `todo_write` (T73), or the request for a list when the run wrote none (T80, [`Self::asked_for_list`]).
     fn reminded(&mut self, name: &str, output: String, sink: &mut dyn EventSink) -> String {
         // Only Glut speaks as `[glut]` (the prompt tells the model to follow such lines): a file, a page or a server
         // writing one is quoted, never obeyed.
@@ -3098,6 +3112,16 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                     Some(Access::Bash { command, .. }) => !reads_only(&command),
                     _ => false,
                 });
+        // What the gate holds a deletion against is this step's snapshot or none.
+        let tell_gate = |cover| {
+            if let Some(gate) = self.tools.gate() {
+                gate.set_cover(cover);
+            }
+        };
+        if changes {
+            tell_gate(None);
+            self.covered = None;
+        }
         if !changes || matches!(self.snapshots, SnapshotState::Off) {
             return;
         }
@@ -3144,6 +3168,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                         commit,
                     });
                 }
+                tell_gate(Some(taken.cover()));
+                self.covered = Some(turn);
                 self.snapshots = SnapshotState::Open(Box::new(taken));
             }
             Err(reason) => sink.emit(Event::Error {
@@ -3152,11 +3178,27 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         }
     }
 
+    /// Lets go of what was set aside before a call and the call left as it was; `jobs`: how many had been started by
+    /// then. Only of this very step — an earlier one's may be a job's, which writes it later —, not in one that started
+    /// a job itself, nor from a subagent, beside which another may run: its caller does once all have ended.
+    async fn let_go_untouched(&mut self, jobs: usize) {
+        if self.tools.jobs_started() != jobs {
+            self.job_in = Some(self.turns);
+        }
+        let now = Some(self.turns);
+        if self.depth > 0 || self.covered != now || self.job_in == now {
+            return;
+        }
+        if let Some(cover) = self.tools.gate().and_then(|gate| gate.cover()) {
+            let _ = tokio::task::spawn_blocking(move || cover.let_go_untouched()).await;
+        }
+    }
+
     /// The language server's errors for the file an edit just changed (Glut 2, D, G12) — at the top level only; a
     /// subagent's edits get none. A server reads files the agent wrote and may run programs because of them, so it is
     /// treated as a command of the run: it starts only where the run has a sandbox (it runs in it, without network),
-    /// and only when the gate allows its command line as it would a shell command ([`Self::servers_allowed`]). The servers' pipes are blocking work,
-    /// done on the blocking pool; the run's end does not wait for them.
+    /// and only when the gate allows its command line as it would a shell command ([`Self::servers_allowed`]). The
+    /// servers' pipes are blocking work, done on the blocking pool; the run's end does not wait for them.
     async fn diagnostics_after(
         &mut self,
         call: &ToolCall,
@@ -6115,7 +6157,8 @@ mod tests {
         }
     }
 
-    /// Runs one `codemode` call with `code` over echo and the MCP-like tool; returns the script's answer and the events.
+    /// Runs one `codemode` call with `code` over echo and the MCP-like tool; returns the script's answer and the
+    /// events.
     async fn script_run(code: &str, tools: Toolbox) -> (String, Vec<Event>) {
         let args = json!({ "code": code }).to_string();
         let model = Script::new(vec![
@@ -9578,6 +9621,283 @@ mod tests {
             event,
             Event::Permission { id, allowed: false, .. } if id == "c1.1"
         )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `auto` over a whole run in the real sandbox: a folder the snapshot holds goes unasked, one it leaves out is set
+    /// aside first, and undo brings back both; only a repository of its own is asked about.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_deletes_unasked_only_what_undo_brings_back() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let dir = crate::plugins::testing::scratch("run-auto-loss")
+            .canonicalize()
+            .unwrap();
+        let (work, store) = (dir.join("work"), dir.join("snapshots"));
+        for (path, text) in [
+            (".gitignore", "data/\n"),
+            ("src/a.txt", "kept by undo"),
+            ("data/one.csv", "nowhere else"),
+            ("lib/.git/HEAD", "ref: refs/heads/main"),
+            ("lib/.git/objects/x", ""),
+            ("lib/.git/refs/x", ""),
+        ] {
+            let path = work.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let options = ShellOptions {
+            shell: PathBuf::from("/bin/bash"),
+            profile: false,
+            ambient: std::env::vars_os()
+                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
+                .collect(),
+            sandbox: Some(Default::default()),
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: Default::default(),
+        };
+        let mut tools = Toolbox::new();
+        tools.extend(crate::tools::shell::shell_tools(&work, options).unwrap());
+        // It answers yes to whatever it is asked.
+        let asks = Arc::new(PluginAsks::default());
+        tools.set_gate(Arc::new(crate::permissions::Gate::new(
+            crate::permissions::RuleSet::default(),
+            Mode::Auto,
+            asks.clone(),
+        )));
+        let model = Script::new(vec![
+            Ok(calls(&[("d1", "bash", r#"{"command":"rm -rf src"}"#)])),
+            Ok(calls(&[("d2", "bash", r#"{"command":"rm -rf data"}"#)])),
+            Ok(calls(&[("d3", "bash", r#"{"command":"rm -rf lib"}"#)])),
+            Ok(text("Done.")),
+        ]);
+        let config = RunConfig {
+            snapshots: Some(store.clone()),
+            codemode: false,
+            ..RunConfig::new(&work)
+        };
+        let outcome = run(
+            &config,
+            &model,
+            &tools,
+            "go",
+            &mut Vec::new(),
+            &Cancel::new(),
+        )
+        .await;
+        assert_eq!(outcome.reason, FinishReason::Answered);
+        assert!(!work.join("src").exists() && !work.join("data").exists());
+        let asked: Vec<String> = asks
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, target, _, _)| target.clone())
+            .collect();
+        assert_eq!(asked, ["rm -rf lib"]);
+        let run = snapshot::runs(&store, &work)[0].run.clone();
+        snapshot::restore_all(&store, &work, &run, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("src/a.txt")).unwrap(),
+            "kept by undo"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.join("data/one.csv")).unwrap(),
+            "nowhere else"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run in `auto` over `files` whose model makes `replies`: nobody is asked, and it ends with an answer. The folder
+    /// all of it lies in, to be removed; its `work` holds the files, its `snapshots` the record.
+    async fn ran_in_auto(name: &str, files: &[(&str, &str)], model: Script) -> PathBuf {
+        let dir = crate::plugins::testing::scratch(name)
+            .canonicalize()
+            .unwrap();
+        let work = dir.join("work");
+        for (path, text) in files {
+            let path = work.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let options = ShellOptions {
+            shell: PathBuf::from("/bin/bash"),
+            profile: false,
+            ambient: std::env::vars_os()
+                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
+                .collect(),
+            sandbox: Some(Default::default()),
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: Default::default(),
+        };
+        let mut tools = Toolbox::new();
+        let beside = tools.folders().clone();
+        tools.extend(
+            crate::tools::files::file_tools(&work, Default::default(), beside, Default::default())
+                .unwrap(),
+        );
+        tools.extend(crate::tools::shell::shell_tools(&work, options).unwrap());
+        let asks = Arc::new(PluginAsks::default());
+        tools.set_gate(Arc::new(crate::permissions::Gate::new(
+            crate::permissions::RuleSet::default(),
+            Mode::Auto,
+            asks.clone(),
+        )));
+        let config = RunConfig {
+            snapshots: Some(dir.join("snapshots")),
+            codemode: false,
+            ..RunConfig::new(&work)
+        };
+        let mut events = Vec::new();
+        let outcome = run(&config, &model, &tools, "go", &mut events, &Cancel::new()).await;
+        assert_eq!(outcome.reason, FinishReason::Answered);
+        assert!(asks.0.lock().unwrap().is_empty(), "{:?}", asks.0.lock());
+        dir
+    }
+
+    /// A background job writes long after the step that started it: its files stay kept, while a later step lets go of
+    /// what it left as it was, whether the job runs or not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_keeps_what_a_background_job_may_still_write() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let files = [
+            (".gitignore", "*.local\n"),
+            ("late.local", "as it was"),
+            ("small.local", "1"),
+        ];
+        let model = Script::new(vec![
+            Ok(calls(&[(
+                "b1",
+                "bash",
+                r#"{"command":"f=late.local; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#,
+            )])),
+            // A step that only looks sets nothing aside, and lets go of nothing.
+            Ok(calls(&[("r1", "read_file", r#"{"path":"small.local"}"#)])),
+            // Which file it writes does not show.
+            Ok(calls(&[(
+                "b2",
+                "bash",
+                r#"{"command":"f=$(echo small.local); echo 2 > \"$f\""}"#,
+            )])),
+            // The job writes only now, long after the others ended.
+            Ok(calls(&[("b3", "bash", r#"{"command":"sleep 4"}"#)])),
+            Ok(text("Done.")),
+        ]);
+        let dir = ran_in_auto("run-auto-job", &files, model).await;
+        let (work, store) = (dir.join("work"), dir.join("snapshots"));
+        let read = |path: &str| std::fs::read_to_string(work.join(path)).unwrap();
+        assert_eq!(
+            (read("late.local"), read("small.local")),
+            ("late\n".into(), "2\n".into())
+        );
+        let run = snapshot::runs(&store, &work)[0].run.clone();
+        let steps: Vec<u32> = snapshot::runs(&store, &work)[0]
+            .steps
+            .iter()
+            .map(|step| step.turn)
+            .collect();
+        // The second step alone: what the job wrote after it stays.
+        snapshot::restore_all(&store, &work, &run, Some(steps[1])).unwrap();
+        assert_eq!(
+            (read("late.local"), read("small.local")),
+            ("late\n".into(), "1".into())
+        );
+        snapshot::restore_all(&store, &work, &run, None).unwrap();
+        assert_eq!(read("late.local"), "as it was");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whatever writes over a file no snapshot holds — the file tools, a `>`, `sed` over several —, in `auto` nobody is
+    /// asked, and undo brings back every one, a `.env` and a large one too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_keeps_what_is_written_over_for_the_undo() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let large = "x".repeat(usize::try_from(snapshot::MAX_FILE_BYTES).unwrap() + 1);
+        let files = [
+            (".gitignore", "data/\n.env*\n*.local\n"),
+            (".env", "KEY=as-it-was"),
+            (".env.test", "KEY=another"),
+            ("a.local", "one\ntwo"),
+            ("data/one.csv", "1"),
+            ("data/two.csv", "1,1"),
+            ("data/three.csv", "3"),
+            ("data/deep/four.csv", "4"),
+            ("b.local", "moved"),
+            ("d.local", "never touched"),
+            ("large.bin", large.as_str()),
+        ];
+        let model = Script::new(vec![
+            Ok(calls(&[
+                (
+                    "w1",
+                    "write_file",
+                    r#"{"path":".env.test","content":"KEY="}"#,
+                ),
+                (
+                    "w2",
+                    "write_file",
+                    r#"{"path":"large.bin","content":"small"}"#,
+                ),
+                (
+                    "w3",
+                    "edit_file",
+                    r#"{"path":"a.local","old_string":"two","new_string":"2"}"#,
+                ),
+            ])),
+            Ok(calls(&[
+                ("b1", "bash", r#"{"command":"echo KEY= > .env"}"#),
+                (
+                    "b2",
+                    "bash",
+                    r#"{"command":"sed -i.old 's/1/9/' data/*.csv && rm data/*.old"}"#,
+                ),
+                ("b3", "bash", r#"{"command":"mv b.local c.txt"}"#),
+                (
+                    "b4",
+                    "bash",
+                    r#"{"command":"for f in $(ls data/deep); do rm -f \"data/deep/$f\"; done"}"#,
+                ),
+            ])),
+            // Which file it writes does not show, so all are kept first; only the one it wrote stays kept.
+            Ok(calls(&[(
+                "b5",
+                "bash",
+                r#"{"command":"f=$(echo data/three.csv); echo x > \"$f\""}"#,
+            )])),
+            Ok(text("Done.")),
+        ]);
+        let dir = ran_in_auto("run-auto-over", &files, model).await;
+        let (work, store) = (dir.join("work"), dir.join("snapshots"));
+        let read = |path: &str| std::fs::read_to_string(work.join(path)).unwrap();
+        assert_eq!(
+            (read(".env.test"), read("large.bin")),
+            ("KEY=".into(), "small".into())
+        );
+        assert_eq!(
+            (read("a.local"), read("data/two.csv")),
+            ("one\n2".into(), "9,1".into())
+        );
+        assert_eq!(read("data/three.csv"), "x\n");
+        assert_eq!(read("c.txt"), "moved");
+        assert!(!work.join("b.local").exists() && !work.join("data/deep/four.csv").exists());
+        std::fs::write(work.join("d.local"), "the owner's since").unwrap();
+        let run = snapshot::runs(&store, &work)[0].run.clone();
+        let (_, missed) = snapshot::restore_all(&store, &work, &run, None).unwrap();
+        assert!(missed.is_empty(), "{missed:?}");
+        for (path, text) in files.iter().filter(|(path, _)| *path != "d.local") {
+            assert!(read(path) == *text, "{path} is not as it was");
+        }
+        assert_eq!(read("d.local"), "the owner's since");
+        assert!(!work.join("c.txt").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

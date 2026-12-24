@@ -3,6 +3,9 @@
 //! itself says of a run's steps. The terminal's drawing of a conversation is the TUI's; these are shared with every
 //! surface that shows the same text.
 
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use std::time::Duration;
+
 use glut::Event;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -29,6 +32,16 @@ pub enum Tone {
     Heed,
     /// From the pane or agent of this number (T84): in its hue.
     Pane(u8),
+}
+
+/// A turn's time as a person reads it: `45s`, `2m 23s`, `1h 02m`.
+pub fn elapsed(time: Duration) -> String {
+    let seconds = time.as_secs();
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),
+    }
 }
 
 /// `text` cut to `max` cells, with an ellipsis when it was longer.
@@ -140,6 +153,30 @@ pub fn revealed(text: &str) -> String {
     out
 }
 
+/// `words` begun large: what the terminal says after a key's letter or a colon, where it stands by itself. A branch or
+/// a path they begin with stays as it is called.
+pub fn sentence(words: &str) -> String {
+    let first = words.split(char::is_whitespace).next().unwrap_or_default();
+    if first.contains('/') {
+        return words.to_owned();
+    }
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// As [`revealed`], for a text of several lines: its line breaks stay — a tab is a space, a break of Windows' is one.
+pub fn revealed_lines(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            revealed(&line.replace('\t', " "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Bidi controls and zero-width characters: they make what is shown differ from what is there.
 pub fn hides(c: char) -> bool {
     matches!(
@@ -188,7 +225,8 @@ pub fn cut_middle(text: &str, max: usize) -> String {
         .collect()
 }
 
-/// `text` in pieces of at most `width` cells, every character kept in order: a line of code, whose blanks count.
+/// `text` in pieces of at most `width` cells, every character kept in order: a line of code, whose blanks count. A
+/// piece ends after a blank or a sign of the code's where one stands near its end, so a word is not cut without need.
 pub fn pieces(text: &str, width: usize) -> Vec<String> {
     let width = width.max(2);
     let mut out = vec![String::new()];
@@ -196,8 +234,12 @@ pub fn pieces(text: &str, width: usize) -> Vec<String> {
     for c in text.chars() {
         let cells = cell_width(c);
         if used + cells > width {
-            out.push(String::new());
-            used = 0;
+            let tail = out
+                .last_mut()
+                .map(|full| full.split_off(break_in(full, width / 4)))
+                .unwrap_or_default();
+            used = text_width(&tail);
+            out.push(tail);
         }
         used += cells;
         if let Some(last) = out.last_mut() {
@@ -205,6 +247,22 @@ pub fn pieces(text: &str, width: usize) -> Vec<String> {
         }
     }
     out
+}
+
+/// Where `piece` best ends for the next to go on: after the last blank or sign within its last `most` cells, else at
+/// its end.
+fn break_in(piece: &str, most: usize) -> usize {
+    let mut cells = 0;
+    for (at, c) in piece.char_indices().rev() {
+        if c == ' ' || ",;(){}[]".contains(c) {
+            return at + c.len_utf8();
+        }
+        cells += cell_width(c);
+        if cells > most {
+            break;
+        }
+    }
+    piece.len()
 }
 
 /// A text's cells on the terminal: a Chinese or Japanese character takes two.
@@ -287,9 +345,51 @@ pub fn glut_note(event: &Event) -> Option<(String, Tone)> {
     })
 }
 
+/// The first words of what the owner wrote as one name of small ASCII letters, digits and `-`, which any disk takes:
+/// at most `most_words` of them, shorter than `most_chars`; empty where it has no such letters.
+pub fn slug(words: &str, most_words: usize, most_chars: usize) -> String {
+    let mut plain = words.to_lowercase().replace('ß', "ss");
+    if glut::lang::current() == glut::lang::Lang::De {
+        // As it is written without them; in another language `ü` is an `u`. Composed first: a Mac's file names are not.
+        plain = crate::finder::composed(&plain).into_owned();
+        for (umlaut, letters) in [('ä', "ae"), ('ö', "oe"), ('ü', "ue")] {
+            plain = plain.replace(umlaut, letters);
+        }
+    }
+    let plain = DecomposingNormalizerBorrowed::new_nfd().normalize(&plain);
+    let letters: String = plain
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .collect();
+    let mut name = String::new();
+    let words = letters.split(|c: char| !c.is_ascii_alphanumeric());
+    for word in words.filter(|word| !word.is_empty()).take(most_words) {
+        if name.len() + word.len() >= most_chars {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(word);
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_made_of_the_words_letters_as_their_language_writes_them() {
+        let words = "Prüfe die Übersetzungen, große";
+        assert_eq!(slug(words, 4, 40), "prufe-die-ubersetzungen-grosse");
+        glut::lang::set_for_thread(Some(glut::lang::Lang::De));
+        assert_eq!(slug(words, 4, 40), "pruefe-die-uebersetzungen-grosse");
+        assert_eq!(slug("u\u{308}ber", 4, 40), "ueber", "as a Mac names files");
+        glut::lang::set_for_thread(None);
+        assert_eq!(sentence("glut/fix is gone"), "glut/fix is gone");
+        assert_eq!(sentence("the branch is gone"), "The branch is gone");
+    }
 
     #[test]
     fn a_middle_cut_keeps_the_end_and_pieces_keep_every_character() {
@@ -302,6 +402,19 @@ mod tests {
         assert_eq!(shown.concat(), line);
         assert!(shown.iter().all(|piece| text_width(piece) <= 12));
         assert_eq!(pieces("", 12), [""]);
+        assert_eq!(
+            pieces("-> Result<(), Error> {", 16),
+            ["-> Result<(), ", "Error> {"]
+        );
+        assert_eq!(
+            pieces("abcdefgh ijklmnopqrs", 12),
+            ["abcdefgh ", "ijklmnopqrs"]
+        );
+        assert_eq!(
+            pieces("a bcdefghijklmnop", 12),
+            ["a bcdefghijk", "lmnop"],
+            "too far back"
+        );
         assert_eq!(pieces("日本語", 4), ["日本", "語"]);
     }
 
@@ -309,5 +422,6 @@ mod tests {
     fn what_draws_as_nothing_is_named() {
         assert_eq!(revealed("adm\u{200b}in\r"), "adm⟨U+200B⟩in⟨U+000D⟩");
         assert_eq!(revealed("größe 日本"), "größe 日本");
+        assert_eq!(revealed_lines("a\tb\r\n\u{202e}c\r"), "a b\n⟨U+202E⟩c");
     }
 }

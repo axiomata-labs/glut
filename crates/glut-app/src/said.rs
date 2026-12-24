@@ -11,6 +11,144 @@ use crate::store::Session;
 /// A command's line for the stream, or why it failed.
 pub type Said = Result<String, String>;
 
+/// The command `text` is, where it is one: its name and what follows. A path (`/usr/bin`) is none.
+pub fn typed(text: &str) -> Option<(&str, &str)> {
+    let command = text.trim().strip_prefix('/')?;
+    let (name, rest) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    (!name.is_empty() && !name.contains('/')).then_some((name, rest.trim()))
+}
+
+/// What a session gives the commands whose answer is words alone ([`answer`]).
+pub struct Asked<'a> {
+    pub parts: &'a Parts,
+    pub engine: &'a mut Engine,
+    /// The owner's rules for the session (`/rule`).
+    pub rules: &'a mut Vec<String>,
+    /// The prompt tokens the context holds now.
+    pub used: u64,
+}
+
+/// Runs command `name` on `rest` where words are all it comes to: the same in an editor's chat and in the window.
+/// `None` for a command each surface does its own way. The words are the owner's: never call it with a model's.
+pub fn answer(session: Asked, name: &str, rest: &str) -> Option<Said> {
+    let Asked {
+        parts,
+        engine,
+        rules,
+        used,
+    } = session;
+    Some(match name {
+        "classifier" => classifier(&parts.home, rest),
+        "sandbox" => sandbox(parts, rest),
+        "trust" => trust(parts, rest),
+        "folder" => folder(parts, rest),
+        "maxsteps" => maxsteps(parts, rest),
+        "nudge" => nudge(parts, rest),
+        "rule" => rule(rules, rest),
+        "context" => context(parts, engine, used, rest),
+        "gate" => Ok(gate(parts)),
+        "memory" => memory(parts, rest),
+        "keychain" => keychain(parts, rest).map(Word::text),
+        "lsp" => lsp(parts, rest).map(Word::text),
+        _ => return None,
+    })
+}
+
+/// What a command answers, by whether it is there to be read or only says that something changed: the terminal shows
+/// the latter in passing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Word {
+    Read(String),
+    Changed(String),
+}
+
+impl Word {
+    pub fn text(self) -> String {
+        match self {
+            Self::Read(text) | Self::Changed(text) => text,
+        }
+    }
+}
+
+/// `/keychain`: whether the Keychain is open to the listed programs, `open|close` for this session, `add|remove
+/// <program>` the list, kept.
+pub fn keychain(parts: &Parts, rest: &str) -> Result<Word, String> {
+    let keychain = parts.tools.keychain();
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    Ok(match words.as_slice() {
+        [] => {
+            let programs = keychain.programs().join(", ");
+            Word::Read(if !keychain.is_open() {
+                tr!(keychain_shut, programs = programs).to_string()
+            } else if keychain.kept_open() {
+                tr!(keychain_open_kept, programs = programs).to_string()
+            } else {
+                tr!(keychain_open_session, programs = programs).to_string()
+            })
+        }
+        ["open"] => {
+            keychain.set_session_open(true);
+            Word::Changed(tr!(keychain_opened).to_string())
+        }
+        ["close"] => {
+            keychain.set_session_open(false);
+            Word::Changed(tr!(keychain_closed).to_string())
+        }
+        [verb @ ("add" | "remove"), program @ ..] if !program.is_empty() => {
+            let add = *verb == "add";
+            let program = program.join(" ");
+            let shown = glut::keychain::check_program(&program)?;
+            match (keychain.change(&parts.home, &program, add)?, add) {
+                (true, true) => Word::Changed(tr!(keychain_added, program = shown).to_string()),
+                (true, false) => Word::Changed(tr!(keychain_removed, program = shown).to_string()),
+                (false, true) => {
+                    Word::Read(tr!(keychain_listed_already, program = shown).to_string())
+                }
+                (false, false) => Word::Read(tr!(keychain_not_listed, program = shown).to_string()),
+            }
+        }
+        _ => Word::Read(tr!(keychain_usage).to_string()),
+    })
+}
+
+/// Whether the language servers are asked after an edit: what `/lsp` kept, else the owner's settings.
+pub fn lsp_on(parts: &Parts) -> bool {
+    Prefs::load(&parts.home)
+        .lsp
+        .unwrap_or(parts.config.diagnostics)
+}
+
+/// `/lsp`: alone the servers and how each stands, `on|off` switches them, kept.
+pub fn lsp(parts: &Parts, rest: &str) -> Result<Word, String> {
+    if matches!(rest, "on" | "off") {
+        prefs::set_lsp(&parts.home, rest == "on")?;
+        return Ok(Word::Changed(if rest == "on" {
+            tr!(lsp_on).to_string()
+        } else {
+            // Off ends the servers at once: their memory and their processes go with them.
+            parts.config.servers.stop();
+            tr!(lsp_off).to_string()
+        }));
+    }
+    let switch = if lsp_on(parts) { "on" } else { "off" };
+    let mut lines = vec![tr!(lsp_now, lsp = switch).to_string()];
+    match parts.config.servers.status() {
+        None => lines.push(tr!(lsp_busy).to_owned()),
+        Some(servers) if servers.is_empty() => lines.push(tr!(lsp_none).to_owned()),
+        Some(servers) => lines.extend(servers.into_iter().map(|(server, state)| {
+            let state = match state {
+                glut::ServerState::Ready => tr!(lsp_ready),
+                glut::ServerState::Indexing => tr!(lsp_indexing),
+                glut::ServerState::Off => tr!(lsp_given_up),
+            };
+            format!("  {server}: {state}")
+        })),
+    }
+    Ok(Word::Read(lines.join("\n")))
+}
+
 /// The most rules `/rule` keeps for a session, and the most characters of one: a few lines the model reads at
 /// every turn, not a second guide.
 pub const MOST_RULES: usize = 20;
@@ -194,8 +332,10 @@ pub fn add_folder(parts: &Parts, path: &str) -> Said {
         .as_ref()
         .map(|sandbox| sandbox.deny_read.clone())
         .unwrap_or_default();
-    let folder = glut::folders::check(path, &parts.config.cwd, &parts.home, &deny)
-        .map_err(|reason| tr!(folder_refused, reason = reason).to_string())?;
+    let folder =
+        glut::folders::check(path, &parts.config.cwd, &parts.home, &deny).map_err(|reason| {
+            tr!(folder_refused, reason = crate::reasons::told(&reason)).to_string()
+        })?;
     let shown = folder.shown().to_owned();
     match parts.tools.folders().add(folder) {
         Ok(()) => Ok(tr!(folder_added, folder = shown).to_string()),
@@ -358,6 +498,243 @@ pub fn exported(path: &Path, home: &Path, masking: bool) -> String {
     }
 }
 
+/// `/gate`: the mode and every rule it judges by.
+fn gate(parts: &Parts) -> String {
+    let Some(gate) = parts.tools.gate() else {
+        return tr!(no_gate).to_string();
+    };
+    let (granted, settings) = gate_rules(gate);
+    let mut lines = vec![
+        tr!(
+            gate_title,
+            mode = session::mode_label(gate.mode()),
+            always = if granted.is_empty() {
+                tr!(gate_no_always).to_owned()
+            } else {
+                tr!(gate_always_given, n = granted.len()).to_string()
+            }
+        )
+        .to_string(),
+    ];
+    lines.extend(granted.iter().map(|rules| {
+        format!(
+            "allow {} — {}",
+            crate::text::clean(&rules.join(", ")),
+            tr!(gate_always_detail)
+        )
+    }));
+    lines.extend(settings.into_iter().map(|(verdict, text)| {
+        format!(
+            "{verdict} {} — {}",
+            crate::text::clean(&text),
+            tr!(gate_from_settings)
+        )
+    }));
+    lines.join("\n")
+}
+
+/// `/memory` the facts the project's memory keeps, `/memory <name>` one of them whole.
+fn memory(parts: &Parts, rest: &str) -> Said {
+    let Some(dir) = &parts.memory else {
+        return Ok(tr!(no_memory).to_string());
+    };
+    if !rest.is_empty() {
+        // Only a name such a fact has: nothing outside the folder.
+        let named = rest
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'));
+        return named
+            .then(|| crate::memory::read(&dir.join(format!("{rest}.md"))))
+            .flatten()
+            .map(|text| format!("{rest}:\n{}", crate::text::clean(&text)))
+            .ok_or_else(|| tr!(cannot_read, name = crate::text::clean(rest)).to_string());
+    }
+    let facts = crate::memory::facts(dir);
+    if facts.is_empty() {
+        return Ok(tr!(memory_empty, folder = dir.display()).to_string());
+    }
+    let mut lines = vec![tr!(memory_title, folder = dir.display()).to_string()];
+    lines.extend(
+        facts
+            .into_iter()
+            .map(|(name, about)| format!("{name} — {}", crate::text::clean(&about))),
+    );
+    Ok(lines.join("\n"))
+}
+
+/// How a skill's prompt goes, round its name.
+const SKILL_PROMPT: (&str, &str) = (
+    "Run the skill ",
+    ": load it with the `skill` tool first, then follow it.",
+);
+
+/// The command the owner gave, where `prompt` is what Glut made of it for the model: a conversation shows their own
+/// words. `None` for a message of theirs.
+pub fn as_typed(prompt: &str) -> Option<String> {
+    if [INIT_NEW, INIT_MOVE, INIT_CHECK]
+        .iter()
+        .any(|init| prompt.starts_with(init))
+    {
+        return Some("/init".to_owned());
+    }
+    let (before, after) = SKILL_PROMPT;
+    let (name, rest) = prompt.strip_prefix(before)?.split_once(after)?;
+    let named = !name.is_empty() && !name.contains(char::is_whitespace);
+    let text = rest.trim();
+    let space = if text.is_empty() { "" } else { " " };
+    named.then(|| format!("/skill {name}{space}{text}"))
+}
+
+/// What a skill's command sends the model: to load it and follow it, with the owner's words after.
+pub fn skill_prompt(name: &str, text: &str) -> String {
+    let text = text.trim();
+    let (before, after) = SKILL_PROMPT;
+    let mut prompt = format!("{before}{name}{after}");
+    if !text.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(text);
+    }
+    prompt
+}
+
+/// `/secrets` (T58): what is masked in this session, `on|off` whether it is, `allow <n> [always]` one shown to the
+/// model again, `add <name> <regex>` and `remove <name>` a format of the owner's. With it the note the model gets
+/// beside the owner's next message: it would else go on with the masked text it read before and never look again.
+pub fn secrets(parts: &Parts, rest: &str) -> (Result<Word, String>, Option<String>) {
+    let mut note = None;
+    (change_secrets(parts, rest, &mut note), note)
+}
+
+fn change_secrets(parts: &Parts, rest: &str, note: &mut Option<String>) -> Result<Word, String> {
+    let Some(masks) = &parts.config.masks else {
+        return Ok(Word::Read(tr!(secrets_hosted).to_string()));
+    };
+    let (word, rest) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+    let rest = rest.trim();
+    if word.is_empty() {
+        return Ok(Word::Read(hidden_secrets(masks)));
+    }
+    let usage = || tr!(secrets_usage).to_string();
+    let mut owner = glut::masks::Owner::load(&parts.home).map_err(|err| err.to_string())?;
+    let said = match word {
+        "on" | "off" => {
+            let on = word == "on";
+            if masks.is_on() != on {
+                *note = Some(for_the_model(if on { Told::On } else { Told::Off }));
+            }
+            masks.set_on(on);
+            owner.mask = (!on).then_some(false);
+            if on {
+                tr!(secrets_on)
+            } else {
+                tr!(secrets_off)
+            }
+            .to_string()
+        }
+        "allow" => {
+            let (number, always) = rest.split_once(' ').unwrap_or((rest, ""));
+            let always = match always.trim() {
+                "" => false,
+                "always" => true,
+                _ => return Err(usage()),
+            };
+            let number = number.parse::<u32>().map_err(|_| usage())?;
+            let print = masks
+                .allow(number)
+                .ok_or_else(|| tr!(secrets_no_such, n = number).to_string())?;
+            *note = Some(for_the_model(Told::Allowed(number)));
+            if !always {
+                return Ok(Word::Changed(format!(
+                    "{} · {}",
+                    tr!(secrets_allowed, n = number),
+                    tr!(secrets_next_read)
+                )));
+            }
+            masks.allow_always(&print);
+            if !owner.allowed.contains(&print) {
+                owner.allowed.push(print);
+            }
+            tr!(secrets_allowed_always, n = number).to_string()
+        }
+        "add" => {
+            let (name, regex) = rest.split_once(' ').ok_or_else(usage)?;
+            let regex = regex.trim();
+            let compiled = glut::masks::compile(regex)
+                .map_err(|reason| tr!(secrets_bad_regex, reason = reason).to_string())?;
+            owner.patterns.retain(|own| own.name != name);
+            owner.patterns.push(glut::masks::OwnPattern {
+                name: name.to_owned(),
+                regex: regex.to_owned(),
+            });
+            masks.remove_format(name);
+            masks.add_format(name, compiled);
+            tr!(secrets_added, name = name).to_string()
+        }
+        "remove" if !rest.is_empty() => {
+            let before = owner.patterns.len();
+            owner.patterns.retain(|own| own.name != rest);
+            let dropped = masks.remove_format(rest);
+            if owner.patterns.len() == before && !dropped {
+                return Err(tr!(secrets_no_format, name = rest).to_string());
+            }
+            tr!(secrets_removed, name = rest).to_string()
+        }
+        _ => return Err(usage()),
+    };
+    // The change holds for the session even when the file cannot keep it, so the model hears of it either way.
+    owner.save(&parts.home).map_err(|err| err.to_string())?;
+    Ok(Word::Changed(if note.is_some() {
+        format!("{said} · {}", tr!(secrets_next_read))
+    } else {
+        said
+    }))
+}
+
+/// The secrets masked in this session, by the number their placeholder has.
+fn hidden_secrets(masks: &glut::masks::Masks) -> String {
+    if !masks.is_on() {
+        return tr!(secrets_off_now).to_string();
+    }
+    let hidden = masks.hidden();
+    if hidden.is_empty() {
+        return tr!(secrets_none).to_string();
+    }
+    let mut lines = vec![tr!(secrets_heading).to_string()];
+    lines.extend(hidden.iter().map(|value| {
+        tr!(
+            secrets_row,
+            n = value.number,
+            kind = value.kind,
+            chars = value.chars,
+            seen = value.seen.join(", ")
+        )
+        .to_string()
+    }));
+    lines.join("\n")
+}
+
+/// What `/secrets` changed, as the model is told it with the owner's next message (T58).
+#[derive(Debug, Clone, Copy)]
+enum Told {
+    On,
+    Off,
+    Allowed(u32),
+}
+
+/// The note to the model for `told`: in English like every word Glut adds to the conversation.
+fn for_the_model(told: Told) -> String {
+    match told {
+        Told::On => "Glut hides secrets from you again: what tools answer from now on comes masked.".to_owned(),
+        Told::Off => "Glut no longer hides secrets from you. What you read masked before stays masked in this \
+                      conversation: read a file again to see its values."
+            .to_owned(),
+        Told::Allowed(n) => format!(
+            "Secret {n} is no longer hidden from you. Where you read it before, it stays masked in this \
+             conversation: read the file again to see its value."
+        ),
+    }
+}
+
 /// The gate's rules as `/gate` lists them: what an "always" answer granted in this session (each with its rules),
 /// then the settings' own as verdict and rule — an "always" rule shown once, among the granted.
 pub fn gate_rules(
@@ -390,6 +767,7 @@ pub fn gate_rules(
 }
 
 /// One step of the session that changed files, as `/steps` lists them, the newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub run: String,
     pub turn: u32,
@@ -461,6 +839,9 @@ pub fn review_run(
     Some((mark.run.clone()?, mark.prompt.clone()))
 }
 
+/// How `/init`'s other prompts begin.
+const INIT_MOVE: &str = "/init: move ";
+const INIT_CHECK: &str = "/init: check the guide ";
 /// `/init` in a folder without a guide (T35).
 pub const INIT_NEW: &str = "/init: write a short AGENTS.md for this folder, the guide every coding agent reads here. \
     Look first — the build and test commands, how the code is laid out, what is easy to get wrong — reading only \
@@ -470,7 +851,7 @@ pub const INIT_NEW: &str = "/init: write a short AGENTS.md for this folder, the 
 /// `/init` moving the guide `claude` (a `CLAUDE.md`) into an `AGENTS.md` beside it (T35).
 pub fn init_migrate(claude: &str) -> String {
     format!(
-        "/init: move {claude} into an AGENTS.md beside it, so every harness reads one guide. Write AGENTS.md with its \
+        "{INIT_MOVE}{claude} into an AGENTS.md beside it, so every harness reads one guide. Write AGENTS.md with its \
          text — shortened where it repeats itself or says what the code shows, under 4 KB if it can be —, then leave \
          {claude} as the single line `@AGENTS.md`, which Claude Code follows. Show both before you write them."
     )
@@ -479,7 +860,7 @@ pub fn init_migrate(claude: &str) -> String {
 /// `/init` checking the guide `name` there is (T35).
 pub fn init_check(name: &str) -> String {
     format!(
-        "/init: check the guide {name}, which every turn carries. Is it still true (commands, layout, \
+        "{INIT_CHECK}{name}, which every turn carries. Is it still true (commands, layout, \
          traps)? Is anything in it that a reader finds in a minute, or that belongs in docs/ with a pointer left \
          behind? Propose a shorter version — under 4 KB if it can be, nothing important lost — and say what you would \
          drop or move. Show it and ask before you change the file."
@@ -697,5 +1078,35 @@ mod tests {
         for bad in ["inf", "nan", "-1", "1e3", "64 k", "4000m", "1.2.3"] {
             assert_eq!(parse_tokens(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_command_is_a_first_word_after_a_slash_and_a_path_is_none() {
+        assert_eq!(typed(" /model a/b "), Some(("model", "a/b")));
+        assert_eq!(typed("/compact"), Some(("compact", "")));
+        assert_eq!(typed("/usr/bin is a folder"), None);
+        assert_eq!(typed("/ no name"), None);
+        assert_eq!(typed("what does /model do?"), None);
+    }
+
+    #[test]
+    fn the_prompt_of_a_command_reads_as_the_owner_typed_it() {
+        let skill = skill_prompt("review", "the last change");
+        assert_eq!(
+            as_typed(&skill).as_deref(),
+            Some("/skill review the last change")
+        );
+        assert_eq!(
+            as_typed(&skill_prompt("review", "")).as_deref(),
+            Some("/skill review")
+        );
+        for init in [
+            INIT_NEW.to_owned(),
+            init_check("AGENTS.md"),
+            init_migrate("CLAUDE.md"),
+        ] {
+            assert_eq!(as_typed(&init).as_deref(), Some("/init"));
+        }
+        assert_eq!(as_typed("Run the skill of the day: go"), None);
     }
 }

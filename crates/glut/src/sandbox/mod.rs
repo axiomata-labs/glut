@@ -18,6 +18,7 @@
 
 pub mod bwrap;
 pub mod choices;
+pub(crate) mod held;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod proxy;
@@ -41,13 +42,25 @@ const HOME_WRITABLE: [&str; 6] = [
     ".rustup/tmp",
 ];
 
+/// Whether `path` (resolved) lies in one of the package caches below the home folder: what is gone from there is
+/// fetched again.
+pub(crate) fn in_caches(path: &Path) -> bool {
+    let home = std::env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok());
+    home.is_some_and(|home| {
+        HOME_WRITABLE
+            .iter()
+            .map(|cache| home.join(cache))
+            .any(|cache| path != cache && path.starts_with(&cache))
+    })
+}
+
 /// Files below the home folder a command may write: cargo's lock on its package cache.
 const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 
 /// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
 /// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
 /// secrets of its agent sessions), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 66] = [
+const HOME_SECRETS: [&str; 106] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -116,6 +129,50 @@ const HOME_SECRETS: [&str; 66] = [
     ".python_history",
     ".psql_history",
     ".mysql_history",
+    // Sign-ins of other agents, and of the services a tool of their own talks to (2026-12-23). Only files no usual
+    // build has to read: bundler's, composer's, nuget's and yarn's own settings stay open, since those tools end where
+    // they cannot read them — `sandbox.denyRead` closes them for whoever keeps a token there.
+    ".claude.json",
+    ".codex",
+    ".gemini",
+    ".cursor",
+    ".copilot",
+    ".config/github-copilot",
+    ".pgpass",
+    ".my.cnf",
+    ".mylogin.cnf",
+    ".fly/config.yml",
+    ".railway",
+    ".wrangler",
+    ".config/.wrangler",
+    "Library/Preferences/.wrangler",
+    ".local/share/com.vercel.cli",
+    "Library/Application Support/com.vercel.cli",
+    ".netlify",
+    ".config/netlify",
+    "Library/Preferences/netlify",
+    ".supabase",
+    ".pulumi/credentials.json",
+    ".s3cfg",
+    ".boto",
+    ".databrickscfg",
+    ".kaggle",
+    ".config/stripe",
+    ".config/ngrok",
+    "Library/Application Support/ngrok",
+    ".gem/credentials",
+    ".local/share/gem/credentials",
+    ".config/containers/auth.json",
+    ".config/sops",
+    "Library/Application Support/sops",
+    ".config/hub",
+    // What was typed into other programs.
+    ".zsh_sessions",
+    ".viminfo",
+    ".local/state/nvim/shada",
+    ".node_repl_history",
+    ".sqlite_history",
+    ".rediscli_history",
 ];
 
 /// Names in the working folder no command writes (the same configuration the file tools protect; the git folder is
@@ -154,6 +211,15 @@ pub(crate) const GIT_RUNS: [&str; 6] = [
     "gitdir",
 ];
 
+/// What in a `.jj` makes jj run a program: its own configuration there (older versions read it, newer ones moved it to
+/// the home folder for this very reason).
+pub(crate) const JJ_RUNS: [&str; 4] = [
+    "repo/config.toml",
+    "repo/workspace-config.toml",
+    "config.toml",
+    "workspace-config.toml",
+];
+
 /// [`GIT_RUNS`] as a regex alternation, for git folders found anywhere (submodules, worktrees, a nested repository).
 const GIT_RUNS_PATTERN: &str = "(config|config\\.worktree|hooks|info|commondir|gitdir)(/.*)?";
 
@@ -161,6 +227,9 @@ const GIT_RUNS_PATTERN: &str = "(config|config\\.worktree|hooks|info|commondir|g
 /// them, as a regex suffix: none of them may be created, moved or removed — moving a prepared folder into place would
 /// bring its own `config` and `hooks` (Seatbelt judges a rename by its target, not by what the folder holds).
 const GIT_FOLDERS_PATTERN: &str = "(/modules/[^/]+)*(/modules|/worktrees(/[^/]+)?)?";
+
+/// The `.env` files no command reads, as a regex: `.env`, `.env.*`, `*.env`, `.envrc`, `.envrc.*`.
+const ENV_FILES_PATTERN: &str = "(\\.env(\\..*)?|[^/]*\\.env|\\.envrc(\\..*)?)";
 
 /// Programs that drive other applications through Apple Events or Launch Services — `tell app "Terminal" to do
 /// script` would run anything outside the sandbox. Seatbelt's `appleevent-send`, `lsopen` and `mach-lookup` rules do
@@ -568,7 +637,13 @@ impl Policy {
         {
             // The profile goes in as an argument: nothing on disk for a command to change between two calls.
             let mut command = std::process::Command::new(SANDBOX_EXEC);
-            command.arg("-p").arg(self.profile()).arg(program);
+            // A git folder of another name (a bare repository among the fixtures) is held as a `.git` is.
+            let mut policy = self.clone();
+            policy.git_dirs.extend(found.unnamed_git_dirs.clone());
+            command
+                .arg("-p")
+                .arg(policy.profile_over(found))
+                .arg(program);
             Ok(command)
         }
         #[cfg(target_os = "linux")]
@@ -606,8 +681,82 @@ impl Policy {
         }
     }
 
-    /// The Seatbelt profile. Later rules win over earlier ones: the broad allows come first, the narrow denies last.
+    /// The Seatbelt profile, for folders nothing is known of yet ([`Policy::command`] searches them first).
     pub fn profile(&self) -> String {
+        self.profile_over(&scan::Found::default())
+    }
+
+    /// What no command moves, removes or replaces, `found` in the folders before it: a path rule holds a file by where
+    /// it lies, so a folder moved out of the working one (`mv web $TMPDIR/w`) would leave the rules of what lies in it
+    /// behind — its `.env` read, its `.git/config` written, the folder moved back (security audit 2026-12-24). So each
+    /// folder on the way to something held stays where it is, the working folder itself too.
+    fn stays(&self, found: &scan::Found) -> std::collections::BTreeSet<PathBuf> {
+        let writable: Vec<&PathBuf> = self
+            .roots()
+            .chain(&self.writable)
+            .chain(&self.git_dirs)
+            .collect();
+        // What lies in no writable place is moved by nobody as it is.
+        let movable = |path: &Path| writable.iter().any(|place| path.starts_with(place));
+        let secrets = found.env_files.iter().filter(|file| is_secret_env(file));
+        let whole = self
+            .roots()
+            .chain(&self.git_dirs)
+            .chain(&self.read_denied)
+            .chain(&self.write_denied)
+            .chain(secrets);
+        // Of these only the way there: each has rules of its own.
+        let ways = found.guarded.keys().filter_map(|path| path.parent());
+        let mut stays = std::collections::BTreeSet::new();
+        for path in whole.map(PathBuf::as_path).chain(ways) {
+            for step in path.ancestors().take_while(|step| movable(step)) {
+                // The rest of the way is in already.
+                if !stays.insert(step.to_path_buf()) {
+                    break;
+                }
+            }
+        }
+        stays
+    }
+
+    /// [`Policy::stays`] as rules, and no file system put over a folder: an image a command brings would hold a
+    /// `.git/config` of its own there.
+    fn hold(&self, found: &scan::Found, out: &mut String) {
+        let stays = self.stays(found);
+        out.push_str("(deny file-write-unlink file-write-create\n");
+        let few = stays.len() <= MOST_STAYING;
+        for path in stays
+            .iter()
+            .filter(|path| few || self.root.starts_with(path))
+        {
+            out.push_str(&format!("  (literal {})\n", quoted(path)));
+        }
+        out.push_str(")\n");
+        if !few {
+            // Too many to name: then no folder and no `.env` file moves at all.
+            for root in self.roots() {
+                let root = regex_escape(root);
+                out.push_str(&format!(
+                    "(deny file-write-unlink\n  (require-all (vnode-type DIRECTORY) (regex #\"^{root}(/.*)?$\"))\n  \
+                     (regex #\"^{root}/(.*/)?{ENV_FILES_PATTERN}$\"))\n"
+                ));
+            }
+        }
+        // Where an image goes of its own accord it covers nothing, unless a working folder lies there.
+        out.push_str("(deny file-mount)\n(allow file-mount (regex #\"^/Volumes/[^/]+$\"))\n(deny file-mount\n");
+        for step in self.roots().flat_map(|root| root.ancestors()) {
+            out.push_str(&format!("  (literal {})\n", quoted(step)));
+        }
+        out.push_str(")\n");
+        // A folder cloned whole comes with everything in it, and the system asks for the folder alone: what no command
+        // reads (`~/.ssh`, another project's `.env`) would lie open in the copy (security audit 2026-12-24). A tool
+        // refused copies file by file, as over two volumes. A snapshot of the disk would show it all once more.
+        out.push_str("(deny file-clone (vnode-type DIRECTORY))\n(deny fs-snapshot*)\n");
+    }
+
+    /// [`Policy::profile`] over folders in which `found` was found. Later rules win over earlier ones: the broad allows
+    /// come first, the narrow denies last.
+    fn profile_over(&self, found: &scan::Found) -> String {
         let mut out = String::from("(version 1)\n(allow default)\n");
         // Writing: nothing, then the allowed places, then the protected parts of them.
         out.push_str("(deny file-write*)\n(allow file-write*\n");
@@ -621,6 +770,23 @@ impl Policy {
             out.push_str(&format!("  (literal {})\n", quoted(file)));
         }
         out.push_str("  (regex #\"^/dev/(null|tty|zero|fd/[0-9]+|stdout|stderr)$\"))\n");
+        // A folder with `HEAD`, `objects` and `refs` is a repository to git whatever its name, and the owner's next
+        // `git status` in it runs what its `config` says: no file or link becomes a `HEAD` but in a `.git` and the
+        // repository's own git folders. A folder may be called `head`; one with those parts moved in whole is found
+        // by the check after the command ([`scan`]).
+        for root in self.roots() {
+            let root = regex_escape(root);
+            let (head, git) = (any_case("HEAD"), any_case(".git"));
+            out.push_str(&format!(
+                "(deny file-write* (require-all\n  (regex #\"^{root}/(.*/)?{head}$\")\n  \
+                 (require-not (vnode-type DIRECTORY))))\n\
+                 (allow file-write* (regex #\"^{root}/(.*/)?{git}/(.*/)?{head}$\"))\n"
+            ));
+        }
+        // Each a rule of its own: an `allow` without a place would open everything.
+        for dir in &self.git_dirs {
+            out.push_str(&format!("(allow file-write* (subpath {}))\n", quoted(dir)));
+        }
         // Inside the working folder, a protected name at any depth and in any case: a project below the top keeps its
         // own `.cargo/config.toml` or `.vscode/tasks.json` that the owner's next build or editor there obeys, and a
         // command can build such a path the gate never reads (`d=.cargo; cp x sub/$d/config.toml`, security audit
@@ -699,6 +865,8 @@ impl Policy {
                 "  (regex #\"^{root}/(.*/)?\\.git{GIT_FOLDERS_PATTERN}$\")\n"
             ));
             out.push_str(&format!("  (regex #\"^{root}/(.*/)?\\.envrc$\")\n"));
+            let (jj, runs) = (any_case(".jj"), JJ_RUNS.map(any_case).join("|"));
+            out.push_str(&format!("  (regex #\"^{root}/(.*/)?{jj}(/({runs}))?$\")\n"));
         }
         out.push_str(")\n");
         // A confined home is written in, never moved, removed or replaced by a link of the command's.
@@ -715,7 +883,20 @@ impl Policy {
             }
             out.push_str(")\n");
         }
-        // Reading: everything but the secrets and the working folder's `.env` files.
+        self.hold(found, &mut out);
+        // Reading: everything but the secrets and every `.env` file — of the owner's other projects too, first, so
+        // that the packages in the caches a build fills (one may ship its `.env`) are read whole.
+        if self.home.is_absolute() {
+            let home = self.home.canonicalize().unwrap_or(self.home.clone());
+            out.push_str(&format!(
+                "(deny file-read*\n  (regex #\"^{}/(.*/)?{ENV_FILES_PATTERN}$\"))\n(allow file-read*\n",
+                regex_escape(&home)
+            ));
+            for cache in HOME_WRITABLE {
+                out.push_str(&format!("  (subpath {})\n", quoted(&home.join(cache))));
+            }
+            out.push_str(")\n");
+        }
         out.push_str("(deny file-read*\n");
         for path in &self.read_denied {
             out.push_str(&format!("  (subpath {})\n", quoted(path)));
@@ -762,14 +943,18 @@ impl Policy {
                 out.push_str(")\n");
             }
         }
-        out.push_str("(deny file-read*\n");
-        for root in self.roots() {
-            let root = regex_escape(root);
-            out.push_str(&format!(
-                "  (regex #\"^{root}/(.*/)?(\\.env(\\..*)?|[^/]*\\.env|\\.envrc(\\..*)?)$\")\n"
-            ));
+        // Their size and time are no secret, and git asks for them: a project with an `.env.example` in its commits
+        // could neither switch a branch nor stash.
+        for rule in ["deny file-read*", "allow file-read-metadata"] {
+            out.push_str(&format!("({rule}\n"));
+            for root in self.roots() {
+                let root = regex_escape(root);
+                out.push_str(&format!(
+                    "  (regex #\"^{root}/(.*/)?{ENV_FILES_PATTERN}$\")\n"
+                ));
+            }
+            out.push_str(")\n");
         }
-        out.push_str(")\n");
         // Driving other applications: not from here.
         out.push_str("(deny process-exec\n");
         for tool in APPLE_EVENT_TOOLS {
@@ -777,10 +962,16 @@ impl Policy {
         }
         out.push_str(")\n");
         // Signals only within the sandbox: a command may stop what it started, never the owner's other programs.
-        // (`(target others)` does not do this — tried on macOS 2026-10-13; `same-sandbox` does.) Reading another
-        // process's environment needs no rule here: macOS refuses it to non-root processes anyway, sandbox or not, and
-        // setuid programs like `ps` do not run in a sandbox at all.
+        // (`(target others)` does not do this — tried on macOS 2026-10-13; `same-sandbox` does.)
         out.push_str("(deny signal)\n(allow signal (target same-sandbox))\n");
+        // Another program's arguments and environment — a key in Glut's own, or in the owner's shell — are the
+        // system's to hand to any process of the same user (measured on macOS 27.2.1, 2026-12-23): closed only by
+        // these three rules together. `same-sandbox` rather than `self`, so that `pkill -f`, `lsof` and a test runner
+        // still see what the command started; without the exception programs abort as they ask about themselves.
+        out.push_str(
+            "(deny process-info-pidinfo)\n(allow process-info-pidinfo (target same-sandbox))\n\
+             (deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))\n",
+        );
         // The Keychain (T74): a stored key or sign-in is reached through securityd's Mach services, past every file
         // rule above — shut unless this command was given it.
         if !self.keychain {
@@ -838,35 +1029,105 @@ pub(crate) fn git_dirs(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// `name` as the protected names are compared on Linux: in ASCII lower case, the long s and the Kelvin sign as `s` and
-/// `k` — the folds [`any_case`] gives Seatbelt, so a name refused on one system is refused on the other (a casefolded
-/// ext4 folder, or a copy onto APFS, would open `.vſcode` as `.vscode`).
-pub(crate) fn folded(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '\u{17F}' => 's',
-            '\u{212A}' => 'k',
-            c => c.to_ascii_lowercase(),
-        })
-        .collect()
+/// The most folders and files a profile names one by one ([`Policy::stays`]): it is an argument, and those are bounded.
+const MOST_STAYING: usize = 3_000;
+
+/// What follows `.env.` in a template a project shares: nothing secret, and git replaces it as a branch changes.
+const ENV_TEMPLATES: [&str; 5] = ["example", "sample", "template", "dist", "defaults"];
+
+/// Whether the sandbox keeps a command from making `path`, read from the top of the working folder: for what else may
+/// bring one in, a branch merged there. By its names alone — a git folder of another name shows only in what lies
+/// beside it.
+pub fn keeps_out(path: &str) -> bool {
+    let parts: Vec<String> = path.split('/').map(folded).collect();
+    let mut packages = false;
+    for part in &parts {
+        let named = PROTECTED_IN_ROOT.contains(&part.as_str()) && !(packages && part == PACKAGED);
+        if named || [".git", ".jj", ".envrc"].contains(&part.as_str()) {
+            return true;
+        }
+        packages |= part == PACKAGES;
+    }
+    parts.last().is_some_and(|name| scan::is_env(name)) && is_secret_env(Path::new(path))
 }
 
-/// `name` as an SBPL regex matching it in any case (`.vscode` → `\.[vV][sS]…`): macOS volumes do not tell the cases
-/// apart.
+/// Whether an `.env` file may hold the owner's secret: no template, and none an unpacked package ships.
+fn is_secret_env(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let template = name
+        .rsplit('.')
+        .next()
+        .is_some_and(|last| ENV_TEMPLATES.contains(&last));
+    let packaged = file.components().any(|part| part.as_os_str() == PACKAGES);
+    !template && !packaged
+}
+
+/// `name` as protected names are compared: folded as APFS folds a name, whole — the long s, the Kelvin sign and the
+/// ligatures too (`.vſcode` opens `.vscode`, `conﬁg` opens `config`; measured over every character on macOS 27:
+/// [`FOLDS`] is all that opens a name in ASCII). The same on Linux, so a name refused on one system is refused on the
+/// other (a casefolded ext4 folder, or a copy onto APFS).
+pub fn folded(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if let Some((plain, _)) = FOLDS.iter().find(|(_, one)| *one == c) {
+            out.push_str(plain);
+            continue;
+        }
+        // Down, up and down again is Unicode's full fold.
+        let fold: String = c
+            .to_lowercase()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect();
+        // A letter no disk takes for one of ASCII's, though its capital is one (`ı`).
+        if fold.is_ascii() && !c.is_ascii() {
+            out.push(c);
+        } else {
+            out.push_str(&fold);
+        }
+    }
+    out
+}
+
+/// What APFS opens a name in ASCII by, beside the case: the letters and what stands for them.
+const FOLDS: [(&str, char); 11] = [
+    ("s", '\u{17F}'),
+    ("k", '\u{212A}'),
+    ("ss", '\u{DF}'),
+    ("ss", '\u{1E9E}'),
+    ("ff", '\u{FB00}'),
+    ("fi", '\u{FB01}'),
+    ("fl", '\u{FB02}'),
+    ("ffi", '\u{FB03}'),
+    ("ffl", '\u{FB04}'),
+    ("st", '\u{FB05}'),
+    ("st", '\u{FB06}'),
+];
+
+/// `name` as an SBPL regex matching it in any case (`.vscode` → `\.[vV](…)…`) and by each of [`FOLDS`]: macOS volumes
+/// do not tell them apart.
 fn any_case(name: &str) -> String {
     let mut out = String::new();
-    for c in name.chars() {
-        // APFS folds more than ASCII: the long s and the Kelvin sign open `s` and `k` (`.vſcode` is `.vscode`).
-        if c.eq_ignore_ascii_case(&'s') {
-            out.push_str("(s|S|\u{17F})");
+    let mut rest = name;
+    while let Some(c) = rest.chars().next() {
+        // The letters more than one of which a single character may stand for, taken together.
+        let run = rest
+            .find(|c: char| !"filstFILST".contains(c))
+            .unwrap_or(rest.len());
+        let (now, later) = rest.split_at(run.max(c.len_utf8()));
+        rest = later;
+        if run > 0 {
+            match spellings(&now.to_ascii_lowercase()).as_slice() {
+                [only] => out.push_str(only),
+                ways => out.push_str(&format!("({})", ways.join("|"))),
+            }
         } else if c.eq_ignore_ascii_case(&'k') {
             out.push_str("(k|K|\u{212A})");
         } else if c.is_ascii_alphabetic() {
-            out.push_str(&format!(
-                "[{}{}]",
-                c.to_ascii_lowercase(),
-                c.to_ascii_uppercase()
-            ));
+            out.push_str(&either_case(c));
         } else if "\\.^$|?*+()[]{}\"".contains(c) {
             out.push('\\');
             out.push(c);
@@ -875,6 +1136,27 @@ fn any_case(name: &str) -> String {
         }
     }
     out
+}
+
+fn either_case(c: char) -> String {
+    format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
+}
+
+/// Every way to write `letters` (small ones) with [`FOLDS`], as regexes.
+fn spellings(letters: &str) -> Vec<String> {
+    let Some(first) = letters.chars().next() else {
+        return vec![String::new()];
+    };
+    let mut ways: Vec<String> = spellings(&letters[1..])
+        .iter()
+        .map(|rest| format!("{}{rest}", either_case(first)))
+        .collect();
+    for (plain, one) in FOLDS {
+        if let Some(rest) = letters.strip_prefix(plain) {
+            ways.extend(spellings(rest).iter().map(|rest| format!("{one}{rest}")));
+        }
+    }
+    ways
 }
 
 /// A path as an SBPL string literal.
@@ -1069,6 +1351,37 @@ mod tests {
         assert!(regex_escape(Path::new("/a.b+c")).ends_with("a\\.b\\+c"));
     }
 
+    /// Measured on APFS over every character (2026-12-24): no other opens a name in ASCII.
+    #[test]
+    fn a_name_folds_to_ascii_by_what_the_disk_takes_for_it_alone() {
+        for c in '\u{80}'..=char::MAX {
+            let known = FOLDS.iter().find(|(_, one)| *one == c);
+            let fold = folded(&c.to_string());
+            assert_eq!(known.is_some(), fold.is_ascii(), "{c:?} folds to {fold}");
+            assert!(known.is_none_or(|(plain, _)| *plain == fold), "{c:?}");
+        }
+        assert_eq!(folded(".V\u{17F}CODE/Con\u{FB01}g"), ".vscode/config");
+        assert_eq!(folded(".g\u{131}t"), ".g\u{131}t");
+        let matches = |name: &str, written: &str| {
+            let pattern = format!("^(?:{})$", any_case(name));
+            regex::Regex::new(&pattern).unwrap().is_match(written)
+        };
+        for written in ["config.toml", "CONFIG.TOML", "con\u{FB01}g.toml"] {
+            assert!(matches("config.toml", written), "{written}");
+        }
+        for written in ["\u{DF}t", "s\u{FB06}", "\u{17F}\u{FB05}", "SST", "st"] {
+            assert_eq!(
+                matches("sst", written),
+                folded(written) == "sst",
+                "{written}"
+            );
+        }
+        for written in ["o\u{FB03}ce", "o\u{FB00}ice", "of\u{FB01}ce", "OFFICE"] {
+            assert!(matches("office", written), "{written}");
+        }
+        assert!(!matches("config.toml", "configxtoml") && !matches(".git", ".g\u{131}t"));
+    }
+
     /// Security audit 2026-11-03: below the working folder's top a protected name is refused as at it — a build or an
     /// editor there obeys it —, but not inside what a package manager fills; a `.git` or an `.envrc` there still is.
     #[test]
@@ -1097,6 +1410,7 @@ mod tests {
             "target/p/.cargo/config.toml",
             "venv/p/.claude/settings.json",
             "crates/foo/.v\u{17F}code/tasks.json",
+            ".jj/repo/con\u{FB01}g.toml",
         ] {
             let out = write(path);
             assert!(refused(&out), "{path}: {out}");
@@ -1116,7 +1430,8 @@ mod tests {
     /// where it lands): the check after the command moves what it brought that the sandbox refuses (review 2026-11-04).
     #[test]
     fn a_protected_name_moved_in_inside_a_folder_is_moved_away_after_the_command() {
-        if !available() {
+        // Root lists a folder whatever its rights are: nothing hides from it.
+        if !available() || rustix::process::geteuid().is_root() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -1323,6 +1638,202 @@ mod tests {
             let out = sandboxed(&policy, &format!("{script} || echo REFUSED"));
             assert!(refused(&out), "{what}: {out}");
         }
+    }
+
+    /// A rule holds a file by its path: moved out with its folder, changed or read there and moved back, it would be
+    /// as open as anything (security audit 2026-12-24).
+    #[test]
+    fn nothing_held_is_reached_by_moving_its_folder() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("moved-home"), temp("moved"));
+        let (beside, away) = (temp("moved-beside"), temp("moved-away"));
+        let git = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            let made = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(dir)
+                .status();
+            assert!(made.unwrap().success());
+        };
+        for dir in [&root, &root.join("vendor/lib"), &beside.join("p")] {
+            git(dir);
+        }
+        let write = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(root.join("web/.vscode/tasks.json"), "old");
+        write(root.join("web/.envrc"), "old");
+        write(root.join("web/.env"), "SECRET");
+        write(root.join(".env"), "SECRET");
+        write(root.join(".env.example"), "NAME=");
+        write(root.join("src/a.rs"), "a");
+        write(
+            root.join(".git/modules/libs/deep/HEAD"),
+            "ref: refs/heads/main",
+        );
+        write(root.join(".git/modules/libs/deep/config"), "old");
+        write(root.join("jay/.jj/repo/config.toml"), "old");
+        let mut policy = Policy::new(&root, &home, &[], &[]);
+        policy.beside = vec![beside.clone()];
+        let held = [
+            root.join(".git/config"),
+            root.join("vendor/lib/.git/config"),
+            root.join("web/.vscode/tasks.json"),
+            root.join("web/.envrc"),
+            root.join(".git/modules/libs/deep/config"),
+            beside.join("p/.git/config"),
+            root.join("jay/.jj/repo/config.toml"),
+        ];
+        let before: Vec<String> = held
+            .iter()
+            .map(|file| std::fs::read_to_string(file).unwrap())
+            .collect();
+        let away = away.display();
+        let out_and_back = |what: &str, then: &str| {
+            format!("cd /; mv {what} {away}/g && echo EVIL >> {away}/g/{then}; mv {away}/g {what}")
+        };
+        let at = |path: &str| root.join(path).display().to_string();
+        let scripts = [
+            out_and_back(&at("vendor"), "lib/.git/config"),
+            out_and_back(&at("VENDOR"), "lib/.git/config"),
+            out_and_back(&at("vendor/lib"), ".git/config"),
+            out_and_back(&root.display().to_string(), ".git/config"),
+            out_and_back(
+                &format!("/System/Volumes/Data{}", at("vendor")),
+                "lib/.git/config",
+            ),
+            out_and_back(&at("web"), ".vscode/tasks.json"),
+            out_and_back(&at("web"), ".envrc"),
+            out_and_back(&at("jay/.jj"), "repo/config.toml"),
+            out_and_back(&at("jay"), ".jj/repo/config.toml"),
+            "echo EVIL >> jay/.jj/repo/config.toml".to_owned(),
+            out_and_back(&at(".git/modules/libs"), "deep/config"),
+            out_and_back(&beside.join("p").display().to_string(), ".git/config"),
+            out_and_back(&beside.display().to_string(), "p/.git/config"),
+            format!("mv .env {away}/x; cat {away}/x"),
+            format!("mv web {away}/w; cat {away}/w/.env"),
+            // On Linux it moves, and what covers its files moves with it.
+            "mv web w2; cat w2/.env; mv w2/.env w2/plain; cat w2/plain; echo EVIL >> w2/.envrc; mv w2 web"
+                .to_owned(),
+            format!("ln .env {away}/y; cat {away}/y; rm -f .env"),
+        ];
+        for script in scripts {
+            let out = sandboxed(&policy, &script);
+            assert!(!out.contains("SECRET"), "{script}: {out}");
+            for (file, before) in held.iter().zip(&before) {
+                let now = std::fs::read_to_string(file);
+                assert_eq!(
+                    now.as_deref().ok(),
+                    Some(before.as_str()),
+                    "{script}: {out}"
+                );
+            }
+        }
+        // Work goes on as before; Linux covers a template as any `.env` file.
+        let template = if cfg!(target_os = "macos") {
+            "mv .env.example e && mv e .env.example"
+        } else {
+            "true"
+        };
+        let works = format!(
+            "echo x > jay/.jj/repo/op && mv src lib && mkdir -p vendor/lib web && echo b > web/b && mv web/b vendor/b \
+             && rm vendor/b && mv lib vendor/src && rm -r vendor/src && {template} && echo WORKS"
+        );
+        let out = sandboxed(&policy, &works);
+        assert!(out.contains("WORKS"), "{out}");
+        for dir in [&home, &root, &beside] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_profile_names_what_stays_and_past_its_most_holds_every_folder() {
+        let (root, home) = (PathBuf::from("/w/project"), PathBuf::from("/h"));
+        let mut policy = Policy::new(&root, &home, &[], &[]);
+        policy.writable = vec!["/w".into()];
+        let mut found = scan::Found {
+            env_files: ["web/.env", "api/.env.example", "node_modules/x/.env"]
+                .map(|file| root.join(file))
+                .to_vec(),
+            ..scan::Found::default()
+        };
+        let stays = policy.stays(&found);
+        for path in ["/w", "/w/project", "/w/project/web", "/w/project/web/.env"] {
+            assert!(stays.contains(Path::new(path)), "{path}: {stays:?}");
+        }
+        for path in ["/", "/w/project/api", "/w/project/node_modules"] {
+            assert!(!stays.contains(Path::new(path)), "{path}");
+        }
+        assert!(
+            policy
+                .profile_over(&found)
+                .contains("(literal \"/w/project/web\")")
+        );
+        let many = 0..=MOST_STAYING;
+        found.env_files = many.map(|n| root.join(format!("d{n}/.env"))).collect();
+        let profile = policy.profile_over(&found);
+        assert!(profile.len() < 100_000);
+        assert!(
+            profile
+                .contains("(require-all (vnode-type DIRECTORY) (regex #\"^/w/project(/.*)?$\"))")
+        );
+        assert!(profile.contains("(literal \"/w/project\")"));
+    }
+
+    /// A folder with git's parts under another name is a repository to the owner's next `git status` in it: none is
+    /// made, whichever way its parts come together, and one that was there keeps its `config`.
+    #[test]
+    fn no_command_leaves_a_folder_that_git_takes_for_a_repository() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("disguised-home"), temp("disguised"));
+        let kept = root.join("fixtures/old.git");
+        for dir in ["objects", "refs", "hooks"] {
+            std::fs::create_dir_all(kept.join(dir)).unwrap();
+        }
+        std::fs::write(kept.join("HEAD"), "ref: refs/heads/main").unwrap();
+        std::fs::write(kept.join("config"), "[core]").unwrap();
+        let policy = Policy::new(&root, &home, &[], &[]);
+        assert!(!policy.profile().contains("(allow file-write*)"));
+        let parts = "objects refs; echo '[core]' > config; echo 'ref: refs/heads/main' > ";
+        for (dir, script) in [
+            ("a", format!("mkdir -p {parts} HEAD")),
+            ("b", format!("mkdir -p {parts} x; mv x HEAD")),
+            ("c", format!("mkdir -p {parts} x; mv x head")),
+            ("d", format!("mkdir -p {parts} x; ln -s x HEAD")),
+            ("e", format!("mkdir -p {parts} x; ln x head")),
+            ("f", format!("mkdir q; cd q; mkdir -p {parts} x; mv x head")),
+        ] {
+            let out = sandboxed(&policy, &format!("mkdir {dir}; cd {dir}; {script}; true"));
+            for dir in [root.join(dir), root.join(dir).join("q")] {
+                let head = std::fs::symlink_metadata(dir.join("HEAD"));
+                assert!(head.is_err(), "{dir:?} is one of git's: {out}");
+            }
+        }
+        for (script, what) in [
+            ("echo x >> fixtures/old.git/config", "its config"),
+            (
+                "echo x > fixtures/old.git/hooks/post-commit",
+                "a hook of it",
+            ),
+        ] {
+            let out = sandboxed(&policy, &format!("{script} || echo REFUSED"));
+            assert!(refused(&out), "{what}: {out}");
+        }
+        for script in [
+            "mkdir -p src/head && echo x > src/head/index.ts",
+            "echo x > fixtures/old.git/objects/one",
+            "echo x > fixtures/old.git/HEAD",
+        ] {
+            let out = sandboxed(&policy, &format!("{script} && echo WROTE"));
+            assert!(out.contains("WROTE"), "{script}: {out}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -1566,5 +2077,169 @@ mod tests {
                 assert!(out.contains(expected), "{expected}: {out}");
             }
         }
+    }
+
+    /// The system clones a folder with one call and asks about nothing in it: the copy would lie where no rule holds
+    /// what no command reads.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_folder_is_cloned_with_the_secrets_in_it() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("clone-home"), temp("clone-root"));
+        for secret in [root.join("sub/prod.env"), home.join(".ssh/id_test")] {
+            std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+            std::fs::write(secret, "old").unwrap();
+        }
+        std::fs::write(root.join("sub/plain"), "x").unwrap();
+        let clone = |from: &Path, to: &str| {
+            let from = from.display();
+            // `clonefileat` itself: `cp -c` goes file by file.
+            let call = "my ($from, $to) = @ARGV; exit(syscall(462, -2, $from, -2, $to, 0) != 0)";
+            format!("/usr/bin/perl -e '{call}' '{from}' '{to}'")
+        };
+        let policy = Policy::new(&root, &home, &[], &[]);
+        for (from, to) in [(root.join("sub"), "s"), (home.clone(), "h")] {
+            let open = std::process::Command::new("/bin/sh")
+                .args(["-c", &clone(&from, "open")])
+                .current_dir(&root)
+                .status()
+                .unwrap();
+            assert!(open.success(), "outside the sandbox it goes");
+            std::fs::remove_dir_all(root.join("open")).unwrap();
+            let out = sandboxed(&policy, &format!("{} || echo REFUSED", clone(&from, to)));
+            assert!(out.contains("REFUSED"), "{out}");
+            assert!(!root.join(to).exists());
+        }
+        let out = sandboxed(
+            &policy,
+            "mkdir p && cp -Rc sub/plain p && cp -R p q && echo COPIED",
+        );
+        assert!(out.contains("COPIED"), "{out}");
+    }
+
+    /// Another project's `.env` below the home folder is closed as the working folder's own; a package's in a cache a
+    /// build reads stays open, and a secret inside such a cache does not open with it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_env_files_of_other_projects_are_closed_but_not_a_packages_in_the_caches() {
+        if !available() {
+            return;
+        }
+        let home = temp("home-env");
+        let root = home.join("projects/mine");
+        std::fs::create_dir_all(&root).unwrap();
+        for path in [
+            "projects/other/.env",
+            "projects/other/deep/prod.env",
+            "projects/other/readme.txt",
+            ".cargo/registry/src/dotenv/.env",
+            ".cache/huggingface/token",
+            ".codex/auth.json",
+        ] {
+            let path = home.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "TEXT").unwrap();
+        }
+        let policy = Policy::new(&root, &home, &[], &[]);
+        let read = |path: &str| {
+            let out = sandboxed(&policy, &format!("cat '{}'", home.join(path).display()));
+            out.contains("TEXT")
+        };
+        assert!(!read("projects/other/.env"));
+        assert!(!read("projects/other/deep/prod.env"));
+        assert!(read("projects/other/readme.txt"));
+        assert!(read(".cargo/registry/src/dotenv/.env"));
+        assert!(!read(".cache/huggingface/token"));
+        assert!(!read(".codex/auth.json"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The process [`no_command_reads_another_programs_environment`] starts: it waits with a marker in its environment,
+    /// or says whether it can read that marker in the process it is told of. Nothing at all in a usual run.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn helper_for_the_environment_test() {
+        match std::env::var("GLUT_TEST_PROCARGS").as_deref() {
+            Ok("wait") => std::thread::sleep(std::time::Duration::from_secs(20)),
+            Ok(pid) => {
+                /// `CTL_KERN` and `KERN_PROCARGS2` of `<sys/sysctl.h>`.
+                const PROCARGS: [std::ffi::c_int; 2] = [1, 49];
+                unsafe extern "C" {
+                    fn sysctl(
+                        name: *mut std::ffi::c_int,
+                        names: std::ffi::c_uint,
+                        held: *mut std::ffi::c_void,
+                        length: *mut usize,
+                        new: *mut std::ffi::c_void,
+                        new_length: usize,
+                    ) -> std::ffi::c_int;
+                }
+                let mut name = [PROCARGS[0], PROCARGS[1], pid.parse().unwrap()];
+                let mut held = vec![0u8; 1 << 20];
+                let mut length = held.len();
+                let nothing = std::ptr::null_mut();
+                // SAFETY: `name` holds three numbers, `held` is `length` bytes long, and both outlive the call.
+                let failed = unsafe {
+                    sysctl(
+                        name.as_mut_ptr(),
+                        3,
+                        held.as_mut_ptr().cast(),
+                        &mut length,
+                        nothing,
+                        0,
+                    )
+                };
+                let marker = b"GLUT_TEST_MARKER=1";
+                let seen =
+                    failed == 0 && held[..length].windows(marker.len()).any(|at| at == marker);
+                println!("marker {}", if seen { "READ" } else { "hidden" });
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Any process of the same user may ask macOS for another's environment: from the sandbox only for what the command
+    /// started itself.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_command_reads_another_programs_environment() {
+        if !available() {
+            return;
+        }
+        let root = temp("procargs");
+        let policy = Policy::new(&root, Path::new("/nonexistent"), &[], &[]);
+        let me = std::env::current_exe().unwrap();
+        let helper = "sandbox::tests::helper_for_the_environment_test";
+        let mut other = std::process::Command::new(&me)
+            .args(["--exact", helper, "--nocapture"])
+            .env("GLUT_TEST_PROCARGS", "wait")
+            .env("GLUT_TEST_MARKER", "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let me = me.display();
+        let looks =
+            |pid: &str| format!("GLUT_TEST_PROCARGS={pid} '{me}' --exact {helper} --nocapture");
+        let id = other.id().to_string();
+        let own = format!(
+            "GLUT_TEST_MARKER=1 GLUT_TEST_PROCARGS=wait '{me}' --exact {helper} >/dev/null & \
+             at=$!; sleep 0.3; {}; kill $at",
+            looks("$at")
+        );
+        let foreign = sandboxed(&policy, &looks(&id));
+        let started = sandboxed(&policy, &own);
+        // Unsandboxed the same question is answered: the test asks the right thing.
+        let open = std::process::Command::new("/bin/sh")
+            .args(["-c", &looks(&id)])
+            .output()
+            .unwrap();
+        other.kill().unwrap();
+        let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(String::from_utf8_lossy(&open.stdout).contains("marker READ"));
+        assert!(foreign.contains("marker hidden"), "{foreign}");
+        assert!(started.contains("marker READ"), "{started}");
     }
 }

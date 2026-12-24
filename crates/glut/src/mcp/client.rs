@@ -263,6 +263,9 @@ fn result_for(server: &str, response: &Value, id: u64) -> Result<Option<Value>, 
     Ok(Some(response.get("result").cloned().unwrap_or(Value::Null)))
 }
 
+/// Why a server did not start whose program is not on this computer ([`super::missing_program`]).
+pub(super) const NO_PROGRAM: &str = "no such program is installed";
+
 /// A server as a child process: JSON-RPC one message per line on its stdin and stdout, stderr discarded (M3) —
 /// a server that writes over the run's own diagnostics makes both unreadable.
 pub struct Stdio {
@@ -294,9 +297,13 @@ impl Stdio {
             // A process group of its own: what the server starts goes down with it (M4).
             .process_group(0)
             .kill_on_drop(true);
-        let mut child = program
-            .spawn()
-            .map_err(|err| mcp_err(server, format!("cannot start {command:?}: {err}")))?;
+        let mut child = program.spawn().map_err(|err| {
+            let why = match err.kind() {
+                std::io::ErrorKind::NotFound => NO_PROGRAM.to_owned(),
+                _ => err.to_string(),
+            };
+            mcp_err(server, format!("cannot start {command:?}: {why}"))
+        })?;
         let stdin = child
             .stdin
             .take()
@@ -521,22 +528,13 @@ impl Http {
         }
         // No time limit on the whole exchange: the client's own ([`Client::request`]) holds it, and stands still while
         // the owner fills in a form the server asked for in the middle of a stream (T67).
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(START_TIMEOUT)
             // A redirect would carry the headers to a host the owner never named.
             .redirect(reqwest::redirect::Policy::none());
         // A server on this machine is reached directly: a proxy of the environment would carry its token and what is
         // said to it off the machine (T64c's audit).
-        let loopback = reqwest::Url::parse(url).is_ok_and(|parsed| {
-            matches!(
-                parsed.host_str(),
-                Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
-            )
-        });
-        if loopback {
-            builder = builder.no_proxy();
-        }
-        let client = builder
+        let client = crate::model::direct_to_this_machine(builder, url)
             .build()
             .map_err(|err| mcp_err(server, err.to_string()))?;
         // The owner's own header says how to sign in; only without one is a kept sign-in looked up.

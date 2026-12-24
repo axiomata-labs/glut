@@ -8,7 +8,7 @@ use super::{Lang, manual};
 
 // The site reads only its own two languages of the shared file; the terminal UI reads the rest.
 #[allow(dead_code)]
-#[path = "../../../glut-tui/src/news_entries.rs"]
+#[path = "../../../glut-app/src/news_entries.rs"]
 mod entries;
 
 /// Where the News page of `lang` lies, from the site's top.

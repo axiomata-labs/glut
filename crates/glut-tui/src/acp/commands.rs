@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 use super::{Live, Peer, options};
 use crate::session::{self, Report};
+use glut_app::models;
 
 /// The commands an editor offers, in the TUI's order.
 pub const OFFERED: [&str; 20] = [
@@ -89,30 +90,28 @@ pub async fn run(
     let said = |said: Result<String, String>| {
         Ran::Said(vec![said.unwrap_or_else(|reason| format!("⚠ {reason}"))])
     };
-    let parts = &live.parts;
+    // Those whose answer is words alone are the same on every surface. Only what is offered here: a skill may bear the
+    // name of a command that is not.
+    let words = OFFERED.contains(&name).then(|| {
+        let lock = |poison: std::sync::PoisonError<_>| poison.into_inner();
+        let mut engine = live.engine.lock().unwrap_or_else(lock);
+        let mut rules = live
+            .rules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let session = crate::said::Asked {
+            parts: &live.parts,
+            engine: &mut engine,
+            rules: &mut rules,
+            used: live.context_used.load(Ordering::SeqCst),
+        };
+        crate::said::answer(session, name, rest)
+    });
+    if let Some(words) = words.flatten() {
+        return said(words);
+    }
     match name {
         "help" => Ran::Said(vec![help(live)]),
-        "classifier" => said(crate::said::classifier(&parts.home, rest)),
-        "sandbox" => said(crate::said::sandbox(parts, rest)),
-        "folder" => said(crate::said::folder(parts, rest)),
-        "maxsteps" => said(crate::said::maxsteps(parts, rest)),
-        "nudge" => said(crate::said::nudge(parts, rest)),
-        "rule" => said(crate::said::rule(
-            &mut live
-                .rules
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()),
-            rest,
-        )),
-        "context" => {
-            let used = live.context_used.load(Ordering::SeqCst);
-            let mut engine = live
-                .engine
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            said(crate::said::context(parts, &mut engine, used, rest))
-        }
-        "gate" => Ran::Said(vec![gate(live)]),
         "route" => route(live, rest).await,
         "model" => model(peer, live, rest).await,
         "effort" => effort(peer, live, rest).await,
@@ -122,10 +121,9 @@ pub async fn run(
         "steps" => steps(peer, live, rest).await,
         "diff" => diff(live, rest).await,
         "todo" => todo(peer, live, rest).await,
-        "memory" => memory(live, rest),
         "init" => init(peer, live, rest).await,
         skill => Ran::Turn {
-            prompt: crate::app::skill_prompt(skill, rest),
+            prompt: crate::said::skill_prompt(skill, rest),
             guide: None,
         },
     }
@@ -157,37 +155,6 @@ fn help(live: &Live) -> String {
     lines.join("\n")
 }
 
-fn gate(live: &Live) -> String {
-    let Some(gate) = live.parts.tools.gate() else {
-        return tr!(no_gate).to_string();
-    };
-    let (granted, settings) = crate::said::gate_rules(gate);
-    let mut lines = vec![tr!(
-        gate_title,
-        mode = session::mode_label(gate.mode()),
-        always = if granted.is_empty() {
-            tr!(gate_no_always).to_owned()
-        } else {
-            tr!(gate_always_given, n = granted.len())
-        }
-    )];
-    lines.extend(granted.iter().map(|rules| {
-        format!(
-            "allow {} — {}",
-            crate::transcript::clean(&rules.join(", ")),
-            tr!(gate_always_detail)
-        )
-    }));
-    lines.extend(settings.into_iter().map(|(verdict, text)| {
-        format!(
-            "{verdict} {} — {}",
-            crate::transcript::clean(&text),
-            tr!(gate_from_settings)
-        )
-    }));
-    lines.join("\n")
-}
-
 /// `/model` alone the one in use; `/model <model>` another of the provider in use, `/model <provider> <model>` one of
 /// another provider — the editor's picker follows.
 async fn model(peer: &Peer, live: &Live, rest: &str) -> Ran {
@@ -210,11 +177,7 @@ async fn model(peer: &Peer, live: &Live, rest: &str) -> Ran {
         let current = options::model_value(&provider, &now);
         return Ran::Said(vec![numbered(&listed, &current, "/model <n>")]);
     }
-    let picked = rest
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|at| listed.get(at));
+    let picked = models::picked(&listed, rest);
     if let Some((value, _)) = picked {
         let (provider, model) = value.split_once(' ').unwrap_or((value.as_str(), ""));
         return switched(
@@ -224,18 +187,11 @@ async fn model(peer: &Peer, live: &Live, rest: &str) -> Ran {
         )
         .await;
     }
-    let known = |id: &str| {
-        glut::providers::Providers::load(&live.parts.home)
-            .is_ok_and(|list| list.providers.contains_key(id))
-    };
-    let (provider, model) = match rest.split_once(char::is_whitespace) {
-        Some((named, model)) if known(named) => (named.to_owned(), model.trim()),
-        _ => (provider, rest),
-    };
+    let (provider, model) = models::named(&live.parts.home, &provider, rest);
     switched(
         peer,
         live,
-        options::switch(live, &provider, model, Some(effort)).await,
+        options::switch(live, &provider, &model, Some(effort)).await,
     )
     .await
 }
@@ -254,21 +210,15 @@ async fn effort(peer: &Peer, live: &Live, rest: &str) -> Ran {
         )
     };
     let listed = options::values(live, options::EFFORT).await;
-    let picked = rest
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|at| listed.get(at))
-        .map(|(value, _)| value.clone());
+    let picked = models::picked(&listed, rest).map(|(value, _)| value.clone());
     let rest = picked.as_deref().unwrap_or(rest);
     let effort = match rest {
         "" => {
             let current = now.map_or("default", glut::Effort::as_str);
             return Ran::Said(vec![numbered(&listed, current, "/effort <n>")]);
         }
-        "default" => None,
-        level => match glut::Effort::parse_or_explain(level) {
-            Ok(effort) => Some(effort),
+        level => match models::level(level) {
+            Ok(effort) => effort,
             Err(reason) => return Ran::Said(vec![format!("⚠ {reason}")]),
         },
     };
@@ -282,21 +232,16 @@ async fn effort(peer: &Peer, live: &Live, rest: &str) -> Ran {
 
 /// A picker's values as a numbered list, the one in use marked, with how to pick.
 fn numbered(listed: &[(String, String)], current: &str, how: &str) -> String {
-    let mut lines: Vec<String> = listed
+    let names: Vec<String> = listed
         .iter()
-        .enumerate()
-        .map(|(at, (value, name))| {
-            let mark = if value == current { "●" } else { " " };
-            // A model is shown with its provider: the same id may come from two.
-            let shown = match value.split_once(' ') {
-                Some((provider, _)) if value != name => format!("{name} ({provider})"),
-                _ => name.clone(),
-            };
-            format!("{mark} {}. {shown}", at + 1)
+        // A model is shown with its provider: the same id may come from two.
+        .map(|(value, name)| match value.split_once(' ') {
+            Some((provider, _)) if value != name => format!("{name} ({provider})"),
+            _ => name.clone(),
         })
         .collect();
-    lines.push(how.to_owned());
-    lines.join("\n")
+    let current = listed.iter().position(|(value, _)| value == current);
+    models::numbered(&names, current, how)
 }
 
 /// A switch's notes, and the editor's pickers told the new values.
@@ -679,38 +624,6 @@ async fn todo(peer: &Peer, live: &Live, rest: &str) -> Ran {
             Err(failure) => format!("⚠ {}", failure.message(&name)),
         }]),
     }
-}
-
-/// `/memory` the facts the project's memory keeps, `/memory <name>` one of them whole.
-fn memory(live: &Live, rest: &str) -> Ran {
-    let Some(dir) = live.parts.memory.clone() else {
-        return Ran::Said(vec![tr!(no_memory).to_string()]);
-    };
-    if !rest.is_empty() {
-        let name: String = rest
-            .chars()
-            .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-            .collect();
-        return Ran::Said(vec![
-            match crate::memory::read(&dir.join(format!("{name}.md"))) {
-                Some(text) if name == rest => {
-                    format!("{name}:\n{}", crate::transcript::clean(&text))
-                }
-                _ => format!("⚠ {}", tr!(cannot_read, name = rest)),
-            },
-        ]);
-    }
-    let facts = crate::memory::facts(&dir);
-    if facts.is_empty() {
-        return Ran::Said(vec![tr!(memory_empty, folder = dir.display()).to_string()]);
-    }
-    let mut lines = vec![tr!(memory_title, folder = dir.display()).to_string()];
-    lines.extend(
-        facts
-            .into_iter()
-            .map(|(name, about)| format!("{name} — {}", crate::transcript::clean(&about))),
-    );
-    Ran::Said(vec![lines.join("\n")])
 }
 
 /// `/init` (T35): a turn on the folder's guide; the `CLAUDE.md` question asked through the editor's dialog.

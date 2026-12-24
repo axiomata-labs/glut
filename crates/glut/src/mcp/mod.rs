@@ -11,6 +11,7 @@ pub mod client;
 pub mod config;
 pub mod elicit;
 pub mod keys;
+pub mod line;
 pub mod oauth;
 pub mod tools;
 
@@ -18,6 +19,7 @@ pub use client::Client;
 pub use keys::Keys;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use tokio::sync::Mutex;
@@ -26,7 +28,7 @@ use tokio::task::JoinSet;
 use crate::error::HarnessError;
 use crate::event::{Event, EventSink, McpStatus};
 use crate::tools::Tool;
-use config::ServerEntry;
+use config::{ServerConfig, ServerEntry};
 
 /// How a server of the session stands (T56): what `/mcp` and `glut mcp list` show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,15 @@ struct Joined {
     entry: ServerEntry,
     state: State,
     tools: Vec<Arc<dyn Tool>>,
+    /// Which word on this server is the last: a connection takes its time, and one that a newer word overtook — another
+    /// connection, a sign-out, the server's removal — counts for nothing.
+    word: u64,
+}
+
+/// The number of the next word on a server ([`Joined::word`]): never one given before, whatever came and went.
+fn next_word() -> u64 {
+    static WORDS: AtomicU64 = AtomicU64::new(1);
+    WORDS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Servers {
@@ -95,32 +106,42 @@ impl Servers {
             .collect()
     }
 
-    fn set(&self, entry: ServerEntry, state: State, tools: Vec<Arc<dyn Tool>>) {
+    /// The server as it stands from here on, without tools; the number of this word on it.
+    fn set(&self, entry: ServerEntry, state: State) -> u64 {
+        let word = next_word();
+        let joined = Joined {
+            entry,
+            state,
+            tools: Vec::new(),
+            word,
+        };
         self.0
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                entry.name.clone(),
-                Joined {
-                    entry,
-                    state,
-                    tools,
-                },
-            );
+            .insert(joined.entry.name.clone(), joined);
+        word
     }
 
     /// Connects `entry`'s server with what `keys` holds for it — anew where it was connected, its old process and
     /// tools gone first — and says how it stands. A tool named like one of another server is left out: the API
     /// refuses a request that names a tool twice. The names are checked and the tools put in under one lock, so two
     /// servers that come up at once cannot both offer a name.
+    ///
+    /// One that was removed, signed out or connected anew meanwhile stays as it was left: this connection ends, and
+    /// [`State::Starting`] says that nothing came of it.
     pub async fn connect(&self, entry: ServerEntry, keys: &Keys) -> State {
-        self.set(entry.clone(), State::Starting, Vec::new());
-        let state = match Client::connect_signed(&entry.name, &entry.config, keys).await {
+        let word = self.set(entry.clone(), State::Starting);
+        let came = Client::connect_signed(&entry.name, &entry.config, keys).await;
+        let mut servers = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let holds = |joined: &Joined| joined.word == word;
+        if !servers.get(&entry.name).is_some_and(holds) {
+            return State::Starting;
+        }
+        let (state, kept) = match came {
             Ok(connected) => {
                 let listed = connected.tools().to_vec();
                 let shared = Arc::new(Mutex::new(connected));
                 let offered = tools::offered(&entry.name, &listed, shared);
-                let mut servers = self.0.write().unwrap_or_else(PoisonError::into_inner);
                 let mut taken: Vec<String> = servers
                     .iter()
                     .filter(|(name, _)| **name != entry.name)
@@ -136,27 +157,21 @@ impl Servers {
                     })
                     .map(Arc::from)
                     .collect();
-                let state = State::Connected { tools: kept.len() };
-                servers.insert(
-                    entry.name.clone(),
-                    Joined {
-                        entry,
-                        state: state.clone(),
-                        tools: kept,
-                    },
-                );
-                return state;
+                (State::Connected { tools: kept.len() }, kept)
             }
-            Err(HarnessError::McpSignIn { .. }) => State::SignIn,
-            Err(err) => State::Failed(err.to_string()),
+            Err(HarnessError::McpSignIn { .. }) => (State::SignIn, Vec::new()),
+            Err(err) => (State::Failed(err.to_string()), Vec::new()),
         };
-        self.set(entry, state.clone(), Vec::new());
+        if let Some(joined) = servers.get_mut(&entry.name) {
+            joined.state = state.clone();
+            joined.tools = kept;
+        }
         state
     }
 
     /// A project's server the owner has not approved, listed as such: `/mcp` names it, nothing starts it.
     pub fn refused(&self, entry: ServerEntry) {
-        self.set(entry, State::Refused, Vec::new());
+        self.set(entry, State::Refused);
     }
 
     /// The server `name`'s tools withdrawn and its process ended, the server kept as one that wants a sign-in (a
@@ -170,6 +185,7 @@ impl Servers {
         {
             joined.tools.clear();
             joined.state = State::SignIn;
+            joined.word = next_word();
         }
     }
 
@@ -179,6 +195,14 @@ impl Servers {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(name);
+    }
+}
+
+/// The program `config` starts, where `reason` says that this computer has none of that name.
+pub fn missing_program<'a>(config: &'a ServerConfig, reason: &str) -> Option<&'a str> {
+    match config {
+        ServerConfig::Stdio { command, .. } if reason.contains(client::NO_PROGRAM) => Some(command),
+        _ => None,
     }
 }
 
@@ -259,7 +283,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use config::{Origin, ServerConfig};
+    use config::Origin;
 
     fn entry(name: &str, origin: Origin) -> ServerEntry {
         ServerEntry {
@@ -271,6 +295,72 @@ mod tests {
                 env: BTreeMap::new(),
             },
         }
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_a_newer_word_overtook_counts_for_nothing() {
+        // It takes a connection and answers nothing: hung up on, the client gives up.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = ServerEntry {
+            config: ServerConfig::Http {
+                url: format!("http://{}/mcp", silent.local_addr().unwrap()),
+                headers: BTreeMap::new(),
+                oauth: None,
+            },
+            ..entry("one", Origin::Owner)
+        };
+        let servers = Servers::default();
+        let connects = || {
+            let (servers, slow) = (servers.clone(), slow.clone());
+            tokio::spawn(async move { servers.connect(slow, &Keys::none()).await })
+        };
+        let hung_up = async |mut begun: tokio::task::JoinHandle<State>, held| {
+            drop(held);
+            // Another try finds nobody either.
+            loop {
+                tokio::select! {
+                    state = &mut begun => return state.unwrap(),
+                    _ = silent.accept() => {}
+                }
+            }
+        };
+
+        let begun = connects();
+        let held = silent.accept().await.unwrap();
+        servers.remove("one");
+        assert_eq!(hung_up(begun, held).await, State::Starting);
+        assert!(servers.list().is_empty(), "what was removed stays away");
+
+        let begun = connects();
+        let held = silent.accept().await.unwrap();
+        let newer = entry("one", Origin::Owner);
+        let stands = servers.connect(newer.clone(), &Keys::none()).await;
+        assert!(matches!(stands, State::Failed(_)), "{stands:?}");
+        assert_eq!(hung_up(begun, held).await, State::Starting);
+        let listed = servers.list().remove(0);
+        assert_eq!((listed.entry, listed.state), (newer, stands));
+
+        let begun = connects();
+        let held = silent.accept().await.unwrap();
+        servers.signed_out("one");
+        assert_eq!(hung_up(begun, held).await, State::Starting);
+        assert_eq!(servers.list().remove(0).state, State::SignIn);
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_not_there_is_named() {
+        let missing = entry("one", Origin::Owner);
+        let State::Failed(reason) = Servers::default()
+            .connect(missing.clone(), &Keys::none())
+            .await
+        else {
+            panic!("it cannot start");
+        };
+        assert_eq!(
+            missing_program(&missing.config, &reason),
+            Some("/nonexistent/glut-test-server")
+        );
+        assert_eq!(missing_program(&missing.config, "it hung up"), None);
     }
 
     #[tokio::test]

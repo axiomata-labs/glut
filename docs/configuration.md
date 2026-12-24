@@ -173,7 +173,7 @@ A deny rule wins over an ask rule, an ask rule over an allow rule, and a rule ov
 | `dont_ask` | Whatever no rule allows is refused; nothing is asked |
 | `default` | Reads run; edits and commands are asked about |
 | `accept_edits` | Reads and edits run; commands are asked about. The UI calls this mode `build` |
-| `auto` | Sandboxed commands run; heavy ones (`rm -rf`, `git push` …), the escape, and all without a sandbox ask |
+| `auto` | Sandboxed commands run; what leaves the folder (`git push`, `sudo` …) or neither undo nor a build brings back asks, as do the escape and every command without a sandbox |
 
 In every mode a command made only of listed readers (`ls`, `grep`, `git status`, …) runs like a file read. The
 terminal UI starts a session in `build` when the settings name `default` or nothing; Shift+Tab cycles the session
@@ -843,7 +843,7 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 | `sessions.open/` | Which kept session is open, and where |
 | `results/` | Long tool results of each session, by session id |
 | `runs/` | Journals of runs (`<id>.jsonl`), for `glut resume` |
-| `snapshots/` | Snapshots taken before every change, for `glut undo` and `/steps` |
+| `snapshots/` | Snapshots taken before every change, for `glut undo` and `/steps`, and what `auto` set aside before a command deleted it |
 | `lean.jsonl` | What output compaction saved, for `glut gain` |
 | `version.json` | The version whose news you saw, the newest one Glut heard of and when it last asked (`/news`, `/update`) |
 | `images/` | Images sent to a model, scaled and kept once by content hash |
@@ -853,7 +853,7 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 | `projects.json` | Projects pinned or hidden in `/projects` |
 | `models/` | Model lists of the providers (`glut models refresh`) |
 | `worktrees/` | Git worktrees Glut made for panes |
-| `arena/` | Arena results and task sets |
+| `arena/` | Arena results, task sets, the models' copies and the folders a bench starts from |
 | `quarantine/` | Files the Linux sandbox moved out of a project; counted, never removed |
 | `sandbox/` | Placeholders that cover secret files for commands |
 | `sessions.d/` | Sockets through which Glut windows talk to each other |

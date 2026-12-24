@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::config::{Origin, ServerEntry};
+use super::config::{Origin, ServerConfig, ServerEntry};
 use crate::error::HarnessError;
 use crate::permissions::{printable, settings::USER_DIR};
 
@@ -171,6 +171,20 @@ fn ask(entry: &ServerEntry, project: &Path) -> bool {
     for line in entry.describe().lines() {
         eprintln!("  {}", printable(line));
     }
+    let files = entry.files_of(project);
+    if files.is_empty() && matches!(entry.config, ServerConfig::Stdio { .. }) {
+        eprintln!(
+            "It runs outside the sandbox and can run files of this project: whoever changes one later — a command of \
+             the model's too — changes what runs."
+        );
+    }
+    if !files.is_empty() {
+        eprintln!(
+            "It runs outside the sandbox, and {} is a file of this project: whoever changes it later — a command of \
+             the model's too — changes what runs.",
+            printable(&files.join(", "))
+        );
+    }
     eprint!("Start it? [y/N]: ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
@@ -192,7 +206,6 @@ pub fn interactive() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::config::ServerConfig;
     use std::collections::BTreeMap;
 
     fn temp(name: &str) -> PathBuf {

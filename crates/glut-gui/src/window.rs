@@ -6,22 +6,87 @@
 //! its channel, one by one, into [`GlutWindow::report`]. Nothing of the session is dropped on the window's thread —
 //! its parts may hold what only tokio may end (servers, language servers) — but handed back to the runtime.
 
+mod arena;
+#[cfg(test)]
+mod arena_tests;
+mod aside;
+#[cfg(test)]
+mod aside_tests;
+#[cfg(test)]
+mod ask_tests;
+pub mod asks;
+mod attach;
+#[cfg(test)]
+mod attach_tests;
+mod behind;
+#[cfg(test)]
+mod behind_tests;
+mod changes;
+#[cfg(test)]
+mod changes_tests;
+#[cfg(test)]
+mod command_tests;
+mod commands;
+mod editor;
+#[cfg(test)]
+mod editor_tests;
+mod find;
+#[cfg(test)]
+mod find_tests;
+mod house;
+#[cfg(test)]
+mod house_tests;
+mod keys;
+#[cfg(test)]
+mod loop_tests;
+mod loops;
+mod overview;
+#[cfg(test)]
+mod overview_tests;
+#[cfg(test)]
+mod plan_tests;
+mod plans;
+#[cfg(test)]
+mod plugin_tests;
+mod plugins;
+mod providers;
+#[cfg(test)]
+mod providers_tests;
+mod rewind;
+#[cfg(feature = "shots")]
+pub mod sample;
+mod send;
+#[cfg(test)]
+mod server_tests;
+mod servers;
+mod team;
+#[cfg(test)]
+mod team_tests;
+#[cfg(test)]
+mod tree_tests;
+mod trees;
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use glut::Event;
+use glut::permissions::Mode;
 use glut::permissions::settings::Trust;
-use glut::permissions::{Answer, Mode};
-use glut::providers::Providers;
-use glut_app::ask::{self, Settle};
+use glut_app::ask::Settle;
 use glut_app::branch::Branch;
 use glut_app::held::{By, Held, Taken};
 use glut_app::host::{Host, Launch, Screen};
 use glut_app::meter::{self, Near};
-use glut_app::notify::{self, Choice};
+use glut_app::notify::Choice;
 use glut_app::prefs::Prefs;
-use glut_app::session::{self, Engine, Parts, Report, TurnInput};
+use glut_app::providers::Lacking;
+use glut_app::session::{self, Report};
+use glut_app::team::{Queued, Team};
+use glut_app::text::Thinking;
+use glut_app::worktree::{self, Tree};
 use glut_app::{projects, store, text, tr};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -31,39 +96,60 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
 use schimmer::parts::{
-    ChatInput, ChatLog, ChatMessage, Dialog, DiffRow, Key, Notice, NoticeTone, ScrollArea, tip,
+    ChatAsk, ChatHistory, ChatInput, ChatPlace, Dialog, DiffRow, Key, Notice, NoticeTone, grown,
+    tip,
 };
-use schimmer::shell::{Anchor, Float, Page, Palette, Rail, Shell, Slab};
+use schimmer::shell::{Anchor, Float, Page, Palette, Rail, Shell, Slab, text_scale};
 use schimmer::theme;
 use schimmer::window::Opening;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot::Receiver;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::task::JoinHandle;
 
+use crate::arena::Arenas;
+use crate::asks::Open;
 use crate::card;
-use crate::live::{Details, ENDING_LOOK, ENDING_WAIT, Inbox, Live, Wanted};
+use crate::changes::Changes;
+use crate::diffs::Unfolded;
+use crate::form::Draft;
+use crate::history::History;
+use crate::live::{After, ENDING_LOOK, ENDING_WAIT, Hold, Inbox, Live, Wanted, Work};
 use crate::look;
 use crate::menus;
-use crate::panel::{self, Asked, SessionsPanel, Shown};
+use crate::overview::{Overview, Said, Tab};
+use crate::panel::{self, Asked, SessionsPanel};
+use crate::pictures::Picture;
 use crate::pill::{self, Fit, Pill, Spend};
 use crate::place::Place;
-use crate::settings::SettingsPage;
-use crate::talk::{Call, CallState, Said, Talk};
+use crate::plans::Plans;
+use crate::settings::{self, SettingsPage};
+use crate::steps::{BAR_ROOM, Drawing, Outline, READING_WIDTH};
+use crate::supply::{Supplying, Target};
+use crate::talk::Talk;
 use crate::texts::{fill, t};
+use commands::How;
+use overview::OVERVIEW_WIDTH;
+use providers::Unmade;
 
 /// The window's size at its first opening, px.
 const WINDOW: (f32, f32) = (1100., 760.);
+/// The smallest it gets, px: a little higher than Schimmer's own, so the rail's pages keep their names.
+const LEAST: (f32, f32) = (480., 390.);
 /// The room around and between a page's parts, px.
 const PAD: f32 = 16.;
 const GAP: f32 = 12.;
 /// The room the pill takes at the window's foot, kept free under the conversation's field, px.
-const PILL_ROOM: f32 = 56.;
+pub(crate) const PILL_ROOM: f32 = 56.;
 /// The pill's seams between its parts: their height, px, and how faint.
 const PILL_SEAM: f32 = 14.;
 const PILL_SEAM_INK: f32 = 0.35;
 /// The mode chip's dot, px, and how strong the accent washes a chip of a mode that changes things unasked.
 const PILL_DOT: f32 = 6.;
 const PILL_CHIP_WASH: f32 = 0.16;
+/// How often the page is drawn while a turn runs.
+const CLOCK: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long after the provider's cache lapses the pill is drawn again.
 const LAPSE_MARGIN: std::time::Duration = std::time::Duration::from_millis(50);
 /// The longest a name in the pill is drawn, px: the rest is cut with "…", whole in its tip.
@@ -72,17 +158,28 @@ const PILL_NAME: f32 = 180.;
 const PILL_METER: f32 = 36.;
 /// The app's name to the system.
 const APP_ID: &str = "com.glut-ai.glut-gui";
-/// The tag of the notification that a question waits: a newer one replaces it, the window in front takes it away.
+/// The tags of the notifications that a question waits and that a turn ended: a newer one replaces its like, the window
+/// in front takes them away.
 const ASK_NOTIFICATION: &str = "glut-ask";
-/// The window's width below which the sessions' panel folds by itself, px.
-const NARROW: f32 = 860.;
+const END_NOTIFICATION: &str = "glut-end";
+/// What the rail and the sessions' panel take of the window's width, and the least of it a conversation is read well
+/// in, px in words of the look's own size: where both do not fit, the panel folds by itself.
+const SIDES: f32 = 412.;
+const PAGE_LEAST: f32 = 448.;
+/// The page's narrowest beside Details, px in words of the look's own size: a card with its keys, and the pill over its
+/// foot. Where both do not fit, what Details shows stands on the card. Beside it, what the folded rail takes, and the
+/// gaps.
+const PAGE_MIN: f32 = 340.;
+const RAIL: f32 = 96.;
+const GAPS: f32 = 44.;
+/// The page's width below which a card's keys are named short, and the window's height below which an open question
+/// stands alone, px in words of the look's own size.
+const TIGHT: f32 = 480.;
+const LOW: f32 = 560.;
 /// The trust card's widest, px.
 const TRUST_WIDTH: f32 = 560.;
 /// The Details slab's narrowest width, px: a diff's numbers and a line beside them.
 const DETAILS_MIN: f32 = 360.;
-/// The size of the code in Schimmer's diff, rem, and a cell's width in it where the font does not say.
-const DIFF_CODE_REMS: f32 = 0.875;
-const CELL_GUESS: f32 = 0.6;
 /// The name over the model's answers.
 const GLUT: &str = "Glut";
 
@@ -91,11 +188,18 @@ const GLUT: &str = "Glut";
 pub enum PageKind {
     Conversation,
     Changes,
+    Plans,
+    Arena,
     Settings,
 }
 
 /// The pages of the work, in the rail's order; the settings stand apart at its foot, as in the family's other apps.
-const WORK: [PageKind; 2] = [PageKind::Conversation, PageKind::Changes];
+const WORK: [PageKind; 4] = [
+    PageKind::Conversation,
+    PageKind::Changes,
+    PageKind::Plans,
+    PageKind::Arena,
+];
 
 /// Where the window stands.
 enum Stage {
@@ -104,14 +208,21 @@ enum Stage {
     /// A project whose own `.glut/` brings something, not trusted yet: what trust would add, and since when the card
     /// stands (a click before it settled counts for nothing).
     Trusting {
+        /// As a question's: what was read of one card is never another's.
+        number: u64,
         wanted: Wanted,
         offered: Vec<String>,
         settle: Settle,
     },
     /// This session is being made; a kept one shows its conversation meanwhile.
     Starting(Wanted),
-    /// It could not be made.
-    Failed(String),
+    /// It cannot be made yet: a provider, its key or its model is missing.
+    Lacking { wanted: Wanted, lacking: Lacking },
+    /// It could not be made: why, and which, to try it again.
+    Failed {
+        reason: String,
+        wanted: Option<Box<Wanted>>,
+    },
     /// A session runs.
     Talking(Box<Live>),
     /// A kept session that can only be read here.
@@ -138,11 +249,15 @@ enum ReadOnly {
     Elsewhere(Option<By>),
 }
 
-/// Where the owner wants to go from the session in the window.
+/// Where the owner goes from the session in the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Next {
     /// To this kept session, of this project.
-    Session { id: String, project: PathBuf },
+    Session {
+        id: String,
+        project: PathBuf,
+        find: Option<String>,
+    },
     /// To a new one.
     New,
     /// To this project, with a new session in it.
@@ -154,6 +269,29 @@ struct WindowHost;
 
 impl Host for WindowHost {}
 
+/// Makes a session in `folder`, its reports on `reports`.
+async fn make(
+    folder: PathBuf,
+    on: behind::On,
+    reports: mpsc::UnboundedSender<Report>,
+) -> Result<behind::Made, String> {
+    let mut launch = Launch::owner(folder, on.provider, on.model);
+    // The window's projects are its own.
+    launch.projects = false;
+    launch.screen = Screen::Window;
+    launch.granted = on.granted;
+    let (parts, engine) = session::build(launch, Arc::new(WindowHost), reports).await?;
+    if on
+        .effort
+        .is_none_or(|effort| effort == engine.endpoint.effort)
+    {
+        return Ok((parts, engine));
+    }
+    let (provider, model) = (engine.provider.as_str(), engine.model_name());
+    let (engine, _) = session::engine(&parts, Some(provider), Some(model), on.effort).await?;
+    Ok((parts, engine))
+}
+
 /// Glut's window.
 pub struct GlutWindow {
     home: PathBuf,
@@ -164,11 +302,92 @@ pub struct GlutWindow {
     started: u64,
     /// The task that carries the running session's reports into the window; dropped, it stops.
     carry: Option<Task<()>>,
+    /// The sessions that go on behind the one in the window, the one left last at the end.
+    behind: Vec<behind::Behind>,
+    /// How those ended that the owner has not looked at since, by their ids.
+    ended: HashMap<String, panel::Ended>,
+    /// `/bg`'s words whose sessions are still being made.
+    begins: Vec<behind::Begin>,
+    /// What was done to each server last, by its number.
+    server_acts: HashMap<String, u64>,
+    /// The window said that one of them waits: until this runs out it says nothing of others, which asked meanwhile.
+    asked_again: Option<Task<()>>,
+    asked_meanwhile: bool,
+    /// What the sessions share: their messages, requests and helpers (#142).
+    team: Team,
+    team_watch: Option<Task<()>>,
+    /// What went between the sessions.
+    said: Said,
+    /// A worktree is being made for a new session.
+    treeing: bool,
+    /// How the sessions stood that the window ended by itself, by their ids.
+    stood: HashMap<String, behind::Stood>,
+    /// Wakes for the round of a loop that is due next.
+    loop_watch: Option<Task<()>>,
+    /// The owner's plans, and how they are started.
+    plans: Plans,
+    arenas: Arenas,
+    editors: editor::Editors,
+    starts: plans::Starts,
+    /// This window is still to find the other Glut windows of the machine: never in a test, nor for a picture.
+    meets: bool,
+    /// What they ask of this one, taken as it comes.
+    inlet: Option<Task<()>>,
+    /// Looks after the sessions behind the window, while there are any.
+    behind_watch: Option<Task<()>>,
+    /// The commands agents left running, at the last look.
+    jobs: usize,
+    /// The helper being made, by its name.
+    coming: Option<Queued>,
+    /// The owner said yes to more agents at work than they are first asked about.
+    more_sure: bool,
     /// The timer that draws the pill again when the provider's cache lapses; a newer one replaces (and ends) it.
     lapse: Option<Task<()>>,
+    /// Draws the page every second while a turn runs, for the time it says: nothing else may move, least of all where
+    /// the system asks for less motion.
+    clock: Option<Task<()>>,
     /// Ends the session when the app quits.
     _quitting: Subscription,
+    /// The window itself, for what needs it where only the app is at hand.
+    window: AnyWindowHandle,
     input: Entity<TextareaState>,
+    _typed: Subscription,
+    /// What a command written in the field still expects, faint after the cursor.
+    hint: Option<String>,
+    /// Whether what stands in the field is a command of the owner's own (`!`), and for them alone (`!!`).
+    own: Option<bool>,
+    /// The pictures over the field, for the next message, and how many are being read.
+    pictures: Vec<Picture>,
+    reading_pictures: Vec<attach::Coming>,
+    /// Where the pictures shown over the field begin, where there is no room for all of them.
+    pictures_from: usize,
+    /// The word with a `/` or an `@` being written, and the files that fit one.
+    ask: Option<ChatAsk>,
+    found: Option<(ChatAsk, Vec<String>)>,
+    /// The files listed last, and the folder being listed.
+    files: Option<commands::Files>,
+    listing: Option<PathBuf>,
+    /// What Glut asks before something the owner wrote goes on.
+    asking: Option<commands::Question>,
+    /// What the owner is doing with their providers, over the page.
+    supplying: Option<Supplying>,
+    /// The field of it that is still to get the keys.
+    supply_keys: Option<FocusHandle>,
+    /// Since when a dialog of the window's stands, and whether the owner went to one of its keys with ⇥.
+    dialog: Settle,
+    /// The dialog's yes covers all it shows, and the end of that was not in sight yet.
+    unread: bool,
+    dialog_tabbed: bool,
+    /// When Escape was pressed last with nothing to stop: a second one goes back.
+    escaped: Option<Instant>,
+    /// What the owner sent from this window, and how far back in it ↑ went.
+    sent: keys::Sent,
+    /// Answers keys before the field and the dialogs hear them.
+    _keys: Subscription,
+    /// What the system is to tell the owner, as `/notify` last said it.
+    notify: Option<&'static str>,
+    /// How the model's thinking stands in the conversation (`/thinking`).
+    thinking: Thinking,
     /// The open project's main folder, and the panel of its sessions.
     project: Option<PathBuf>,
     panel: Entity<SessionsPanel>,
@@ -176,30 +395,86 @@ pub struct GlutWindow {
     /// The owner opened the panel in a window too narrow to keep it open by itself.
     panel_called: bool,
     narrow: bool,
-    /// Where to go once the owner says the agent may be stopped for it.
-    leaving: Option<Next>,
+    /// Too narrow for a card's keys at their full length, and too low for more than an open question.
+    tight: bool,
+    low: bool,
+    /// The window's height, px.
+    height: f32,
+    /// The field gives a question its room: one line of `resting` stands for it.
+    rests: bool,
+    resting: Entity<TextareaState>,
+    /// The owner is asked whether Glut may quit, for something would go with it.
+    quitting: bool,
     /// Counts the kept sessions read from the disk: one another choice overtook is not opened.
     loads: u64,
     /// The one being read now.
     loading: Option<String>,
-    /// A dialog, or a field of the panel's, had the keys when a card last looked for them.
-    covered: bool,
+    /// What lay before a card as it last looked for the keys, and when it got them back from a field beside it.
+    covered: asks::Covered,
+    /// The dialog that had them went just now.
+    uncovered: bool,
+    keys_back: Option<Instant>,
     /// The sessions left whose turns still end, on the runtime.
     ending: Vec<JoinHandle<()>>,
     branch: Branch,
     /// The title the window was given last.
     title: String,
     settings: Entity<SettingsPage>,
+    /// The owner's plugins as the settings manage them.
+    shelf: plugins::Shelf,
+    house: house::House,
+    _supplies: [Subscription; 5],
+    changes: Changes,
     /// The window's own focus: a card's keys answer also where the key the owner clicked went with the card before.
     focus: FocusHandle,
-    /// The Details slab's width as last laid out, px; its diff's lines are broken to it.
-    details_width: f32,
+    /// The conversation's rows the owner folded or unfolded against how they stand by themselves.
+    turned: HashSet<SharedString>,
+    /// Where the owner reads in the conversation that shows.
+    history: History,
+    /// What is looked for in it.
+    finding: Option<find::Finding>,
+    /// How far the owner read in a side question's answer.
+    aside: aside::Reading,
+    /// Where the last search was closed, in a text that was only shown for it.
+    left: Option<crate::find::Left>,
+    /// The words to look for in a session once it is open: it was found by them.
+    to_find: Option<(String, String)>,
+    /// What had the keys before a dialog stood over it.
+    under_dialog: Option<FocusHandle>,
+    /// The owner had the keys in the message's field as the session went that it belongs to.
+    wrote: bool,
+    /// The overview beside the conversation, and what looks at the to-dos while it is seen.
+    overview: Overview,
+    overview_clock: Option<Task<()>>,
+    _adding: [Subscription; 2],
+    /// How far the open question's card is scrolled, and whether its end was seen.
+    reading: card::Reading,
+    /// The page's width as last laid out, px.
+    page_width: f32,
+    /// The height the conversation and the search's bar over it have together, px, as it was drawn last.
+    history_height: f32,
+    /// How Enter was pressed last.
+    enter: keys::Enter,
+    /// The key now on its way was taken before anything heard it.
+    taken: bool,
     /// How much the pill says, by the page's width as last laid out.
     pill_fit: Fit,
-    /// The rows of the diff in Details: for which question and how many cells they were made.
-    diff_rows: Option<(u64, usize, Arc<[DiffRow]>)>,
+    /// The rows of the diff in Details, and for which question they were made.
+    diff_rows: Option<(u64, Arc<[DiffRow]>)>,
+    /// How far the owner unfolded the diff of which question.
+    unfolded: (u64, Unfolded),
+    /// What the owner filled in on the open question's card so far.
+    pub(crate) draft: Option<Draft>,
+    /// The card's own focus, and whether a card stood when the page was last drawn: what had the keys went with it.
+    ask_focus: FocusHandle,
+    carded: bool,
     /// When a press on the question card began, where it may count: on the card, in a window already in front.
     pub(crate) pressed: Option<Instant>,
+    /// When Enter or the space bar went down on one of the card's keys, and whether ⇥ went there from another.
+    struck: Option<Instant>,
+    tabbing: bool,
+    /// The window has the room for Details beside the conversation; else the card shows what stands there.
+    beside: bool,
     /// Whether the window is in front: a question asked while it is not says so by a system notification, and the
     /// card's time starts when it comes forward.
     active: bool,
@@ -218,24 +493,15 @@ pub fn identify(cx: &App) {
 
 /// Opens Glut's window — on `folder` straight away where one is named.
 pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut App) {
-    let opening = Opening::main(WINDOW.0, WINDOW.1).title(GLUT);
-    let mut options = opening.options(cx);
-    if let Some(place) = Place::read(&home) {
-        place.apply(&mut options, cx);
-    }
-    // As Schimmer's own `window::open`, which takes no place: gpui-kit's root is made after the view, so its ground is
-    // cleared once this is done, before the first frame.
-    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        window.defer(cx, theme::clear_ground);
-        cx.new(|cx| {
-            let mut view = GlutWindow::new(home, runtime, window, cx);
-            menus::bind(&cx.weak_entity(), cx);
-            match folder {
-                Some(folder) => view.open_folder(folder, cx),
-                None => view.open_last(cx),
-            }
-            view
-        })
+    let opened = open_with(home, runtime, WINDOW, cx, move |view, _, cx| {
+        view.meets = true;
+        view.starts = plans::Starts::system();
+        view.watch_runs(cx);
+        view.keep_house(cx);
+        match folder {
+            Some(folder) => view.open_folder(folder, cx),
+            None => view.open_last(cx),
+        }
     });
     cx.spawn(async move |cx| {
         if let Err(err) = opened.await {
@@ -246,13 +512,55 @@ pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut Ap
     .detach();
 }
 
+/// Opens the window, `size` at its first opening, and has `begin` fill it.
+fn open_with(
+    home: PathBuf,
+    runtime: Handle,
+    size: (f32, f32),
+    cx: &mut App,
+    begin: impl FnOnce(&mut GlutWindow, &mut Window, &mut Context<GlutWindow>) + 'static,
+) -> Task<Result<(AnyWindowHandle, Entity<GlutWindow>)>> {
+    let opening = Opening::main(size.0, size.1).title(GLUT);
+    let mut options = opening.options(cx);
+    options.window_min_size = Some(gpui_kit::size(px(LEAST.0), px(LEAST.1)));
+    if let Some(place) = Place::read(&home) {
+        place.apply(&mut options, cx);
+    }
+    // As Schimmer's own `window::open`, which takes no place: gpui-kit's root is made after the view, so its ground is
+    // cleared once this is done, before the first frame.
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        window.defer(cx, theme::clear_ground);
+        cx.new(|cx| {
+            let mut view = GlutWindow::new(home, runtime, window, cx);
+            menus::bind(&cx.weak_entity(), cx);
+            // The window's own close button.
+            let closing = cx.weak_entity();
+            window.on_window_should_close(cx, move |_, cx| {
+                closing
+                    .update(cx, |view, cx| view.may_quit(cx))
+                    .unwrap_or(true)
+            });
+            begin(&mut view, window, cx);
+            view
+        })
+    })
+}
+
 impl GlutWindow {
     fn new(home: PathBuf, runtime: Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        look::fit(window.viewport_size(), cx);
         let input = cx.new(|cx| ChatInput::state(t().placeholder, window, cx));
         let settings = cx.new(|_| SettingsPage::new());
         // The tree's slab is drawn by the window: a pick or a fold draws it again.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let panel = cx.new(|cx| SessionsPanel::new(home.clone(), window, cx));
+        let thinking = Prefs::load(&home).thinking.unwrap_or_default();
+        let (overview, _adding) = Self::make_overview(window, cx);
+        let view = cx.weak_entity();
+        cx.on_system_notification_response(move |pressed, cx| {
+            view.update(cx, |view, cx| view.notice_pressed(&pressed.tag, cx))
+                .ok();
+        });
         Self {
             _asked: cx.subscribe_in(&panel, window, |view, _, asked: &Asked, window, cx| {
                 view.asked_by_panel(asked.clone(), window, cx);
@@ -261,10 +569,17 @@ impl GlutWindow {
             project: None,
             panel_called: false,
             narrow: false,
-            leaving: None,
+            tight: false,
+            low: false,
+            height: f32::from(window.viewport_size().height),
+            rests: false,
+            resting: cx.new(|cx| ChatInput::state("", window, cx)),
+            quitting: false,
             loads: 0,
             loading: None,
-            covered: false,
+            covered: asks::Covered::default(),
+            uncovered: false,
+            keys_back: None,
             ending: Vec::new(),
             stage: Stage::Empty { refused: None },
             home,
@@ -272,37 +587,130 @@ impl GlutWindow {
             page: PageKind::Conversation,
             started: 0,
             carry: None,
+            behind: Vec::new(),
+            ended: HashMap::new(),
+            begins: Vec::new(),
+            server_acts: HashMap::new(),
+            asked_again: None,
+            asked_meanwhile: false,
+            team: Team::new(false),
+            team_watch: None,
+            said: Said::default(),
+            treeing: false,
+            stood: HashMap::new(),
+            loop_watch: None,
+            plans: Plans::new(),
+            arenas: Arenas::default(),
+            editors: editor::Editors::default(),
+            starts: plans::Starts::nothing(),
+            meets: false,
+            inlet: None,
+            behind_watch: None,
+            jobs: 0,
+            coming: None,
+            more_sure: false,
             lapse: None,
+            clock: None,
             _quitting: cx.on_app_quit(|view, cx| {
                 view.close();
                 // Last: one deleted may have been the one that ended just now.
                 view.panel.update(cx, |panel, _| panel.delete_now());
                 async {}
             }),
+            window: window.window_handle(),
+            _typed: cx.observe(&input, |view, _, cx| view.typed(cx)),
             input,
+            hint: None,
+            own: None,
+            pictures: Vec::new(),
+            reading_pictures: Vec::new(),
+            pictures_from: 0,
+            ask: None,
+            found: None,
+            files: None,
+            listing: None,
+            asking: None,
+            supplying: None,
+            supply_keys: None,
+            dialog: Settle::default(),
+            unread: false,
+            dialog_tabbed: false,
+            escaped: None,
+            sent: keys::Sent::default(),
+            _keys: Self::hear_keys(cx),
+            notify: None,
+            thinking,
             branch: Branch::default(),
             title: GLUT.to_owned(),
+            _supplies: [
+                cx.subscribe(&settings, |view, _, asked: &settings::Asked, cx| {
+                    view.asked_by_settings(asked.clone(), cx);
+                }),
+                cx.subscribe(&settings, |view, _, asked: &settings::AskedServer, cx| {
+                    view.asked_of_server(asked.clone(), cx);
+                }),
+                cx.subscribe(&settings, |view, _, asked: &settings::AskedPlugin, cx| {
+                    view.asked_of_plugin(asked.clone(), cx);
+                }),
+                cx.subscribe(&settings, |view, _, asked: &settings::AskedStorage, cx| {
+                    view.asked_of_storage(asked, cx);
+                }),
+                cx.subscribe(&settings, |view, _, asked: &settings::AskedAbout, cx| {
+                    view.asked_about(asked, cx);
+                }),
+            ],
+            shelf: plugins::Shelf::default(),
+            house: house::House::default(),
             settings,
+            changes: Changes::of(String::new()),
             focus: cx.focus_handle(),
-            details_width: DETAILS_MIN,
+            turned: HashSet::new(),
+            history: History::default(),
+            finding: None,
+            aside: aside::Reading::default(),
+            left: None,
+            to_find: None,
+            under_dialog: None,
+            wrote: false,
+            overview,
+            overview_clock: None,
+            _adding,
+            reading: card::Reading::default(),
+            page_width: f32::from(window.viewport_size().width),
+            history_height: f32::from(window.viewport_size().height),
+            enter: keys::Enter::default(),
+            taken: false,
             pill_fit: Fit::default(),
             diff_rows: None,
+            unfolded: Default::default(),
+            draft: None,
+            ask_focus: cx.focus_handle(),
+            carded: false,
             pressed: None,
+            struck: None,
+            tabbing: false,
+            beside: true,
             active: window.is_window_active(),
             _activation: cx.observe_window_activation(window, |view, window, cx| {
                 view.active = window.is_window_active();
+                // Where another window came to the front meanwhile, a key let go was told to that one.
+                view.enter.let_go();
                 if view.active {
+                    // Files may have changed in another program meanwhile, and an editor been opened.
+                    view.read_changes(cx);
+                    view.meet_editor(cx);
                     // A card stands for the owner from the moment the window is in front.
                     match &mut view.stage {
                         Stage::Talking(live) => {
-                            if let Some(open) = live.asks.front_mut() {
-                                open.settle.restart();
-                            }
+                            live.asks.restart();
                         }
                         Stage::Trusting { settle, .. } => settle.restart(),
                         _ => {}
                     }
-                    cx.dismiss_system_notification(ASK_NOTIFICATION).detach();
+                    view.behind_seen(cx);
+                    for told in [ASK_NOTIFICATION, END_NOTIFICATION] {
+                        cx.dismiss_system_notification(told).detach();
+                    }
                     // Another Glut may have worked on the project meanwhile.
                     view.panel.update(cx, |panel, cx| panel.refresh(cx));
                 }
@@ -312,6 +720,7 @@ impl GlutWindow {
             place: None,
             _placed: cx.observe_window_bounds(window, |view, window, cx| {
                 view.place = Some(Place::of(window, cx));
+                look::fit(window.viewport_size(), cx);
             }),
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
                 look::system_changed(window, cx);
@@ -325,8 +734,8 @@ impl GlutWindow {
     }
 
     /// Opens the project open last (P8) — the one worked in last where the panel kept none, its folder is gone or the
-    /// owner took it off the list —, with a new session; none where there is none. Looked for off the window's thread: every kept session may be read for
-    /// it, and a folder on a disk that hangs would hold the window up.
+    /// owner took it off the list —, with a new session; none where there is none. Looked for off the window's thread:
+    /// every kept session may be read for it, and a folder on a disk that hangs would hold the window up.
     fn open_last(&mut self, cx: &mut Context<Self>) {
         let (home, kept) = (self.home.clone(), self.panel.read(cx).last_project());
         let found = cx.background_spawn(async move {
@@ -357,10 +766,13 @@ impl GlutWindow {
     /// Opens a session — its folder checked first: Glut works in no system folder, nor the home folder itself.
     fn open(&mut self, mut wanted: Wanted, cx: &mut Context<Self>) {
         // From here on the folder where it really lies: trust is kept for, and judged by, that path.
-        match glut::folders::check_working(&wanted.folder, &self.home, &[]) {
+        match worktree::check_working(&wanted.folder, &self.home, &[]) {
             Ok(folder) => wanted.folder = folder,
             Err(reason) => {
                 self.close_project(Some(refused_folder(&reason)), cx);
+                if let Some(tree) = wanted.tree {
+                    self.drop_tree(tree, cx);
+                }
                 return;
             }
         }
@@ -384,6 +796,7 @@ impl GlutWindow {
     fn ask_trust(&mut self, wanted: Wanted, offered: Vec<String>, cx: &mut Context<Self>) {
         self.leave(
             Stage::Trusting {
+                number: crate::asks::number(),
                 wanted,
                 offered,
                 settle: Settle::default(),
@@ -392,16 +805,6 @@ impl GlutWindow {
         );
         self.page = PageKind::Conversation;
         cx.notify();
-    }
-
-    /// A key of the trust card was clicked: it counts only as the question card's do.
-    pub(crate) fn trust_clicked(&mut self, trusted: bool, cx: &mut Context<Self>) {
-        let pressed = self.pressed.take();
-        if let Stage::Trusting { settle, .. } = &self.stage
-            && pressed.is_some_and(|at| settle.settled_at(at))
-        {
-            self.trust_answer(trusted, cx);
-        }
     }
 
     /// The owner's answer on the trust card: trusted (kept in `~/.glut/trusted.json`, as `/trust on` keeps it) or not,
@@ -426,7 +829,10 @@ impl GlutWindow {
                 .map_err(|err| err.to_string())
                 .and_then(|mut trust| trust.add(&self.home, folder).map_err(|err| err.to_string()));
             if let Err(reason) = kept {
-                let failed = Stage::Failed(reason);
+                let failed = Stage::Failed {
+                    reason,
+                    wanted: Some(Box::new(wanted)),
+                };
                 self.leave(failed, cx);
                 cx.notify();
                 return;
@@ -438,28 +844,35 @@ impl GlutWindow {
     /// Makes the session on the runtime; the window waits on it.
     fn start(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
         let folder = wanted.folder.clone();
-        // A kept session goes on with the model it ended on, where that provider is still the owner's.
-        let (provider, model) = wanted
+        let (provider, model) = providers::begins_on(&wanted, &self.home);
+        let (home, asked) = (self.home.clone(), provider.clone());
+        let stood = wanted
             .kept
             .as_ref()
-            .filter(|kept| has_provider(&self.home, &kept.provider))
-            .map(|kept| (kept.provider.clone(), kept.model.clone()))
-            .unzip();
+            .and_then(|kept| self.stood.get(&kept.id));
+        let granted = stood.map(|stood| stood.granted.clone()).unwrap_or_default();
         self.leave(Stage::Starting(wanted), cx);
         let started = self.started;
         self.page = PageKind::Conversation;
         let (reports, inbox) = mpsc::unbounded_channel();
-        let sender = reports.clone();
+        let on = behind::On {
+            provider,
+            model,
+            effort: None,
+            granted,
+        };
+        let making = make(folder, on, reports.clone());
         let built = self.runtime.spawn(async move {
-            let mut launch = Launch::owner(folder, provider, model);
-            // The window is no terminal: no `!cmd`, and its projects are its own.
-            launch.owner_shell = false;
-            launch.projects = false;
-            launch.screen = Screen::Window;
-            session::build(launch, Arc::new(WindowHost), sender).await
+            match making.await {
+                Ok(built) => Ok(built),
+                Err(reason) => Err(Unmade::of(reason, home, asked).await),
+            }
         });
         cx.spawn(async move |this, cx| {
-            let built = built.await.map_err(|err| err.to_string()).flatten();
+            let built = built
+                .await
+                .map_err(|err| Unmade::Why(err.to_string()))
+                .flatten();
             this.update(cx, |view, cx| {
                 view.built(started, built, reports, inbox, cx)
             })
@@ -473,7 +886,7 @@ impl GlutWindow {
     fn built(
         &mut self,
         started: u64,
-        built: Result<(Parts, Engine), String>,
+        built: Result<behind::Made, Unmade>,
         reports: mpsc::UnboundedSender<Report>,
         inbox: mpsc::UnboundedReceiver<Report>,
         cx: &mut Context<Self>,
@@ -488,8 +901,14 @@ impl GlutWindow {
         let folder = &wanted.folder;
         let (parts, engine) = match built {
             Ok(built) => built,
-            Err(reason) => {
-                self.stage = Stage::Failed(reason);
+            Err(unmade) => {
+                self.stage = match unmade {
+                    Unmade::Lacks(lacking) => Stage::Lacking { wanted, lacking },
+                    Unmade::Why(reason) => Stage::Failed {
+                        reason,
+                        wanted: Some(Box::new(wanted)),
+                    },
+                };
                 return cx.notify();
             }
         };
@@ -500,25 +919,25 @@ impl GlutWindow {
             .as_ref()
             .map(|sandbox| sandbox.deny_read.clone())
             .unwrap_or_default();
-        if let Err(reason) = glut::folders::check_working(folder, &parts.home, &deny_read) {
+        if let Err(reason) = worktree::check_working(folder, &parts.home, &deny_read) {
             self.hand_back((parts, engine));
             self.close_project(Some(refused_folder(&reason)), cx);
             return;
         }
         let inbox: Inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        let carried = Arc::clone(&inbox);
-        self.carry = Some(cx.spawn(async move |this, cx| {
-            loop {
-                // The lock is held only while waiting here: the window's end takes what is left once this is gone.
-                let report = carried.lock().await.recv().await;
-                let Some(report) = report else { break };
-                if this.update(cx, |view, cx| view.report(report, cx)).is_err() {
-                    break;
-                }
-            }
-        }));
         self.branch = Branch::default();
-        self.stage = Stage::Talking(Box::new(Live::new(wanted, parts, engine, reports, inbox)));
+        self.takes_sent(wanted.talk.mine_sent());
+        let mut live = Live::new(wanted, parts, engine, reports, Arc::clone(&inbox));
+        self.ended.remove(&live.kept.id);
+        if let Some(stood) = self.stood.remove(&live.kept.id) {
+            stood.back_in(&mut live);
+        }
+        self.carry = Some(Self::carries(live.kept.id.clone(), inbox, cx));
+        self.stage = Stage::Talking(Box::new(live));
+        self.sync_team(cx);
+        self.meet_others(cx);
+        self.meet_editor(cx);
+        self.ask_branch_files(cx);
         cx.notify();
     }
 
@@ -527,35 +946,75 @@ impl GlutWindow {
         drop(self.runtime.spawn_blocking(move || drop(what)));
     }
 
-    /// The window moves to `next`: a session there was ends — its turn called off and given its grace, the session
-    /// kept, its parts ended, all on the runtime —, and a session still being built is no longer wanted.
+    /// The window moves to `next`: the session there goes on behind it (S9), or ends where the owner did nothing in it;
+    /// and a session still being built is no longer wanted.
     fn leave(&mut self, next: Stage, cx: &mut Context<Self>) {
         self.started += 1;
         self.drop_load();
-        self.carry = None;
-        self.leaving = None;
-        if let Stage::Talking(live) = std::mem::replace(&mut self.stage, next) {
-            let runtime = self.runtime.clone();
-            let (ended, waits) = tokio::sync::oneshot::channel();
-            let ending = self.runtime.spawn_blocking(move || {
-                let kept = live.wind_down(&runtime);
-                let _ = ended.send(kept);
-            });
-            self.ending.retain(|ending| !ending.is_finished());
-            self.ending.push(ending);
-            // Its last turn stands in the list once it is written.
-            cx.spawn(async move |this, cx| {
-                let Ok(kept) = waits.await else { return };
-                this.update(cx, |view, cx| {
-                    if let Err(reason) = kept {
-                        panel::grave(text::clean(&reason), cx);
-                    }
-                    view.panel.update(cx, |panel, cx| panel.refresh(cx));
-                })
-                .ok();
-            })
-            .detach();
+        let carry = self.carry.take();
+        self.quitting = false;
+        self.ask = None;
+        // What Glut still asked about, or what waited, goes with the owner, in the field: it was never sent.
+        let asked = match self.asking.take() {
+            Some(commands::Question::Secrets { words, .. }) => Some(words),
+            // About a session by its name, whichever the window shows: it stands until it is answered.
+            tree @ Some(commands::Question::Tree(_)) => {
+                self.asking = tree;
+                None
+            }
+            _ => None,
+        };
+        let left = std::mem::replace(&mut self.stage, next);
+        let mut unsent = Vec::new();
+        if let Stage::Talking(live) = left {
+            if self.stays(&live, cx) {
+                let draft = self.draft.take();
+                self.put_behind(live, carry, draft);
+                self.end_rested(cx);
+            } else {
+                drop(carry);
+                self.keep_in_mind(&live);
+                let pictures;
+                (unsent, pictures) = self.end(live, cx);
+                self.take_in(pictures);
+            }
+        } else if let Some(tree) = made_for(left) {
+            self.drop_tree(tree, cx);
         }
+        unsent.extend(asked);
+        if !unsent.is_empty() {
+            self.give_back(unsent.join("\n"), cx);
+        }
+    }
+
+    /// Ends a session, the task that carried its reports gone: its turn called off and given its grace, the session
+    /// kept, its parts ended, all on the runtime. What the owner wrote that no model got is theirs again.
+    fn end(&mut self, mut live: Box<Live>, cx: &mut Context<Self>) -> (Vec<String>, Vec<Picture>) {
+        let unsent = live.unsent();
+        let runtime = self.runtime.clone();
+        self.leave_shared_tree(&mut live);
+        let copy = self.team.helper_ends(live.seat.id);
+        let (ended, waits) = tokio::sync::oneshot::channel();
+        let ending = self.runtime.spawn_blocking(move || {
+            let _ = ended.send(ends_with(live, copy, &runtime));
+        });
+        self.ending.retain(|ending| !ending.is_finished());
+        self.ending.push(ending);
+        // Its last turn stands in the list once it is written.
+        cx.spawn(async move |this, cx| {
+            let Some(kept) = came(waits, cx).await else {
+                return;
+            };
+            this.update(cx, |view, cx| {
+                if let Err(reason) = kept {
+                    panel::grave(text::clean(&reason), cx);
+                }
+                view.panel.update(cx, |panel, cx| panel.refresh(cx));
+            })
+            .ok();
+        })
+        .detach();
+        unsent
     }
 
     /// Whether an agent works in the window.
@@ -563,13 +1022,20 @@ impl GlutWindow {
         matches!(&self.stage, Stage::Talking(live) if live.busy())
     }
 
+    /// Whether something runs in the window's session: an agent, or a command of the owner's own.
+    fn occupied(&self) -> bool {
+        self.busy() || matches!(&self.stage, Stage::Talking(live) if live.runs_own())
+    }
+
     /// The kept session the window shows, running or not.
     fn shown_session(&self) -> Option<&store::Session> {
         match &self.stage {
             Stage::Talking(live) => Some(&live.kept),
             Stage::Reading(reading) => Some(&reading.kept),
-            Stage::Starting(wanted) | Stage::Trusting { wanted, .. } => wanted.kept.as_deref(),
-            Stage::Empty { .. } | Stage::Failed(..) | Stage::Closed => None,
+            Stage::Starting(wanted)
+            | Stage::Trusting { wanted, .. }
+            | Stage::Lacking { wanted, .. } => wanted.kept.as_deref(),
+            Stage::Empty { .. } | Stage::Failed { .. } | Stage::Closed => None,
         }
     }
 
@@ -577,20 +1043,34 @@ impl GlutWindow {
     fn asked_by_panel(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         let shown = |view: &Self, id: &str| view.shown_session().is_some_and(|kept| kept.id == id);
         match asked {
-            Asked::Open { id, .. } if shown(self, &id) => {
+            Asked::Open { id, find, .. } if shown(self, &id) => {
+                self.panel_done(cx);
                 self.drop_load();
                 self.turn_to(PageKind::Conversation, cx);
+                self.to_find = find.map(|words| (id, words));
             }
-            Asked::Open { id, project } => self.go_on_to(Next::Session { id, project }, cx),
+            Asked::Open { id, project, find } => {
+                self.panel_done(cx);
+                self.go(Next::Session { id, project, find }, cx)
+            }
             Asked::NewIn(project) if self.project.as_ref() == Some(&project) => {
                 self.new_session(cx)
             }
-            Asked::NewIn(project) | Asked::Project(project) => {
-                self.go_on_to(Next::Project(project), cx)
-            }
+            // Folded, its name bears the sign of a session of it: a click on it goes there.
+            Asked::Project(project) if self.go_to_wanting(Some(&project), cx) => {}
+            Asked::NewIn(project) | Asked::Project(project) => self.go(Next::Project(project), cx),
+            Asked::NewTree(project) => self.new_in_tree(Some(project), cx),
+            Asked::NewHere(folder) => self.new_here(folder, cx),
+            Asked::Tree(id, takes) => self.ask_tree(&id, takes, cx),
             Asked::NewProject => self.pick_folder(cx),
+            Asked::Stop(id) => self.stop_of(&id, cx),
+            Asked::Close(id) => {
+                if !self.behind_dialog(cx) {
+                    self.close_or_ask(&id, true, cx);
+                }
+            }
             Asked::Rename(id) => {
-                if self.leaving.is_none() {
+                if !self.quitting && self.asking.is_none() && self.supplying.is_none() {
                     self.panel
                         .update(cx, |panel, cx| panel.rename(id, window, cx));
                 }
@@ -599,43 +1079,18 @@ impl GlutWindow {
         }
     }
 
-    /// Deletes the sessions `ids` but those that may not go: one open elsewhere, and the one in the window while its
-    /// agent works. The window leaves the one it shows first.
-    fn delete(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let shown = self.shown_session().map(|kept| kept.id.clone());
-        let mut kept_back = None;
-        let mut going = Vec::new();
-        for id in ids {
-            if self.panel.read(cx).elsewhere(&id) {
-                kept_back = Some(t().session_open_delete);
-            } else if shown.as_ref() == Some(&id) && self.busy() {
-                kept_back = Some(t().session_busy_delete);
-            } else {
-                going.push(id);
-            }
-        }
-        if let Some(why) = kept_back {
-            panel::grave(why, cx);
-        }
-        if going.is_empty() {
-            return;
-        }
-        if self.loading.as_ref().is_some_and(|id| going.contains(id)) {
-            self.drop_load();
-        }
-        if shown.as_ref().is_some_and(|id| going.contains(id)) {
-            self.open_new(cx);
-        }
-        self.panel.update(cx, |panel, cx| panel.delete(going, cx));
+    /// Whether a dialog stands over the page: no shortcut acts behind it.
+    fn behind_dialog(&self, cx: &App) -> bool {
+        self.quitting
+            || self.asking.is_some()
+            || self.supplying.is_some()
+            || self.panel.read(cx).has_dialog()
     }
 
-    /// ⌘⌫: the session in the window deleted, where it is kept.
+    /// ⇧⌘⌫: the session in the window deleted, where it is kept.
     pub(crate) fn delete_shown(&mut self, cx: &mut Context<Self>) {
-        // Not behind a dialog, nor a session the trust card still asks about.
-        let covered = self.leaving.is_some()
-            || matches!(self.stage, Stage::Trusting { .. })
-            || self.panel.read(cx).has_dialog();
-        if covered {
+        // Nor a session the trust card still asks about.
+        if self.behind_dialog(cx) || matches!(self.stage, Stage::Trusting { .. }) {
             return;
         }
         if let Some(kept) = self.shown_session().filter(|kept| !kept.title.is_empty()) {
@@ -646,50 +1101,91 @@ impl GlutWindow {
 
     /// A new session of the project — the one in the window, where nothing was said in it yet.
     pub(crate) fn new_session(&mut self, cx: &mut Context<Self>) {
+        if self.behind_dialog(cx) {
+            return;
+        }
         self.drop_load();
         match &self.stage {
             Stage::Talking(live)
-                if live.kept.title.is_empty() && Some(&live.folder) == self.project.as_ref() =>
+                if live.kept.title.is_empty()
+                    && Some(&live.folder) == self.project.as_ref()
+                    // A session keeps the plugins it began with: after a change only a new one has the owner's.
+                    && live.parts.plugins == glut::plugins::stand(&self.home) =>
             {
                 self.turn_to(PageKind::Conversation, cx);
             }
-            Stage::Talking(_) | Stage::Reading(_) | Stage::Failed(..) => {
-                self.go_on_to(Next::New, cx);
+            Stage::Talking(_) | Stage::Reading(_) | Stage::Failed { .. } => {
+                self.go(Next::New, cx);
             }
-            Stage::Starting(wanted) if wanted.kept.is_some() => self.go_on_to(Next::New, cx),
+            Stage::Starting(wanted) | Stage::Lacking { wanted, .. } if wanted.kept.is_some() => {
+                self.go(Next::New, cx);
+            }
+            Stage::Lacking { .. } => self.turn_to(PageKind::Conversation, cx),
             Stage::Starting(_) | Stage::Empty { .. } | Stage::Trusting { .. } | Stage::Closed => {}
         }
     }
 
-    /// Goes on to `next` — asking first while an agent works, whom that stops.
-    fn go_on_to(&mut self, next: Next, cx: &mut Context<Self>) {
-        if self.busy() {
-            self.leaving = Some(next);
-            return cx.notify();
+    /// Whether the app may quit now: else the owner is asked first, for an agent works, or something they wrote was
+    /// never sent. Asking to quit once more is no answer, nor is what was meant for a question this one takes the place
+    /// of.
+    pub(crate) fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let work = self.at_work(cx);
+        let goes =
+            work.busy > 0 || work.own || work.job || work.looping || work.copies || work.arena;
+        if !goes && !self.unsent(cx) {
+            return true;
         }
-        self.leaving = None;
-        self.go(next, cx);
+        self.quitting = true;
+        self.dialog.restart();
+        self.dialog_tabbed = false;
+        cx.notify();
+        false
     }
 
-    /// The owner's answer to whether the agent may be stopped.
-    fn leave_answer(&mut self, stop: bool, cx: &mut Context<Self>) {
-        let Some(next) = self.leaving.take() else {
+    /// `/quit`, ⌘Q, ⌘W: out of the app, asked first where something would go with it.
+    pub(crate) fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.may_quit(cx) {
+            cx.quit();
+        }
+    }
+
+    /// Whether something the owner wrote was not sent yet: it waits, a question holds it, or it stands in the field.
+    fn unsent(&self, cx: &App) -> bool {
+        let waits = matches!(&self.stage, Stage::Talking(live)
+            if !live.waiting.is_empty() || !live.interjected().is_empty());
+        waits
+            || self.at_work(cx).unread
+            || matches!(self.asking, Some(commands::Question::Secrets { .. }))
+            || !self.pictures.is_empty()
+            || !self.reading_pictures.is_empty()
+            || !self.input.read(cx).value().trim().is_empty()
+            || self.changes.holds_words(cx)
+            || self.overview.holds_words(cx)
+            || self.plans.holds_words(cx)
+            || self.arenas.holds_words(cx)
+    }
+
+    /// The owner's answer to whether Glut may quit.
+    fn quit_answer(&mut self, quits: bool, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.quitting) {
             return;
-        };
-        if stop {
-            // Off with the turn now: where the kept session to go to cannot be read, the agent has stopped all the
-            // same, as the owner said.
-            self.stop();
-            self.go(next, cx);
+        }
+        if quits {
+            cx.quit();
         }
         self.pressed = None;
         cx.notify();
     }
 
-    /// Goes to `next` now.
+    /// Goes to `next`; an agent at work here goes on behind the window.
     fn go(&mut self, next: Next, cx: &mut Context<Self>) {
         match next {
-            Next::Session { id, project } => self.load(id, Some(project), None, cx),
+            Next::Session { id, project, find } => {
+                self.to_find = find.map(|words| (id.clone(), words));
+                if !self.bring(&id, cx) {
+                    self.load(id, Some(project), None, cx);
+                }
+            }
             Next::New => self.open_new(cx),
             Next::Project(project) => self.open_folder(project, cx),
         }
@@ -840,6 +1336,13 @@ impl GlutWindow {
         cx.notify();
     }
 
+    /// The owner took a session from the panel: in a narrow window, whose page it stands over, it folds again.
+    pub(super) fn panel_done(&mut self, cx: &mut Context<Self>) {
+        if self.narrow {
+            self.fold_panel(true, cx);
+        }
+    }
+
     /// Back to no project open, from a card.
     pub(crate) fn back_to_projects(&mut self, cx: &mut Context<Self>) {
         self.close_project(None, cx);
@@ -861,8 +1364,19 @@ impl GlutWindow {
         {
             eprintln!("glut-gui: {reason}");
         }
+        self.keep_shared_trees();
+        self.drop_arena();
+        // Those behind it end beside each other, each within its own grace, as the ones left a moment ago do.
+        for live in self.behind.drain(..).map(|one| one.live) {
+            let runtime = self.runtime.clone();
+            let copy = self.team.helper_ends(live.seat.id);
+            self.ending.push(self.runtime.spawn_blocking(move || {
+                if let Err(reason) = ends_with(live, copy, &runtime) {
+                    eprintln!("glut-gui: {reason}");
+                }
+            }));
+        }
         self.end_session();
-        // The sessions left a moment ago: each ends within its own grace.
         for ending in self.ending.drain(..) {
             let _ = self.runtime.block_on(ending);
         }
@@ -873,97 +1387,218 @@ impl GlutWindow {
         self.started += 1;
         self.carry = None;
         let left = std::mem::replace(&mut self.stage, Stage::Closed);
-        if let Stage::Talking(live) = left
-            && let Err(reason) = live.wind_down(&self.runtime)
+        if let Stage::Talking(live) = left {
+            let copy = self.team.helper_ends(live.seat.id);
+            if let Err(reason) = ends_with(live, copy, &self.runtime) {
+                eprintln!("glut-gui: {reason}");
+            }
+        } else if let Some(tree) = made_for(left)
+            && let Err(reason) = worktree::remove_unused(&tree)
         {
             eprintln!("glut-gui: {reason}");
         }
     }
 
-    /// One report of the session; a turn that ended is kept on disk off the window's thread.
+    /// One report of the session, taken into its state; what waits goes on where it ended well.
     fn report(&mut self, report: Report, cx: &mut Context<Self>) {
         let Stage::Talking(live) = &mut self.stage else {
             return;
         };
-        let asked = live.asked;
-        let ended = live.take(report);
-        if live.asked > asked {
-            // A question brings its page up: a card nobody sees would leave the turn waiting.
-            if self.page != PageKind::Conversation {
-                self.page = PageKind::Conversation;
-                self.pressed = None;
+        let (asked, ran) = (live.asked, live.talk.running());
+        // A turn's end, that is: Glut's own work ends in a moment, with nobody away for it.
+        let work = live.work;
+        let ends_a_step = matches!(report, Report::Event(Event::ToolResult { .. }));
+        let warmed = matches!(report, Report::Warmed(_));
+        let stayed = match &report {
+            Report::Restored(Err(reason)) => {
+                let reason = text::clean(reason);
+                Some(tr!(files_not_restored, reason = reason).to_string())
             }
-            // While the window is behind others the system says so, where the owner wants to be told (`/notify`): the
-            // project and the kind of question, never the model's or a command's words — a lock screen shows them.
-            let prefs = Prefs::load(&self.home);
-            let choice = Choice::of(prefs.notify, prefs.notify_after, live.parts.notify);
-            if !self.active
-                && choice.tells_asks()
-                && let Some(open) = live.asks.back()
-            {
-                let kind = notify::ask_kind(&open.request.tool);
-                let project = text::clean(&project_name(&live.folder)).replace('\n', " ");
-                cx.show_system_notification(SystemNotification {
-                    tag: ASK_NOTIFICATION.into(),
-                    title: t().notify_title.into(),
-                    body: format!("{project} · {kind}").into(),
-                    actions: Vec::new(),
-                });
+            _ => None,
+        };
+        let after = live.take(report);
+        let mut asked = asked;
+        if let Some(stayed) = stayed.filter(|_| self.page == PageKind::Changes) {
+            self.changes.said = Some((stayed, true));
+        }
+        if live.asked > asked {
+            asked = live.asked;
+            self.ask_came(cx);
+        }
+        let mut refused = None;
+        let (well, choose) = match after {
+            After::Nothing => {
+                if ends_a_step {
+                    self.read_changes(cx);
+                }
+                if warmed {
+                    self.watch_cache(cx);
+                    self.save(cx);
+                }
+                return cx.notify();
+            }
+            After::Goes => return self.let_go(cx),
+            After::Ended { well } => (well, None),
+            After::Refused(words, pictures) => {
+                refused = Some((words, pictures));
+                (false, None)
+            }
+            After::Choose(provider) => (false, Some(provider)),
+        };
+        if let Stage::Talking(live) = &mut self.stage {
+            match choose {
+                Some(_) => live.hold_for_pick(),
+                None => live.frees(work, well),
             }
         }
-        if ended {
-            // The pill's cache dot goes cold when the provider's cache lapses, with nothing else to draw it again.
-            if let Some(until) = live.warm_until {
-                // A hair past the lapse, so the pill finds it cold when it draws.
-                let lapse = until.saturating_duration_since(Instant::now()) + LAPSE_MARGIN;
-                self.lapse = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(lapse).await;
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                }));
+        self.watch_cache(cx);
+        self.save(cx);
+        self.read_changes(cx);
+        let picks = choose.is_some();
+        if let Some(provider) = choose {
+            self.choose_model(provider, cx);
+        }
+        if let Some((words, pictures)) = refused {
+            self.take_in(pictures);
+            self.give_back(words, cx);
+        }
+        if work == Some(Work::Switching) && !well {
+            // A key that could not be renewed is not asked for again before the next message.
+            self.switch_late(cx);
+        } else if !picks {
+            self.catch_up(cx);
+        }
+        // What another agent wrote meanwhile goes before what the owner has waiting, as in the terminal.
+        let runtime = self.runtime.clone();
+        if let Stage::Talking(live) = &mut self.stage {
+            let worked = live.busy();
+            live.heeds_mail(work.is_none().then_some(well), &runtime);
+            if live.asked > asked {
+                self.ask_came(cx);
+            } else if live.busy() && !worked {
+                self.drop_load();
+                self.run_clock(cx);
             }
-            let save = live.keep();
-            let saving = cx.background_spawn(async move { save.write() });
-            cx.spawn(async move |this, cx| {
-                let saved = saving.await;
-                this.update(cx, |view, cx| {
-                    if let Err(reason) = saved
-                        && let Stage::Talking(live) = &mut view.stage
-                    {
-                        live.talk.note(text::clean(&reason));
-                        cx.notify();
-                    }
-                    view.panel.update(cx, |panel, cx| panel.refresh(cx));
-                })
-                .ok();
-            })
-            .detach();
+        }
+        if well {
+            self.go_on(cx);
+        }
+        if let Stage::Talking(live) = &mut self.stage {
+            live.keep_warm(&runtime);
+        }
+        if work.is_none()
+            && let Stage::Talking(live) = &self.stage
+            && !live.goes_on()
+        {
+            self.tell_end(live, END_NOTIFICATION, well, ran.unwrap_or_default(), cx);
         }
         cx.notify();
     }
 
-    /// The owner's message: a turn begins.
-    fn send(&mut self, words: String, cx: &mut Context<Self>) {
-        let Stage::Talking(live) = &mut self.stage else {
+    /// The system says that a turn of `live` ended, where it ran a while and the owner looks elsewhere.
+    fn tell_end(
+        &self,
+        live: &Live,
+        tag: impl Into<SharedString>,
+        well: bool,
+        ran: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
+        // A loop's rounds are told of where the owner asked for it; its end is.
+        let quiet = live
+            .looping
+            .as_ref()
+            .is_some_and(|looping| !looping.asked.notify);
+        if !quiet && self.tells_end(live, ran) {
+            let time = text::elapsed(ran);
+            let said = if well {
+                tr!(notify_done, time = time).to_string()
+            } else {
+                tr!(notify_ended, time = time).to_string()
+            };
+            self.notify_system(tag, GLUT, &live.folder, &said, cx);
+        }
+    }
+
+    /// Whether the owner wants to be told that something of `live` ended that `ran` so long.
+    fn tells_end(&self, live: &Live, ran: std::time::Duration) -> bool {
+        self.told(live).tells_end(ran)
+    }
+
+    /// Of what the owner wants to be told (`/notify`).
+    fn told(&self, live: &Live) -> Choice {
+        let prefs = Prefs::load(&self.home);
+        Choice::of(prefs.notify, prefs.notify_after, live.parts.notify)
+    }
+
+    /// Has the system say `what` of the project `folder`, while the window is behind others.
+    fn notify_system(
+        &self,
+        tag: impl Into<SharedString>,
+        title: &'static str,
+        folder: &Path,
+        what: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active {
+            return;
+        }
+        let project = project_name(folder).replace('\n', " ");
+        cx.show_system_notification(SystemNotification {
+            tag: tag.into(),
+            title: title.into(),
+            body: format!("{project} · {what}").into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// The pill's cache dot goes cold when the provider's cache lapses, with nothing else to draw it again.
+    fn watch_cache(&mut self, cx: &mut Context<Self>) {
+        let Stage::Talking(live) = &self.stage else {
             return;
         };
-        let Some((before, cancel)) = live.begin(&words) else {
+        if let Some(until) = live.warm_until {
+            // A hair past the lapse, so the pill finds it cold when it draws.
+            let lapse = until.saturating_duration_since(Instant::now()) + LAPSE_MARGIN;
+            self.lapse = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(lapse).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }));
+        }
+    }
+
+    /// Keeps the session as it stands, off the window's thread. One nothing was sent in yet is none to keep.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.live().map(|live| live.kept.id.clone()) {
+            self.save_of(&id, cx);
+        }
+    }
+
+    /// Keeps the running session `id`, in the window or behind it.
+    fn save_of(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        let Some(live) = self.live_of(&id) else {
             return;
         };
-        // A kept session still being read is not opened over this.
-        self.loads += 1;
-        self.loading = None;
-        // The turn starts its tasks on the runtime.
-        let _inside = self.runtime.enter();
-        session::turn(
-            Arc::clone(&live.parts),
-            live.engine.clone(),
-            before,
-            TurnInput::Message(words, Vec::new()),
-            cancel,
-            glut::Inbox::default(),
-            live.reports(),
-        );
-        cx.notify();
+        if live.kept.title.is_empty() {
+            return;
+        }
+        let save = live.keep();
+        let saving = cx.background_spawn(async move { save.write() });
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            this.update(cx, |view, cx| {
+                if let Err(reason) = saved
+                    && let Some(live) = view.live_of(&id)
+                {
+                    live.talk.note(text::clean(&reason));
+                    cx.notify();
+                }
+                view.panel.update(cx, |panel, cx| panel.refresh(cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The stop key: the turn under way is called off.
@@ -1007,8 +1642,7 @@ impl GlutWindow {
         cx.notify();
     }
 
-    /// The system's dialog for a new project's folder (P6): chosen, the window goes there, asking first while an agent
-    /// works.
+    /// The system's dialog for a new project's folder (P6): chosen, the window goes there.
     fn pick_folder(&mut self, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         files::open(
@@ -1017,7 +1651,7 @@ impl GlutWindow {
             move |answer, cx| match answer {
                 Ok(paths) => {
                     if let Some(folder) = paths.into_iter().flatten().next() {
-                        this.update(cx, |view, cx| view.go_on_to(Next::Project(folder), cx))
+                        this.update(cx, |view, cx| view.go(Next::Project(folder), cx))
                             .ok();
                     }
                 }
@@ -1032,203 +1666,128 @@ impl GlutWindow {
             .size_full()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::on_key))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                if view.escape_left(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|view, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    view.enter.let_go();
+                }
+            }))
             .child(shell)
             .children(SessionsPanel::dialog(&self.panel, cx))
-            .children(self.leave_dialog(cx))
+            .children(
+                self.quit_dialog(cx)
+                    .or_else(|| self.question_dialog(cx))
+                    .or_else(|| self.supply_dialog(cx)),
+            )
             .into_any_element()
     }
 
     /// Goes to `page` by a key or the menu.
     pub(crate) fn go_page(&mut self, page: PageKind, cx: &mut Context<Self>) {
+        // A key being typed into a dialog must not go on in the page's field.
+        if self.behind_dialog(cx) {
+            return;
+        }
         self.turn_to(page, cx);
+    }
+
+    /// Sizes what is read a step, or as the interface again (⌘+, ⌘−, ⌘0).
+    pub(crate) fn size_text(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        self.in_window(cx, move |view, window, cx| {
+            if let Err(reason) = look::size_reading(larger, window, cx) {
+                view.say(text::clean(&reason), text::Tone::Fault);
+            }
+            // A question's keys stand elsewhere now: it stands anew.
+            view.pressed = None;
+            if let Stage::Talking(live) = &mut view.stage {
+                live.asks.restart();
+            }
+            cx.notify();
+        });
     }
 
     /// Shows another page. A question's card stands on the conversation's page alone: back there, it stands anew.
     fn turn_to(&mut self, page: PageKind, cx: &mut Context<Self>) {
+        if page == PageKind::Conversation {
+            self.overview_gives_way(cx);
+            // From another page too: called there, it stands no longer before the conversation.
+            self.overview.called = false;
+        }
         if self.page != page {
+            if self.page == PageKind::Changes {
+                self.changes.left();
+            }
+            if page == PageKind::Changes {
+                self.changes.comes_back();
+            }
             self.page = page;
             self.pressed = None;
-            if let Stage::Talking(live) = &mut self.stage
-                && let Some(open) = live.asks.front_mut()
-            {
-                open.settle.restart();
+            if let Stage::Talking(live) = &mut self.stage {
+                live.asks.restart();
+            }
+            self.read_changes(cx);
+            match page {
+                PageKind::Conversation => {
+                    self.in_window(cx, |view, window, cx| {
+                        view.input.focus_handle(cx).focus(window, cx);
+                    });
+                    self.look_again(cx);
+                }
+                PageKind::Settings => {
+                    self.list_providers(cx);
+                    self.list_servers(cx);
+                    self.list_plugins(cx);
+                    self.tell_itself(cx);
+                    if self.settings.read(cx).storage_in_sight() {
+                        self.count_storage(cx);
+                    }
+                }
+                PageKind::Plans => self.watch_plans(cx),
+                PageKind::Arena => self.stand_arena(cx),
+                PageKind::Changes => {}
             }
         }
         cx.notify();
     }
 
-    /// A key of the question card was clicked: it answers only where the press began on the card after the card had
-    /// settled, in a window already in front.
-    pub(crate) fn clicked(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let pressed = self.pressed.take();
-        let Stage::Talking(live) = &mut self.stage else {
-            return;
-        };
-        let Some(open) = live.asks.front() else {
-            return;
-        };
-        if pressed.is_some_and(|at| open.settle.settled_at(at)) {
-            live.answer(answer);
-            cx.notify();
+    /// The keys go with the owner: the fields of the conversation's page are not on the others, where ⇥ would go
+    /// nowhere from them and a key let go would not be heard.
+    fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nor is the message's field there while no session is: once one is, the owner writes on in it.
+        let written_in = self.input.focus_handle(cx).is_focused(window);
+        let talks = matches!(self.stage, Stage::Talking(_));
+        if self.page == PageKind::Conversation && !talks && written_in {
+            self.wrote = true;
+            let window_keys = self.focus.clone();
+            window.defer(cx, move |window, cx| window_keys.focus(window, cx));
+        } else if talks && std::mem::take(&mut self.wrote) && self.focus.is_focused(window) {
+            let field = self.input.focus_handle(cx);
+            window.defer(cx, move |window, cx| field.focus(window, cx));
         }
-    }
-
-    /// A key while a card is on the page: plain keys are the card's — none reaches the input meanwhile —, and one
-    /// answers only by the terminal's rules (`card_key`), in a window in front, once the card settled. On another page
-    /// the question's card is not seen, so no key answers it.
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.card_covered(window, cx) {
-            return;
+        let writing = self.changes.writing_here();
+        let noted = self.changes.note_keys.as_ref().is_some_and(|keys| {
+            keys.is_focused(window)
+                && writing.is_none_or(|note| note.field.focus_handle(cx) != *keys)
+        });
+        let left = self.page != PageKind::Conversation
+            && (noted
+                || self.input.focus_handle(cx).is_focused(window)
+                || self.finds(window, cx)
+                || self.panel.read(cx).searches(window, cx));
+        if left {
+            let window_keys = self.focus.clone();
+            // Once this frame is drawn: whoever sent the message still has the keys on their way.
+            window.defer(cx, move |window, cx| window_keys.focus(window, cx));
         }
-        let settled = match &self.stage {
-            Stage::Trusting { settle, .. } => settle.settled(),
-            Stage::Talking(live) if self.page == PageKind::Conversation => {
-                match live.asks.front() {
-                    Some(open) => open.settle.settled(),
-                    None => return,
-                }
-            }
-            _ => return,
-        };
-        let pressed = card_key(event);
-        if pressed == CardKey::Passes {
-            return;
-        }
-        cx.stop_propagation();
-        let CardKey::Plain(key) = pressed else {
-            return;
-        };
-        if !settled || !window.is_window_active() {
-            return;
-        }
-        match &mut self.stage {
-            Stage::Trusting { .. } => match key {
-                ask::Key::Char('y' | 'j') => self.trust_answer(true, cx),
-                ask::Key::Char('n') => self.trust_answer(false, cx),
-                ask::Key::Escape => self.back_to_projects(cx),
-                ask::Key::Char(_) => {}
-            },
-            Stage::Talking(live) => {
-                let scopes = live
-                    .asks
-                    .front()
-                    .map_or(0, |open| open.request.scopes.len());
-                if let Some(answer) = ask::answer_of(key, scopes) {
-                    live.answer(answer);
-                    cx.notify();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Whether the keys are not the card's: a dialog lies over it, or the owner writes in a field of the panel's. Once
-    /// they are the card's again its time starts anew: the key that closed the dialog, pressed twice, answers nothing.
-    fn card_covered(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let covered = self.leaving.is_some() || self.panel.read(cx).takes_keys(window, cx);
-        if std::mem::replace(&mut self.covered, covered) && !covered {
-            match &mut self.stage {
-                Stage::Trusting { settle, .. } => settle.restart(),
-                Stage::Talking(live) => {
-                    if let Some(open) = live.asks.front_mut() {
-                        open.settle.restart();
-                    }
-                }
-                _ => {}
-            }
-            cx.notify();
-        }
-        covered
-    }
-
-    /// Before a card is drawn: its time starts, and the window takes the keys where nothing in it has them — the key
-    /// the owner clicked last went with its card. With no card left they go back to the input.
-    fn stand_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.card_covered(window, cx) {
-            return;
-        }
-        let standing = match &mut self.stage {
-            Stage::Trusting { settle, .. } => Some(settle),
-            Stage::Talking(live) if self.page == PageKind::Conversation => {
-                live.asks.front_mut().map(|open| &mut open.settle)
-            }
-            _ => None,
-        };
-        if let Some(settle) = standing {
-            settle.shown();
-            if !self.focus.contains_focused(window, cx) {
-                self.focus.focus(window, cx);
-            }
-        } else if self.focus.is_focused(window) && matches!(self.stage, Stage::Talking(_)) {
-            self.input.focus_handle(cx).focus(window, cx);
-        }
-    }
-
-    /// The Details slab of the first open question, where it shows something: an edit's change, the plan, Glut's own
-    /// file.
-    fn details(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.page != PageKind::Conversation {
-            return None;
-        }
-        let Stage::Talking(live) = &self.stage else {
-            return None;
-        };
-        let open = live.asks.front()?;
-        let shown = open.details.as_ref()?;
-        let mono = mono_of(cx);
-        let rows = match shown {
-            Details::Change { pieces, .. } => {
-                let size = rems(DIFF_CODE_REMS).to_pixels(window.rem_size());
-                let font = window.text_system().resolve_font(&font(mono.clone()));
-                let advance = window
-                    .text_system()
-                    .ch_advance(font, size)
-                    .map_or(f32::from(size) * CELL_GUESS, f32::from);
-                let cells = card::code_cells(pieces, self.details_width, advance);
-                match &self.diff_rows {
-                    Some((number, made, rows)) if (*number, *made) == (open.number, cells) => {
-                        Arc::clone(rows)
-                    }
-                    _ => {
-                        let rows = card::rows(pieces, cells);
-                        self.diff_rows = Some((open.number, cells, Arc::clone(&rows)));
-                        rows
-                    }
-                }
-            }
-            Details::Whole { .. } => Arc::new([]),
-        };
-        let content = card::details(open.number, shown, rows, &Palette::of(cx), &mono);
-        let view = cx.entity().downgrade();
-        let drawn = self.details_width;
-        let measure = canvas(
-            move |bounds, _, cx| {
-                let width = f32::from(bounds.size.width);
-                if (width - drawn).abs() >= 1. {
-                    // After this frame: a change told while it is drawn would be lost.
-                    cx.defer(move |cx| {
-                        view.update(cx, |view, cx| {
-                            view.details_width = width;
-                            cx.notify();
-                        })
-                        .ok();
-                    });
-                }
-            },
-            |_, (), _, _| {},
-        );
-        Some(
-            div()
-                .relative()
-                .size_full()
-                .child(content)
-                .child(measure.absolute().inset_0())
-                .into_any_element(),
-        )
     }
 
     /// What the pill shows now; `None` without a session.
-    fn pill(&mut self) -> Option<Pill> {
+    fn pill(&mut self, cx: &App) -> Option<Pill> {
+        let behind = self.rest(cx);
         let Stage::Talking(live) = &self.stage else {
             return None;
         };
@@ -1252,6 +1811,7 @@ impl GlutWindow {
         let branch = self.branch.name(&live.folder).map(text::clean);
         Some(Pill {
             mode,
+            role: live.seat.role.as_deref().map(text::clean),
             keychain_open: live.parts.tools.keychain().is_open(),
             provider: text::clean(&live.engine.provider),
             model: text::clean(pill::model_shown(live.engine.model_name())),
@@ -1270,21 +1830,26 @@ impl GlutWindow {
             },
             spend,
             branch,
+            editor: live.editor.name(),
+            behind,
         })
     }
 
     /// Measures the page, so the pill fits it: an empty element as wide as the page.
     fn measured_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
-        let drawn = self.pill_fit;
+        let drawn = (self.pill_fit, self.page_width);
         canvas(
             move |bounds, _, cx| {
-                let fit = Fit::of(f32::from(bounds.size.width));
-                if fit != drawn {
+                let width = f32::from(bounds.size.width);
+                let fit = Fit::of(width / text_scale(cx));
+                if (fit, width) != drawn {
                     // After this frame: a change told while it is drawn would be lost.
                     cx.defer(move |cx| {
                         view.update(cx, |view, cx| {
                             view.pill_fit = fit;
+                            view.page_width = width;
+                            view.settings.update(cx, |page, cx| page.fit(width, cx));
                             cx.notify();
                         })
                         .ok();
@@ -1319,6 +1884,8 @@ impl GlutWindow {
             let (icon, label) = match kind {
                 PageKind::Conversation => (IconName::MessageSquare, texts.page_conversation),
                 PageKind::Changes => (IconName::FileDiff, texts.page_changes),
+                PageKind::Plans => (IconName::CalendarClock, texts.page_plans),
+                PageKind::Arena => (IconName::Swords, texts.page_arena),
                 PageKind::Settings => (IconName::Settings, texts.page_settings),
             };
             Page::new(
@@ -1358,31 +1925,21 @@ impl GlutWindow {
                     .text_color(Palette::of(cx).quiet)
                     .child(texts.starting)
                     .into_any_element();
-                return talk_page(self.history(talk, false, cx), None, foot);
+                return talk_page(self.history(talk, false, cx), [], foot, cx);
             }
             Stage::Reading(reading) => {
                 let log = self.history(&reading.talk, false, cx);
-                return talk_page(log, None, Self::read_only(reading.why, cx));
+                return talk_page(log, [], Self::read_only(reading.why, cx), cx);
             }
             Stage::Starting(_) => return centred(texts.starting),
             Stage::Trusting {
                 wanted, offered, ..
             } => {
-                let folder = &wanted.folder;
-                let view = cx.entity().downgrade();
-                let card = card::trust(
-                    &text::clean(&project_name(folder)),
-                    &text::clean(&folder.display().to_string()),
-                    offered,
-                    view,
-                    &Palette::of(cx),
-                    &mono_of(cx),
-                );
-                return centred_card(card);
+                return centred_card(self.trust_card(&wanted.folder, offered, cx), cx);
             }
-            Stage::Failed(reason) => {
-                let said = fill(texts.start_failed, &[("reason", &text::clean(reason))]);
-                return self.waypoint(said, cx);
+            Stage::Lacking { lacking, .. } => return self.lacking_page(lacking, cx),
+            Stage::Failed { reason, wanted } => {
+                return self.failed_page(reason, wanted.is_some(), cx);
             }
             Stage::Empty { refused } => return empty_page(refused.as_deref(), cx),
             Stage::Closed => return div().into_any_element(),
@@ -1390,68 +1947,283 @@ impl GlutWindow {
         let busy = live.busy();
         let log = self.history(&live.talk, busy, cx);
         let this = cx.entity().downgrade();
-        let mono = mono_of(cx);
         let card = live
             .asks
-            .front()
-            .map(|open| card::card(open, this.clone(), &Palette::of(cx), &mono));
-        let stop = this.clone();
-        let input = ChatInput::new(
+            .first()
+            .map(|open| self.question_card(open, this.clone(), cx));
+        let [stop, joins, queues, asks_for, picks] = std::array::from_fn(|_| this.clone());
+        let (found_for, suggestions) = self.suggestions(cx);
+        let mut input = ChatInput::new(
             "message",
-            &self.input,
+            if self.rests {
+                &self.resting
+            } else {
+                &self.input
+            },
             texts.message,
             texts.send,
             texts.stop,
         )
         .busy(busy)
         .on_send(move |words, _, cx| {
-            this.update(cx, |view, cx| view.send(words.to_string(), cx))
+            this.update(cx, |view, cx| view.send(words.to_string(), How::Now, cx))
                 .ok();
         })
         .on_stop(move |_, cx| {
             stop.update(cx, |view, _| view.stop()).ok();
+        })
+        .on_interject(texts.interject, move |words, _, cx| {
+            joins
+                .update(cx, |view, cx| view.send(words.to_string(), How::Now, cx))
+                .ok();
+        })
+        .on_queue(texts.queue, move |words, _, cx| {
+            queues
+                .update(cx, |view, cx| view.send(words.to_string(), How::After, cx))
+                .ok();
+        })
+        .queued(texts.queued, self.waiting(live, cx))
+        .suggest_for(['/', '@'], move |ask, _, cx| {
+            asks_for.update(cx, |view, cx| view.asked_for(ask, cx)).ok();
+        })
+        .suggestions(texts.suggestions, found_for, suggestions)
+        .on_attach(texts.attach, move |_, cx| {
+            picks.update(cx, |view, cx| view.pick_files(cx)).ok();
         });
-        talk_page(log, card, input.into_any_element())
+        // While a question stands they are named in the field's one line.
+        if !self.rests {
+            for picture in self.waiting_pictures(cx) {
+                input = input.attachment(picture);
+            }
+        }
+        if let Some(hint) = &self.hint {
+            input = input.hint(hint.clone());
+        }
+        // After a stop or a failure what waits goes on only by the owner's word.
+        let held = (!busy && !live.waiting.is_empty()).then(|| {
+            let says = if (self.low || self.tight) && live.hold == Hold::Word {
+                texts.queue_held_short
+            } else if live.hold == Hold::Pick {
+                texts.queue_held_pick
+            } else if live.hold == Hold::Own {
+                texts.queue_held_own
+            } else {
+                texts.queue_held
+            };
+            Notice::new("queue-held", NoticeTone::Info, says)
+                .action(
+                    texts.queue_go,
+                    cx.listener(|view, _, _, cx| view.let_go(cx)),
+                )
+                .into_any_element()
+        });
+        let drawing = self.drawing(busy, cx.entity().downgrade(), cx);
+        // An open question has the room first, and what waits for a word.
+        let asks = card.is_some() || held.is_some();
+        let own = self.own.map(|alone| drawing.own_hint(alone));
+        let over = [
+            drawing.live_line(&live.talk),
+            drawing.tasks(&live.kept.todos).filter(|_| {
+                !((asks || live.open_aside().is_some()) && self.low || self.shows_tasks(cx))
+            }),
+            self.loop_over_field(live, cx)
+                .filter(|_| !(asks && self.low)),
+            held,
+            self.undo_over(live, cx).filter(|_| !(asks && self.low)),
+            self.aside_over(live, cx),
+            card,
+            own,
+        ];
+        let page = talk_page(log, over, input.into_any_element(), cx);
+        self.takes_files(page, cx)
     }
 
-    /// The conversation `talk` as a list that scrolls, following its end.
-    fn history(&self, talk: &Talk, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Folds or unfolds the row `id`: of the conversation, which then stays where it is, or one `apart` from it.
+    pub(crate) fn turn_row(&mut self, id: SharedString, apart: bool, cx: &mut Context<Self>) {
+        if !apart {
+            self.history.place.hold();
+        }
+        if !self.turned.remove(&id) {
+            self.turned.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn drawing(&self, busy: bool, view: WeakEntity<Self>, cx: &App) -> Drawing<'_> {
+        Drawing {
+            texts: t(),
+            palette: Palette::of(cx),
+            mono: mono_of(cx),
+            turned: &self.turned,
+            in_use: match &self.stage {
+                Stage::Talking(live) => self.in_use(live, cx),
+                _ => Vec::new(),
+            },
+            view,
+            session: self
+                .shown_session()
+                .map_or_else(String::new, |kept| kept.id.clone()),
+            busy,
+            waiting: match &self.stage {
+                Stage::Talking(live) => live
+                    .asks
+                    .first()
+                    .and_then(Open::gate)
+                    .map(|gate| gate.request.tool.as_str()),
+                _ => None,
+            },
+            asking: matches!(&self.stage, Stage::Talking(live) if !live.asks.is_empty()),
+            low: self.low,
+            thinking: self.thinking,
+            work: match &self.stage {
+                Stage::Talking(live) => live.work,
+                _ => None,
+            },
+            on_the_way: match &self.stage {
+                Stage::Talking(live) => live.interjected(),
+                _ => Vec::new(),
+            },
+            marks: match &self.stage {
+                Stage::Talking(live) => &live.kept.marks,
+                _ => &[],
+            },
+            found: self
+                .finding
+                .as_ref()
+                .map(|finding| finding.marked(&self.history.place)),
+            left: self.left.as_ref(),
+            model: match &self.stage {
+                Stage::Talking(live) => live.talk.model.as_deref(),
+                _ => None,
+            },
+        }
+    }
+
+    /// For a session of the arena's: nobody goes back in it, searches it or answers it.
+    fn drawing_model<'a>(
+        &'a self,
+        live: &'a Live,
+        view: WeakEntity<Self>,
+        cx: &App,
+    ) -> Drawing<'a> {
+        Drawing {
+            in_use: Vec::new(),
+            session: live.kept.id.clone(),
+            waiting: None,
+            asking: false,
+            work: live.work,
+            on_the_way: Vec::new(),
+            marks: &[],
+            found: None,
+            left: None,
+            model: live.talk.model.as_deref(),
+            ..self.drawing(live.busy(), view, cx)
+        }
+    }
+
+    /// A conversation as the list `id` of these `keys` that follows its end, the owner standing at `place`; `entry`
+    /// draws what is in sight of it, and what is new is announced as `says`.
+    fn chat_log(
+        &self,
+        id: String,
+        keys: Vec<ElementId>,
+        says: Option<String>,
+        place: &ChatPlace,
+        entry: impl Fn(&Self, usize, WeakEntity<Self>, &App) -> Option<AnyElement> + 'static,
+        cx: &Context<Self>,
+    ) -> ChatHistory {
         let texts = t();
-        let last = talk.said.len().saturating_sub(1);
-        let quiet = Palette::of(cx).quiet;
-        let mut messages: Vec<ChatMessage> = talk
-            .said
-            .iter()
-            .enumerate()
-            .map(|(index, said)| match said {
-                Said::Mine(words) => ChatMessage::mine(("said", index), texts.you, words.clone()),
-                Said::Answer { text, calls } => {
-                    ChatMessage::theirs(("said", index), GLUT, text.clone())
-                        .when(!calls.is_empty(), |message| {
-                            message.under(calls_list(calls, quiet))
-                        })
-                        .when(busy && index == last, |message| {
-                            message.writing(texts.writing)
-                        })
-                }
-                Said::Note(note) => ChatMessage::theirs(("said", index), GLUT, escaped(note)),
-            })
-            .collect();
-        // Sent, and nothing come yet: the answer is being written.
-        if busy && !matches!(talk.said.last(), Some(Said::Answer { .. })) {
-            messages.push(ChatMessage::theirs("writing", GLUT, "").writing(texts.writing));
-        }
-        let mut log = ChatLog::new("log", texts.history).messages(messages);
-        if !busy && let Some(answer) = talk.last_answer() {
-            log = log.announce(format!("{GLUT}: {answer}"));
-        }
-        // By its session: another one's history starts at its own end.
+        let view = cx.entity().downgrade();
+        ChatHistory::new(
+            SharedString::from(id),
+            texts.history,
+            texts.to_latest,
+            keys,
+            move |at, _, cx| {
+                // Drawn as the list is laid out: the window's own state is free to read then.
+                let shown = view.upgrade();
+                let drawn = shown.and_then(|shown| entry(shown.read(cx), at, view.clone(), cx));
+                // The scrollbar stands beside it.
+                let entry = drawn.map(|entry| div().w_full().pr(grown(BAR_ROOM)).child(entry));
+                entry.map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element)
+            },
+        )
+        .track(place)
+        .reading_width(READING_WIDTH + BAR_ROOM)
+        .when_some(says, ChatHistory::announce)
+    }
+
+    /// The conversation `talk`, following its end; only what is in sight of it is drawn.
+    fn history(&self, talk: &Talk, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let outline = Outline::of(talk, self.thinking);
+        let drawing = self.drawing(busy, cx.entity().downgrade(), cx);
+        let unread = (0..drawing.on_the_way.len()).map(|at| ("way", at).into());
+        let keys: Vec<ElementId> = outline.keys().chain(unread).collect();
+        let says = drawing.says(talk);
         let id = self
             .shown_session()
             .map_or_else(String::new, |kept| kept.id.clone());
-        ScrollArea::new(SharedString::from(format!("chat-{id}")), texts.history, log)
-            .follow_end(texts.to_latest)
+        let log = self.chat_log(
+            format!("chat-{id}"),
+            keys,
+            says,
+            &self.history.place,
+            move |shown, at, view, cx| {
+                let talk = talk_of(&shown.stage)?;
+                let entry = shown.drawing(busy, view, cx).entry(talk, &outline, at);
+                Some(shown.history.noted(at, entry).into_any_element())
+            },
+            cx,
+        );
+        let log = div()
+            .relative()
+            .size_full()
+            .child(self.history.stands())
+            .child(log);
+        let log = match self.find_bar(cx) {
+            Some(bar) => v_flex()
+                .size_full()
+                .gap(px(GAP))
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(log))
+                .into_any_element(),
+            None => log.into_any_element(),
+        };
+        div()
+            .relative()
+            .size_full()
+            .child(self.measured_history(cx))
+            .child(log)
             .into_any_element()
+    }
+
+    /// Measures the room of the conversation, for what stands over the field takes from it: an empty element as high.
+    fn measured_history(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        let drawn = self.history_height;
+        canvas(
+            move |bounds, _, cx| {
+                let height = f32::from(bounds.size.height);
+                if height != drawn {
+                    cx.defer(move |cx| {
+                        view.update(cx, |view, cx| {
+                            let waited = view.find_waits(cx);
+                            view.history_height = height;
+                            if view.find_waits(cx) != waited {
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_0()
+        .h_full()
     }
 
     /// Why a session can only be read, and the key that goes on with it where it can, where its field would stand.
@@ -1476,27 +2248,58 @@ impl GlutWindow {
         .into_any_element()
     }
 
-    /// The question whether the agent may be stopped for what the owner wants next.
-    fn leave_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.leaving.as_ref()?;
+    /// The question whether Glut may quit, for agents work or something the owner wrote was never sent.
+    fn quit_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.quitting {
+            return None;
+        }
         let texts = t();
         let view = cx.entity().downgrade();
+        let work = self.at_work(cx);
+        let mut about = Vec::new();
+        match work.busy {
+            0 => {}
+            1 => about.push(texts.quit_busy.to_owned()),
+            n => about.push(fill(texts.quit_busy_many, &[("n", &n.to_string())])),
+        }
+        if work.own {
+            about.push(texts.quit_own.to_owned());
+        }
+        if work.job {
+            about.push(texts.quit_job.to_owned());
+        }
+        if work.looping {
+            about.push(texts.quit_loop.to_owned());
+        }
+        if work.copies {
+            about.push(texts.close_copy.to_owned());
+        }
+        if work.arena {
+            about.push(texts.quit_arena.to_owned());
+        }
+        if self.unsent(cx) {
+            about.push(texts.quit_unsent.to_owned());
+        }
         Some(
-            Dialog::new("leave", texts.leave_title)
-                .body(texts.leave_about)
+            Dialog::new("quit", texts.quit_title)
+                .body(about.join("\n\n"))
                 .key(
-                    Key::new("leave-no", texts.leave_no)
-                        .on_click(cx.listener(|view, _, _, cx| view.leave_answer(false, cx))),
+                    Key::new("quit-no", texts.cancel)
+                        .on_click(cx.listener(|view, _, _, cx| view.quit_answer(false, cx))),
                 )
                 .key(
-                    Key::new("leave-yes", texts.leave_yes)
+                    Key::new("quit-yes", texts.quit_yes)
                         .primary()
-                        .on_click(cx.listener(|view, _, _, cx| view.leave_answer(true, cx))),
+                        .on_click(Self::on_yes(cx, |view, cx| view.quit_answer(true, cx))),
                 )
                 .open(true)
                 .on_close(move |_, cx| {
-                    view.update(cx, |view, cx| view.leave_answer(false, cx))
-                        .ok();
+                    view.update(cx, |view, cx| {
+                        if view.dialog.settled() {
+                            view.quit_answer(false, cx);
+                        }
+                    })
+                    .ok();
                 })
                 .into_any_element(),
         )
@@ -1504,45 +2307,95 @@ impl GlutWindow {
 
     /// Tells the panel which session the window shows and how it stands.
     fn tell_panel(&self, cx: &mut Context<Self>) {
-        let state = match &self.stage {
-            Stage::Talking(live) if !live.asks.is_empty() => panel::State::Waiting,
-            Stage::Talking(live) if live.busy() => panel::State::Working,
-            _ => panel::State::Resting,
+        let runs = self.runs();
+        let held = self.held_pictures();
+        self.panel
+            .update(cx, |panel, cx| panel.show(runs, held, cx));
+    }
+
+    /// The files of the pictures the window still needs, whatever session is deleted meanwhile.
+    fn held_pictures(&self) -> Vec<PathBuf> {
+        let over = self.pictures.iter().map(|picture| &picture.image);
+        let shown = match &self.stage {
+            Stage::Talking(live) => Some(live),
+            _ => None,
         };
-        let shown = self.shown_session().map(|kept| Shown {
-            id: kept.id.clone(),
-            title: kept.title.clone(),
-            cwd: kept.cwd.clone(),
-            updated: kept.updated,
-            state,
+        let behind = self.behind.iter().map(|one| &one.live);
+        let live = shown.into_iter().chain(behind).flat_map(|live| {
+            let waits = live.waiting.iter().flat_map(|next| &next.pictures);
+            let sent = live.sent().iter().chain(waits).map(|one| &one.image);
+            live.kept.images().chain(sent)
         });
-        self.panel.update(cx, |panel, cx| panel.show(shown, cx));
+        over.chain(live).map(|image| image.path.clone()).collect()
     }
 
     /// Takes in how wide the window is: in a narrow one the panel stands folded until the owner calls it.
-    fn take_width(&mut self, window: &Window) {
-        let narrow = f32::from(window.viewport_size().width) < NARROW;
+    fn take_width(&mut self, window: &Window, cx: &App) {
+        let size = window.viewport_size();
+        // Larger words fill a window sooner, and so does a change beside its question.
+        let (reading, interface) = (look::reading_scale(cx), text_scale(cx));
+        self.tight = self.page_width < TIGHT * reading;
+        self.height = f32::from(size.height);
+        self.low = size.height < px(LOW * reading);
+        let read = PAGE_LEAST
+            + if self.detailed() {
+                DETAILS_MIN
+            } else if self.wants_overview(cx) {
+                OVERVIEW_WIDTH
+            } else {
+                0.
+            };
+        let least = PAGE_MIN * reading.max(interface) + DETAILS_MIN * reading;
+        self.beside = size.width >= px(RAIL * interface + 2. * GAPS + least);
+        let read = if self.beside { read } else { PAGE_LEAST };
+        let narrow = size.width < px(SIDES * interface + read * reading);
         if narrow != self.narrow {
             self.narrow = narrow;
             self.panel_called = false;
         }
     }
 
-    /// A line of where the session stands — starting, or why it did not —, with the way back to the projects.
-    fn waypoint(&self, said: String, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
+    /// Whether there is room beside the conversation for what the open question is about; else it stands on the card.
+    fn details_fit(&self) -> bool {
+        self.beside && !self.overview.held
+    }
+
+    /// Whether Details shows what the open question is about.
+    fn detailed(&self) -> bool {
+        self.page == PageKind::Conversation
+            && !self.overview.held
+            && matches!(&self.stage, Stage::Talking(live)
+                if live.asks.first().is_some_and(|open| open.details().is_some()))
+    }
+
+    /// Why the session could not be made, and what may help.
+    fn failed_page(&self, reason: &str, again: bool, cx: &mut Context<Self>) -> AnyElement {
+        let texts = t();
+        let said = fill(texts.start_failed, &[("reason", &text::clean(reason))]);
+        let again = again.then(|| {
+            Key::new("start-again", texts.again)
+                .primary()
+                .on_click(cx.listener(|view, _, _, cx| view.start_again(cx)))
+        });
+        let providers = Key::new("start-providers", texts.providers_title)
+            .on_click(cx.listener(|view, _, _, cx| view.show_providers(cx)));
+        let projects = Key::new("back-to-projects", texts.projects_key)
+            .on_click(cx.listener(|view, _, _, cx| view.close_project(None, cx)));
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
             .gap(px(GAP))
             .p(px(PAD))
-            .child(said)
+            .child(div().max_w(grown(READING_WIDTH)).child(said))
             .child(
-                Key::new("back-to-projects", t().projects_key).on_click(move |_, _, cx| {
-                    this.update(cx, |view, cx| view.close_project(None, cx))
-                        .ok();
-                }),
+                h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(GAP))
+                    .child(projects)
+                    .child(providers)
+                    .children(again),
             )
             .into_any_element()
     }
@@ -1582,14 +2435,33 @@ impl GlutWindow {
                 .tooltip(tip(texts.pill_keychain))
         });
         let full = self.pill_fit == Fit::Full;
-        let least = self.pill_fit == Fit::Least;
+        let bare = self.pill_fit == Fit::Bare;
+        let least = bare || self.pill_fit == Fit::Least;
+        let role = pill.role.filter(|_| !least).map(|role| {
+            pill_part("pill-role", None, format!("{}: {role}", texts.pill_role))
+                .child(pill_name(role).text_color(p.ink))
+        });
         // What a narrow page cuts stands whole in the tip.
         let whole: Vec<&str> = [pill.provider.as_str(), pill.model.as_str()]
             .into_iter()
             .chain(pill.effort.as_deref())
             .collect();
         let model_tip = format!("{}: {}", texts.pill_model, whole.join(" · "));
+        let choosing = cx.entity().downgrade();
         let model = pill_part("pill-model", Some(IconName::Bot), model_tip)
+            .role(Role::Button)
+            .aria_label(texts.model_choose)
+            .cursor_pointer()
+            .hover(|part| part.text_color(p.ink))
+            .on_click(move |_, _, cx| {
+                choosing
+                    .update(cx, |view, cx| {
+                        if !view.behind_dialog(cx) {
+                            view.choose_model_for(Target::Session, cx);
+                        }
+                    })
+                    .ok();
+            })
             .when(full, |part| part.child(pill.provider))
             .child(pill_name(pill.model).text_color(p.ink))
             .when_some(pill.effort.filter(|_| full), |part, effort| {
@@ -1600,36 +2472,69 @@ impl GlutWindow {
             Near::Heed => p.accent,
             Near::Fault => p.danger,
         };
-        let context = pill.context.map(|context| {
-            pill_part("pill-context", Some(IconName::ChartPie), texts.pill_context)
-                .child(
+        let context = pill.context.filter(|_| !bare || pill.near != Near::Calm);
+        let context = context.map(|context| {
+            opens_usage(
+                pill_part("pill-context", Some(IconName::ChartPie), texts.pill_context),
+                &p,
+                cx,
+            )
+            .child(
+                div()
+                    .when(pill.near != Near::Calm, |words| words.text_color(near))
+                    .child(context),
+            )
+            .when_some(pill.share.filter(|_| full), |part, share| {
+                part.child(
                     div()
-                        .when(pill.near != Near::Calm, |words| words.text_color(near))
-                        .child(context),
+                        .w(px(PILL_METER))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(p.quiet.opacity(PILL_SEAM_INK))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(PILL_METER * share))
+                                .rounded_full()
+                                .bg(near),
+                        ),
                 )
-                .when_some(pill.share.filter(|_| full), |part, share| {
-                    part.child(
-                        div()
-                            .w(px(PILL_METER))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(p.quiet.opacity(PILL_SEAM_INK))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(px(PILL_METER * share))
-                                    .rounded_full()
-                                    .bg(near),
-                            ),
-                    )
-                })
-                .when_some(pill.warm, |part, warm| {
-                    part.child(cache_dot(warm, &p, texts))
-                })
+            })
+            .when_some(pill.warm, |part, warm| {
+                part.child(cache_dot(warm, &p, texts))
+            })
         });
         let spend = pill.spend.filter(|_| !least).map(|spend| match spend {
-            Spend::Cost(cost) => pill_part("pill-cost", None, texts.pill_cost).child(cost),
-            Spend::Plan(plan) => pill_part("pill-cost", None, texts.pill_plan).child(plan),
+            Spend::Cost(cost) => {
+                opens_usage(pill_part("pill-cost", None, texts.pill_cost), &p, cx).child(cost)
+            }
+            Spend::Plan(plan) => {
+                opens_usage(pill_part("pill-cost", None, texts.pill_plan), &p, cx).child(plan)
+            }
+        });
+        let ink = p.ink;
+        let behind = pill.behind.map(|rest| {
+            let n = rest.count.to_string();
+            let count = if least {
+                n.clone()
+            } else {
+                fill(texts.behind_count, &[("n", &n)])
+            };
+            let whole = rest.lines.join("\n");
+            pill_part("pill-behind", None, whole.clone())
+                .debug_selector(|| "pill-behind".into())
+                .role(Role::Button)
+                .aria_label(format!("{}: {whole}", texts.behind_title))
+                .cursor_pointer()
+                .hover(move |part| part.text_color(ink))
+                // The second press of a double one would lead back: the session left first is the next one then.
+                .on_click(cx.listener(|view, press: &ClickEvent, _, cx| {
+                    if press.click_count() < 2 {
+                        view.go_to_wanting(None, cx);
+                    }
+                }))
+                .children(rest.state.sign(&p, false))
+                .child(count)
         });
         h_flex()
             .items_center()
@@ -1641,6 +2546,7 @@ impl GlutWindow {
             .text_color(p.quiet)
             .child(mode)
             .when_some(keychain, |row, keychain| row.child(keychain))
+            .when_some(role, |row, role| row.child(seam()).child(role))
             .child(seam())
             .child(model)
             .when_some(context, |row, context| row.child(seam()).child(context))
@@ -1656,6 +2562,15 @@ impl GlutWindow {
                         .child(pill_name(branch)),
                 )
             })
+            .when_some(pill.editor, |row, editor| {
+                let tip = format!("{editor} — {}", texts.pill_editor);
+                row.child(seam()).child(
+                    pill_part("pill-editor", Some(IconName::CodeXml), tip)
+                        .debug_selector(|| "pill-editor".into())
+                        .when(full, |part| part.child(pill_name(editor))),
+                )
+            })
+            .when_some(behind, |row, behind| row.child(seam()).child(behind))
     }
 }
 
@@ -1666,12 +2581,27 @@ impl Render for GlutWindow {
             window.set_window_title(&title);
             self.title = title;
         }
-        self.take_width(window);
+        self.hold_overview(window, cx);
+        self.take_width(window, cx);
+        self.watch_behind(cx);
         self.tell_panel(cx);
+        self.stand_dialog(window, cx);
+        self.supply_takes_keys(window, cx);
+        self.rest_field(window, cx);
         self.stand_card(window, cx);
+        self.stand_overview(window, cx);
+        self.keep_keys(window, cx);
+        self.keep_overview_keys(window, cx);
+        self.stand_find(cx);
+        self.stand_aside();
         let content = match self.page {
-            PageKind::Conversation => self.conversation(cx),
-            PageKind::Changes => centred(t().later_page),
+            PageKind::Conversation => match self.overview_over(cx) {
+                Some(overview) => overview,
+                None => self.conversation(cx),
+            },
+            PageKind::Changes => self.changes_page(cx),
+            PageKind::Plans => self.plans_page(cx),
+            PageKind::Arena => self.arena_page(cx),
             PageKind::Settings => self.settings.clone().into_any_element(),
         };
         let content = div()
@@ -1681,27 +2611,40 @@ impl Render for GlutWindow {
             .child(self.measured_page(cx));
         let mut shell = Shell::new("glut-session").rail(self.rail(cx));
         match self.page {
-            PageKind::Settings => shell = shell.slab(SettingsPage::side(&self.settings, cx)),
+            PageKind::Settings => {
+                shell = shell.slab(SettingsPage::side(&self.settings, self.narrow, cx))
+            }
             PageKind::Conversation => {
                 let view = cx.entity().downgrade();
                 let on_fold = move |folded, _: &mut Window, cx: &mut App| {
                     view.update(cx, |view, cx| view.fold_panel(folded, cx)).ok();
                 };
                 let folded = self.panel_folded(cx);
-                shell = shell.slab(SessionsPanel::side(&self.panel, folded, on_fold));
+                shell = shell.slab(SessionsPanel::side(&self.panel, folded, on_fold, cx));
             }
-            PageKind::Changes => {}
+            PageKind::Changes => shell = shell.slab(self.changes_side(cx)),
+            PageKind::Plans => {
+                if let Some(side) = self.plans_side(cx) {
+                    shell = shell.slab(side);
+                }
+            }
+            PageKind::Arena => shell = shell.slab(self.arena_side(cx)),
         }
-        shell = shell.slab(Slab::new(page_slab(self.page), content).grow(1.));
+        let interface = text_scale(cx);
+        // Alone with the rail it takes what there is.
+        let least = (PAGE_MIN * look::reading_scale(cx).max(interface))
+            .min(f32::from(window.viewport_size().width) - RAIL * interface - GAPS)
+            .max(0.);
+        shell = shell.slab(Slab::new(page_slab(self.page), content).min(least).grow(1.));
         // Beside the conversation, what the open question is about.
-        if let Some(details) = self.details(window, cx) {
-            shell = shell.slab(
-                Slab::new("details", details)
-                    .min(DETAILS_MIN)
-                    .yields(t().details, IconName::FileDiff),
-            );
+        if let Some(details) = self.details(cx) {
+            let least = DETAILS_MIN * look::reading_scale(cx);
+            shell = shell.slab(Slab::new("details", details).min(least));
         }
-        if let Some(pill) = self.pill() {
+        if let Some(overview) = self.overview_slab(window, cx) {
+            shell = shell.slab(overview);
+        }
+        if let Some(pill) = self.pill(cx) {
             // Over the middle of the page's foot, going where the page goes as the rail folds.
             let float = Float::new("pill", self.pill_element(pill, cx))
                 .anchor(Anchor::Bottom)
@@ -1719,17 +2662,59 @@ impl Drop for GlutWindow {
     }
 }
 
-/// A conversation's page: its history, a question's card under it, and what stands at its foot.
-fn talk_page(log: AnyElement, card: Option<AnyElement>, foot: AnyElement) -> AnyElement {
-    v_flex()
+/// The conversation that shows on `stage`.
+fn talk_of(stage: &Stage) -> Option<&Talk> {
+    match stage {
+        Stage::Talking(live) => Some(&live.talk),
+        Stage::Reading(reading) => Some(&reading.talk),
+        Stage::Starting(Wanted {
+            kept: Some(_),
+            talk,
+            ..
+        }) => Some(talk),
+        _ => None,
+    }
+}
+
+/// A conversation's page: its history, what stands over the field — what the turn does, its tasks, a question's card —
+/// and the field at its foot. Where the window is too low for all of it, the history gives way first, then the card's
+/// question, which scrolls.
+fn talk_page(
+    log: AnyElement,
+    over: impl IntoIterator<Item = Option<AnyElement>>,
+    foot: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let page = v_flex()
         .size_full()
         .p(px(PAD))
         .pb(px(PILL_ROOM))
         .gap(px(GAP))
         .child(div().flex_1().min_h_0().child(log))
-        .children(card)
-        .child(foot)
-        .into_any_element()
+        .child(
+            // As wide as the conversation over it, whose scrollbar stands beside it.
+            v_flex()
+                .w_full()
+                .min_h_0()
+                .items_center()
+                .pr(grown(BAR_ROOM))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(grown(READING_WIDTH))
+                        .min_h_0()
+                        .gap(px(GAP))
+                        .children(over.into_iter().flatten())
+                        .child(
+                            div()
+                                .debug_selector(|| "field".into())
+                                .flex_none()
+                                .w_full()
+                                .child(foot),
+                        ),
+                ),
+        );
+    look::reading(page, cx).into_any_element()
 }
 
 /// The page where no project is open (P8): why the last folder was refused, and where to go.
@@ -1754,76 +2739,62 @@ fn in_folder(mut kept: store::Session, project: Option<PathBuf>) -> store::Sessi
     kept
 }
 
-/// Whether the owner still has the provider `id`.
-fn has_provider(home: &Path, id: &str) -> bool {
-    Providers::load(home).is_ok_and(|list| list.providers.contains_key(id))
-}
-
 /// The slab a page stands on, by name: the pill floats over it.
 fn page_slab(page: PageKind) -> SharedString {
     SharedString::from(format!("page-{page:?}"))
 }
 
-/// What a key is to an open question's card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CardKey {
-    /// One of the window's own shortcuts (⌘, ⌃, ⌥, fn): not the card's.
-    Passes,
-    /// Kept from the input, answering nothing: held down, shifted, or no key of a letter's kind.
-    Kept,
-    /// A plain press that may answer.
-    Plain(ask::Key),
-}
-
-/// Reads a key for the card by the terminal's rules: plain keys only, no key held down.
-fn card_key(event: &KeyDownEvent) -> CardKey {
-    let held = &event.keystroke.modifiers;
-    if held.control || held.alt || held.platform || held.function {
-        return CardKey::Passes;
-    }
-    if event.is_held || held.shift {
-        return CardKey::Kept;
-    }
-    let key = event.keystroke.key.as_str();
-    let mut chars = key.chars();
-    match (key, chars.next(), chars.next()) {
-        ("escape", _, _) => CardKey::Plain(ask::Key::Escape),
-        (_, Some(c), None) => CardKey::Plain(ask::Key::Char(c)),
-        _ => CardKey::Kept,
-    }
-}
-
-/// What trusting `folder` would add, cleaned — `None` where nothing waits for the owner's word: trusted already,
-/// nothing its `.glut/` brings, or a folder that may never be trusted (the home, the root, a shared one), whose
-/// session says so itself.
+/// What trusting `folder` would add, with what draws as nothing named — `None` where nothing waits for the owner's
+/// word: trusted already, nothing its `.glut/` brings, or a folder that may never be trusted (the home, the root, a
+/// shared one), whose session says so itself.
 fn untrusted_offers(folder: &Path, home: &Path) -> Option<Vec<String>> {
     let trust = Trust::load(home).ok()?;
     if trust.trusts(folder, home) || glut::cli::trust::may_trust(folder, home).is_err() {
         return None;
     }
     let offered = glut::cli::trust::offered(folder).ok()?;
-    (!offered.is_empty()).then(|| offered.iter().map(|line| text::clean(line)).collect())
+    (!offered.is_empty()).then(|| offered.iter().map(|line| text::revealed(line)).collect())
+}
+
+/// What another thread sends, `None` where it went without a word. Looked for, not awaited: such a thread wakes nothing
+/// of the window's.
+async fn came<T>(mut waits: Receiver<T>, cx: &AsyncApp) -> Option<T> {
+    loop {
+        match waits.try_recv() {
+            Ok(came) => return Some(came),
+            Err(TryRecvError::Empty) => cx.background_executor().timer(ENDING_LOOK).await,
+            Err(TryRecvError::Closed) => return None,
+        }
+    }
 }
 
 /// The theme's monospaced family: a command and a file read as in the terminal.
-fn mono_of(cx: &App) -> SharedString {
+pub(crate) fn mono_of(cx: &App) -> SharedString {
     cx.theme().mono_font_family.clone()
 }
 
-/// A card in the middle of the page.
-fn centred_card(card: AnyElement) -> AnyElement {
-    v_flex()
+/// A card in the middle of the page, no higher than it: past that its question scrolls.
+fn centred_card(card: AnyElement, cx: &App) -> AnyElement {
+    let page = v_flex()
         .size_full()
         .items_center()
         .justify_center()
         .p(px(PAD))
-        .child(div().max_w(px(TRUST_WIDTH)).child(card))
-        .into_any_element()
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(grown(TRUST_WIDTH))
+                .max_h_full()
+                .min_h_0()
+                .child(card),
+        );
+    look::reading(page, cx).into_any_element()
 }
 
 /// Why a folder is no place to work, as the picker says it.
 fn refused_folder(reason: &str) -> String {
-    fill(t().folder_refused, &[("reason", &text::clean(reason))])
+    let reason = text::clean(&glut_app::reasons::told(reason));
+    fill(t().folder_refused, &[("reason", &reason)])
 }
 
 /// A folder's name, as the title and the picker show it.
@@ -1846,6 +2817,27 @@ fn centred(words: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// The worktree made for the session `stage` was to begin, if that never came to be.
+fn made_for(stage: Stage) -> Option<Tree> {
+    match stage {
+        Stage::Starting(wanted)
+        | Stage::Trusting { wanted, .. }
+        | Stage::Lacking { wanted, .. } => wanted.tree,
+        Stage::Failed { wanted, .. } => wanted?.tree,
+        _ => None,
+    }
+}
+
+/// Winds a session down, and removes the `copy` it had to itself as a helper: once nothing of it writes there any more.
+fn ends_with(mut live: Box<Live>, copy: Option<Tree>, runtime: &Handle) -> Result<(), String> {
+    let made = live.tree.take().filter(|_| live.kept.title.is_empty());
+    let kept = live.wind_down(runtime);
+    // Never with something in it, however that came there.
+    let unused = made.map_or(Ok(()), |tree| worktree::remove_unused(&tree));
+    let gone = copy.map_or(Ok(()), |copy| worktree::remove(&copy, true));
+    kept.and(unused).and(gone)
+}
+
 /// One part of the pill: a sign, and what it is when the pointer rests on it; its words are added after.
 fn pill_part(
     id: &'static str,
@@ -1861,9 +2853,27 @@ fn pill_part(
         .tooltip(tip(tip_text))
 }
 
+/// A `part` of the pill that says what the session used: a click opens the overview's page about it.
+fn opens_usage(
+    part: Stateful<Div>,
+    palette: &Palette,
+    cx: &mut Context<GlutWindow>,
+) -> Stateful<Div> {
+    let ink = palette.ink;
+    part.role(Role::Button)
+        .aria_label(t().overview_usage)
+        .cursor_pointer()
+        .hover(move |part| part.text_color(ink))
+        .on_click(cx.listener(|view, _, _, cx| {
+            if !view.behind_dialog(cx) {
+                view.show_overview(Tab::Usage, cx);
+            }
+        }))
+}
+
 /// A name in the pill, cut where it is long.
 fn pill_name(name: String) -> Div {
-    div().max_w(px(PILL_NAME)).truncate().child(name)
+    div().max_w(grown(PILL_NAME)).truncate().child(name)
 }
 
 /// A round chip of the pill on `hue`: faintly washed in it where `washed`, else solid.
@@ -1904,80 +2914,12 @@ fn cache_dot(warm: bool, p: &Palette, texts: &'static crate::texts::Texts) -> St
         }))
 }
 
-/// The calls under an answer: a sign of how far each came, its tool and what it is about.
-fn calls_list(calls: &[Call], quiet: Hsla) -> impl IntoElement {
-    v_flex()
-        .gap(px(2.))
-        .text_sm()
-        .text_color(quiet)
-        .children(calls.iter().map(|call| {
-            let sign = match call.state {
-                CallState::Running => "…",
-                CallState::Done => "✓",
-                CallState::Failed => "✕",
-                CallState::Refused => "⊘",
-            };
-            h_flex()
-                .gap(px(6.))
-                .child(sign)
-                .child(SharedString::from(call.name.clone()))
-                .child(SharedString::from(call.target.clone()))
-                .when_some(call.refused.clone(), |row, reason| {
-                    row.child(SharedString::from(format!("— {reason}")))
-                })
-        }))
-}
-
-/// A note of Glut's as Markdown that shows it as written: its own marks are not Markdown's, and an address in it is
-/// no link (`:` escaped).
-fn escaped(note: &str) -> String {
-    let mut out = String::with_capacity(note.len());
-    for c in note.chars() {
-        if matches!(
-            c,
-            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '!' | '|' | '~' | ':'
-        ) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's own `test` attribute would come with it.
     use std::path::Path;
 
-    use glut_app::ask;
-    use gpui_kit::{KeyDownEvent, Keystroke};
-
-    use super::{CardKey, card_key, escaped, project_name};
-
-    fn press(keys: &'static str, is_held: bool) -> CardKey {
-        card_key(&KeyDownEvent {
-            keystroke: Keystroke::parse(keys).expect("a keystroke"),
-            is_held,
-            prefer_character_input: false,
-        })
-    }
-
-    #[test]
-    fn only_a_plain_single_press_may_answer_the_card() {
-        assert_eq!(press("y", false), CardKey::Plain(ask::Key::Char('y')));
-        assert_eq!(press("escape", false), CardKey::Plain(ask::Key::Escape));
-        assert_eq!(press("y", true), CardKey::Kept, "held down");
-        assert_eq!(press("shift-y", false), CardKey::Kept);
-        assert_eq!(press("enter", false), CardKey::Kept);
-        assert_eq!(press("cmd-y", false), CardKey::Passes);
-        assert_eq!(press("ctrl-n", false), CardKey::Passes);
-    }
-
-    #[test]
-    fn a_note_shows_its_marks_as_written() {
-        assert_eq!(escaped("a *b* [c](d)"), r"a \*b\* \[c\](d)");
-        assert_eq!(escaped("see https://x.y"), r"see https\://x.y");
-    }
+    use super::project_name;
 
     #[test]
     fn a_project_is_named_by_its_folder() {
@@ -1990,9 +2932,12 @@ mod tests {
 #[cfg(test)]
 mod card_tests {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use glut::Event;
     use glut::permissions::Answer;
     use glut::permissions::settings::Trust;
+    use glut::planning::{TodoItem, TodoStatus};
     use glut_app::ask::SETTLE;
     use glut_app::held::{By, Held};
     use glut_app::session::Report;
@@ -2004,18 +2949,21 @@ mod card_tests {
 
     use super::{GlutWindow, Opening, PageKind, Place, Stage, WINDOW};
     use crate::live::tests::{asked, live};
+    use crate::look::{self, Letters, Look};
     use crate::panel::Asked;
 
-    struct Opened<'a> {
-        view: Entity<GlutWindow>,
-        visual: &'a mut VisualTestContext,
-        _runtime: tokio::runtime::Runtime,
+    pub(super) struct Opened<'a> {
+        pub(super) view: Entity<GlutWindow>,
+        pub(super) visual: &'a mut VisualTestContext,
+        runtime: tokio::runtime::Runtime,
     }
 
     impl Opened<'_> {
-        fn with(home: PathBuf, cx: &mut TestAppContext) -> Opened<'_> {
+        pub(super) fn with(home: PathBuf, cx: &mut TestAppContext) -> Opened<'_> {
             // Never driven: a session the window starts is not made, so no test reaches the owner's home.
+            // Only [`Self::drive`] runs what was given to it.
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
                 .expect("a runtime");
             let handle = runtime.handle().clone();
@@ -2041,11 +2989,17 @@ mod card_tests {
             Opened {
                 view,
                 visual,
-                _runtime: runtime,
+                runtime,
             }
         }
 
-        fn talking(cx: &mut TestAppContext) -> Opened<'_> {
+        /// Runs what the window gave the runtime, for `time`: a request to a test's own server comes back.
+        pub(super) fn drive(&self, time: std::time::Duration) {
+            self.runtime
+                .block_on(async { tokio::time::sleep(time).await });
+        }
+
+        pub(super) fn talking(cx: &mut TestAppContext) -> Opened<'_> {
             let opened = Self::with(scratch("talking"), cx);
             opened.view.update(opened.visual, |view, cx| {
                 view.stage = Stage::Talking(Box::new(live()));
@@ -2055,7 +3009,7 @@ mod card_tests {
             opened
         }
 
-        fn ask(&mut self, target: &str) -> Receiver<Answer> {
+        pub(super) fn ask(&mut self, target: &str) -> Receiver<Answer> {
             let (request, answer, reply) = asked("bash", target);
             self.view.update(self.visual, |view, cx| {
                 view.report(Report::Ask(request, reply), cx);
@@ -2064,7 +3018,31 @@ mod card_tests {
             answer
         }
 
-        fn click_once(&mut self) {
+        /// Pages to the card's end.
+        pub(super) fn read_the_card(&mut self) {
+            for _ in 0..200 {
+                if self
+                    .view
+                    .read_with(self.visual, |view, _| view.reading.done())
+                {
+                    return;
+                }
+                self.visual.simulate_keystrokes("pagedown");
+                self.visual.run_until_parked();
+            }
+            panic!("the card has no end");
+        }
+
+        /// Enter or the space bar pressed and let go where the keys are.
+        pub(super) fn strikes(&mut self, key: &'static str) {
+            let keystroke = gpui_kit::Keystroke::parse(key).expect("a key");
+            self.visual.simulate_keystrokes(key);
+            self.visual
+                .simulate_event(gpui_kit::KeyUpEvent { keystroke });
+            self.visual.run_until_parked();
+        }
+
+        pub(super) fn click_once(&mut self) {
             let key = self
                 .visual
                 .debug_bounds("ask-once")
@@ -2073,20 +3051,24 @@ mod card_tests {
                 .simulate_click(key.center(), Modifiers::default());
         }
 
-        fn typed(&mut self) -> String {
+        pub(super) fn typed(&mut self) -> String {
             self.view.read_with(self.visual, |view, cx| {
                 view.input.read(cx).value().to_string()
             })
         }
     }
 
-    fn settle() {
+    pub(super) fn settle() {
         std::thread::sleep(SETTLE + std::time::Duration::from_millis(30));
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let home =
-            std::env::temp_dir().join(format!("glut-gui-card-{name}-{}", std::process::id()));
+    pub(super) fn scratch(name: &str) -> PathBuf {
+        // Each its own: tests run beside each other, and an earlier run may have had the same number.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let nth = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("glut-gui-card-{name}-{}-{nth}", std::process::id());
+        let home = std::env::temp_dir().join(name);
+        std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
         home.canonicalize().expect("a real folder")
     }
@@ -2101,8 +3083,26 @@ mod card_tests {
         opened.visual.simulate_keystrokes("shift-y x enter");
         assert!(answer.try_recv().is_err(), "no plain answer");
         opened.visual.simulate_keystrokes("y");
+        assert!(answer.try_recv().is_err(), "typed on without looking");
+        settle();
+        opened.visual.simulate_keystrokes("y");
         assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
         assert_eq!(opened.typed(), "");
+    }
+
+    #[gpui_kit::test]
+    fn a_message_typed_on_over_a_card_answers_nothing(cx: &mut TestAppContext) {
+        let mut opened = Opened::talking(cx);
+        let mut answer = opened.ask("git push --force origin main");
+        for key in "b u m p space i t s space y".split(' ') {
+            opened.visual.simulate_keystrokes(key);
+            std::thread::sleep(SETTLE / 5);
+        }
+        assert!(answer.try_recv().is_err(), "the y of a word");
+        // And after a pause, in the middle of the next word.
+        settle();
+        opened.visual.simulate_keystrokes("a w a y");
+        assert!(answer.try_recv().is_err(), "nor after a pause");
     }
 
     #[gpui_kit::test]
@@ -2144,6 +3144,192 @@ mod card_tests {
         settle();
         opened.visual.simulate_keystrokes("1");
         assert_eq!(answer.try_recv().ok(), Some(Answer::AllowWithin(0)));
+    }
+
+    /// The words of the interface and of what is read in `percent` of their size.
+    pub(super) fn sized(opened: &mut Opened, home: PathBuf, percent: u16) {
+        opened.visual.update(|window, cx| {
+            look::start(home, cx);
+            look::fit(window.viewport_size(), cx);
+            let letters = Letters {
+                interface_size: Some(percent),
+                reading_size: Some(percent),
+                ..Letters::default()
+            };
+            let look = Look {
+                letters,
+                ..look::now(cx)
+            };
+            look::show(look, window, cx).expect("kept");
+        });
+        opened.visual.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn however_large_the_words_the_field_and_the_cards_keys_lie_in_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        let home = scratch("large-words");
+        let mut opened = Opened::talking(cx);
+        sized(&mut opened, home.clone(), 200);
+        for (width, height) in [(480., 360.), (600., 420.), (760., 640.), (1100., 900.)] {
+            let size = gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height));
+            opened.visual.simulate_resize(size);
+            opened.visual.run_until_parked();
+            let mut answer = opened.ask("cargo publish");
+            settle();
+            opened.read_the_card();
+            let mut at = |name| opened.visual.debug_bounds(name).expect("drawn");
+            let (card, key, field) = (at("ask-card"), at("ask-once"), at("field"));
+            let told = format!("{width}x{height}: card {card:?}, key {key:?}, field {field:?}");
+            assert!(
+                key.right() <= card.right() && key.bottom() <= card.bottom(),
+                "{told}"
+            );
+            assert!(
+                key.left() >= card.left() && card.top() >= gpui_kit::px(0.),
+                "{told}"
+            );
+            assert!(
+                field.top() >= card.bottom() && field.bottom() <= size.height,
+                "{told}"
+            );
+            assert!(card.right() <= size.width, "{told}");
+            opened.visual.simulate_keystrokes("n");
+            assert_eq!(answer.try_recv().ok(), Some(Answer::Deny), "{told}");
+        }
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn words_sized_under_a_question_let_it_stand_anew(cx: &mut TestAppContext) {
+        let home = scratch("sized-under");
+        let mut opened = Opened::talking(cx);
+        sized(&mut opened, home.clone(), 100);
+        let mut answer = opened.ask("cargo publish");
+        settle();
+        opened
+            .view
+            .update(opened.visual, |view, cx| view.size_text(Some(true), cx));
+        opened.visual.run_until_parked();
+        opened.visual.simulate_keystrokes("y");
+        assert!(answer.try_recv().is_err(), "its keys stand elsewhere now");
+        settle();
+        opened.visual.simulate_keystrokes("y");
+        assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn another_sessions_first_question_starts_unread(cx: &mut TestAppContext) {
+        let mut opened = Opened::talking(cx);
+        opened
+            .visual
+            .simulate_resize(gpui_kit::size(gpui_kit::px(480.), gpui_kit::px(360.)));
+        let mut first = opened.ask("ls");
+        settle();
+        opened.read_the_card();
+        opened.visual.simulate_keystrokes("y");
+        assert_eq!(first.try_recv().ok(), Some(Answer::Allow));
+        opened.view.update(opened.visual, |view, cx| {
+            view.stage = Stage::Talking(Box::new(live()));
+            cx.notify();
+        });
+        opened.visual.run_until_parked();
+        let mut other = opened.ask(&"cargo publish --exclude tools ".repeat(40));
+        settle();
+        opened.visual.simulate_keystrokes("y");
+        assert!(other.try_recv().is_err(), "never read");
+    }
+
+    #[gpui_kit::test]
+    fn a_list_folded_by_hand_stays_folded_in_a_low_window(cx: &mut TestAppContext) {
+        let opened = Opened::talking(cx);
+        let size = |height| gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(height));
+        let items = vec![TodoItem {
+            text: "a task".into(),
+            status: TodoStatus::Pending,
+        }];
+        opened.view.update(opened.visual, |view, cx| {
+            view.report(Report::Event(Event::Todo { turn: 1, items }), cx);
+        });
+        let open = |opened: &mut Opened, height: f32| {
+            opened.visual.simulate_resize(size(height));
+            opened.visual.run_until_parked();
+            opened.visual.debug_bounds("task").is_some()
+        };
+        let mut opened = opened;
+        assert!(
+            open(&mut opened, 800.) && !open(&mut opened, 500.),
+            "by itself"
+        );
+        opened.view.update(opened.visual, |view, cx| {
+            let id = view
+                .shown_session()
+                .map(|kept| format!("{}/tasks", kept.id));
+            view.turn_row(id.expect("a session").into(), true, cx);
+        });
+        assert!(!open(&mut opened, 800.), "folded by hand");
+        assert!(!open(&mut opened, 500.), "and so it stays");
+    }
+
+    #[gpui_kit::test]
+    fn no_yes_is_taken_in_a_low_window_before_the_question_was_read(cx: &mut TestAppContext) {
+        let mut opened = Opened::talking(cx);
+        opened
+            .visual
+            .simulate_resize(gpui_kit::size(gpui_kit::px(480.), gpui_kit::px(360.)));
+        let items = (0..50)
+            .map(|_| TodoItem {
+                text: "a task of many words ".repeat(14),
+                status: TodoStatus::Pending,
+            })
+            .collect();
+        opened.view.update(opened.visual, |view, cx| {
+            view.report(Report::Event(Event::Todo { turn: 1, items }), cx);
+        });
+        let mut answer = opened.ask(&"cargo publish --exclude tools ".repeat(40));
+        settle();
+        let height = opened
+            .visual
+            .update(|window, _| window.viewport_size().height);
+        let in_view = |opened: &mut Opened| {
+            let key = opened.visual.debug_bounds("ask-once").expect("the key");
+            let card = opened.visual.debug_bounds("ask-card").expect("the card");
+            assert!(card.top() >= gpui_kit::px(0.) && card.bottom() < height);
+            key.top() >= card.top() && key.bottom() <= card.bottom()
+        };
+        assert!(!in_view(&mut opened), "too long to stand there whole");
+        opened.visual.simulate_keystrokes("y");
+        assert!(answer.try_recv().is_err(), "its end was not seen yet");
+        opened.read_the_card();
+        // Back up to the key that allows: the last ones may fill the card by themselves.
+        for _ in 0..20 {
+            if in_view(&mut opened) {
+                break;
+            }
+            opened.visual.simulate_keystrokes("up");
+            opened.visual.run_until_parked();
+        }
+        assert!(in_view(&mut opened), "scrolled to its keys");
+        settle();
+        opened.click_once();
+        assert_eq!(
+            answer.try_recv().ok(),
+            Some(Answer::Allow),
+            "read stays read"
+        );
+        let mut next = opened.ask(&"cargo publish --exclude tools ".repeat(40));
+        settle();
+        opened.visual.simulate_keystrokes("y");
+        assert!(next.try_recv().is_err(), "another question starts unread");
+        settle();
+        opened.visual.simulate_keystrokes("n");
+        assert_eq!(
+            next.try_recv().ok(),
+            Some(Answer::Deny),
+            "a no is always taken"
+        );
     }
 
     #[gpui_kit::test]
@@ -2200,7 +3386,7 @@ mod card_tests {
             self.visual.run_until_parked();
         }
 
-        fn ask_window(&mut self, asked: Asked) {
+        pub(super) fn ask_window(&mut self, asked: Asked) {
             let panel = self
                 .view
                 .read_with(self.visual, |view, _| view.panel.clone());
@@ -2217,7 +3403,8 @@ mod card_tests {
                         let title = wanted.kept.as_ref().map_or("", |kept| kept.title.as_str());
                         format!("starting {title}")
                     }
-                    Stage::Failed(_) => "failed".into(),
+                    Stage::Failed { .. } => "failed".into(),
+                    Stage::Lacking { .. } => "lacking".into(),
                     Stage::Talking(_) => "talking".into(),
                     Stage::Reading(reading) => format!("reading {}", reading.kept.title),
                     Stage::Closed => "closed".into(),
@@ -2226,34 +3413,28 @@ mod card_tests {
     }
 
     #[gpui_kit::test]
-    fn an_agent_at_work_is_stopped_only_by_the_owners_word(cx: &mut TestAppContext) {
+    fn the_question_whether_to_quit_stands_over_a_card(cx: &mut TestAppContext) {
         let mut opened = Opened::talking(cx);
         let cancel = glut::Cancel::new();
-        let project = scratch("leave-project");
         opened.view.update(opened.visual, |view, _| {
-            view.project = Some(project.clone());
             if let Stage::Talking(live) = &mut view.stage {
                 live.cancel = Some(cancel.clone());
             }
         });
         let mut answer = opened.ask("cargo test");
         settle();
-        opened.ask_window(Asked::NewIn(project.clone()));
-        // The question stands over the card: a key meant for it answers no card.
+        opened.view.update(opened.visual, |view, cx| {
+            assert!(!view.may_quit(cx));
+        });
+        opened.settled();
+        // A key meant for it answers no card.
         opened.visual.simulate_keystrokes("y");
         assert!(answer.try_recv().is_err());
-        assert_eq!(opened.stage(), "talking");
         opened.visual.simulate_keystrokes("escape");
         opened.settled();
         assert!(!cancel.is_cancelled());
         assert!(answer.try_recv().is_err(), "the escape was the dialog's");
-        opened.ask_window(Asked::NewIn(project.clone()));
-        opened
-            .view
-            .update(opened.visual, |view, cx| view.leave_answer(true, cx));
-        assert!(cancel.is_cancelled());
-        assert_eq!(opened.stage(), "starting ");
-        std::fs::remove_dir_all(&project).ok();
+        assert_eq!(opened.stage(), "talking");
     }
 
     #[gpui_kit::test]
@@ -2286,6 +3467,7 @@ mod card_tests {
         opened.ask_window(Asked::Open {
             id: gone.id.clone(),
             project: project.clone(),
+            find: None,
         });
         assert_eq!(opened.stage(), "reading gone");
         opened
@@ -2300,6 +3482,7 @@ mod card_tests {
         opened.ask_window(Asked::Open {
             id: taken.id.clone(),
             project: project.clone(),
+            find: None,
         });
         assert_eq!(opened.stage(), "reading taken");
         opened
@@ -2313,12 +3496,14 @@ mod card_tests {
         opened.ask_window(Asked::Open {
             id: there.id,
             project: project.clone(),
+            find: None,
         });
         assert_eq!(opened.stage(), "starting there");
         // One that cannot be read leaves the window where it was.
         opened.ask_window(Asked::Open {
             id: "no-such".into(),
             project: project.clone(),
+            find: None,
         });
         assert_eq!(opened.stage(), "starting there");
         std::fs::remove_dir_all(&home).ok();
@@ -2351,6 +3536,7 @@ mod card_tests {
         opened.ask_window(Asked::Open {
             id: first.id.clone(),
             project: one.clone(),
+            find: None,
         });
         assert_eq!(project(&mut opened), Some(one.clone()));
         assert_eq!(opened.stage(), "starting first");
@@ -2421,12 +3607,12 @@ mod card_tests {
         let mut answer = opened.ask("cargo test");
         settle();
         opened.view.update(opened.visual, |view, cx| {
-            view.leaving = Some(super::Next::New);
+            view.quitting = true;
             cx.notify();
         });
         opened.settled();
         opened.view.update(opened.visual, |view, cx| {
-            view.leaving = None;
+            view.quitting = false;
             cx.notify();
         });
         opened.visual.simulate_keystrokes("y");
@@ -2519,6 +3705,44 @@ mod card_tests {
         settle();
         opened.visual.simulate_keystrokes("y");
         assert!(trusted(&home));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[gpui_kit::test]
+    fn a_project_is_trusted_only_once_all_it_brings_was_read(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        let home = scratch("trust-long");
+        let mut opened = Opened::with(home.clone(), cx);
+        for (at, (width, height)) in [(1100., 760.), (480., 360.)].into_iter().enumerate() {
+            let project = home.join(format!("project-{at}"));
+            std::fs::create_dir_all(project.join(".glut")).expect("a folder");
+            let rules: Vec<String> = (0..60)
+                .map(|n| format!(r#""Bash(cargo test part-{n} *)""#))
+                .collect();
+            let rules = format!(r#"{{"permissions":{{"allow":[{}]}}}}"#, rules.join(","));
+            std::fs::write(project.join(".glut/settings.json"), rules).expect("its settings");
+            let trusted = || Trust::load(&home).is_ok_and(|trust| trust.trusts(&project, &home));
+            opened
+                .visual
+                .simulate_resize(gpui_kit::size(px(width), px(height)));
+            opened.view.update(opened.visual, |view, cx| {
+                view.open_folder(project.clone(), cx);
+            });
+            opened.visual.run_until_parked();
+            let card = opened.visual.debug_bounds("ask-card").expect("a card");
+            assert!(
+                card.top() >= px(0.) && card.bottom() <= px(height),
+                "{card:?}"
+            );
+            settle();
+            opened.visual.simulate_keystrokes("y");
+            opened.visual.run_until_parked();
+            assert!(!trusted(), "its end was not seen at {width}");
+            opened.read_the_card();
+            settle();
+            opened.visual.simulate_keystrokes("y");
+            assert!(trusted());
+        }
         std::fs::remove_dir_all(&home).ok();
     }
 }

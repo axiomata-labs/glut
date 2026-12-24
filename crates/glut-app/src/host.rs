@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use glut::config::ModelEndpoint;
-use glut::permissions::{AnswerFuture, AskRequest, BuiltGate, GateOptions};
+use glut::permissions::{AnswerFuture, AskRequest, BuiltGate, GateOptions, Granted};
 use glut::providers::catalog::Protocol;
 use glut::tools::search::WebSearch;
 use glut::{Event, Message, Prices, RunConfig};
@@ -30,6 +30,9 @@ pub struct Launch {
     /// The gate's start: `mode: None` takes the settings' (a session starts in build when they name none), and
     /// `trusted` decides whether the project's own `.glut/` rules, skills and servers count.
     pub gate: GateOptions,
+    /// What the owner allowed for good ("always") in the session this one goes on from or was begun by: it holds here
+    /// as if they had said it here, so they see it and take it back, and a message from an agent that lacks it waits.
+    pub granted: Vec<Granted>,
     /// The folder is trusted when the owner trusted it (`~/.glut/trusted.json`), whatever `gate.trusted` says.
     pub owner_trust: bool,
     /// What the model is told before the conversation.
@@ -97,6 +100,7 @@ impl Launch {
                 deny: Vec::new(),
                 trusted: false,
             },
+            granted: Vec::new(),
             owner_trust: true,
             instructions: Instructions::Guides,
             servers: Servers::Owner,
@@ -288,7 +292,8 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
-    /// Whether this window talks to the other Glut windows of the machine (T83, Q12): their messages come in, `tell` and
+    /// Whether this window talks to the other Glut windows of the machine (T83, Q12): their messages come in, `tell`
+    /// and
     /// `/send` reach them. A host may keep its window out — the default lets it take part.
     fn may_talk(&self) -> bool {
         true

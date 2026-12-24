@@ -4,18 +4,35 @@
 //! ```sh
 //! glut-gui            # the project open last, the panel listing every project
 //! glut-gui <folder>   # straight into a session of that folder
+//! glut-gui look --page <page> --shot <file.png>   # built with `--features shots`: a page with samples, as a picture
 //! ```
 
+mod arena;
+mod asks;
 mod card;
+mod changes;
+mod commands;
+mod diffs;
+mod find;
 mod folds;
+mod form;
+mod history;
 mod live;
 mod login_path;
 mod look;
 mod menus;
+mod overview;
 mod panel;
+mod pictures;
 mod pill;
 mod place;
+mod plain;
+mod plans;
+mod row;
+mod scroll;
 mod settings;
+mod steps;
+mod supply;
 mod talk;
 mod texts;
 mod window;
@@ -44,6 +61,16 @@ gpui_kit::assets::icon_assets!(
         Trash,
         FolderPlus,
         FolderX,
+        Undo2,
+        CircleQuestionMark,
+        CircleStop,
+        Repeat,
+        CalendarClock,
+        Image,
+        Swords,
+        Hourglass,
+        ListChecks,
+        CodeXml,
     ]
 );
 
@@ -67,11 +94,24 @@ impl AssetSource for GlutAssets {
     }
 }
 
-/// Glut's ember, the one accent (the site's `--ember`), on the dark ground and — deeper, to stand out — on the light.
+/// Glut's ember, the one accent (the site's `--ember`), on the dark ground and — deeper, to stand out — on the light:
+/// there as deep as the dark words on a key of it can still be read (WCAG's 4.5 : 1).
 const EMBER_DARK: u32 = 0xff7a1a;
-const EMBER_LIGHT: u32 = 0xc4570a;
+const EMBER_LIGHT: u32 = 0xcc5e0b;
 
 fn main() -> ExitCode {
+    #[cfg(feature = "shots")]
+    if std::env::args().nth(1).as_deref() == Some("look") {
+        return window::sample::look();
+    }
+    // The Linux sandbox starts this program again inside it as its helper (T59): before anything else, no thread yet.
+    if let Some(code) = glut::sandbox::serve_helper() {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+    // The system starts a plan with the program that made it: this one too.
+    if let Some(run) = glut_app::scheduled::run_asked(std::env::args_os().skip(1)) {
+        return run_plan(run);
+    }
     login_path::adopt();
     let home = match glut::permissions::settings::home_dir() {
         Ok(home) => home,
@@ -83,10 +123,9 @@ fn main() -> ExitCode {
     // The language `/language` kept, else the system's; Schimmer's own parts speak German or English.
     let kept = glut_app::prefs::Prefs::load(&home).language;
     glut_app::texts::apply(kept.as_deref(), None);
-    schimmer::lang::set(match glut::lang::current() {
-        glut::lang::Lang::De => schimmer::lang::Lang::De,
-        _ => schimmer::lang::Lang::En,
-    });
+    texts::tell_schimmer();
+    // The window's Glut looks for a newer one itself, as the terminal's does (#159).
+    glut_app::version::on_its_own();
     let folder = match folder_named() {
         Ok(folder) => folder,
         Err(usage) => {
@@ -107,18 +146,41 @@ fn main() -> ExitCode {
         }
     };
     application().with_assets(GlutAssets).run(move |cx| {
-        gpui_kit::init(cx);
-        window::identify(cx);
-        theme::install(cx);
-        shell::bind_keys(cx);
-        shell::colours(ember(), cx);
-        look::start(home.clone(), cx);
-        menus::install(cx);
+        dress(home.clone(), cx);
         window::open(home, runtime.handle().clone(), folder, cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
     ExitCode::SUCCESS
+}
+
+/// A plan's run, as the terminal's program does it: no window, its end told by a notification.
+fn run_plan(run: glut_app::scheduled::Command) -> ExitCode {
+    let kept = glut::permissions::settings::home_dir()
+        .ok()
+        .and_then(|home| glut_app::prefs::Prefs::load(&home).language);
+    glut_app::texts::apply(kept.as_deref(), None);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    match runtime {
+        Ok(runtime) => runtime.block_on(glut_app::scheduled::headless(run)),
+        Err(err) => {
+            eprintln!("glut-gui: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Everything the app sets before its window opens: the parts, the look and the menus.
+fn dress(home: PathBuf, cx: &mut App) {
+    gpui_kit::init(cx);
+    window::identify(cx);
+    theme::install(cx);
+    shell::bind_keys(cx);
+    shell::colours(ember(), cx);
+    look::start(home, cx);
+    menus::install(cx);
 }
 
 /// The folder named on the command line, if one is; more than one, or an option, is no way to start.
@@ -182,7 +244,9 @@ mod tests {
                 }
                 let mut file = String::new();
                 for letter in name.chars() {
-                    if letter.is_ascii_uppercase() && !file.is_empty() {
+                    // `Settings2` is `settings-2.svg`: a number is a word of its own.
+                    let word = letter.is_ascii_uppercase() || letter.is_ascii_digit();
+                    if word && !file.is_empty() {
                         file.push('-');
                     }
                     file.push(letter.to_ascii_lowercase());

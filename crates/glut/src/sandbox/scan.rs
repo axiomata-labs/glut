@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::{GIT_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
+use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 
 /// Folders searched no further where they carry their tool's mark: what a build or a package manager fills, where a
 /// project keeps no `.env` of its own. One of such a name without its mark is searched like any other — a command
-/// could name a folder so to hide a `.git` in it. Git folders are searched on their own ([`guard_git_dir`]).
+/// could name a folder so to hide a `.git` in it — and one that carries it only since the command ran is searched for
+/// git's folders whole ([`Filled`]). Git folders are searched on their own ([`guard_git_dir`]).
 const SKIPPED: [(&str, &[&str]); 5] = [
     ("target", &["CACHEDIR.TAG"]),
     (
@@ -44,10 +45,14 @@ pub struct Found {
     pub guarded: BTreeMap<PathBuf, Guard>,
     /// The git folders found below the roots (a nested repository's or a submodule's `.git`), beside the run's own.
     pub git_dirs: Vec<PathBuf>,
+    /// Those of them under another name ([`is_git_folder`]): a bare repository of the project's, or a disguised one.
+    pub unnamed_git_dirs: Vec<PathBuf>,
     /// The git folders inside git folders (a submodule's in `modules/`, a worktree's in `worktrees/`).
     pub inner_git_dirs: Vec<PathBuf>,
     /// Every folder the search went through, the roots too: where a watch during the command looks ([`Rules`]).
     pub folders: Vec<PathBuf>,
+    /// The folders a tool fills that were not searched ([`SKIPPED`]), each by its device and inode.
+    pub(super) filled: Filled,
     /// Whether the search saw everything ([`MAX_ENTRIES`]).
     pub complete: bool,
     /// The folders it could not list: one a command made unlistable (`chmod 111`) hides what lies in it, which a tool
@@ -55,12 +60,16 @@ pub struct Found {
     pub unreadable: Vec<PathBuf>,
 }
 
+/// The folders a tool fills, told by what they are, not by their name.
+type Filled = std::collections::HashSet<(u64, u64)>;
+
 /// One guarded path as the search saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guard {
     /// What makes it this file: another one under the same name is another file.
     id: Identity,
-    /// A git folder or one holding git folders (`modules`, `worktrees`): written by commits, only kept in place.
+    /// A git folder, one holding git folders (`modules`, `worktrees`) or the `HEAD` of one of another name: written
+    /// by commits, only kept in place.
     pub writable: bool,
 }
 
@@ -78,6 +87,17 @@ struct Identity {
 
 /// Searches the working folder `root`, the folders `beside` it and the repository's `git_dirs`.
 pub fn search(root: &Path, beside: &[PathBuf], git_dirs: &[PathBuf]) -> Found {
+    search_since(root, beside, git_dirs, None)
+}
+
+/// [`search`] after a command, `before` what it found before it: a folder that only now looks like one a tool fills may
+/// have been made so to hide a repository in it.
+fn search_since(
+    root: &Path,
+    beside: &[PathBuf],
+    git_dirs: &[PathBuf],
+    before: Option<&Found>,
+) -> Found {
     let mut found = Found {
         complete: true,
         ..Found::default()
@@ -86,9 +106,10 @@ pub fn search(root: &Path, beside: &[PathBuf], git_dirs: &[PathBuf]) -> Found {
     for name in PROTECTED_IN_ROOT {
         guard(&mut found, root.join(name), false);
     }
-    walk(root, false, &mut found, &mut seen);
+    let known = before.map(|before| &before.filled);
+    walk(root, false, known, &mut found, &mut seen);
     for folder in beside {
-        walk(folder, true, &mut found, &mut seen);
+        walk(folder, true, known, &mut found, &mut seen);
     }
     for dir in git_dirs.iter().chain(found.git_dirs.clone().iter()) {
         guard_git_dir(dir, &mut found);
@@ -176,7 +197,7 @@ pub(crate) fn move_away(path: &Path, quarantine: &Path, at: usize) -> std::io::R
 }
 
 /// The folder `path` (absolute), opened one part at a time, none of them a link.
-fn open_without_links(path: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
+pub(crate) fn open_without_links(path: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
     let mut folder = rustix::fs::open("/", flags, Mode::empty())?;
@@ -239,7 +260,7 @@ impl Watch {
         if let Some(watcher) = self.watcher.take() {
             notes.extend(watcher.stop());
         }
-        let after = search(&self.root, &self.beside, &self.git_dirs);
+        let after = search_since(&self.root, &self.beside, &self.git_dirs, Some(&before));
         let mut made = appeared(&before, &after);
         // A folder the command made unlistable hides what it holds: moved away whole (security audit 2026-11-04),
         // its owner's rights given back first — a folder without them cannot change its parent.
@@ -258,7 +279,11 @@ impl Watch {
         // outside — the owner's `git worktree add` in another pane — and stays. A new `.git` itself is still the
         // command's.
         #[cfg(not(target_os = "linux"))]
-        made.retain(|path| !inside_git_dir(path, &self.git_dirs));
+        {
+            let mut kept = self.git_dirs.clone();
+            kept.extend(before.unnamed_git_dirs.iter().cloned());
+            made.retain(|path| !inside_git_dir(path, &kept));
+        }
         if !after.complete {
             notes.push_str(&format!(
                 "[the folders hold more than {MAX_ENTRIES} entries: what the command made past them was not checked]\n"
@@ -347,7 +372,7 @@ fn guard(found: &mut Found, path: PathBuf, writable: bool) {
 }
 
 /// Whether `name` is one of the `.env` files.
-fn is_env(name: &str) -> bool {
+pub(super) fn is_env(name: &str) -> bool {
     name == ".env"
         || name.starts_with(".env.")
         || (name.ends_with(".env") && name.len() > ".env".len())
@@ -357,7 +382,7 @@ fn is_env(name: &str) -> bool {
 
 /// Searches `top` without following a link. A protected name counts at any depth and in any case — in the working
 /// folder but a package's `.vscode` where packages are unpacked ([`PACKAGED`]), in a folder `beside` it everywhere.
-fn walk(top: &Path, beside: bool, found: &mut Found, seen: &mut usize) {
+fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, seen: &mut usize) {
     // Breadth first: past the limit, what is left uncovered lies deepest. Each folder with whether it lies where
     // packages are unpacked.
     let mut pending = std::collections::VecDeque::from([(top.to_path_buf(), false)]);
@@ -367,6 +392,7 @@ fn walk(top: &Path, beside: bool, found: &mut Found, seen: &mut usize) {
             found.unreadable.push(dir.clone());
             continue;
         };
+        let mut head = None;
         for entry in entries.flatten() {
             *seen += 1;
             if *seen > MAX_ENTRIES {
@@ -380,12 +406,22 @@ fn walk(top: &Path, beside: bool, found: &mut Found, seen: &mut usize) {
                 continue;
             };
             let lower = super::folded(&name);
+            if lower == GIT_HEAD && !kind.is_dir() {
+                head = Some(path.clone());
+            }
             if lower == ".git" {
                 guard(found, path.clone(), true);
                 if kind.is_dir() {
                     found.git_dirs.push(path);
                 }
                 continue;
+            }
+            if lower == ".jj" && !beside {
+                // Written as jj commits, kept in place, and what makes jj run something left as it is.
+                guard(found, path.clone(), true);
+                for part in JJ_RUNS {
+                    guard(found, path.join(part), false);
+                }
             }
             let protected = PROTECTED_IN_ROOT.contains(&lower.as_str());
             let packaged = filled && !beside && lower == PACKAGED;
@@ -405,12 +441,94 @@ fn walk(top: &Path, beside: bool, found: &mut Found, seen: &mut usize) {
             if is_env(&name) && env_file {
                 found.env_files.push(path.clone());
             }
-            if kind.is_dir() && !skipped(&name, &path) {
+            if kind.is_dir() && skipped(&name, &path) {
+                if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                    let id = (meta.dev(), meta.ino());
+                    found.filled.insert(id);
+                    let new = known.is_some_and(|known| !known.contains(&id));
+                    look_for_repositories(&path, new, found);
+                }
+            } else if kind.is_dir() {
                 let filled = filled || lower == PACKAGES;
                 pending.push_back((path, filled));
             }
         }
+        if let Some(head) = head.filter(|_| is_git_folder(&dir)) {
+            holds_repository(found, dir, head);
+        }
     }
+}
+
+/// Takes `dir` in as a git folder of another name, by its `head`.
+fn holds_repository(found: &mut Found, dir: PathBuf, head: PathBuf) {
+    guard(found, head.clone(), false);
+    // Kept in mind to tell a new one; one that was there is git's to write.
+    if let Some(guard) = found.guarded.get_mut(&head) {
+        guard.writable = true;
+    }
+    found.git_dirs.push(dir.clone());
+    found.unnamed_git_dirs.push(dir);
+}
+
+/// Looks for git's folders and `.env` files in `top`, which a tool fills: not far — every command asks, and there may
+/// be thousands of files —, but where the tools put a repository (`.venv/src/<name>`, `node_modules/@<scope>/<name>`),
+/// and all the way down where the command itself made it one (`whole`).
+fn look_for_repositories(top: &Path, whole: bool, found: &mut Found) {
+    let named = |dir: &Path| {
+        dir.file_name()
+            .map(|name| super::folded(&name.to_string_lossy()))
+    };
+    // Of thousands of packages only those of a scope lie deeper; their `.env` files are their own.
+    let packages = named(top).is_some_and(|name| name == PACKAGES);
+    let mut seen = 0usize;
+    let mut pending = vec![(top.to_path_buf(), 0u8)];
+    while let Some((dir, depth)) = pending.pop() {
+        let git = dir.join(".git");
+        if let Ok(meta) = std::fs::symlink_metadata(&git) {
+            guard(found, git.clone(), true);
+            if meta.is_dir() {
+                found.git_dirs.push(git);
+            }
+        }
+        if is_git_folder(&dir) {
+            holds_repository(found, dir.clone(), dir.join("HEAD"));
+        }
+        let scope = || named(&dir).is_some_and(|name| name.starts_with('@'));
+        let goes_on = whole || depth == 0 || depth == 1 && (!packages || scope());
+        if !goes_on {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                found.complete = false;
+                return;
+            }
+            let (name, kind) = (entry.file_name(), entry.file_type());
+            let name = name.to_string_lossy();
+            if super::folded(&name) == ".git" {
+                continue;
+            }
+            if kind.as_ref().is_ok_and(|kind| kind.is_dir()) {
+                pending.push((entry.path(), depth.saturating_add(1)));
+            } else if !packages && is_env(&name) && kind.is_ok_and(|kind| kind.is_file()) {
+                found.env_files.push(entry.path());
+            }
+        }
+    }
+}
+
+/// The file that makes a folder one of git's, folded.
+const GIT_HEAD: &str = "head";
+/// What git looks for beside it: its objects and refs, or the folder that holds them.
+const GIT_PARTS: [&str; 3] = ["objects", "refs", "commondir"];
+
+/// Whether git takes `dir` for a repository though it is not named `.git`: standing in it, `git status` — the owner's
+/// own, or their prompt's — runs what its `config` names (measured with git 2.98, 2026-12-23).
+fn is_git_folder(dir: &Path) -> bool {
+    let there = |name: &str| std::fs::metadata(dir.join(name)).is_ok();
+    std::fs::symlink_metadata(dir.join("HEAD")).is_ok_and(|head| !head.is_dir())
+        && (there("commondir") || there("objects") && there("refs"))
 }
 
 /// What a name may not become in a folder, while a command runs (T59's watch): the same rules the search follows,
@@ -479,11 +597,21 @@ impl Rules {
         {
             return true;
         }
-        if lower == ".git" || lower == ".envrc" {
+        if [".git", ".jj", ".envrc"].contains(&lower.as_str()) {
+            return true;
+        }
+        if JJ_RUNS
+            .iter()
+            .any(|part| dir.join(name).ends_with(Path::new(".jj").join(part)))
+        {
+            return true;
+        }
+        // Whichever part comes last makes the folder one of git's.
+        if (lower == GIT_HEAD || GIT_PARTS.contains(&lower.as_str())) && is_git_folder(dir) {
             return true;
         }
         self.beside.iter().any(|folder| dir.starts_with(folder))
-            && (PROTECTED_IN_ROOT.contains(&lower.as_str()) || lower == ".jj")
+            && PROTECTED_IN_ROOT.contains(&lower.as_str())
     }
 
     /// Whether `path` is no new thing of the command's: a guarded path the sandbox mounted (what appears there is the
@@ -532,11 +660,17 @@ fn guard_git_dir(dir: &Path, found: &mut Found) {
             guard(found, git.join(part), false);
         }
         // Submodules nest: a few levels, never without end.
-        if depth >= 4 {
+        if depth >= 6 {
             continue;
         }
-        for holder in ["modules", "worktrees"] {
-            let holder = git.join(holder);
+        // A submodule at `libs/deep` keeps its git folder in `modules/libs/deep`: what is none itself holds others.
+        let of_git = ["HEAD", "objects", "refs"].iter().chain(&GIT_RUNS);
+        let between = depth > 0
+            && of_git
+                .map(|part| git.join(part))
+                .all(|part| std::fs::symlink_metadata(part).is_err());
+        let holders = ["modules", "worktrees"].map(|holder| git.join(holder));
+        for holder in holders.into_iter().chain(between.then(|| git.clone())) {
             guard(found, holder.clone(), true);
             let Ok(entries) = std::fs::read_dir(&holder) else {
                 continue;
@@ -667,6 +801,9 @@ mod tests {
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/.envrc"), "").unwrap();
         std::fs::create_dir_all(beside.join("p/.Cargo")).unwrap();
+        std::fs::create_dir_all(beside.join("p/.jj")).unwrap();
+        std::fs::create_dir_all(root.join("a/.jj/repo")).unwrap();
+        std::fs::write(root.join("a/.jj/repo/config.toml"), "").unwrap();
         std::fs::create_dir_all(root.join("a/.claude")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x/.vscode")).unwrap();
         let git = [root.join(".git")];
@@ -695,6 +832,8 @@ mod tests {
         );
         // Below the top as at it, but in what a package manager fills.
         assert!(rules.refuses(&root.join("a"), ".cargo"));
+        assert!(rules.refuses(&root.join("b/.jj"), "workspace-config.toml"));
+        assert!(!rules.refuses(&root.join("b/.jj/repo"), "store"));
         assert!(rules.refuses(&root.join("a"), "OpenCode.json"));
         // The long s and the Kelvin sign fold as Seatbelt's pattern folds them.
         assert!(rules.refuses(&root.join("a"), ".v\u{17F}code"));
@@ -730,6 +869,105 @@ mod tests {
             vec![root.join("packages/c/.git")]
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder that looks filled by a tool is no place to hide a repository in.
+    #[test]
+    fn a_repository_brought_into_a_folder_a_tool_fills_is_found() {
+        let root = folder();
+        let make = |dir: &str| {
+            for part in ["objects", "refs"] {
+                std::fs::create_dir_all(root.join(dir).join(part)).unwrap();
+            }
+            std::fs::write(root.join(dir).join("HEAD"), "ref: refs/heads/main").unwrap();
+        };
+        let marked = |dir: &str| {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pyvenv.cfg"), "").unwrap();
+        };
+        marked("a/venv");
+        // There before: the owner's, and none of a command's.
+        std::fs::create_dir_all(root.join("a/venv/src/own/.git")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/@of/one/.git")).unwrap();
+        let mark = "node_modules/.package-lock.json";
+        for file in [mark, "a/venv/.env", "node_modules/@of/.env"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        make("a/venv/own.git");
+        let before = search(&root, &[], &[]);
+        for known in ["a/venv/src/own/.git", "node_modules/@of/one/.git"] {
+            assert!(before.git_dirs.contains(&root.join(known)), "{known}");
+        }
+        assert_eq!(before.env_files, [root.join("a/venv/.env")]);
+        let since = || search_since(&root, &[], &[], Some(&before));
+        assert_eq!(appeared(&before, &since()), Vec::<PathBuf>::new());
+        marked("b/venv");
+        make("b/venv/lib/deep/r");
+        std::fs::create_dir_all(root.join("b/venv/lib/deep/p/.git")).unwrap();
+        make("a/venv/r");
+        std::fs::create_dir_all(root.join("a/venv/p/.git")).unwrap();
+        let new = appeared(&before, &since());
+        let expected = [
+            "a/venv/p/.git",
+            "a/venv/r/HEAD",
+            "b/venv/lib/deep/p/.git",
+            "b/venv/lib/deep/r/HEAD",
+        ];
+        assert_eq!(new, expected.map(|path| root.join(path)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder git takes for a repository without being named `.git` runs code by its `config` as well: a new one is
+    /// taken apart, one that was there keeps its parts as they are.
+    #[test]
+    fn a_disguised_git_folder_is_found_whole_or_in_parts() {
+        let root = folder();
+        let make = |dir: &str, parts: &[&str]| {
+            for part in parts {
+                let path = root.join(dir).join(part);
+                if ["HEAD", "head", "config", "commondir"].contains(part) {
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, "ref: refs/heads/main").unwrap();
+                } else {
+                    std::fs::create_dir_all(path).unwrap();
+                }
+            }
+        };
+        make("fixtures/old.git", &["HEAD", "objects", "refs", "config"]);
+        make("half", &["HEAD", "objects"]);
+        make("src", &["head/objects", "refs", "objects"]);
+        let before = search(&root, &[], &[]);
+        assert_eq!(before.unnamed_git_dirs, [root.join("fixtures/old.git")]);
+        assert!(
+            before
+                .guarded
+                .contains_key(&root.join("fixtures/old.git/config"))
+        );
+        make("docs", &["HEAD", "objects", "refs", "config", "hooks"]);
+        make("half", &["refs"]);
+        make("linked", &["HEAD", "commondir"]);
+        let after = search(&root, &[], &[]);
+        let new = appeared(&before, &after);
+        for path in ["docs/HEAD", "docs/config", "docs/hooks", "half/HEAD"] {
+            assert!(new.contains(&root.join(path)), "{path}: {new:?}");
+        }
+        assert!(new.contains(&root.join("linked/HEAD")), "{new:?}");
+        assert!(
+            !new.iter()
+                .any(|path| path.starts_with(root.join("fixtures")))
+        );
+        // The watch takes whichever part completes it, and leaves such names alone elsewhere.
+        let rules = Rules::new(&root, &[], &[], &before);
+        assert!(rules.refuses(&root.join("docs"), "HEAD"));
+        assert!(rules.refuses(&root.join("half"), "refs"));
+        assert!(rules.refuses(&root.join("fixtures/old.git"), "config"));
+        assert!(!rules.refuses(&root.join("src"), "refs"));
+        assert!(!rules.refuses(&root.join("a"), "objects"));
+        let held = folder();
+        assert!(quarantine(&new, &held).iter().all(|(_, to)| to.is_ok()));
+        assert!(!is_git_folder(&root.join("docs")) && !is_git_folder(&root.join("half")));
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(held).unwrap();
     }
 
     #[test]

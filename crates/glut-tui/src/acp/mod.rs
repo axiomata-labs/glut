@@ -43,6 +43,7 @@ use crate::held::{By, Held};
 use crate::host::{Host, Launch};
 use crate::session::{self, Before, Engine, Parts, Report, TurnInput};
 use crate::store;
+use glut_app::spoken::{self, Spoken};
 
 /// The protocol version Glut speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -725,8 +726,8 @@ fn set_up() -> bool {
         .unwrap_or(true)
 }
 
-/// The editor's ways to sign in: Glut's own first start (`glut acp --setup`) in a terminal the editor opens, offered only while no
-/// provider is set up and only to an editor that runs one — no key ever passes through the chat.
+/// The editor's ways to sign in: Glut's own first start (`glut acp --setup`) in a terminal the editor opens, offered
+/// only while no provider is set up and only to an editor that runs one — no key ever passes through the chat.
 fn sign_in_methods(reads: Reads) -> Value {
     if !reads.terminal || set_up() {
         return json!([]);
@@ -1256,10 +1257,17 @@ async fn replay(peer: &Peer, live: &Live) {
     for message in conversation {
         let text = message.content.clone().unwrap_or_default();
         match message.role {
-            Role::User if !text.starts_with(glut::planning::MARK) && !text.is_empty() => {
+            Role::User if !text.is_empty() => {
+                // Only the owner's words go as theirs; the rest as the editor's transcript shows Glut's.
+                let (update, text) = match spoken::of(&text) {
+                    Spoken::Owner(words) => ("user_message_chunk", words.into_owned()),
+                    Spoken::Ran(command, _) => ("user_message_chunk", format!("!{command}")),
+                    Spoken::Other(says, _) | Spoken::Told(says) => ("agent_message_chunk", says),
+                    Spoken::Glut => continue,
+                };
                 peer.update(
                     &live.id,
-                    json!({"sessionUpdate": "user_message_chunk", "content": text_block(&text)}),
+                    json!({"sessionUpdate": update, "content": text_block(&text)}),
                 )
                 .await;
             }
@@ -1518,7 +1526,7 @@ async fn run_prompt(
     // An `/init` turn answered: its guide is not pointed out again until it grows (T42).
     if let Some(path) = guide
         && outcome.reason == FinishReason::Answered
-        && let Some(bytes) = crate::guides::size(&path)
+        && let Some(bytes) = glut_app::guides::size(&path)
         && let Err(reason) =
             crate::prefs::set_guide_checked(&live.parts.home, &path.display().to_string(), bytes)
     {
@@ -1968,7 +1976,10 @@ async fn asked(peer: &Peer, live: &Live, request: &AskRequest) -> Answer {
 /// about only where that call names the same target (its diff then shows too), a fresh id otherwise.
 fn ask_card(live: &Live, request: &AskRequest) -> Value {
     let cwd = &live.parts.config.cwd;
-    let target = glut_app::ask::head_and_tail(&request.target, SHOWN_TARGET_CHARS);
+    let target = glut_app::ask::head_and_tail(
+        &glut_app::text::revealed_lines(&request.target),
+        SHOWN_TARGET_CHARS,
+    );
     let mut said = target.clone();
     if let Some(from) = &request.from {
         said = format!(

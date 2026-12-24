@@ -1,7 +1,8 @@
 //! The Runs tab (T60b): every plan of every project as a small tile — when it runs next,
 //! how its last run ended, with its cost and the answer's first line. Opened, a plan shows its task, what it may do
-//! and its last ten runs; Enter opens a run's session, `r` runs the plan now, `p` pauses or resumes it, `d` deletes
-//! it once the owner says yes. A line at the top points to the loops running in the Agents tab (T60a).
+//! and its last ten runs; Enter opens a run's session, `r` runs the plan now, `s` stops the run that goes on, `p`
+//! pauses or resumes the plan, `d` deletes it once the owner says yes. A line at the top points to the loops running in
+//! the Agents tab (T60a).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -24,6 +25,8 @@ const FRESH: Duration = Duration::from_secs(2);
 struct Shown {
     plan: Plan,
     runs: Vec<Record>,
+    /// Since when a run of it goes on now.
+    going: Option<DateTime<Utc>>,
 }
 
 /// The tab's plans, and where its keys stand.
@@ -52,6 +55,8 @@ pub enum Act {
     Open { session: String, folder: PathBuf },
     /// The plan run now.
     Run(String),
+    /// The plan's run that goes on now, stopped.
+    Stop(String),
     /// The plan paused (`true`) or running again.
     Hold(String, bool),
     /// The plan deleted, the owner said yes.
@@ -75,7 +80,8 @@ impl Board {
                         let mut runs = crate::schedule::runs(home, &plan.name);
                         runs.reverse();
                         runs.truncate(SHOWN_RUNS);
-                        Shown { plan, runs }
+                        let going = crate::schedule::running(home, &plan.name);
+                        Shown { plan, runs, going }
                     })
                     .collect();
             }
@@ -170,6 +176,7 @@ impl Board {
                 self.back();
             }
             KeyCode::Char('r') => self.running = true,
+            KeyCode::Char('s') if shown.going.is_some() => return Some(Some(Act::Stop(name))),
             KeyCode::Char('p') => return Some(Some(Act::Hold(name, !shown.plan.paused))),
             KeyCode::Char('d') => self.deleting = true,
             _ => return None,
@@ -431,7 +438,13 @@ fn tile(
         ),
         None => tr!(schedule_paused_mark).to_owned(),
     };
-    quiet(&next);
+    match shown.going {
+        Some(since) => {
+            let time = since.with_timezone(&chrono::Local).format("%H:%M");
+            quiet(&tr!(runs_going, time = time));
+        }
+        None => quiet(&next),
+    }
     match last {
         Some(run) => {
             quiet(&format!(
@@ -492,6 +505,7 @@ mod tests {
             said: format!("said {n}"),
             session: session.map(str::to_owned),
             refused: Vec::new(),
+            refusals: Vec::new(),
             unpriced: false,
         }
     }
@@ -505,6 +519,7 @@ mod tests {
                         record(2, Outcome::Answered, Some("s-2")),
                         record(1, Outcome::Failed, None),
                     ],
+                    going: None,
                 },
                 Shown {
                     plan: Plan {
@@ -512,6 +527,7 @@ mod tests {
                         ..plan("sync")
                     },
                     runs: Vec::new(),
+                    going: None,
                 },
             ],
             read: Some(Instant::now()),
@@ -558,6 +574,13 @@ mod tests {
         assert_eq!(
             board.key(KeyCode::Char('y')),
             Some(Some(Act::Run("tests".into())))
+        );
+        // s stops a run that goes on, and is the input's where none does.
+        assert_eq!(board.key(KeyCode::Char('s')), None);
+        board.plans[0].going = Some(Utc::now());
+        assert_eq!(
+            board.key(KeyCode::Char('s')),
+            Some(Some(Act::Stop("tests".into())))
         );
         // Opened: Enter on the newest run opens its session; one without a kept session opens nothing.
         assert_eq!(board.key(KeyCode::Enter), Some(None));

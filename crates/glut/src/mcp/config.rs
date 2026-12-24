@@ -82,6 +82,14 @@ impl ServerEntry {
                 part.to_owned()
             }
         };
+        // A line's end in what stands on a line of its own would read as another line of the question.
+        let on_a_line = |part: &str| {
+            if part.chars().any(char::is_control) {
+                format!("{part:?}")
+            } else {
+                part.to_owned()
+            }
+        };
         let mut lines = Vec::new();
         match &self.config {
             ServerConfig::Stdio { command, args, env } => {
@@ -94,7 +102,7 @@ impl ServerEntry {
                 );
                 lines.extend(
                     env.iter()
-                        .map(|(key, value)| format!("env {key}={}", quoted(value))),
+                        .map(|(key, value)| format!("env {}={}", quoted(key), quoted(value))),
                 );
             }
             ServerConfig::Http {
@@ -102,18 +110,37 @@ impl ServerEntry {
                 headers,
                 oauth,
             } => {
-                lines.push(url.clone());
+                lines.push(on_a_line(url));
                 if let Some(client) = oauth {
-                    lines.push(format!("oauth client {}", client.client_id));
+                    lines.push(format!("oauth client {}", on_a_line(&client.client_id)));
                 }
                 lines.extend(
-                    headers
-                        .iter()
-                        .map(|(name, value)| format!("header {name}: {value}")),
+                    headers.iter().map(|(name, value)| {
+                        format!("header {}: {}", quoted(name), on_a_line(value))
+                    }),
                 );
             }
         }
         lines.join("\n")
+    }
+
+    /// The files of `project` the server's command line names, as written: who changes one changes what runs, and no
+    /// approval sees it — that holds for the command line alone.
+    pub fn files_of(&self, project: &Path) -> Vec<String> {
+        let ServerConfig::Stdio { command, args, .. } = &self.config else {
+            return Vec::new();
+        };
+        let there = |word: &&String| {
+            // `--config=run.js` names its file behind the sign.
+            let path = word.rsplit('=').next().unwrap_or_default();
+            let at = project.join(path);
+            !path.is_empty() && at.starts_with(project) && at.is_file()
+        };
+        std::iter::once(command)
+            .chain(args)
+            .filter(there)
+            .cloned()
+            .collect()
     }
 }
 
@@ -155,6 +182,14 @@ pub struct OAuthClient {
 }
 
 impl ServerConfig {
+    /// The entry as the files write it.
+    fn written(&self) -> Result<serde_json::Value, HarnessError> {
+        serde_json::to_value(self).map_err(|err| HarnessError::Settings {
+            path: OWNER_FILE.into(),
+            reason: err.to_string(),
+        })
+    }
+
     /// Checks one file's entry against the transport it names and turns it into a [`ServerConfig`].
     ///
     /// `at` is where the entry was read, for the error's text. A project's stdio server may not set a variable
@@ -257,7 +292,7 @@ struct Raw {
 /// Whether `name` is a server name (M1): `[a-zA-Z0-9_-]{1,32}`, short enough to head a tool name the model API
 /// accepts — and without `__`, the separator of `mcp__<server>__<tool>`: a server `mail__send` would otherwise
 /// be what the rule `mcp__mail__send` names.
-fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
         && !name.contains("__")
@@ -471,6 +506,42 @@ pub enum Adding {
 /// [`HarnessError::Settings`] for a name that is no name or is taken, a server the checks refuse (an http URL to
 /// another machine), a file that cannot be read or is a link, or one that cannot be written.
 pub fn add(home: &Path, name: &str, adding: Adding) -> Result<ServerEntry, HarnessError> {
+    let server = match adding {
+        Adding::Http(url) => serde_json::json!({"type": HTTP, "url": url}),
+        Adding::Stdio { command, args } => serde_json::json!({"command": command, "args": args}),
+    };
+    put(home, name, server, false)
+}
+
+/// [`add`] for a server with all it may hold: variables, headers, the owner's own client.
+///
+/// # Errors
+///
+/// As [`add`].
+pub fn add_whole(
+    home: &Path,
+    name: &str,
+    config: &ServerConfig,
+) -> Result<ServerEntry, HarnessError> {
+    put(home, name, config.written()?, false)
+}
+
+/// The server `name` of the owner's file made `config`, in its place.
+///
+/// # Errors
+///
+/// As [`add`]; [`HarnessError::Settings`] where the file holds no server of that name.
+pub fn change(home: &Path, name: &str, config: &ServerConfig) -> Result<ServerEntry, HarnessError> {
+    put(home, name, config.written()?, true)
+}
+
+/// Writes `server` into the owner's file under `name`: a new one, or — `there` — the one it holds.
+fn put(
+    home: &Path,
+    name: &str,
+    server: serde_json::Value,
+    there: bool,
+) -> Result<ServerEntry, HarnessError> {
     let path = home.join(OWNER_FILE);
     let fail = |reason: String| HarnessError::Settings {
         path: path.display().to_string(),
@@ -483,15 +554,15 @@ pub fn add(home: &Path, name: &str, adding: Adding) -> Result<ServerEntry, Harne
     }
     let mut file = owner_json(&path)?;
     let servers = servers_of(&mut file).map_err(fail)?;
-    if servers.contains_key(name) {
-        return Err(fail(format!(
-            "it holds a server {name:?} already; remove it first"
-        )));
+    match (servers.contains_key(name), there) {
+        (true, false) => {
+            return Err(fail(format!(
+                "it holds a server {name:?} already; remove it first"
+            )));
+        }
+        (false, true) => return Err(fail(format!("it holds no server {name:?}"))),
+        _ => {}
     }
-    let server = match adding {
-        Adding::Http(url) => serde_json::json!({"type": HTTP, "url": url}),
-        Adding::Stdio { command, args } => serde_json::json!({"command": command, "args": args}),
-    };
     servers.insert(name.to_owned(), server);
     let entries = write_owner(&path, &file)?;
     entries
@@ -816,6 +887,46 @@ mod tests {
             with_header.describe(),
             "https://x.example/mcp\nheader Authorization: Bearer ${TOKEN}"
         );
+
+        // A line's end in a name or a value makes no line of its own: the question would show what nobody declared.
+        let forged = |config| ServerEntry {
+            name: "x".into(),
+            origin: Origin::Project,
+            config,
+        };
+        let env = forged(ServerConfig::Stdio {
+            command: "npx".into(),
+            args: Vec::new(),
+            env: BTreeMap::from([("A=1\nenv B".into(), "2".into())]),
+        });
+        assert_eq!(env.describe().lines().count(), 2, "{}", env.describe());
+        let header = forged(ServerConfig::Http {
+            url: "https://x.example/mcp".into(),
+            headers: BTreeMap::from([("A\nheader B".into(), "1\nheader C: 2".into())]),
+            oauth: None,
+        });
+        assert_eq!(header.describe().lines().count(), 2);
+    }
+
+    #[test]
+    fn the_projects_files_a_server_runs_are_named() {
+        let project = temp("names-files");
+        std::fs::write(project.join("serve.js"), "").unwrap();
+        let server = |command: &str, args: &[&str]| ServerEntry {
+            name: "x".into(),
+            origin: Origin::Project,
+            config: ServerConfig::Stdio {
+                command: command.into(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                env: BTreeMap::new(),
+            },
+        };
+        let named = |command: &str, args: &[&str]| server(command, args).files_of(&project);
+        assert_eq!(named("node", &["serve.js"]), ["serve.js"]);
+        assert_eq!(named("./serve.js", &[]), ["./serve.js"]);
+        assert_eq!(named("node", &["--run=serve.js"]), ["--run=serve.js"]);
+        assert!(named("npx", &["-y", "serve"]).is_empty());
+        assert!(named("/bin/sh", &["-c", "x"]).is_empty());
     }
 
     #[test]
@@ -940,6 +1051,22 @@ mod tests {
             .map(|entry| entry.name)
             .collect();
         assert_eq!(names, ["fs", "mail", "notion"]);
+        // With all it may hold, and changed in its place; never one that is not there.
+        let whole = |port| ServerConfig::Http {
+            url: "https://api.example/mcp".into(),
+            headers: BTreeMap::from([("X-Key".into(), "${KEY}".into())]),
+            oauth: Some(OAuthClient {
+                client_id: "me".into(),
+                callback_port: port,
+            }),
+        };
+        assert!(change(&home, "api", &whole(None)).is_err());
+        add_whole(&home, "api", &whole(None)).unwrap();
+        assert!(add_whole(&home, "api", &whole(None)).is_err());
+        change(&home, "api", &whole(Some(7000))).unwrap();
+        let api = owner(&home).unwrap().remove(0);
+        assert_eq!((api.name.as_str(), api.config), ("api", whole(Some(7000))));
+        assert!(remove(&home, "api").unwrap());
         let text = std::fs::read_to_string(home.join(OWNER_FILE)).unwrap();
         assert!(
             text.contains("${TOKEN}"),

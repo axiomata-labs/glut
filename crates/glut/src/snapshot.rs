@@ -12,7 +12,8 @@
 //!   same folder share neither an index nor a history, and when a run's record is older than [`KEEP`] (G11) its ref
 //!   goes and `gc` frees what only it held. One lock per store serialises snapshots, restores and sweeps.
 //! * **Undo restores the recorded files and removes the ones the run added** — the owner's own changes to them during
-//!   the run included; what is left out is never touched.
+//!   the run included; what is left out is never touched, but for what a command of the run was about to delete or
+//!   write over in `auto`: that is set aside first ([`aside`]) and comes back too.
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub(crate) mod aside;
 
 /// How long a run's record and its snapshots are kept (G11).
 pub const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -59,6 +62,166 @@ pub struct Snapshots {
     git_dir: PathBuf,
     work_tree: PathBuf,
     record: Record,
+}
+
+/// What a run's last snapshots hold, for the gate (`auto`): whether a file deleted or overwritten now could be put
+/// back.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Cover {
+    stores: Vec<Store>,
+}
+
+/// One folder of a [`Cover`]: its shadow store and the run's index in it, as the last snapshot left it.
+#[derive(Debug, Clone)]
+pub(crate) struct Store {
+    git_dir: PathBuf,
+    work_tree: PathBuf,
+    index: PathBuf,
+    run: String,
+    /// The step the snapshot was taken before.
+    step: u32,
+}
+
+/// Something in a recorded folder the last snapshot does not hold as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unrecorded {
+    /// Its full path; a folder nothing of which is recorded stands for all it holds.
+    pub path: PathBuf,
+    /// The project's own `.gitignore` leaves it out.
+    pub ignored: bool,
+}
+
+impl Cover {
+    /// The snapshots of these folders together.
+    pub(crate) fn of<'a>(snapshots: impl IntoIterator<Item = &'a Snapshots>) -> Self {
+        let stores = snapshots
+            .into_iter()
+            .map(|taken| Store {
+                git_dir: taken.git_dir.clone(),
+                work_tree: taken.work_tree.clone(),
+                index: taken.index(),
+                run: taken.record.run.clone(),
+                step: taken.record.steps.last().map_or(0, |step| step.turn),
+            })
+            .collect();
+        Cover { stores }
+    }
+
+    /// The recorded folder `path` (resolved) lies in or is.
+    pub(crate) fn store_for(&self, path: &Path) -> Option<&Store> {
+        self.stores
+            .iter()
+            .filter(|store| path.starts_with(&store.work_tree))
+            .max_by_key(|store| store.work_tree.components().count())
+    }
+
+    /// Lets go of what was set aside for the step at hand and nothing touched: called once its command ended.
+    pub(crate) fn let_go_untouched(&self) {
+        for store in &self.stores {
+            if aside::holds(&store.git_dir, &store.run, store.step)
+                && let Ok(_locked) = lock(&store.git_dir)
+            {
+                aside::let_go_untouched(&store.place(), &store.work_tree);
+            }
+        }
+    }
+
+    /// Every recorded folder.
+    pub(crate) fn stores(&self) -> &[Store] {
+        &self.stores
+    }
+}
+
+impl Store {
+    pub(crate) fn work_tree(&self) -> &Path {
+        &self.work_tree
+    }
+
+    fn place(&self) -> aside::Place<'_> {
+        aside::Place {
+            git_dir: &self.git_dir,
+            run: &self.run,
+            step: self.step,
+        }
+    }
+
+    /// Sets `paths` (in this folder, as stored) aside for an undo of the step at hand ([`aside`]); what could not be,
+    /// with why. `made_again`: what below them a tool makes again, by its path in the folder.
+    pub(crate) fn set_aside(
+        &self,
+        paths: &std::collections::BTreeSet<PathBuf>,
+        made_again: aside::MadeAgain,
+        reach: aside::Reach,
+    ) -> Vec<(PathBuf, aside::Why)> {
+        let Some(first) = paths.first() else {
+            return Vec::new();
+        };
+        let Ok(_locked) = lock(&self.git_dir) else {
+            return vec![(first.clone(), aside::Why::Unreadable)];
+        };
+        aside::keep(&self.place(), &self.work_tree, paths, made_again, reach)
+    }
+
+    /// Whether the snapshot has the file `path` (as stored, in this folder).
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        let Ok(below) = path.strip_prefix(&self.work_tree) else {
+            return false;
+        };
+        let named = format!(":(top,literal){}", below.display());
+        let args = ["ls-files", "-z", "--cached", "--", &named];
+        git_with_index(&self.git_dir, &self.work_tree, &self.index, &args)
+            .is_ok_and(|listed| listed.split('\0').any(|file| Path::new(file) == below))
+    }
+
+    /// What lies in this folder and is not in the snapshot, or was changed since.
+    ///
+    /// # Errors
+    ///
+    /// Git failing: then nothing is known to be recorded.
+    pub(crate) fn unrecorded(&self) -> Result<Vec<Unrecorded>, String> {
+        let ask = |options: &[&str]| {
+            let mut args = vec!["ls-files", "-z"];
+            args.extend(options);
+            git_with_index(&self.git_dir, &self.work_tree, &self.index, &args)
+        };
+        let list = |options: &[&str]| -> Result<Vec<PathBuf>, String> {
+            Ok(ask(options)?
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(|path| self.work_tree.join(path.trim_end_matches('/')))
+                .collect())
+        };
+        // Without the store's own exclude list: what a snapshot leaves out by size or by name is not recorded either.
+        let others = ["--others", "--directory", "--no-empty-directory"];
+        let mut ignoring = others.to_vec();
+        ignoring.extend(["--ignored", "--exclude-per-directory=.gitignore"]);
+        let ignored = list(&ignoring)?;
+        let mut out: Vec<Unrecorded> = list(&others)?
+            .into_iter()
+            .map(|path| Unrecorded {
+                ignored: ignored.iter().any(|holds| path.starts_with(holds)),
+                path,
+            })
+            .collect();
+        out.extend(
+            list(&["--modified"])?
+                .into_iter()
+                .filter(|path| std::fs::symlink_metadata(path).is_ok())
+                .map(|path| Unrecorded {
+                    path,
+                    ignored: false,
+                }),
+        );
+        // A nested repository the exclude list could not name is recorded as a bare link: nothing of it is held.
+        out.extend(ask(&["--stage"])?.split('\0').filter_map(|entry| {
+            let (about, path) = entry.split_once('\t')?;
+            about.starts_with("160000 ").then(|| Unrecorded {
+                path: self.work_tree.join(path),
+                ignored: false,
+            })
+        }));
+        Ok(out)
+    }
 }
 
 /// The store of `work_tree` under `root`.
@@ -162,7 +325,7 @@ impl Snapshots {
             return Ok(None);
         }
         let _locked = lock(&self.git_dir)?;
-        self.write_exclude()?;
+        let left_out = self.write_exclude()?;
         let index = self.index();
         let git = |args: &[&str]| git_with_index(&self.git_dir, &self.work_tree, &index, args);
         git(&["add", "--all"])?;
@@ -180,6 +343,12 @@ impl Snapshots {
             turn,
             commit: commit.clone(),
         });
+        if left_out != ALWAYS_LEFT_OUT {
+            let list = aside::left_out(&self.git_dir, &self.record.run, turn);
+            // An undo that misses it takes such a file for one the run added.
+            make_private_dir(&aside::of_run(&self.git_dir, &self.record.run))?;
+            std::fs::write(&list, left_out).map_err(|err| err.to_string())?;
+        }
         self.write_record()?;
         Ok(Some(commit))
     }
@@ -187,8 +356,12 @@ impl Snapshots {
     /// The store's exclude list: the always-left-out folders, nested repositories (git would record them as a bare
     /// link, so undo could not put them back — they are left out, and undo does not touch them) and the files over
     /// [`MAX_FILE_BYTES`] among what git would record now; refuses a folder with more than [`MAX_FILES`] of them.
-    fn write_exclude(&self) -> Result<(), String> {
+    fn write_exclude(&self) -> Result<String, String> {
         let index = self.index();
+        let list = self.git_dir.join("info").join("exclude");
+        // Listed without what the last step left out: held against its own list, a large file or a nested repository
+        // would be missing from the next one, and recorded every second step.
+        std::fs::write(&list, ALWAYS_LEFT_OUT).map_err(|err| err.to_string())?;
         let listed = git_with_index(
             &self.git_dir,
             &self.work_tree,
@@ -214,18 +387,27 @@ impl Snapshots {
             let nested_repo = entry.ends_with('/') && path.join(".git").exists();
             let large = std::fs::symlink_metadata(&path)
                 .is_ok_and(|meta| meta.is_file() && meta.len() > MAX_FILE_BYTES);
-            // A name with pattern characters cannot be written into the list as itself; it is recorded instead.
-            // A name ending in a space would be trimmed by the exclude file's own rules.
-            let plain =
-                !entry.contains(['\n', '*', '?', '[', '\\', '!', '#']) && !entry.ends_with(' ');
-            if (nested_repo || large) && plain {
-                exclude.push('/');
-                exclude.push_str(entry);
+            // A name with a line break cannot be written into the list; it is recorded instead.
+            if (nested_repo || large) && !entry.contains('\n') {
+                exclude.push_str(&only(entry));
                 exclude.push('\n');
             }
         }
-        std::fs::write(self.git_dir.join("info").join("exclude"), exclude)
-            .map_err(|err| err.to_string())
+        std::fs::write(list, &exclude).map_err(|err| err.to_string())?;
+        Ok(exclude)
+    }
+
+    /// Sets aside what lies in the folder now of everything a command took before: with this record an undo that puts
+    /// those back can itself be undone. Best effort: an undo writes nothing over that is kept nowhere.
+    fn keep_present(&self) {
+        if !self.git_dir.join("aside").is_dir() {
+            return;
+        }
+        if let Ok(_locked) = lock(&self.git_dir)
+            && let Ok(held) = in_index(&self.git_dir, &self.work_tree, &self.index())
+        {
+            aside::keep_present(&self.git_dir, &self.work_tree, &self.record.run, &held);
+        }
     }
 
     fn index(&self) -> PathBuf {
@@ -284,6 +466,16 @@ pub fn restore(
     run: &str,
     step: Option<u32>,
 ) -> Result<String, String> {
+    restored(root, work_tree, run, step).map(|(commit, _)| commit)
+}
+
+/// [`restore`], with what a command had been about to take ([`aside`]) and could not be put back.
+fn restored(
+    root: &Path,
+    work_tree: &Path,
+    run: &str,
+    step: Option<u32>,
+) -> Result<(String, Vec<String>), String> {
     let run = checked_run(run)?;
     let work_tree = work_tree
         .canonicalize()
@@ -311,8 +503,43 @@ pub fn restore(
     // what was left out stays, it was never recorded.
     git(&["read-tree", &format!("{commit}^{{tree}}")])?;
     git(&["checkout-index", "--all", "--force"])?;
-    git(&["clean", "--force", "-d", "--quiet"])?;
-    Ok(commit.to_owned())
+    // What was there and left out then is not the run's, however small it is by now.
+    let turn = step.unwrap_or(target.turn);
+    let left_out = format!(
+        "core.excludesFile={}",
+        aside::left_out(&git_dir, run, turn).display()
+    );
+    git(&["-c", &left_out, "clean", "--force", "-d", "--quiet"])?;
+    let held = in_index(&git_dir, &work_tree, &index)?;
+    let missed = aside::put_back(&git_dir, run, step, &work_tree, &held);
+    let said = missed
+        .iter()
+        .map(|below| work_tree.join(below).display().to_string())
+        .collect();
+    Ok((commit.to_owned(), said))
+}
+
+/// The line of an exclude list that names `path` of the folder and nothing else.
+fn only(path: &str) -> String {
+    let mut line = String::from("/");
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | '\\' | '!' | '#' | ' ') {
+            line.push('\\');
+        }
+        line.push(c);
+    }
+    line
+}
+
+/// The files a run's index holds, by their paths in the folder.
+fn in_index(
+    git_dir: &Path,
+    work_tree: &Path,
+    index: &Path,
+) -> Result<std::collections::HashSet<PathBuf>, String> {
+    let listed = git_with_index(git_dir, work_tree, index, &["ls-files", "-z", "--cached"])?;
+    let files = listed.split('\0').filter(|file| !file.is_empty());
+    Ok(files.map(PathBuf::from).collect())
 }
 
 /// Records the folder as it is now in a run of its own, before an undo puts it back (`before-undo-…`): what the
@@ -354,6 +581,7 @@ pub fn keep_as(
     for folder in beside {
         let taken = Snapshots::open(root, folder, &run).and_then(|mut snaps| {
             snaps.take(0)?;
+            snaps.keep_present();
             Ok(snaps)
         });
         if let Ok(snaps) = taken {
@@ -363,7 +591,38 @@ pub fn keep_as(
     let mut snaps = Snapshots::open(root, work_tree, &run)?;
     snaps.set_beside(kept);
     snaps.take(0)?;
+    snaps.keep_present();
     Ok(run)
+}
+
+/// The files `run` holds of `work_tree` as it was before its first step, by their paths in it: what lies there beside
+/// them was left out, and no undo brings it back.
+///
+/// # Errors
+///
+/// No such run, or a git failure.
+pub fn recorded(
+    root: &Path,
+    work_tree: &Path,
+    run: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let run = checked_run(run)?;
+    let work_tree = work_tree
+        .canonicalize()
+        .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
+    let record = runs(root, &work_tree)
+        .into_iter()
+        .find(|record| record.run == run)
+        .ok_or_else(|| format!("no snapshots of a run {run:?}"))?;
+    let first = record.steps.first().ok_or("a run without a step")?;
+    let commit = checked_commit(&first.commit)?;
+    let listed = git(
+        &store_of(root, &work_tree),
+        &work_tree,
+        &["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
+    )?;
+    let files = listed.split('\0').filter(|file| !file.is_empty());
+    Ok(files.map(str::to_owned).collect())
 }
 
 /// The folders beside `work_tree` that `run` recorded too (T60c); none for a run without.
@@ -430,7 +689,7 @@ fn idle_steps(root: &Path, folder: &Path, run: &str) -> Option<(Vec<u32>, Vec<u3
     let idle = turns
         .iter()
         .zip(trees.windows(2))
-        .filter(|(_, pair)| pair[0] == pair[1])
+        .filter(|(turn, pair)| pair[0] == pair[1] && !aside::holds(&git_dir, run, **turn))
         .map(|(turn, _)| *turn)
         .collect();
     Some((turns, idle))
@@ -450,8 +709,7 @@ pub fn restore_all(
     run: &str,
     step: Option<u32>,
 ) -> Result<(String, Vec<String>), String> {
-    let commit = restore(root, work_tree, run, step)?;
-    let mut failed = Vec::new();
+    let (commit, mut failed) = restored(root, work_tree, run, step)?;
     for folder in beside_of(root, work_tree, run) {
         if !folder.is_dir() {
             failed.push(format!("{}: the folder is gone", folder.display()));
@@ -470,8 +728,9 @@ pub fn restore_all(
         let Some(turn) = later else {
             continue;
         };
-        if let Err(reason) = restore(root, &folder, run, Some(turn)) {
-            failed.push(format!("{}: {reason}", folder.display()));
+        match restored(root, &folder, run, Some(turn)) {
+            Ok((_, missed)) => failed.extend(missed),
+            Err(reason) => failed.push(format!("{}: {reason}", folder.display())),
         }
     }
     Ok((commit, failed))
@@ -697,9 +956,11 @@ fn sweep_stores(root: &Path, keep: Duration, dry: bool, daily: bool) -> crate::c
                     &["update-ref", "-d", &format!("refs/glut/{run}")],
                 );
                 let _ = std::fs::remove_file(git_dir.join(format!("index-{run}")));
+                let _ = std::fs::remove_dir_all(aside::of_run(&git_dir, &run));
             }
             let _ = std::fs::remove_file(record);
         }
+        aside::sweep(&git_dir, keep);
         // Objects only an expired run's ref held are unreachable now; the lock keeps a running snapshot out.
         let _ = git(&git_dir, folder, &["gc", "--quiet", "--prune=now"]);
         let _ = std::fs::write(&marker, b"");
@@ -729,7 +990,7 @@ fn mark_in_use(git_dir: &Path) -> bool {
 /// are rebuilt, not written — once Glut ran in `target/release` and its store held 321 MB of builds.
 fn is_cache(folder: &Path) -> bool {
     folder.ancestors().any(|dir| {
-        (tagged(dir) && !is_project(dir))
+        is_tagged_cache(dir)
             || dir.file_name().is_some_and(|name| name == "node_modules")
             || (dir.file_name().is_some_and(|name| name == "target")
                 && dir
@@ -749,6 +1010,11 @@ fn tagged(dir: &Path) -> bool {
     crate::providers::open_no_follow(&dir.join("CACHEDIR.TAG"))
         .and_then(|mut file| file.read_exact(&mut start))
         .is_ok_and(|()| start == CACHEDIR_SIGNATURE)
+}
+
+/// Whether `dir` is a cache by its tag, not a project that ships one.
+pub(crate) fn is_tagged_cache(dir: &Path) -> bool {
+    tagged(dir) && !is_project(dir)
 }
 
 /// Whether `dir` is a project's own folder, whose tag never counts: build output carries none of these.
@@ -1186,6 +1452,39 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn what_is_left_out_stays_left_out_at_every_later_step() {
+        let base = temp("left-out-again");
+        let work = base.join("work");
+        std::fs::create_dir_all(work.join("fresh")).unwrap();
+        std::fs::write(work.join("a.txt"), "a").unwrap();
+        std::fs::write(
+            work.join("large.bin"),
+            vec![0u8; MAX_FILE_BYTES as usize + 1],
+        )
+        .unwrap();
+        // A repository without a commit cannot even be recorded as a link: a snapshot that tried would fail.
+        let made = Command::new("git")
+            .args(["init", "-q"])
+            .arg(work.join("fresh"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut snapshots = Snapshots::open(&base.join("store"), &work, "run").unwrap();
+        for turn in 1..=3 {
+            std::fs::write(work.join("a.txt"), format!("step {turn}")).unwrap();
+            let commit = snapshots.take(turn).unwrap().unwrap();
+            let held = git(
+                &snapshots.git_dir,
+                &snapshots.work_tree,
+                &["ls-tree", "-r", "--name-only", &commit],
+            )
+            .unwrap();
+            assert_eq!(held.trim(), "a.txt", "step {turn}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

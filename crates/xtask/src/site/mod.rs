@@ -38,7 +38,7 @@ const DOCUMENTS: [(&str, &str); 12] = [
 ];
 
 /// The file the News page is made from: the terminal UI's own highlights of each release.
-const NEWS_SOURCE: &str = "crates/glut-tui/src/news_entries.rs";
+const NEWS_SOURCE: &str = "crates/glut-app/src/news_entries.rs";
 
 /// The site's languages: English at the top, the others in a folder of their own.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -569,10 +569,10 @@ fn topics(repo: &Path) -> Result<HashMap<String, usize>, String> {
     const ORDER: [&str; 8] = [
         "Session", "Model", "View", "Panes", "Changes", "Project", "Settings", "Help",
     ];
-    let text = read(&repo.join("crates/glut-tui/src/commands.rs"))?;
+    let text = read(&repo.join("crates/glut-app/src/commands.rs"))?;
     let start = text
         .find("pub const COMMANDS")
-        .ok_or("no COMMANDS in crates/glut-tui/src/commands.rs")?;
+        .ok_or("no COMMANDS in crates/glut-app/src/commands.rs")?;
     let mut found = HashMap::new();
     let mut rest = &text[start..];
     while let Some(at) = rest.find("Topic::") {
@@ -728,7 +728,7 @@ fn sources_state(repo: &Path) -> (Option<std::time::SystemTime>, usize) {
         repo.join("docs"),
         repo.join(MANUAL_DIR),
         repo.join("crates/glut-tui/src/manual/en.rs"),
-        repo.join("crates/glut-tui/src/commands.rs"),
+        repo.join("crates/glut-app/src/commands.rs"),
     ];
     stack.extend(DOCUMENTS.iter().map(|(source, _)| repo.join(source)));
     while let Some(path) = stack.pop() {

@@ -36,6 +36,9 @@ glut::catalog! {
         /// What each `/` command does, by its name — every command of `commands::COMMANDS`, in its order; English's
         /// are its own words there.
         commands: &'static [(&'static str, &'static str)],
+        /// Why the gate asks and why a folder is refused, by the library's English words ([`crate::reasons`]) — a pattern where they name something, the
+        /// closer one first.
+        reasons: &'static [(&'static str, &'static str)],
         /// What each command does in a few words, by its name (T85): the `/` list's line — every command of
         /// `commands::COMMANDS`, in its order.
         commands_short: &'static [(&'static str, &'static str)],
@@ -384,6 +387,8 @@ glut::catalog! {
         review_cut: &'static str,
         /// A hunk header the review cannot read.
         review_bad_header: &'static str,
+        /// A link in the review, or a file that took a link's place.
+        review_link: &'static str,
         /// A file whose mode alone changed.
         review_mode_only: &'static str,
         /// A hunk that cannot be put back: it holds bytes that are no text.
@@ -773,6 +778,8 @@ glut::catalog! {
         thinking_open: &'static str,
         /// Beside a message to rewind to: files changed since.
         rewind_files_changed: &'static str,
+        /// Beside a message to rewind to: files changed since, and their snapshot is gone.
+        rewind_files_lost: &'static str,
         /// Beside a message to rewind to: no file changed since.
         rewind_no_file_changed: &'static str,
         /// Beside a message to rewind to: compacted since, files changed.
@@ -849,6 +856,8 @@ glut::catalog! {
         hunk_put_back: &'static str,
         /// A comment on a hunk.
         comment_sent: &'static str,
+        /// Before a file the change made goes: the `{run}` that keeps the folder with it.
+        file_kept_as: &'static str,
         /// A hunk that cannot go back: `{path}`, `{reason}`.
         cannot_put_back: &'static str,
         /// Files to go back while Glut works.
@@ -897,7 +906,7 @@ glut::catalog! {
         acp_setup_name: &'static str,
         acp_setup_detail: &'static str,
         /// What the owner's editor said with a message (T64c).
-        editor_selected: &'static str,
+        editor_selected: Plural,
         editor_active: &'static str,
         /// `/route` (T90).
         route_not_here: &'static str,
@@ -1556,6 +1565,12 @@ glut::catalog! {
         notify_ask_agent: &'static str,
         /// An ask's kind: the memory or Glut's own files.
         notify_ask_glut: &'static str,
+        /// An ask's kind: a plan to carry out.
+        notify_ask_plan: &'static str,
+        /// What waits for the owner: a server's form or page.
+        notify_ask_server: &'static str,
+        /// What waits for the owner: the model of an agent or a skill.
+        notify_ask_model: &'static str,
         /// An ask's kind: another tool, `{tool}` its name.
         notify_ask_other: &'static str,
         /// How long a turn ran: `{n}` seconds.
@@ -2452,6 +2467,22 @@ glut::catalog! {
         held_dropped: &'static str,
         /// A held message's note once the owner's Enter let it in, in place of the reason it waited.
         held_let_in: &'static str,
+        /// The line under a form that sends it.
+        form_send: &'static str,
+        /// The owner's note or comment held what looks like a secret (`{kinds}`) and went without it.
+        words_masked: &'static str,
+        /// A kept conversation: a Stop hook sent the model back to work.
+        read_held_back: &'static str,
+        /// A kept conversation: the owner put back a part of the model's change, `{path}`.
+        read_put_back: &'static str,
+        /// A kept conversation: the owner commented on a part of the model's change, `{path}`.
+        read_comment: &'static str,
+        /// A kept conversation: the owner put the files back to an earlier state.
+        read_files_back: &'static str,
+        /// A kept conversation: a compaction's summary stands in place of what came before.
+        read_summary: &'static str,
+        /// A kept conversation: the handoff of an earlier session was read.
+        read_handoff: &'static str,
         /// ⏎ on a form with a field not yet on the screen: it goes there.
         form_see_all: &'static str,
         /// The keys of a server's form before the owner began.
@@ -2566,8 +2597,6 @@ glut::catalog! {
         arena_end_title: &'static str,
         /// The arena ended.
         arena_ended: &'static str,
-        /// The bench's temporary folder is not the user's own: `{dir}`.
-        bench_dir_not_own: &'static str,
         /// Beside a bench task's check in a model's pane.
         bench_check_gate: &'static str,
         /// A bench task's check could not be laid out: the model's changes were refused, `{reason}`.
@@ -2667,6 +2696,144 @@ glut::catalog! {
         arena_main_kept: &'static str,
         /// `/close` on an arena's model's pane.
         arena_member_close: &'static str,
+        /// A guide that rides along on every turn grew too large: `{path}` it, `{kb}` its size, `{tokens}` what that
+        /// comes to, `{how}` what shortens it.
+        guide_large: &'static str,
+        /// What shortens the nearest guide.
+        guide_init: &'static str,
+        /// What shortens a guide farther up: `{folder}` its folder.
+        guide_init_in: &'static str,
+        /// A judgement by a rule: `{rule}` it.
+        gate_rule: &'static str,
+        /// A judgement the owner gave once.
+        gate_once: &'static str,
+        /// A judgement the owner gave for all like it: `{what}` those.
+        gate_since: &'static str,
+        /// An export's heading of what another agent wrote: its number, or its window's address.
+        export_other: &'static str,
+        /// An export's heading of what the owner had another agent pass on.
+        export_passed: &'static str,
+        /// A worktree was asked for where there is no git repository.
+        no_git_here: &'static str,
+        /// A request of an agent gets no answer: `{name}` who gives none, `{why}` why.
+        silent: &'static str,
+        /// Why: the owner dropped the request, or the conversation it waited in went.
+        silent_aside: &'static str,
+        /// Why: a hook refused the turn it began.
+        silent_refused: &'static str,
+        /// Why: the turn before it did not finish.
+        silent_unfinished: &'static str,
+        /// Why: its session was closed.
+        silent_closed: &'static str,
+        /// Why: an hour went by.
+        silent_hour: &'static str,
+        /// Why: the other window of Glut's ended.
+        silent_window: &'static str,
+        /// A helper a lead asked for could not be made: `{name}` it, `{reason}` why.
+        helper_not_started: &'static str,
+        /// A helper stands, but its task did not reach it.
+        helper_no_task: &'static str,
+        /// Why another window's message waits: `{from}` its address.
+        held_window_open: &'static str,
+        /// A form for a new plan names one that is there: `{name}`.
+        schedule_name_taken: &'static str,
+        /// The run of plan `{name}` was told to end.
+        schedule_stopping: &'static str,
+        /// No run of plan `{name}` goes on that could be stopped.
+        schedule_not_running: &'static str,
+        /// A run of the plan goes on, since `{time}`.
+        runs_going: &'static str,
+        /// `/bg`, `/loop` or `/split` in an agent that works in a copy: a helper's, an arena's.
+        copy_begins_none: &'static str,
+        /// A worktree on a detached head whose own branch is gone.
+        worktree_branch_gone: &'static str,
+        /// A take-over both sides changed the same lines for: `{files}` where.
+        merge_conflicts: &'static str,
+        /// `{files}` the first ones, `{n}` how many more.
+        files_and_more: &'static str,
+        /// A server of the project's that Glut would start, before what it is: `{name}`, `{folder}`.
+        mcp_allow_starts: &'static str,
+        /// The same for one at an address: `{name}`, `{folder}`.
+        mcp_allow_reaches: &'static str,
+        /// The keys under that question in the terminal.
+        mcp_allow_ask: &'static str,
+        /// The owner said no: `{name}`.
+        mcp_allow_left: &'static str,
+        /// `/mcp allow` of a server that waits for no yes: `{name}`.
+        mcp_allowed_already: &'static str,
+        /// What a plugin offers the model, over the lines.
+        plugins_tools: &'static str,
+        /// `{source}` as the owner wrote it.
+        plugins_fetching: &'static str,
+        plugins_install_ask: &'static str,
+        plugins_usage: &'static str,
+        /// A plan was changed in the window while it was changed elsewhere too.
+        schedule_changed_beside: &'static str,
+        /// As `schedule_removed`, where a run of it went on.
+        schedule_removed_stopped: &'static str,
+        /// `{flag}` is no option of `/schedule add`; `{flags}` are.
+        schedule_flag_unknown: &'static str,
+        /// A worktree made for a session nobody wrote in holds something and stays, at `{place}`.
+        worktree_unused_kept: &'static str,
+        /// The folder of a worktree, `{place}`, is not there any more.
+        worktree_folder_missing: &'static str,
+        /// A server whose program is not on this computer.
+        mcp_no_program: &'static str,
+        mcp_name_taken: &'static str,
+        mcp_changed_beside: &'static str,
+        /// After `clean_item_would_go` or `clean_item_went`: how many sessions those are.
+        clean_item_count: &'static str,
+        /// One file changed.
+        arena_changed_one: &'static str,
+        /// A model that changed nothing.
+        arena_changed_none: &'static str,
+        /// `/ide` with a word it does not take: `{word}`.
+        ide_ways: &'static str,
+        /// Why model `{n}` cannot be taken: a name holds a control or invisible character.
+        arena_unclean: &'static str,
+        /// Model `{n}` changed nothing else: `{files}` names the kinds, each with its count.
+        arena_only_left: &'static str,
+        /// Behind the files a take writes.
+        arena_take_deletes: &'static str,
+        /// What a build left in the copy; `{files}` names the kinds, each with its count.
+        arena_take_leaves: &'static str,
+        /// After a take.
+        arena_deleted: &'static str,
+        /// After a take: the way back.
+        arena_kept: &'static str,
+        /// A take is refused: `{files}` would go for good.
+        arena_not_kept: &'static str,
+        pane_starts: &'static str,
+        link_opening: &'static str,
+        more_lines: &'static str,
+        works_quit: &'static str,
+        merge_overwrites: &'static str,
+        mcp_allow_file: &'static str,
+        role_plans: &'static str,
+        background_works: &'static str,
+        clean_no_kind: &'static str,
+        clean_no_term: &'static str,
+        schedule_no_model: &'static str,
+        layout_yes: &'static str,
+        mcp_allow_any: &'static str,
+        /// A session deleted from `/resume`, whose worktree held nothing and went with it.
+        session_tree_gone: &'static str,
+        /// `u` in the review: the hunk put back last is in its file again.
+        hunk_undone: &'static str,
+        /// `u` in the review, with nothing put back before.
+        hunk_nothing_undone: &'static str,
+        /// `/arena take` said yes to: the folder is kept, then the changes are written.
+        arena_taking: &'static str,
+        /// What a kept conversation shows of the owner taking back what they had put back.
+        read_taken_back: &'static str,
+        /// What was typed names no provider: `{word}`.
+        setup_provider_unknown: &'static str,
+        /// The key typed is tried: `{provider}`.
+        setup_key_checking: &'static str,
+        /// The key did not pass, why, and what now: `{provider}`, `{reason}`.
+        setup_key_again: &'static str,
+        /// More than one editor fits as the terminal comes to the front.
+        ide_several: &'static str,
     }
 }
 

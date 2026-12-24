@@ -37,8 +37,6 @@ tokio = { workspace = true, features = ["net", "io-std"] }
 clap.workspace = true
 serde.workspace = true
 chrono.workspace = true
-# Once a day the newest version's number from glut-ai.com (#159): the same client and TLS as the library's.
-reqwest = { workspace = true, features = ["rustls-tls", "rustls-tls-native-roots"] }
 serde_json.workspace = true
 unicode-width.workspace = true
 # Markdown in the stream (`markdown.rs`); `/export`'s page is `glut-app`'s.
@@ -63,5 +61,3 @@ tree-sitter-svelte-ng.workspace = true
 # feature would read instead.
 glut = { path = "../glut", features = ["dev-keys"] }
 glut-app = { path = "../glut-app", features = ["dev-keys", "testing"] }
-# The Plugins tab's test makes a release of Glut's test plugin, whose manifest names its hash.
-sha2.workspace = true

@@ -10,7 +10,7 @@ use glut::{ChatModel, Message, Model, ToolSpec};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::session::Report;
+use crate::session::{Engine, Parts, Report};
 
 /// How often a resting session's cache is read again: inside the five minutes a provider keeps it, with room for the
 /// call itself.
@@ -37,6 +37,8 @@ pub enum CacheMode {
 }
 
 impl CacheMode {
+    pub const ALL: [Self; 3] = [Self::Ping, Self::Hour, Self::Off];
+
     pub fn parse(word: &str) -> Option<CacheMode> {
         match word {
             "ping" => Some(CacheMode::Ping),
@@ -64,9 +66,50 @@ impl Drop for Keeper {
     }
 }
 
+/// Only Anthropic lets the hour be asked for: elsewhere it is kept by reading, as with [`CacheMode::Ping`].
+fn takes_hour(engine: &Engine) -> bool {
+    matches!(*engine.model, Model::Anthropic(_))
+}
+
+/// How long the cache holds after a turn on `engine`; `None`: a plan has no call that only renews it (PV4), so nothing
+/// is kept there and no countdown shown.
+pub fn life(mode: CacheMode, engine: &Engine) -> Option<Duration> {
+    let hour = mode == CacheMode::Hour && takes_hour(engine);
+    (!engine.signed_in).then_some(if hour { HOUR } else { LIFE })
+}
+
+/// Keeps what an answered turn left of `conversation` in the provider's cache while the session rests; a call that
+/// failed or was stopped may have cached nothing. A read is a paid call outside a turn: the host's budget has its word
+/// first. `None`: `mode` keeps nothing on `engine`, or it may not be paid. Inside a runtime.
+pub fn rest(
+    mode: CacheMode,
+    parts: &Parts,
+    engine: &Engine,
+    warm: &glut::Warm,
+    conversation: &[Message],
+    reports: mpsc::UnboundedSender<Report>,
+) -> Option<Keeper> {
+    let reads = match mode {
+        CacheMode::Ping => true,
+        CacheMode::Hour => !takes_hour(engine),
+        CacheMode::Off => false,
+    };
+    let head = conversation.get(..warm.length)?;
+    if !reads || engine.signed_in || parts.host.may_spend().is_err() {
+        return None;
+    }
+    Some(keep(
+        Arc::clone(&engine.model),
+        head.to_vec(),
+        warm.tools.clone(),
+        Arc::clone(&parts.host),
+        reports,
+    ))
+}
+
 /// Keeps the cache of `messages` and `tools` on `model` warm while the session rests, each read's usage — or why it
 /// stopped — reported as [`Report::Warmed`].
-pub fn keep(
+fn keep(
     model: Arc<Model>,
     messages: Vec<Message>,
     tools: Vec<ToolSpec>,

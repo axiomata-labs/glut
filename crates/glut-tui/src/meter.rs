@@ -1,6 +1,5 @@
 //! The Meter tab (T16): the session's sums (`glut_app::meter`) drawn for the side panel.
 
-use glut::model::Usage;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -26,7 +25,7 @@ impl Lines for Meter {
         let head = |text: &str| Line::from(Span::styled(fit(format!(" {text}")), theme::glow()));
         let mut lines = vec![head(tr!(meter_context))];
         match window.window {
-            Some((size, source)) => {
+            Some((size, _)) => {
                 lines.push(bar(window.used, u64::from(size), window.compacts_at, width));
                 lines.push(Line::from(Span::raw(fit(format!(
                     "  {}",
@@ -41,12 +40,7 @@ impl Lines for Meter {
                     Some(at) => format!("  {}", tr!(meter_compacts_at, at = tokens(at))),
                     None => format!("  {}", tr!(meter_compacts_manual)),
                 }));
-                // Where the window came from, as the session named it — its own words read in the language now.
-                let source = match source {
-                    crate::session::WINDOW_SET_HERE => tr!(window_set_here),
-                    crate::session::WINDOW_FROM_LIST => tr!(window_from_list),
-                    other => other,
-                };
+                let source = window.source().unwrap_or_default();
                 lines.push(quiet(format!("  {}", tr!(meter_window, source = source))));
             }
             None => {
@@ -167,8 +161,7 @@ impl Lines for Meter {
         if self.tools.is_empty() {
             lines.push(quiet(format!("  {}", tr!(meter_none_called))));
         }
-        let mut tools: Vec<(&String, &ToolCount)> = self.tools.iter().collect();
-        tools.sort_by(|a, b| b.1.calls.cmp(&a.1.calls).then(a.0.cmp(b.0)));
+        let tools = self.most_called();
         for (name, tool) in tools.iter().take(TOOLS_LISTED) {
             let failed = if tool.failed > 0 {
                 format!(" · {}", tr!(meter_failed, n = tool.failed))
@@ -220,18 +213,6 @@ fn bar(used: u64, window: u64, compacts_at: Option<u64>, width: usize) -> Line<'
     Line::from(spans)
 }
 
-/// The cached part of the input, with its share.
-fn cached_share(usage: &Usage) -> String {
-    if usage.cached_input_tokens == 0 {
-        return "0".to_owned();
-    }
-    format!(
-        "{} ({}%)",
-        tokens(usage.cached_input_tokens),
-        usage.cached_input_tokens * 100 / usage.input_tokens.max(1)
-    )
-}
-
 /// A character count short.
 fn count(chars: usize) -> String {
     tokens(chars as u64)
@@ -241,6 +222,7 @@ fn count(chars: usize) -> String {
 mod tests {
     use glut::Event;
     use glut::config::Prices;
+    use glut::model::Usage;
 
     use super::*;
 

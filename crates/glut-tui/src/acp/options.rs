@@ -1,27 +1,21 @@
 //! The session's settings as the editor's pickers (T64b): its mode, its model and its thinking level as
 //! `configOptions` — the whole list every time, so the levels follow the model. v2 keeps them as they are.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use glut::Effort;
 use glut::permissions::Mode;
-use glut::providers::{Providers, models};
+use glut_app::models::{self, DEFAULT_EFFORT};
 use serde_json::{Value, json};
 
 use super::{Live, MODES};
 use crate::session::{self, Engine};
-use crate::store::Session;
 
 /// The ids of the three pickers, as the editor hands them back.
 pub const MODE: &str = "mode";
 pub const MODEL: &str = "model";
 pub const EFFORT: &str = "effort";
-/// The thinking level's value that leaves it to the owner's settings and the provider.
-const DEFAULT_EFFORT: &str = "default";
-/// How many models used lately join each provider's own in the list.
-const MOST_RECENT: usize = 8;
 
 /// Every picker with its value now; the files the models come from are read off the runtime's workers.
 pub async fn list(live: &Live) -> Value {
@@ -67,48 +61,10 @@ pub fn model_value(provider: &str, model: &str) -> String {
     format!("{provider} {model}")
 }
 
-/// The models by provider: each provider's own, then the ones the owner's sessions used lately, the one in use
-/// always among them — any other by `/model <provider> <model>`.
+/// The models at hand by provider (`glut_app::models`).
 fn model_option(home: &Path, engine: &Engine) -> Value {
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // Whether the model joined the list, not there already.
-    let add = |groups: &mut BTreeMap<String, Vec<String>>, provider: &str, model: &str| {
-        let models = groups.entry(provider.to_owned()).or_default();
-        let new = !models.iter().any(|known| known == model);
-        if new {
-            models.push(model.to_owned());
-        }
-        new
-    };
-    add(&mut groups, &engine.provider, engine.model_name());
-    let providers = Providers::load(home).ok();
-    if let Some(list) = &providers {
-        for (id, entry) in &list.providers {
-            if let Some(model) = &entry.model {
-                add(&mut groups, id, model);
-            }
-        }
-    }
-    let mut heads = Session::heads(home);
-    heads.sort_by_key(|head| std::cmp::Reverse(head.updated));
-    let mut recent = 0;
-    for head in heads {
-        if recent == MOST_RECENT {
-            break;
-        }
-        let (Some(provider), Some(model)) = (head.provider, head.model) else {
-            continue;
-        };
-        // Only a provider still set up: a model of one removed would fail to start.
-        let known = providers
-            .as_ref()
-            .is_some_and(|list| list.providers.contains_key(&provider));
-        if known && add(&mut groups, &provider, &model) {
-            recent += 1;
-        }
-    }
     let shown = |text: &str| crate::transcript::clean(text).to_string();
-    let grouped: Vec<Value> = groups
+    let grouped: Vec<Value> = models::at_hand(home, engine)
         .iter()
         .map(|(provider, models)| {
             let options: Vec<Value> = models
@@ -126,19 +82,7 @@ fn model_option(home: &Path, engine: &Engine) -> Value {
 
 /// The thinking levels, unless the provider's list says the model does not reason.
 fn effort_option(home: &Path, engine: &Engine) -> Option<Value> {
-    let reasons = Providers::load(home)
-        .ok()
-        .and_then(|list| {
-            let entry = list.providers.get(&engine.provider)?.clone();
-            models::cached(home, &engine.provider, entry.root().trim_end_matches('/'))
-        })
-        .and_then(|list| {
-            list.models
-                .iter()
-                .find(|model| model.id == engine.model_name())
-                .and_then(|model| model.reasoning)
-        });
-    if reasons == Some(false) {
+    if !models::reasons(home, engine) {
         return None;
     }
     let mut levels = vec![json!({
@@ -229,10 +173,7 @@ pub async fn set(live: &Live, id: &str, value: &str) -> Result<Vec<String>, Stri
             switch(live, provider, model, Some(effort)).await
         }
         EFFORT => {
-            let effort = match value {
-                DEFAULT_EFFORT => None,
-                level => Some(Effort::parse_or_explain(level)?),
-            };
+            let effort = models::level(value)?;
             let (provider, model) = {
                 let engine = live
                     .engine

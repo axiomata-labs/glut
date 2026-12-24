@@ -53,7 +53,10 @@ pub struct Drawn {
 /// What a key did to the card.
 #[derive(Debug, PartialEq)]
 pub enum Step {
+    /// It says nothing to the card: the card's time starts anew.
     Nothing,
+    /// The owner fills the form in: into it, on to another field, or a field changed.
+    Filled,
     /// The owner answered.
     Answered(Reply),
     /// `o` on a page: open it, then the server hears an accept.
@@ -129,6 +132,11 @@ impl OpenForm {
         self.reply.is_closed()
     }
 
+    /// Whether the keys are on Send, under the fields.
+    pub fn on_send(&self) -> bool {
+        self.armed && self.focus == self.inputs.len()
+    }
+
     /// Whether this is a page to open rather than a form.
     pub fn is_page(&self) -> bool {
         matches!(self.asked.what, What::Page { .. })
@@ -141,6 +149,14 @@ impl OpenForm {
         }
     }
 
+    /// Whether `key` answers the card or opens its page, which counts only once the card has stood a moment without a
+    /// key that says nothing to it; what fills the form in counts from the moment the owner began with it.
+    pub fn answers(&self, key: KeyEvent) -> bool {
+        !self.armed
+            || matches!(key.code, KeyCode::Enter | KeyCode::Esc)
+            || key.modifiers.contains(KeyModifiers::CONTROL)
+    }
+
     /// One key of the owner's, once the card has settled. An answer comes only from a plain key pressed once — ⌃D
     /// the one chord, for a decline; a held key may type into a field but never sends, cancels or declines.
     pub fn key(&mut self, key: KeyEvent) -> Step {
@@ -151,7 +167,7 @@ impl OpenForm {
             if let KeyCode::Char(c) = key.code
                 && self.armed
             {
-                self.type_char(c);
+                return self.typed(|form| form.type_char(c));
             }
             return Step::Nothing;
         }
@@ -186,6 +202,7 @@ impl OpenForm {
             ) && !held
             {
                 self.armed = true;
+                return Step::Filled;
             }
             return Step::Nothing;
         }
@@ -197,34 +214,59 @@ impl OpenForm {
                     self.focus = at;
                     self.unseen = true;
                     self.problem = None;
-                    return Step::Nothing;
+                    return Step::Filled;
                 }
-                return match form.answer(&self.inputs) {
-                    Ok(content) => Step::Answered(Reply::Accept(content)),
+                match form.answer(&self.inputs) {
+                    Ok(content) if self.focus == count => Step::Answered(Reply::Accept(content)),
+                    // ⇥ in the input means "after this turn": what the owner went on writing may be a message to Glut,
+                    // so ⏎ in a field sends nothing. It goes on to Send.
+                    Ok(_) => {
+                        self.focus = count;
+                        self.unseen = false;
+                        Step::Filled
+                    }
                     Err((at, problem)) => {
                         self.focus = at;
                         self.problem = Some((at, problem));
                         self.unseen = false;
-                        Step::Nothing
+                        Step::Filled
                     }
-                };
+                }
             }
-            KeyCode::Tab | KeyCode::Down if count > 0 => self.focus = (self.focus + 1) % count,
+            KeyCode::Tab | KeyCode::Down if count > 0 => {
+                self.focus = (self.focus + 1) % (count + 1);
+                Step::Filled
+            }
             KeyCode::BackTab | KeyCode::Up if count > 0 => {
-                self.focus = (self.focus + count - 1) % count
+                self.focus = (self.focus + count) % (count + 1);
+                Step::Filled
             }
-            KeyCode::Left | KeyCode::Right => self.move_cursor(key.code == KeyCode::Right),
-            KeyCode::Char(' ') => self.toggle(),
-            KeyCode::Char(c) => self.type_char(c),
+            KeyCode::Left | KeyCode::Right => {
+                self.move_cursor(key.code == KeyCode::Right);
+                Step::Filled
+            }
+            KeyCode::Char(' ') => self.typed(Self::toggle),
+            KeyCode::Char(c) => self.typed(|form| form.type_char(c)),
             KeyCode::Backspace => {
                 if let Some(Input::Text(text)) = self.inputs.get_mut(self.focus) {
                     text.pop();
                     self.problem = None;
                 }
+                Step::Filled
             }
-            _ => {}
+            _ => Step::Nothing,
         }
-        Step::Nothing
+    }
+
+    /// Types with `write`: a key no field takes says nothing to the card.
+    fn typed(&mut self, write: impl FnOnce(&mut Self)) -> Step {
+        let before = self.inputs.get(self.focus).cloned();
+        write(self);
+        if self.inputs.get(self.focus) == before.as_ref() {
+            Step::Nothing
+        } else {
+            Step::Filled
+        }
     }
 
     fn options(&self) -> usize {
@@ -278,18 +320,7 @@ impl OpenForm {
 
     /// The card's title: who asks.
     pub fn title(&self) -> String {
-        let server = cut(&clean(&self.asked.server), 40);
-        match &self.asked.from {
-            Some(from) => format!(
-                " ⬡ {} ",
-                tr!(
-                    form_title_from,
-                    from = cut(&clean(from), 40),
-                    server = server
-                )
-            ),
-            None => format!(" ⬡ {} ", tr!(form_title, server = server)),
-        }
+        format!(" ⬡ {} ", glut_app::forms::title(&self.asked))
     }
 
     /// The card's lines at `width` in at most `most` rows for a page; a form's are all there, the view keeps
@@ -370,7 +401,7 @@ impl OpenForm {
                     // What is wrong stands under its field.
                     let said = match &self.problem {
                         Some((wrong, problem)) if *wrong == at => {
-                            Some(problem_text(&clean(field.label()), problem))
+                            Some(glut_app::forms::problem(&clean(field.label()), problem))
                         }
                         _ if focused && self.unseen => Some(tr!(form_see_all).to_owned()),
                         _ => None,
@@ -385,6 +416,21 @@ impl OpenForm {
                         keep.end = lines.len();
                     }
                 }
+                let on_send = self.on_send();
+                if on_send {
+                    keep = lines.len()..lines.len() + 1;
+                }
+                lines.push(Line::from(vec![
+                    Span::styled(if on_send { "› " } else { "  " }, theme::glow()),
+                    Span::styled(
+                        format!("⏎ {}", tr!(form_send)),
+                        if on_send {
+                            theme::glow().add_modifier(Modifier::BOLD)
+                        } else {
+                            theme::quiet()
+                        },
+                    ),
+                ]));
                 Drawn {
                     lines,
                     keep,
@@ -520,26 +566,6 @@ fn key_span(key: &str) -> Span<'static> {
     )
 }
 
-/// What is wrong with the value of the field `field`, in the owner's language.
-fn problem_text(field: &str, problem: &Problem) -> String {
-    let number = |n: f64| glut::lang::decimal(n, if n.fract() == 0.0 { 0 } else { 2 });
-    match problem {
-        Problem::Required => tr!(form_required, field = field),
-        Problem::TooShort(n) => tr!(form_too_short, field = field, n = n),
-        Problem::TooLong(n) => tr!(form_too_long, field = field, n = n),
-        Problem::NotEmail => tr!(form_not_email, field = field),
-        Problem::NotUri => tr!(form_not_uri, field = field),
-        Problem::NotDate => tr!(form_not_date, field = field),
-        Problem::NotDateTime => tr!(form_not_date_time, field = field),
-        Problem::NotNumber => tr!(form_not_number, field = field),
-        Problem::NotInteger => tr!(form_not_integer, field = field),
-        Problem::Below(n) => tr!(form_below, field = field, n = number(*n)),
-        Problem::Above(n) => tr!(form_above, field = field, n = number(*n)),
-        Problem::TooFew(n) => tr!(form_too_few, field = field, n = n),
-        Problem::TooMany(n) => tr!(form_too_many, field = field, n = n),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,21 +605,23 @@ mod tests {
         }}));
         // Typed before the owner began: nothing lands in a field, and the first ⏎ only begins.
         typed(&mut form, "for the input");
-        assert_eq!(form.key(press(KeyCode::Enter)), Step::Nothing);
+        assert_eq!(form.key(press(KeyCode::Enter)), Step::Filled);
         assert_eq!(form.inputs[0], Input::Text(String::new()));
         // Not every field was on the screen yet: ⏎ goes to the first one unseen.
         form.shown([0, 1]);
-        assert_eq!(form.key(press(KeyCode::Enter)), Step::Nothing);
+        assert_eq!(form.key(press(KeyCode::Enter)), Step::Filled);
         assert!(form.unseen && form.focus == 2);
         form.shown([2, 3]);
         form.focus = 0;
         // Nothing typed yet: ⏎ names the first field that is missing and sends nothing.
-        assert_eq!(form.key(press(KeyCode::Enter)), Step::Nothing);
+        assert_eq!(form.key(press(KeyCode::Enter)), Step::Filled);
         assert_eq!(form.problem, Some((0, Problem::Required)));
         typed(&mut form, "Ada L");
         form.key(press(KeyCode::Backspace));
         form.key(press(KeyCode::Tab));
         form.key(press(KeyCode::Char(' ')));
+        // A letter a yes or no has no use for says nothing to the card.
+        assert_eq!(form.key(press(KeyCode::Char('x'))), Step::Nothing);
         form.key(press(KeyCode::Down));
         form.key(press(KeyCode::Right));
         form.key(press(KeyCode::Char(' ')));
@@ -604,6 +632,16 @@ mod tests {
         let mut held = press(KeyCode::Enter);
         held.kind = KeyEventKind::Repeat;
         assert_eq!(form.key(held), Step::Nothing);
+        // ⏎ in a field sends nothing: it goes on to Send, where the next one does.
+        assert_eq!(form.key(press(KeyCode::Enter)), Step::Filled);
+        assert!(form.on_send());
+        let drawn = form.lines(60, 16);
+        assert!(
+            drawn.lines[drawn.keep.start]
+                .to_string()
+                .contains(tr!(form_send))
+        );
+        assert_eq!(form.key(press(KeyCode::Char('x'))), Step::Nothing);
         let Step::Answered(Reply::Accept(content)) = form.key(press(KeyCode::Enter)) else {
             panic!("not sent");
         };

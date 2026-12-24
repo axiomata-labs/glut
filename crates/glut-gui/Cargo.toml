@@ -20,16 +20,23 @@ path = "src/main.rs"
 [features]
 # T87: see the glut crate's feature of the same name.
 dev-keys = ["glut/dev-keys", "glut-app/dev-keys"]
+# `glut-gui look`: a page with an invented conversation, drawn into a picture without a screen (glut-gui G15). For our
+# own checks and the site's pictures; never on in a build for others.
+shots = ["schimmer/shots", "glut-app/testing"]
 
 [dependencies]
 glut = { version = "0.2.1", path = "../glut" }
 glut-app = { version = "0.2.1", path = "../glut-app" }
 # Schimmer, the look and the parts (a library of the Axiomata family on GPUI); gpui-kit pinned exactly as it pins it.
-schimmer = "0.4.1"
+schimmer = "0.4.6"
 gpui-kit = "=0.13.0"
 # The harness runs on tokio; the window's own work on GPUI's executor. The session's reports cross over a channel.
 tokio.workspace = true
+# Schimmer draws Markdown by this parser: what the search looks through is what stands there.
+markdown = { version = "1.0.0", default-features = false }
 serde_json.workspace = true
+# What some programs copy as a picture (TIFF, BMP) becomes a PNG a model takes; GPUI brings the decoders already.
+image = { workspace = true, features = ["tiff", "bmp"] }
 # When a session was last worked in, by the owner's days.
 chrono.workspace = true
 # The login shell of `login_path.rs` ends with all it started.

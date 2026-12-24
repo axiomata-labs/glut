@@ -1,0 +1,341 @@
+//! What the owner gives the field beside words: pictures from the clipboard, dropped on the conversation or picked in
+//! the system's dialog wait over the field for the next message; any other file goes in by its path, as `@` names it.
+
+use std::time::Duration;
+
+use glut_app::text::{self, Tone};
+use glut_app::tr;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Paste;
+use gpui_kit::*;
+use schimmer::files::{self, Pick};
+use schimmer::parts::{ChatAttachment, grown};
+use schimmer::shell::Palette;
+
+use super::overview::Stands;
+use super::{GlutWindow, PageKind, Stage};
+use crate::pictures::{self, Given, Picture, Source};
+use crate::steps::READING_WIDTH;
+use crate::texts::{fill, t};
+use crate::{asks, look, panel};
+
+/// The width of the edge round the conversation while files are held over it, px, and its corner.
+const DROP_EDGE: f32 = 2.;
+const DROP_CORNER: f32 = 18.;
+/// How strongly that edge shows.
+const DROP_INK: f32 = 0.5;
+/// The longest a picture may take to be read.
+const READING_MOST: Duration = Duration::from_secs(20);
+/// The room a picture takes over the field, with that round it, px.
+const PICTURE_HIGH: f32 = 50.;
+const PICTURE_WIDE: f32 = 230.;
+/// The most cells of what is written that a resting field shows.
+const RESTING_CELLS: usize = 60;
+
+/// A picture being read; dropped, it is not waited for any more.
+pub(super) struct Coming {
+    pub id: u64,
+    pub name: Option<String>,
+    pub _task: Task<()>,
+}
+
+impl GlutWindow {
+    /// Pictures over the field again, for the next message.
+    pub(super) fn take_in(&mut self, mut pictures: Vec<Picture>) {
+        pictures.append(&mut self.pictures);
+        self.pictures = pictures;
+    }
+
+    /// The conversation `page`, which takes files let go over it and pictures pasted into its field.
+    pub(super) fn takes_files(&self, page: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let edge = Palette::of(cx).ink.opacity(DROP_INK);
+        div()
+            .id("takes-files")
+            .size_full()
+            .rounded(grown(DROP_CORNER))
+            .border(px(DROP_EDGE))
+            .border_color(transparent_black())
+            .drag_over::<ExternalPaths>(move |page, _, _, _| {
+                page.border_dashed().border_color(edge)
+            })
+            // After a key GPUI takes nothing for hovered until the mouse moves, and does not count a file held over the
+            // window as that: dropped right after typing it would land nowhere.
+            .on_drag_move::<ExternalPaths>(|held, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let moved = held.event.clone();
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+                    });
+                }
+            })
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
+                view.given(Given::of(paths.paths()), window, cx);
+            }))
+            .capture_action(cx.listener(|view, _: &Paste, window, cx| {
+                // Text goes the field's own way.
+                if view.input.focus_handle(cx).is_focused(window)
+                    && let Some(given) = cx
+                        .read_from_clipboard()
+                        .and_then(|held| pictures::pasted(held, view.user_home().as_deref()))
+                {
+                    view.given(given, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(page)
+            .into_any_element()
+    }
+
+    /// The system's dialog, to pick pictures or other files.
+    pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        files::open(&Pick::file().many(), cx, move |answer, cx| match answer {
+            Ok(Some(paths)) => {
+                view.update(cx, |view, cx| {
+                    view.in_window(cx, move |view, window, cx| {
+                        view.given(Given::of(&paths), window, cx);
+                    });
+                })
+                .ok();
+            }
+            Ok(None) => {}
+            Err(err) => panel::grave(err.to_string(), cx),
+        });
+    }
+
+    /// Takes what the owner gave the field.
+    fn given(&mut self, given: Given, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::Talking(live) = &self.stage else {
+            return;
+        };
+        let folder = live.folder.clone();
+        let paths: String = given
+            .paths
+            .iter()
+            .map(|path| text::clean(&pictures::mention(path, &folder)))
+            .collect();
+        if !paths.is_empty() {
+            self.input.update(cx, |field, cx| {
+                let (before, at) = (field.value(), field.cursor());
+                let joined = before[..at].chars().last().is_none_or(char::is_whitespace);
+                field.insert(
+                    format!("{}{paths}", if joined { "" } else { " " }),
+                    window,
+                    cx,
+                );
+            });
+            self.typed(cx);
+        }
+        self.input.focus_handle(cx).focus(window, cx);
+        self.read_pictures(given.pictures, cx);
+        cx.notify();
+    }
+
+    /// Reads and keeps the pictures off the window's thread; each stands over the field as it comes, in the order they
+    /// were given.
+    fn read_pictures(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
+        for source in sources {
+            let (id, name, home) = (asks::number(), source.name(), self.home.clone());
+            let executor = cx.background_executor().clone();
+            let read = cx
+                .background_spawn(async move { source.keep(&home) })
+                .with_timeout(READING_MOST, &executor);
+            let task = cx.spawn(async move |this, cx| {
+                // A disk that is not there answers nobody: no message waits for it for ever.
+                let kept = read.await.unwrap_or_else(|_| Err(t().picture_slow.into()));
+                this.update(cx, |view, cx| view.picture_read(id, kept, cx))
+                    .ok();
+            });
+            self.reading_pictures.push(Coming {
+                id,
+                name: name.map(|name| text::clean(&name)),
+                _task: task,
+            });
+        }
+    }
+
+    /// Picture `id` was read, or why not.
+    fn picture_read(
+        &mut self,
+        id: u64,
+        kept: Result<glut::images::Image, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.reading_pictures.iter().position(|one| one.id == id) else {
+            return;
+        };
+        let name = self.reading_pictures.remove(at).name;
+        cx.notify();
+        let image = match kept {
+            Ok(image) => image,
+            Err(reason) => {
+                let name = name.unwrap_or_else(|| t().picture_pasted.to_owned());
+                return self.say(format!("{name}: {}", text::clean(&reason)), Tone::Fault);
+            }
+        };
+        if let Stage::Talking(live) = &self.stage
+            && live.engine.images == Some(false)
+        {
+            let said = name.as_deref().unwrap_or(t().picture_pasted).to_owned();
+            let model = text::clean(live.engine.model_name());
+            self.say(tr!(image_unseen, image = said, model = model), Tone::Heed);
+        }
+        let at = self.pictures.partition_point(|before| before.id < id);
+        self.pictures.insert(at, Picture { id, name, image });
+    }
+
+    /// The pictures over the field, and those still being read: as many as leave the field and the conversation their
+    /// room, the rest a press away.
+    pub(super) fn waiting_pictures(&self, cx: &mut Context<Self>) -> Vec<ChatAttachment> {
+        let texts = t();
+        let names = pictures::names(&self.pictures);
+        let mut shown: Vec<ChatAttachment> = self
+            .pictures
+            .iter()
+            .zip(names)
+            .map(|(picture, name)| {
+                let (id, view) = (picture.id, cx.entity().downgrade());
+                let name = name.unwrap_or_else(|| texts.picture_pasted.to_owned());
+                let path = picture.image.path.clone();
+                ChatAttachment::new(("picture", id), name)
+                    .detail(pictures::detail(&picture.image))
+                    .picture(path.clone())
+                    .on_open(move |_, cx| pictures::open(&path, cx))
+                    .on_remove(texts.picture_remove, move |_, cx| {
+                        view.update(cx, |view, cx| {
+                            view.pictures.retain(|picture| picture.id != id);
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+            })
+            .collect();
+        shown.extend(self.reading_pictures.iter().map(|coming| {
+            let (id, view) = (coming.id, cx.entity().downgrade());
+            let name = coming.name.clone();
+            let name = name.unwrap_or_else(|| texts.picture_pasted.to_owned());
+            ChatAttachment::new(("picture-reading", id), name)
+                .detail(texts.picture_reading)
+                .icon(IconName::File)
+                .on_remove(texts.picture_remove, move |_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.reading_pictures.retain(|coming| coming.id != id);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+        }));
+        let (all, most) = (shown.len(), self.most_pictures(cx));
+        if all <= most {
+            return shown;
+        }
+        let page = most - 1;
+        let from = if self.pictures_from < all {
+            self.pictures_from
+        } else {
+            0
+        };
+        let mut shown: Vec<_> = shown.into_iter().skip(from).take(page).collect();
+        let view = cx.entity().downgrade();
+        let others = all - shown.len();
+        shown.push(
+            ChatAttachment::new(
+                "pictures-more",
+                fill(texts.pictures_more, &[("n", &others)]),
+            )
+            .icon(IconName::ChevronRight)
+            .on_open(move |_, cx| {
+                view.update(cx, |view, cx| {
+                    view.pictures_from = if from + page < all { from + page } else { 0 };
+                    cx.notify();
+                })
+                .ok();
+            }),
+        );
+        shown
+    }
+
+    /// How many of them have room over the field: a quarter of the window, never fewer than two.
+    pub(super) fn most_pictures(&self, cx: &App) -> usize {
+        let scale = look::reading_scale(cx);
+        let wide = self.page_width.min(READING_WIDTH * scale);
+        let times = |room: f32, one: f32| (room / (one * scale)).floor().max(1.);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a few, and never less than one"
+        )]
+        let most = (times(self.height / 4., PICTURE_HIGH) * times(wide, PICTURE_WIDE)) as usize;
+        most.max(2)
+    }
+
+    /// While a question stands the field has no keys and is in nobody's way: what is written in it, and the pictures
+    /// over it, stand in one line, so the question has the room to be read.
+    pub(super) fn rest_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = !self.letter_stands()
+            && matches!(&self.stage, Stage::Talking(live) if !live.asks.is_empty());
+        let written = self.input.read(cx).value();
+        let pictures = self.pictures.len() + self.reading_pictures.len();
+        let long = written.contains('\n') || text::text_width(&written) > RESTING_CELLS;
+        self.rests = asks && (long || pictures > 0);
+        if !self.rests {
+            return;
+        }
+        let line = text::cut(
+            &text::clean(written.trim()).replace('\n', " "),
+            RESTING_CELLS,
+        );
+        let line = if pictures > 0 {
+            let pictures = fill(t().pictures_rest, &[("n", &pictures)]);
+            format!("{pictures}  {line}").trim_end().to_owned()
+        } else {
+            line
+        };
+        if self.resting.read(cx).value() != line {
+            self.resting
+                .update(cx, |field, cx| field.set_value(line, window, cx));
+        }
+    }
+
+    /// Whether ⌘V is meant for the field though nothing has the keys: after a click on the conversation, say.
+    pub(super) fn pastes(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let talks = self.page == PageKind::Conversation
+            && (matches!(&self.stage, Stage::Talking(live) if live.asks.is_empty())
+                || self.letter_stands());
+        if key.key != "v"
+            || key.modifiers != Modifiers::secondary_key(cx)
+            || !talks
+            || self.input.focus_handle(cx).is_focused(window)
+            || self.finds(window, cx)
+            || self.panel.read(cx).takes_keys(window, cx)
+            || self.writes_todo(window, cx)
+            || self.overview_stands(cx) == Stands::Over
+        {
+            return false;
+        }
+        let Some(clipboard) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let text = clipboard.text();
+        if let Some(given) = pictures::pasted(clipboard, self.user_home().as_deref()) {
+            self.given(given, window, cx);
+        } else if let Some(text) = text {
+            self.input.update(cx, |field, cx| {
+                field.focus_handle(cx).focus(window, cx);
+                field.insert(text, window, cx);
+            });
+            self.typed(cx);
+        }
+        true
+    }
+
+    /// The owner's own folder, which `~` in a pasted path means.
+    fn user_home(&self) -> Option<std::path::PathBuf> {
+        std::env::home_dir()
+    }
+}

@@ -278,6 +278,15 @@ pub(crate) struct Session {
     confinement: crate::sandbox::Confinement,
 }
 
+/// A command ready to spawn ([`Session::command`]).
+struct Ready {
+    process: Command,
+    /// Tells what the command made which the sandbox refuses ([`crate::sandbox::scan`]), settled once it ends.
+    watch: Option<crate::sandbox::scan::Watch>,
+    /// What the sandbox keeps where it is, to say so where the command ran into it.
+    held: Option<crate::sandbox::held::Held>,
+}
+
 /// Settles a command's watch ([`crate::sandbox::scan::Watch`]) off the async threads — it walks the folders — and
 /// returns its note. Begun, it finishes though the caller is dropped meanwhile.
 async fn settled(watch: Option<crate::sandbox::scan::Watch>) -> Option<String> {
@@ -460,8 +469,7 @@ impl Session {
         Some(sandbox)
     }
 
-    /// A command ready to spawn: the shell running `script` for `command` in `cwd`; with the Linux sandbox, the watch
-    /// that tells what the command made which the sandbox refuses ([`crate::sandbox::scan`]), settled once it ends.
+    /// A command ready to spawn: the shell running `script` for `command` in `cwd`.
     async fn command(
         &self,
         command: &str,
@@ -469,7 +477,7 @@ impl Session {
         cwd_file: Option<&Path>,
         sandbox: Sandboxing,
         script: &str,
-    ) -> Result<(Command, Option<crate::sandbox::scan::Watch>), String> {
+    ) -> Result<Ready, String> {
         let mut proxy_env = Vec::new();
         // T36c: a pane's role without a `Network` rule keeps its commands offline, as a subagent's narrowing does.
         let role_online = match &sandbox {
@@ -477,7 +485,7 @@ impl Session {
             Sandboxing::Off => true,
         };
         let mut keychain_open = false;
-        let mut watch = None;
+        let (mut watch, mut held) = (None, None);
         let (sandbox, given_keychain) = match sandbox {
             Sandboxing::On(gate, keychain) => (self.sandbox(gate).await, keychain),
             Sandboxing::Off => (None, false),
@@ -564,6 +572,7 @@ impl Session {
                 } else {
                     crate::sandbox::scan::Found::default()
                 };
+                held = Some(crate::sandbox::held::Held::of(&policy, &found));
                 let relay = sandbox
                     .bridge
                     .as_ref()
@@ -614,7 +623,11 @@ impl Session {
             .stderr(Stdio::null())
             .process_group(0)
             .kill_on_drop(true);
-        Ok((process, watch))
+        Ok(Ready {
+            process,
+            watch,
+            held,
+        })
     }
 
     /// The owner's home folder, as the cleaned environment names it, else as Glut's own does.
@@ -671,7 +684,11 @@ impl Session {
             "cwd-{}",
             self.next_note.fetch_add(1, Ordering::Relaxed)
         ));
-        let (mut process, watch) = self
+        let Ready {
+            mut process,
+            watch,
+            held,
+        } = self
             .command(
                 command,
                 &cwd,
@@ -734,6 +751,13 @@ impl Session {
         if let Some(refused) = settled(watch).await {
             text.push_str(&refused);
         }
+        // Whatever it ended with: `mv web app; echo done` succeeds.
+        if let Some(why) = held.and_then(|held| held.note(&text, &cwd)) {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&why);
+        }
         let _ = std::fs::remove_file(&note);
         match ending {
             Ok(status) if status.success() => Ok(if text.trim().is_empty() {
@@ -741,7 +765,10 @@ impl Session {
             } else {
                 text
             }),
-            Ok(status) => Err(format!("{}\n[{}]", text.trim_end(), describe_exit(status))),
+            Ok(status) => {
+                let (text, exit) = (text.trim_end(), describe_exit(status));
+                Err(format!("{text}\n[{exit}]"))
+            }
             Err(reason) => Err(format!("{}\n{reason}", text.trim_end())),
         }
     }
@@ -875,7 +902,9 @@ impl Session {
         gate: Option<Arc<Gate>>,
     ) -> Result<HookOutput, String> {
         let (cwd, _) = self.start_dir();
-        let (mut process, watch) = self
+        let Ready {
+            mut process, watch, ..
+        } = self
             .command(
                 command,
                 &cwd,
@@ -993,7 +1022,9 @@ impl Session {
             return Err(full());
         }
         let (cwd, _) = self.start_dir();
-        let (mut process, watch) = self
+        let Ready {
+            mut process, watch, ..
+        } = self
             .command(command, &cwd, None, sandbox, &command_script(self.family))
             .await?;
         let mut child = process
@@ -1489,6 +1520,15 @@ impl Tool for Bash {
             unsandboxed: escape && self.0.policy.is_some(),
             sandboxed: self.0.policy.is_some() && !escape,
         }
+    }
+
+    fn jobs(&self) -> usize {
+        self.0.running_jobs()
+    }
+
+    fn jobs_started(&self) -> usize {
+        // Counted from one.
+        self.0.next_job.load(Ordering::Relaxed) as usize - 1
     }
 
     fn here(&self) -> Option<PathBuf> {

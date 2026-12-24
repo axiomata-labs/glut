@@ -166,7 +166,8 @@ impl Hooks {
         Ok(hooks)
     }
 
-    /// Adds `other`'s hooks after these: both run, each list on its own (TUI T37b, `hooks.json` beside `settings.json`).
+    /// Adds `other`'s hooks after these: both run, each list on its own (TUI T37b, `hooks.json` beside
+    /// `settings.json`).
     pub(crate) fn extend(&mut self, other: Hooks) {
         self.session_start.extend(other.session_start);
         self.pre_tool_use.extend(other.pre_tool_use);
@@ -415,6 +416,19 @@ impl Answer {
 /// A hook's stdout as its JSON answer, when it is one.
 fn answer(stdout: &str) -> Answer {
     serde_json::from_str(stdout).unwrap_or_default()
+}
+
+/// How the message begins that sends the model back to work.
+const HELD_BACK: &str = "A Stop hook blocked ending the run: ";
+
+/// What the model is told where a Stop hook refused its answer for `reason`.
+pub fn held_back(reason: &str) -> String {
+    format!("{HELD_BACK}{reason}\nContinue, and address what it asked for.")
+}
+
+/// Whether `message`, under the user's role, is a [`held_back`]: a hook's words, not the user's.
+pub fn is_held_back(message: &str) -> bool {
+    message.starts_with(HELD_BACK)
 }
 
 #[cfg(test)]

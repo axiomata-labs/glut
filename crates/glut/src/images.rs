@@ -81,6 +81,15 @@ pub fn is_image(bytes: &[u8]) -> bool {
     })
 }
 
+/// The kept image in `path` is young again, so that `glut clean`'s grace (T82) covers what no session file names yet: a
+/// draft, a message that waits. One that is gone stays gone.
+pub fn renew(path: &Path) {
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+}
+
 /// The image in `bytes` kept as image `number`: scaled to [`LONG_SIDE`], written as PNG (as JPEG where a PNG would be
 /// too large) under its hash — once, however often it comes.
 ///
@@ -113,11 +122,7 @@ pub fn keep(home: &Path, bytes: &[u8], number: u32) -> Result<Image, String> {
         crate::providers::write_replacing(&dir, &path, &data, 0o600)
             .map_err(|err| format!("{}: {err}", path.display()))?;
     } else {
-        // Kept again: young again, so `glut clean`'s grace (T82) covers a draft or a session not saved yet.
-        let _ = std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+        renew(&path);
     }
     Ok(Image {
         number,

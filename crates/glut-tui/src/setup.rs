@@ -9,6 +9,7 @@ use crossterm::terminal;
 use glut::providers::catalog::{self, CATALOG, SignIn};
 use glut::providers::secrets::SecretStore;
 use glut::providers::{self, Entry, Providers, models};
+use glut_app::key;
 
 /// How many models the setup offers by number.
 const OFFERED: usize = 15;
@@ -27,15 +28,7 @@ pub async fn first_provider(home: &Path) -> Result<bool, String> {
     for (at, known) in CATALOG.iter().enumerate() {
         println!("  {:>2}  {:<26} {}", at + 1, known.name, known.note);
     }
-    let answer = ask(&format!("\n{} ", tr!(setup_provider_prompt)))?;
-    let known = answer
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .and_then(|at| at.checked_sub(1))
-        .and_then(|at| CATALOG.get(at))
-        .or_else(|| catalog::known(answer.trim()))
-        .ok_or(tr!(setup_no_provider))?;
+    let known = chosen_provider(tr!(setup_provider_prompt), ask)?;
     let mut entry = Entry {
         kind: known.id.to_owned(),
         root: None,
@@ -66,6 +59,18 @@ pub async fn first_provider(home: &Path) -> Result<bool, String> {
         } else if key.is_empty() {
             return Err(tr!(setup_no_key).into());
         } else {
+            let again = |reason: &str, keeps: bool| {
+                let asked = match keeps {
+                    true => tr!(setup_key_again, provider = known.name, reason = reason),
+                    false => format!("{reason}\n{}", tr!(setup_key, provider = known.name)),
+                };
+                secret(&format!("{asked} "))
+            };
+            let checked = async |key: &str| {
+                println!("{}", tr!(setup_key_checking, provider = known.name));
+                key::proves(known.id, &entry, Some(key)).await
+            };
+            let key = settled_key(key, checked, again).await?;
             store.set(&account, &key).map_err(|err| err.to_string())?;
             println!("{}", tr!(setup_key_kept, place = store.place()));
         }
@@ -77,6 +82,63 @@ pub async fn first_provider(home: &Path) -> Result<bool, String> {
     list.save(home).map_err(|err| err.to_string())?;
     println!("{}\n", tr!(setup_provider_done, provider = known.name));
     Ok(true)
+}
+
+/// The provider `ask` is answered with, by its number or its name: asked again after a slip.
+///
+/// # Errors
+///
+/// A message when the owner gives up with an empty answer.
+fn chosen_provider(
+    first: &str,
+    mut ask: impl FnMut(&str) -> Result<String, String>,
+) -> Result<&'static catalog::Known, String> {
+    let mut prompt = first.to_owned();
+    loop {
+        let answer = ask(&format!("\n{prompt} "))?;
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err(tr!(setup_no_provider).into());
+        }
+        let numbered = answer.parse::<usize>().ok();
+        let known = numbered
+            .and_then(|at| at.checked_sub(1))
+            .and_then(|at| CATALOG.get(at))
+            .or_else(|| catalog::known(&answer.to_lowercase()))
+            .or_else(|| {
+                let called = |known: &&catalog::Known| known.name.eq_ignore_ascii_case(answer);
+                CATALOG.iter().find(called)
+            });
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        prompt = tr!(setup_provider_unknown, word = glut_app::text::clean(answer));
+    }
+}
+
+/// `key`, tried with its provider before it is kept: where it does not pass, `again` asks with why, and an empty answer
+/// keeps it as it is — the provider may only be out of reach now. What can be no key at all is never kept: `again` hears
+/// so with `false`.
+async fn settled_key(
+    mut key: String,
+    checked: impl AsyncFn(&str) -> Result<(), String>,
+    mut again: impl FnMut(&str, bool) -> Result<String, String>,
+) -> Result<String, String> {
+    loop {
+        let typed = key::typed(&key);
+        let reason = match &typed {
+            Ok(typed) => match checked(typed).await {
+                Ok(()) => return Ok(typed.clone()),
+                Err(reason) => glut_app::text::clean(&reason),
+            },
+            Err((reason, _)) => reason.clone(),
+        };
+        match (again(&reason, typed.is_ok())?, typed) {
+            (next, _) if !next.is_empty() => key = next,
+            (_, Ok(typed)) => return Ok(typed),
+            (_, Err(_)) => return Err(tr!(setup_no_key).into()),
+        }
+    }
 }
 
 /// Asks for the model of a provider that has none — `glut providers add` without `--model` keeps it so — and keeps the
@@ -211,4 +273,56 @@ fn secret(prompt: &str) -> Result<String, String> {
     let _ = terminal::disable_raw_mode();
     println!();
     typed.map(|secret| secret.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers one after the other; what was asked is kept.
+    fn answers<'a>(
+        given: &'a [&str],
+        asked: &'a std::cell::RefCell<Vec<String>>,
+    ) -> impl FnMut(&str) -> Result<String, String> + 'a {
+        let mut given = given.iter();
+        move |prompt| {
+            asked.borrow_mut().push(prompt.to_owned());
+            Ok(given.next().expect("asked once more").to_string())
+        }
+    }
+
+    #[test]
+    fn a_slip_at_the_first_provider_is_asked_about_again() {
+        let asked = Default::default();
+        let known = chosen_provider("which", answers(&["99", "opnrouter", "OpenRouter"], &asked));
+        assert_eq!(known.unwrap().id, "openrouter");
+        assert_eq!(asked.borrow().len(), 3);
+        assert!(asked.borrow()[2].contains("opnrouter"));
+        let first = chosen_provider("which", answers(&["1"], &asked)).unwrap();
+        assert_eq!(first.id, CATALOG[0].id);
+        assert!(chosen_provider("which", answers(&["nope", ""], &asked)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_key_the_provider_refuses_is_asked_for_again_or_kept_on_the_owners_word() {
+        let checked = async |key: &str| match key {
+            "right" => Ok(()),
+            _ => Err("refused the key (401)".to_owned()),
+        };
+        let asked = Default::default();
+        let answers = |given| {
+            let mut answered = answers(given, &asked);
+            move |reason: &str, _: bool| answered(reason)
+        };
+        let key = settled_key("wrong".into(), checked, answers(&["right"])).await;
+        assert_eq!(key.unwrap(), "right");
+        assert_eq!(*asked.borrow(), ["refused the key (401)"]);
+        let key = settled_key("wrong".into(), checked, answers(&[""])).await;
+        assert_eq!(key.unwrap(), "wrong", "offline, say");
+        // Two words are no key: never kept, whatever is answered.
+        let key = settled_key("two words".into(), checked, answers(&[""])).await;
+        assert!(key.is_err());
+        let key = settled_key("two words".into(), checked, answers(&["right"])).await;
+        assert_eq!(key.unwrap(), "right");
+    }
 }

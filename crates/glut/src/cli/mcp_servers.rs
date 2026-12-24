@@ -8,10 +8,10 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
-use crate::mcp::config::{self, Adding, Origin, ServerConfig, ServerEntry};
+use crate::mcp::config::{self, Origin, ServerConfig, ServerEntry};
 use crate::mcp::keys::Signed;
 use crate::mcp::oauth::{self, Begun, SignedOut};
-use crate::mcp::{Client, Keys};
+use crate::mcp::{Client, Keys, line};
 
 /// The longest token or secret read: far above any server's, a stop for a file piped in by mistake.
 const MAX_SECRET_BYTES: u64 = 8 * 1024;
@@ -42,7 +42,8 @@ pub enum McpCommand {
     Add {
         /// The server's name.
         name: String,
-        /// A URL (https://…), or a command and its arguments after --.
+        /// A URL (https://…) with --header "Name: value" or --client-id after it, or after -- a command and its
+        /// arguments, variables before it: TOKEN=… npx some-server.
         #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
         what: Vec<String>,
     },
@@ -300,17 +301,10 @@ fn signed_out(name: &str, done: &SignedOut) -> String {
 }
 
 async fn add(home: &Path, name: &str, what: Vec<String>) -> Result<(), String> {
-    let adding = match what.as_slice() {
-        [url] if url.starts_with("https://") || url.starts_with("http://") => {
-            Adding::Http(url.clone())
-        }
-        [command, args @ ..] => Adding::Stdio {
-            command: command.clone(),
-            args: args.to_vec(),
-        },
-        [] => return Err(say!(mcp_add_what).to_owned()),
+    let Some(server) = line::read(&what, None) else {
+        return Err(say!(mcp_add_what).to_owned());
     };
-    config::add(home, name, adding).map_err(|err| err.to_string())?;
+    config::add_whole(home, name, &server).map_err(|err| err.to_string())?;
     println!("{}", say!(mcp_added, name = name));
     Ok(())
 }

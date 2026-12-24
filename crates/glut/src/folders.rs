@@ -254,15 +254,19 @@ pub fn check(
     home: &Path,
     deny_read: &[PathBuf],
 ) -> Result<Folder, String> {
-    let typed = typed.trim();
-    if typed.is_empty() {
-        return Err("name a folder".into());
-    }
     // `~` and the places whose files run are the user's, also where Glut's own home is moved.
     let home = &crate::permissions::settings::user_home_beside(home);
+    // A blank at its end belongs to a name only where such a folder is there.
+    let typed = match typed_path(typed, cwd, home).is_dir() {
+        true => typed,
+        false => typed.trim(),
+    };
+    if typed.trim().is_empty() {
+        return Err("name a folder".into());
+    }
     let real = typed_path(typed, cwd, home)
         .canonicalize()
-        .map_err(|err| format!("{typed}: {err}"))?;
+        .map_err(|err| not_there(typed, &err))?;
     if !real.is_dir() {
         return Err(format!("{typed} is no folder"));
     }
@@ -323,7 +327,7 @@ pub fn check_working(typed: &Path, home: &Path, deny_read: &[PathBuf]) -> Result
     let home = &crate::permissions::settings::user_home_beside(home);
     let real = typed
         .canonicalize()
-        .map_err(|err| format!("{shown}: {err}"))?;
+        .map_err(|err| not_there(&shown, &err))?;
     if !real.is_dir() {
         return Err(format!("{shown} is no folder"));
     }
@@ -335,6 +339,16 @@ pub fn check_working(typed: &Path, home: &Path, deny_read: &[PathBuf]) -> Result
     }
     refuse_reached(&shown, &real, &home, deny_read)?;
     Ok(real)
+}
+
+/// Why the folder typed as `typed` could not be found.
+fn not_there(typed: &str, err: &std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            format!("there is no folder {typed}")
+        }
+        _ => format!("{typed}: {err}"),
+    }
 }
 
 /// Why `real` (typed as `typed`) reaches a place no run's folder may: a secret, a place whose files run as programs, a
@@ -394,10 +408,8 @@ fn refuse_reached(
     }
     let protected = real.components().any(|component| match component {
         Component::Normal(name) => {
-            let name = name.to_string_lossy();
-            crate::tools::files::PROTECTED_DIRS
-                .iter()
-                .any(|dir| name.eq_ignore_ascii_case(dir))
+            let name = crate::sandbox::folded(&name.to_string_lossy());
+            crate::tools::files::PROTECTED_DIRS.contains(&name.as_str())
         }
         _ => false,
     });

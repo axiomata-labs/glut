@@ -12,10 +12,9 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::store::Session;
-pub use crate::text::{
-    Thinking, Tone, clean, cut, glut_note, hides, text_width, tokens_short, wrap,
-};
+pub use crate::text::{Thinking, Tone, clean, cut, glut_note, hides, tokens_short, wrap};
 use crate::theme;
+use glut_app::spoken::{self, Spoken};
 
 /// The tool that starts a subagent.
 const TASK: &str = "task";
@@ -299,13 +298,38 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// A message under the owner's role, read back as what it is: their words, what another agent said, what Glut told
+    /// the model of something they did.
+    fn push_spoken(&mut self, message: &str) {
+        match spoken::of(message) {
+            Spoken::Owner(words) => self.push(Kind::Owner(words.into_owned())),
+            Spoken::Ran(command, ran) => self.push(Kind::Tool {
+                id: String::new(),
+                name: "!".to_owned(),
+                target: clean(command),
+                state: if ran.ok {
+                    ToolState::Done
+                } else {
+                    ToolState::Failed
+                },
+                gate: None,
+                output: ran.output,
+                unfolded: false,
+                depth: 0,
+            }),
+            Spoken::Other(says, pane) => self.note(says, pane.map_or(Tone::Heed, Tone::Pane)),
+            Spoken::Told(says) => self.note(says, Tone::Quiet),
+            Spoken::Glut => {}
+        }
+    }
+
     /// `session`'s stream as it was: the owner's messages, the answers, a line for each tool call with its result.
     pub fn replay(&mut self, session: &Session) {
         for message in &session.conversation {
             match message.role {
                 Role::User => {
                     if let Some(text) = &message.content {
-                        self.push(Kind::Owner(text.clone()));
+                        self.push_spoken(text);
                         // Its images under the words, as they stood when it was sent (T46).
                         for image in &message.images {
                             self.push(Kind::Picture(image.clone()));
@@ -924,9 +948,10 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
         } => {
             let indent = "  ".repeat(*depth as usize);
             let (mark, mark_style) = match state {
-                ToolState::Running => ("●", theme::glow()),
+                // A ring that fills as the call is done: colour alone tells the two apart to some eyes only.
+                ToolState::Running => ("○", theme::glow()),
                 ToolState::Done => ("●", Style::default().fg(theme::c().fine)),
-                ToolState::Failed => ("●", Style::default().fg(theme::c().fault)),
+                ToolState::Failed => ("✗", Style::default().fg(theme::c().fault)),
                 ToolState::Refused => ("⊘", Style::default().fg(theme::c().fault)),
             };
             // The head is one line: the name and the gate's word cut first to what fits, the target gets the rest.
@@ -979,7 +1004,7 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
                 }
                 if shown.len() > most {
                     lines.push(Line::from(Span::styled(
-                        format!("{indent}  │ … {} more lines", shown.len() - most),
+                        format!("{indent}  │ {}", tr!(more_lines, n = shown.len() - most)),
                         theme::quiet().add_modifier(Modifier::ITALIC),
                     )));
                 }
@@ -1213,7 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_starts_at_a_dot_and_a_tool_says_how_it_went_by_its_dots_colour() {
+    fn an_answer_starts_at_a_dot_and_a_tool_says_how_it_went_by_its_mark() {
         let mut stream = Transcript::default();
         stream.push(Kind::Answer {
             text: "first line\n\nsecond".into(),
@@ -1246,11 +1271,13 @@ mod tests {
             render(&tool(state), 40, Thinking::Folded)
                 .into_iter()
                 .flat_map(|row| row.spans)
-                .find(|span| span.content.trim() == "●")
-                .map(|span| span.style.fg)
+                .find(|span| ["●", "○", "✗"].contains(&span.content.trim()))
+                .map(|span| (span.content.trim().to_owned(), span.style.fg))
         };
-        assert_eq!(dot(ToolState::Done), Some(Some(theme::c().fine)));
-        assert_eq!(dot(ToolState::Failed), Some(Some(theme::c().fault)));
+        let said = |mark: &str, color| Some((mark.to_owned(), Some(color)));
+        assert_eq!(dot(ToolState::Done), said("●", theme::c().fine));
+        assert_eq!(dot(ToolState::Failed), said("✗", theme::c().fault));
+        assert_eq!(dot(ToolState::Running).unwrap().0, "○");
     }
 
     #[test]

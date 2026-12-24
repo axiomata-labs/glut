@@ -4,17 +4,18 @@
 
 #[macro_use]
 extern crate glut_app;
+use glut_app::memory;
 use glut_app::texts;
 mod acp;
 mod agents;
 mod app;
 mod arena;
 mod background;
-mod bench;
+use glut_app::bench;
 use glut_app::branch;
 mod btw;
 use glut_app::choices;
-mod clean;
+use glut_app::clean;
 mod cli_help;
 mod commands;
 use glut_app::export;
@@ -24,7 +25,6 @@ mod footer;
 mod form;
 mod glimm;
 mod graphics;
-mod guides;
 mod helpbox;
 use glut_app::held;
 use glut_app::helpers;
@@ -38,16 +38,15 @@ use glut_app::linebreak;
 mod links;
 mod live;
 pub use glut_app::log;
-mod login;
+use glut_app::login;
 use glut_app::looping;
 mod manual;
 mod markdown;
-use glut_app::marks;
+use glut_app::mail;
 use glut_app::mcp;
-mod memory;
 mod meter;
 pub mod motion;
-mod news;
+use glut_app::news;
 mod notify;
 mod panes;
 mod paths;
@@ -57,12 +56,11 @@ mod plan;
 mod plugin_tab;
 use glut_app::prefs;
 use glut_app::projects;
-mod requests;
 mod review;
+use glut_app::roles;
 mod runs;
 use glut_app::said;
-mod schedule;
-mod scheduled;
+use glut_app::{schedule, scheduled};
 mod screen;
 mod scrollback;
 mod select;
@@ -71,19 +69,19 @@ use glut_app::sessions;
 pub mod setup;
 use glut_app::shell;
 use glut_app::store;
+use glut_app::team;
 use glut_app::tell;
 use glut_app::text;
 mod theme;
 mod tiles;
 mod todos;
 mod transcript;
-mod version;
+use glut_app::version;
 mod vi;
 mod view;
 use glut_app::warm;
 mod watch;
-use glut_app::who;
-mod worktree;
+use glut_app::worktree;
 
 pub use acp::serve as acp_serve;
 pub use clean::{
@@ -93,12 +91,12 @@ pub use cli_help::{localized as localized_cli, untranslated as untranslated_cli}
 pub use export::{Format as ExportFormat, headless as export_headless};
 pub use finder::headless as search_headless;
 pub use follow::{resolve as watched_log, watch};
+pub use glut_app::scheduled::{Command as ScheduleCommand, headless as schedule_headless};
 pub use host::{
     EngineChoice, Host, HostFuture, HostLink, Instructions, Launch, Log, Search, Servers, Signal,
     Standalone, State, Turn,
 };
 pub use panes::Switch;
-pub use scheduled::{Command as ScheduleCommand, headless as schedule_headless};
 pub use screen::{Open, restart_in, run, standalone, standalone_switching};
 pub use texts::force as force_language;
 

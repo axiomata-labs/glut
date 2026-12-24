@@ -35,7 +35,8 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
     Line(Line),
-    Folded(usize),
+    /// They stay at hand: a surface may unfold them.
+    Folded(Vec<Line>),
 }
 
 /// The most cells the middle's table may have (old lines × new lines): past it the middle shows as gone and come
@@ -205,19 +206,18 @@ pub fn folded(lines: Vec<Line>, context: usize) -> Vec<Piece> {
         before_gap.is_some_and(|gap| gap <= context) || after_gap.is_some_and(|gap| gap <= context)
     };
     let mut out = Vec::new();
-    let mut hidden = 0;
+    let mut hidden = Vec::new();
     for (at, line) in lines.into_iter().enumerate() {
         if line.change != Change::Same || near(at) {
-            if hidden > 0 {
-                out.push(Piece::Folded(hidden));
-                hidden = 0;
+            if !hidden.is_empty() {
+                out.push(Piece::Folded(std::mem::take(&mut hidden)));
             }
             out.push(Piece::Line(line));
         } else {
-            hidden += 1;
+            hidden.push(line);
         }
     }
-    if hidden > 0 {
+    if !hidden.is_empty() {
         out.push(Piece::Folded(hidden));
     }
     out
@@ -273,8 +273,12 @@ mod tests {
         let old: String = (1..=20).map(|n| format!("{n}\n")).collect();
         let new = old.replace("10\n", "ten\n");
         let pieces = folded(lines(Some(&old), &new), 2);
-        assert_eq!(pieces.first(), Some(&Piece::Folded(7)));
-        assert_eq!(pieces.last(), Some(&Piece::Folded(8)));
+        let hidden = |piece: Option<&Piece>| match piece {
+            Some(Piece::Folded(lines)) => lines.len(),
+            _ => 0,
+        };
+        assert_eq!(hidden(pieces.first()), 7);
+        assert_eq!(hidden(pieces.last()), 8);
         assert_eq!(pieces.len(), 1 + 2 + 2 + 2 + 1);
     }
 

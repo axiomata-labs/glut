@@ -3,6 +3,7 @@
 //! provider) gets its endpoint from here; a host that passes its own endpoint never comes here (P7).
 
 pub mod catalog;
+pub mod change;
 pub mod models;
 pub mod openrouter;
 pub mod routing;
@@ -676,6 +677,20 @@ where
 ///
 /// A message when there is no such provider, or it takes a key, or the file cannot be read or written.
 pub fn signing(home: &Path, id: &str) -> Result<String, String> {
+    signing_in(home, id, true)
+}
+
+/// The account [`signing`] names, with nothing written: before the browser came back, for a sign-in called off leaves
+/// no provider behind.
+///
+/// # Errors
+///
+/// As for [`signing`].
+pub fn signing_account(home: &Path, id: &str) -> Result<String, String> {
+    signing_in(home, id, false)
+}
+
+fn signing_in(home: &Path, id: &str, adds: bool) -> Result<String, String> {
     let mut providers = Providers::load(home).map_err(|err| err.to_string())?;
     if !providers.providers.contains_key(id) {
         let known = catalog::known(id)
@@ -695,7 +710,9 @@ pub fn signing(home: &Path, id: &str) -> Result<String, String> {
         if first || providers.default.is_none() {
             providers.default = Some(id.to_owned());
         }
-        providers.save(home).map_err(|err| err.to_string())?;
+        if adds {
+            providers.save(home).map_err(|err| err.to_string())?;
+        }
     }
     let entry = &providers.providers[id];
     if !entry.signs_in() {
@@ -1412,5 +1429,28 @@ mod tests {
         );
         let missing = key_change(&from_env, Some("nonesuch"), |_| None).unwrap_err();
         assert!(missing.contains("no provider nonesuch"), "{missing}");
+    }
+
+    /// A sign-in that is called off leaves no provider behind.
+    #[test]
+    fn a_sign_in_asks_for_its_account_before_anything_is_written() {
+        let home = home_of("signing");
+        assert_eq!(
+            signing_account(&home, "chatgpt"),
+            signing(&home_of("other"), "chatgpt")
+        );
+        assert!(!Providers::path(&home).exists());
+        assert!(
+            signing_account(&home, "openrouter").is_err(),
+            "it takes a key"
+        );
+        signing(&home, "chatgpt").unwrap();
+        assert!(
+            Providers::load(&home)
+                .unwrap()
+                .providers
+                .contains_key("chatgpt")
+        );
+        std::fs::remove_dir_all(&home).ok();
     }
 }

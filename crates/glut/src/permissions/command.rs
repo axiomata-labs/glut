@@ -330,11 +330,7 @@ fn analyze_at(command: &str, depth: usize) -> Analysis {
 /// tool could take as a separator (`/`, `=`, `:`, `,`, …) separates components here.
 pub fn names_protected(path: &str) -> bool {
     path.split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-')))
-        .any(|component| {
-            PROTECTED_NAMES
-                .iter()
-                .any(|name| component.eq_ignore_ascii_case(name))
-        })
+        .any(|component| PROTECTED_NAMES.contains(&crate::sandbox::folded(component).as_str()))
 }
 
 /// What a glob may expand to, as far as protected names go.
@@ -445,9 +441,7 @@ fn glob_hits_protected(folder: &Path, word: &str) -> bool {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         matcher.is_match(name.as_ref())
-            && PROTECTED_NAMES
-                .iter()
-                .any(|protected| name.eq_ignore_ascii_case(protected))
+            && PROTECTED_NAMES.contains(&crate::sandbox::folded(&name).as_str())
     })
 }
 
@@ -1057,6 +1051,7 @@ mod tests {
             "rsync x host:.git",
             "tar --exclude=a,.git c .",
             "echo x > .cargo/config.toml",
+            "echo x > .v\u{17F}code/tasks.json",
         ] {
             assert!(analyze(command).protected, "{command:?}");
         }

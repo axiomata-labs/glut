@@ -77,7 +77,7 @@ pub fn draw_panes(frame: &mut Frame, panes: &mut crate::panes::Panes) {
         .iter()
         .filter(|pane| {
             // A message held in a background agent waits for an Enter no screen shows (T36e).
-            pane.app.waits_for_owner() || (pane.background && !pane.app.held.is_empty())
+            pane.app.waits_for_owner() || (pane.background && !pane.app.mail.held().is_empty())
         })
         .map(|pane| {
             let said = match (&pane.name, pane.background) {
@@ -512,6 +512,7 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
             let (target, under) = match said {
                 Some((line, quietly)) => {
                     let together = format!("{}\n{line}", open.request.target);
+                    let together = glut_app::text::revealed_lines(&together);
                     let mut rows = glut_app::ask::rows(&together, width, most);
                     let own = wrap(&line, width).len();
                     // Cut short, the rows end in the text's tail: that much of the line at most.
@@ -1568,7 +1569,7 @@ pub(crate) fn keychain_rows(
     width: usize,
     most: usize,
 ) -> Vec<String> {
-    let rows = wrap(&open.request.target, width);
+    let rows = wrap(&glut_app::text::revealed_lines(&open.request.target), width);
     // Wrapped anew (the window resized): what was seen counts afresh.
     if rows.len() != open.rows {
         open.rows = rows.len();
@@ -1611,7 +1612,7 @@ fn draw_input(
     // apart from a message while it is still being typed (`! glut` is not one and stays plain). A secret, a sign-in
     // or the search in the input's place hides the line, and the warning with it.
     let command = if app.secret.is_none() && app.opening.is_none() && app.search.is_none() {
-        crate::app::owners_command(&app.input.text())
+        crate::shell::owners_command(&app.input.text())
     } else {
         None
     };
@@ -1659,11 +1660,12 @@ fn draw_input(
         return;
     }
     // A sign-in's address waits for the owner's word to open it (T56).
-    if app.opening.is_some() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(tr!(mcp_open_ask), theme::glow())),
-            text,
-        );
+    if let Some(opening) = &app.opening {
+        let asks = match &opening.what {
+            glut_app::mcp::Opens::Address(_) => tr!(mcp_open_ask),
+            glut_app::mcp::Opens::Server(_) => tr!(mcp_allow_ask),
+        };
+        frame.render_widget(Paragraph::new(Span::styled(asks, theme::glow())), text);
         return;
     }
     // The search takes the input's place while it is open; the input waits below it, unchanged.
@@ -1846,8 +1848,8 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
         segments.push(Segment::hued(role.clone(), theme::c().syntax.kind, 0));
     }
     // T64c: the owner's editor Glut is connected to.
-    if let Some(bridge) = &app.ide {
-        let name = footer_name(&crate::transcript::clean(&bridge.found.ide));
+    if let Some(name) = app.ide.name() {
+        let name = footer_name(&name);
         segments.push(Segment::hued(
             tr!(ide_footer, ide = name),
             theme::c().fine,
@@ -1950,7 +1952,7 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
         }
     } else if let Some(toast) = app.toast().filter(|_| app.ask.is_none()) {
         toast.to_owned()
-    } else if let Some((alone, _)) = crate::app::owners_command(&app.input.text()) {
+    } else if let Some((alone, _)) = crate::shell::owners_command(&app.input.text()) {
         if alone {
             tr!(hint_shell_alone).to_owned()
         } else {
@@ -2243,7 +2245,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 3);
         if todos.fault.is_none() {
             let mut spots = Vec::new();
-            for (pick, line) in todos.lines(width + 1, room) {
+            for (pick, line) in crate::todos::Lines::lines(todos, width + 1, room) {
                 if let Some(pick) = pick {
                     spots.push((lines.len(), crate::app::PanelSpot::Todo(pick)));
                 }
@@ -2258,17 +2260,10 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     if app.tab == Tab::Gate {
         lines.push(Line::default());
-        let (mode, sandbox, granted, rules) = app.guard_facts();
-        let guard = crate::watch::Guard {
-            mode: &mode,
-            sandbox,
-            limits: app.parts.config.refusals,
-            granted: &granted,
-            rules,
-        };
+        let guard = crate::watch::Guard::of(&app.parts);
         // The last row is the panel's hint.
         let room = usize::from(area.height).saturating_sub(lines.len() + 2);
-        let body = app.watch.lines(&guard, width + 2, PANEL_BODY_MOST);
+        let body = crate::watch::Lines::lines(&app.watch, &guard, width + 2, PANEL_BODY_MOST);
         lines.extend(scrolled(body, &mut app.panel_scroll, room));
         lines.push(Line::default());
         lines.extend(panel_keys(app, width));

@@ -16,7 +16,7 @@ categories = ["development-tools"]
 dev-keys = ["glut/dev-keys"]
 # What another crate's tests need of this one's (a session's parts made for a test, the catalogs' checks); never on in
 # a build for others.
-testing = []
+testing = ["dep:sha2"]
 
 [dependencies]
 glut = { version = "0.2.1", path = "../glut" }
@@ -24,6 +24,8 @@ glut = { version = "0.2.1", path = "../glut" }
 axiomata-files.workspace = true
 # The repository a session belongs to (`projects::of`).
 axiomata-projects.workspace = true
+# `glut schedule`'s words, the same in the terminal, in a session's field and where launchd starts a plan.
+clap.workspace = true
 # An owner's `!cmd` in a process group of its own, stopped as a whole (as Glut's shell tool does).
 rustix = { workspace = true, features = ["process", "event"] }
 # Unix sockets: Glut windows on this machine talk to each other (T83, `sessions.rs`).
@@ -32,9 +34,16 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 unicode-width.workspace = true
+# A letter and its marks as one character, for the search (in the tree already, by way of `url`).
+icu_normalizer = "2.1"
+# For tests alone (`testing`): the hash a test plugin's manifest names.
+sha2 = { workspace = true, optional = true }
+# Once a day the newest version's number from glut-ai.com (#159): the same client and TLS as the library's.
+reqwest = { workspace = true, features = ["rustls-tls", "rustls-tls-native-roots"] }
 # `html` for `/export`'s page (T54).
 pulldown-cmark = { workspace = true, features = ["html"] }
 
 [dev-dependencies]
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.
 glut = { path = "../glut", features = ["dev-keys"] }
+sha2.workspace = true

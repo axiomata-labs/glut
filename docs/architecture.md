@@ -105,7 +105,7 @@ Below are the parts of the diagram in the order they act.
   (`providers::secrets`).
 - **Gate.** `permissions::Gate` judges every call from the `Access` that the tool's `access()` reports. The order is:
   deny, ask and allow rules (Claude Code's rule syntax, `RuleSet`), then what a command is (`permissions::kinds`: a
-  listed reader runs in every mode, a heavy command is asked even in `auto`), then the `Mode` (`default`,
+  listed reader runs in every mode; `permissions::loss`: what `auto` still asks about), then the `Mode` (`default`,
   `accept_edits`, `plan`, `dont_ask`, `auto`). An optional `Judge` may only declare a command a reader. The `Asker`
   answers whatever is still open. `allowed-tools` lists and roles can only narrow the gate. `build_gate` builds a gate
   from the settings files.
@@ -213,14 +213,15 @@ run.
 - `skills/`, `agents/`, `commands/`, `AGENTS.md`: the owner's skills, named agents, slash commands and global guide.
 - `memory/<project>/`: a project's memory (in `~/.claude/projects/` instead when Claude Code already keeps one).
 - `runs/`: the journals of unfinished runs.
-- `snapshots/`: the shadow git stores for `glut undo`.
+- `snapshots/`: the shadow git stores for `glut undo`, each with `aside/<run>/<step>/`: what a command took that no
+  snapshot holds (`snapshot/aside.rs`).
 - `lean.jsonl`: the savings counted for `glut gain`.
 - `sessions/`, `results/`, `images/`, `exports/`: the kept TUI sessions, their relocated long results, images and
   exports.
 - `sessions.open/`: a lock per session that is open (`held.rs`); `session-marks.json`: names and pins (`marks.rs`).
 - `sessions.d/`: the window sockets.
 - `schedules.json`, `schedules/`: the plans and their run logs.
-- `arena/`: the bench tasks, the checks, and the arena copies with their stores.
+- `arena/`: the bench tasks, the folders they start from (`starts/`), the checks, and the arena copies with their stores.
 - `ide/`: the editor plugins' port files.
 - `plugins/`: the installed plugins (`<id>/state.json`, `<id>/versions/`, `<id>/data/`, `<id>/glut-allowed.json`). No
   command Glut runs may write here, and `glut clean` never removes a plugin.

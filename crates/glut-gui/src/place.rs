@@ -44,7 +44,7 @@ impl Place {
 
     /// The place kept below `home`, if one whole is.
     pub fn read(home: &Path) -> Option<Self> {
-        let values = look::values(home);
+        let values = look::values(home).ok()?;
         let place = values.get(WINDOW)?;
         #[expect(
             clippy::cast_possible_truncation,
@@ -78,7 +78,7 @@ impl Place {
         if let Some(screen) = &self.screen {
             place.insert("screen".to_owned(), json!(screen));
         }
-        let mut values = look::values(home);
+        let mut values = look::values(home)?;
         values.insert(WINDOW.to_owned(), Value::Object(place));
         look::write(home, values)
     }
@@ -143,7 +143,7 @@ mod tests {
         left.save(&home).expect("kept");
         assert_eq!(Place::read(&home), Some(left));
         assert_eq!(Look::read(&home), Look::default());
-        let mut values = look::values(&home);
+        let mut values = look::values(&home).expect("readable");
         values.insert("window".to_owned(), serde_json::json!({"x": 1}));
         look::write(&home, values).expect("kept");
         assert_eq!(Place::read(&home), None, "half a place is none");

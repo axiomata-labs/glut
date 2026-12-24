@@ -5,6 +5,7 @@
 /bg as <role> — 它扮演一个角色，并以该角色命名
 /bg here — 它在此文件夹中工作
 /bg tree [branch] — 它在一个新的 Worktree 中工作
+/bg <task> — 立即在此文件夹中开始任务；--tree 为它新建 Worktree，as <role> 指定角色
 
 /send <name> 给它工作，/peek <name> 读取它的流，/show <name> 把它调到前台，/close <name> 结束它。每个代理各自工作、各自计费：在一个窗口内启动第七个之前，Glut 会询问一次。⌃X B 启动一个并选择其角色，⌃X A 列出它们。
 

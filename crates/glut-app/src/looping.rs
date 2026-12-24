@@ -3,13 +3,17 @@
 //! never overlap. The screen keeps each loop with its pane ([`Loop`]) and starts the rounds; the agent's model may end
 //! its loop with the tool `end_loop` once the goal is reached ([`EndLoop`]), which only a loop's own model is offered.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use glut::ToolSpec;
 use glut::permissions::Access;
+use glut::providers::catalog::{Known, Plan};
 use glut::tools::{CallContext, Tool, ToolFuture};
 use serde_json::{Value, json};
+
+use crate::prefs::{self, Prefs};
 
 /// The tool's name, as the rules and `glut::LOOP_TOOL` know it.
 pub const NAME: &str = glut::LOOP_TOOL;
@@ -151,6 +155,79 @@ pub fn parse(rest: &str) -> Result<Command, String> {
     }))
 }
 
+/// What `/loop rounds`, `budget` and `tokens` say — the limit there is, or the one kept from now on in `home`, the
+/// owner's `settings` below it —, and whether something was kept. `None` for what is no limit; `plan`: the session runs
+/// on a subscription.
+pub fn limit(
+    command: &Command,
+    home: &Path,
+    settings: glut::permissions::settings::LoopSection,
+    plan: bool,
+) -> Option<Result<(String, bool), String>> {
+    let now = |plan| Limits::of(&Prefs::load(home), settings, plan);
+    let said = match command {
+        Command::Rounds(None) => tr!(loop_rounds_now, n = now(plan).rounds),
+        Command::Budget(None) => {
+            tr!(loop_budget_now, usd = glut::lang::usd(now(plan).max_usd, 2))
+        }
+        Command::Tokens(None) => {
+            let most = now(true).max_tokens.unwrap_or_default();
+            tr!(loop_tokens_now, n = tokens_shown(most))
+        }
+        Command::Rounds(Some(n)) => {
+            let kept = prefs::set_loop_rounds(home, *n);
+            return Some(kept.map(|()| (tr!(loop_rounds_set, n = n), true)));
+        }
+        Command::Budget(Some(usd)) => {
+            let kept = prefs::set_loop_max_usd(home, *usd);
+            return Some(
+                kept.map(|()| (tr!(loop_budget_set, usd = glut::lang::usd(*usd, 2)), true)),
+            );
+        }
+        Command::Tokens(Some(n)) => {
+            let kept = prefs::set_loop_max_tokens(home, *n);
+            return Some(kept.map(|()| (tr!(loop_tokens_set, n = tokens_shown(*n)), true)));
+        }
+        Command::List | Command::Start(_) | Command::Stop(_) => return None,
+    };
+    Some(Ok((said, false)))
+}
+
+/// The role a loop plays that was `asked` for in a session playing `ours`. A role narrows: a loop of a session that
+/// plays one plays it too, never another.
+///
+/// # Errors
+///
+/// Another role was asked for.
+pub fn role_of(asked: Option<String>, ours: Option<String>) -> Result<Option<String>, String> {
+    match (asked, ours) {
+        (Some(theirs), Some(ours)) if theirs != ours => Err(tr!(loop_role_kept, role = ours)),
+        (theirs, ours) => Ok(theirs.or(ours)),
+    }
+}
+
+/// `said`, that a loop with `limits` starts, with what the owner must know of where it ends: on the subscription
+/// `plan` its tokens end it, and without prices only its rounds do.
+pub fn starts(said: String, limits: Limits, plan: Option<&'static Known>, priced: bool) -> String {
+    let Some(known) = plan else {
+        return if priced {
+            said
+        } else {
+            tr!(clause_join, first = said, second = tr!(loop_uncounted))
+        };
+    };
+    let max = tokens_shown(limits.max_tokens.unwrap_or_default());
+    let on_plan = tr!(loop_on_plan, name = known.name, max = max);
+    let said = tr!(clause_join, first = said, second = on_plan);
+    // Its terms allow interactive use only: the owner's decision, said (PV4 Q8).
+    if known.plan == Plan::InteractiveOnly {
+        let terms = tr!(plan_interactive_only, name = known.name);
+        tr!(clause_join, first = said, second = terms)
+    } else {
+        said
+    }
+}
+
 /// Whether a round may run `task`: a message, or a command of [`COMMANDS`] — its name read as `App::command` reads
 /// it, up to the first space.
 ///
@@ -182,7 +259,7 @@ fn usable_tokens(tokens: u64) -> bool {
     (1..=MOST_TOKENS).contains(&tokens)
 }
 
-/// A count of tokens as written: `500000`, `500k`, `5M`, `1.5m`.
+/// A count of tokens as written: `500000`, `500k`, `5M`, `1.5m`, `1,5m`.
 pub fn count(word: &str) -> Option<u64> {
     let word = word.trim();
     let (number, by) = match word.char_indices().last()? {
@@ -190,15 +267,25 @@ pub fn count(word: &str) -> Option<u64> {
         (at, 'm' | 'M') => (&word[..at], 1_000_000.0),
         _ => (word, 1.0),
     };
+    // Before a unit a comma is a decimal, as half of the languages write it — but before three digits, where it may
+    // part thousands as well: read wrong, the budget would be a thousandth of what the owner meant.
+    let parts_thousands = number
+        .split_once(',')
+        .is_some_and(|(_, after)| after.len() == 3);
+    let number = if by > 1.0 && !parts_thousands {
+        number.replacen(',', ".", 1)
+    } else {
+        number.to_owned()
+    };
     let value = number.parse::<f64>().ok()? * by;
     (value.is_finite() && value >= 1.0 && value <= MOST_TOKENS as f64).then(|| value.round() as u64)
 }
 
-/// A count of tokens as the owner reads it: `5M`, `1.5M`, `500k`.
+/// A count of tokens as the owner reads it, in their language: `5M`, `1.5M`, `500k`.
 pub fn tokens_shown(tokens: u64) -> String {
     let trimmed = |value: f64| {
-        let text = format!("{value:.1}");
-        text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+        let digits = usize::from((value * 10.0).round() % 10.0 != 0.0);
+        glut::lang::decimal(value, digits)
     };
     if tokens >= 1_000_000 {
         format!("{}M", trimmed(tokens as f64 / 1e6))
@@ -273,7 +360,7 @@ pub struct Limits {
 impl Limits {
     /// The limits of a loop; `plan`: it runs on a subscription, and its tokens count too.
     pub fn of(
-        prefs: &crate::prefs::Prefs,
+        prefs: &Prefs,
         settings: glut::permissions::settings::LoopSection,
         plan: bool,
     ) -> Self {
@@ -384,6 +471,13 @@ impl Loop {
             link,
             began: Instant::now(),
         }
+    }
+
+    /// The next rounds run in another session, whose `end_loop` this `link` is: a fresh round's.
+    pub fn moves(&mut self, link: Arc<Link>) {
+        self.link.stop();
+        link.start(&self.asked, self.limits);
+        self.link = link;
     }
 
     /// Whether a round runs.
@@ -843,6 +937,10 @@ mod tests {
         assert_eq!(parse("tokens").unwrap(), Command::Tokens(None));
         assert!(parse("tokens lots").is_err());
         assert_eq!(tokens_shown(5_000_000), "5M");
+        assert_eq!(count("1,5m"), Some(1_500_000));
+        for both in ["500,000", "1,000k", "1,500m"] {
+            assert_eq!(count(both), None, "{both}: thousands or a decimal?");
+        }
         assert_eq!(tokens_shown(1_500_000), "1.5M");
         assert_eq!(tokens_shown(600), "600");
         assert_eq!(tokens_shown(42_000), "42k");

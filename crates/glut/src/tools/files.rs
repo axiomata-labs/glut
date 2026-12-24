@@ -58,10 +58,10 @@ pub(crate) const PROTECTED_DIRS: [&str; 11] = [
 /// `.envrc` runs when the owner next enters the folder (direnv).
 const PROTECTED_FILES: [&str; 3] = [".mcp.json", "opencode.json", ".envrc"];
 
-/// Refuses a path whose folders include one of `dirs`, or whose name is one of `files` — whatever its case: macOS
-/// volumes do not tell `.git` from `.GIT`.
+/// Refuses a path whose folders include one of `dirs`, or whose name is one of `files` — folded as the disk folds
+/// them: macOS volumes do not tell `.git` from `.GIT`, nor `.vscode` from `.vſcode`.
 fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
-    let is = |part: &str, names: &[&str]| names.iter().any(|name| part.eq_ignore_ascii_case(name));
+    let is = |part: &str, names: &[&str]| names.contains(&crate::sandbox::folded(part).as_str());
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.iter().any(|part| is(part, dirs)) || parts.last().is_some_and(|name| is(name, files)) {
         return Err(format!("{path} is protected: the run may not touch it"));
@@ -88,7 +88,12 @@ fn real_path(root: &Root, path: &str) -> String {
     {
         Some(inside) => {
             let rest = full.strip_prefix(existing).unwrap_or(Path::new(""));
-            let joined = inside.join(rest);
+            // Joined with nothing a path ends in `/`: a folder's does, a rule `News/**` holds for a search of it — a
+            // file's names none then, on Linux.
+            let joined = match rest.as_os_str().is_empty() && !existing.is_dir() {
+                true => inside,
+                false => inside.join(rest),
+            };
             let text = joined.to_string_lossy();
             if text.is_empty() {
                 ".".to_owned()
@@ -1097,7 +1102,8 @@ mod tests {
     }
 
     /// glut-round W8: a search is judged as a read of its glob's fixed folder, so `Read(News/**)` lets a skill search
-    /// `News/` — and only `News/`: a search of the whole folder, one that steps up and the rest of the tree are refused.
+    /// `News/` — and only `News/`: a search of the whole folder, one that steps up and the rest of the tree are
+    /// refused.
     #[tokio::test]
     async fn a_search_is_a_read_of_the_folder_its_glob_stays_in() {
         use crate::permissions::{Gate, Mode, Nobody, Rule, RuleSet};
@@ -1542,7 +1548,14 @@ mod tests {
         let (dir, tools) = setup();
         std::fs::create_dir_all(dir.join(".glut")).unwrap();
         std::os::unix::fs::symlink(dir.join(".glut"), dir.join("docs")).unwrap();
-        for path in [".GLUT/settings.json", ".Git/config", "docs/settings.json"] {
+        for path in [
+            ".GLUT/settings.json",
+            ".Git/config",
+            "docs/settings.json",
+            // No `.vscode` stands there yet that the path would lead to: the disk opens this one by that name.
+            ".v\u{17F}code/settings.json",
+            "sub/.hu\u{17F}\u{212A}y/pre-commit",
+        ] {
             let (ok, text) = tools
                 .call(
                     "write_file",
@@ -1552,6 +1565,7 @@ mod tests {
             assert!(!ok && text.contains("protected"), "{path}: {text}");
         }
         assert!(!dir.join(".glut/settings.json").exists());
+        assert!(!dir.join(".v\u{17F}code").exists() && !dir.join("sub").exists());
     }
 
     /// Allows, after giving the owner's own text as an editor's changed diff would (T91).
@@ -1936,5 +1950,20 @@ mod tests {
             .await;
         assert!(!ok && text.contains("no longer the folder"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file there is and one still to be made are named the same way, and only a folder ends in `/`.
+    #[test]
+    fn the_real_path_of_a_file_ends_with_its_name() {
+        let (dir, _) = setup();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "a").unwrap();
+        let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
+        for path in ["src/a.rs", "src/new/b.rs"] {
+            assert_eq!(real_path(&root, path), path);
+        }
+        assert_eq!(real_path(&root, "src"), "src/");
+        assert_eq!(real_path(&root, "."), ".");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

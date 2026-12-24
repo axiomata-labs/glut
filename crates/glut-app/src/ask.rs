@@ -9,7 +9,7 @@ use glut::permissions::{Answer, AskRequest};
 use serde_json::Value;
 
 use crate::session::Parts;
-use crate::text::{clean, cut, wrap};
+use crate::text::{clean, cut, revealed_lines, wrap};
 
 /// How long a question must stand before a key or a click answers it: a key meant for the input, or a click on
 /// what was there a moment ago, must not answer what the owner has not seen.
@@ -37,6 +37,12 @@ impl Settle {
     /// The card was out of view, or another took its place: the time counts anew from when it is drawn again.
     pub fn restart(&mut self) {
         self.since = None;
+    }
+
+    /// The card stood long enough, for a test that does not wait.
+    #[doc(hidden)]
+    pub fn settle_now(&mut self) {
+        self.since = Instant::now().checked_sub(2 * SETTLE);
     }
 
     /// Whether the card has stood long enough to be answered.
@@ -78,9 +84,10 @@ pub fn allows(key: Key) -> bool {
 }
 
 /// What a card shows of its target in `most` rows of `width` cells: all of it, or its head, how much is left out, and
-/// its tail — the end of a long command is where a harmless start hides what it really does.
+/// its tail — the end of a long command is where a harmless start hides what it really does. What draws as nothing is
+/// named: the owner's yes covers it too.
 pub fn rows(target: &str, width: usize, most: usize) -> Vec<String> {
-    let rows = wrap(target, width);
+    let rows = wrap(&revealed_lines(target), width);
     if rows.len() <= most {
         return rows;
     }
@@ -94,6 +101,12 @@ pub fn rows(target: &str, width: usize, most: usize) -> Vec<String> {
 /// A long target in at most `most` characters, cleaned: its head, a mark where its middle was left out, and its last
 /// [`TAIL_CHARS`] — for a surface that cuts by characters, not rows.
 pub fn head_and_tail(target: &str, most: usize) -> String {
+    head_and_tail_of(target, most, target.chars().count())
+}
+
+/// As [`head_and_tail`], for a text that is itself what is left of one `whole` characters long: how much is missing is
+/// said of that.
+pub fn head_and_tail_of(target: &str, most: usize, whole: usize) -> String {
     let count = target.chars().count();
     if count <= most {
         return clean(target);
@@ -105,7 +118,7 @@ pub fn head_and_tail(target: &str, most: usize) -> String {
     format!(
         "{}\n{}\n{}",
         clean(&first),
-        tr!(more_chars, n = count - head - tail),
+        tr!(more_chars, n = whole.max(count) - head - tail),
         clean(&last)
     )
 }
@@ -120,7 +133,8 @@ pub fn why(reason: &str) -> Option<String> {
     let only_the_mode = reason
         .strip_prefix("mode ")
         .is_some_and(|mode| !mode.contains(' '));
-    let line = one_line(&glut::permissions::printable(reason), WHY_CHARS);
+    let told = crate::reasons::told(reason);
+    let line = one_line(&glut::permissions::printable(&told), WHY_CHARS);
     (!only_the_mode && !line.is_empty()).then_some(line)
 }
 
@@ -142,6 +156,13 @@ pub struct Proposed {
     pub new: String,
 }
 
+/// Whether a call with `args` is the one a question about `target` asks of.
+pub fn names(args: &Value, target: &str) -> bool {
+    args.get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| path.trim().trim_start_matches("./") == target)
+}
+
 /// The change an asked `edit_file` or `write_file` would make (T64c): the call found by its tool and its path — the
 /// gate's whole arguments while the question is open, else exactly one of `earlier` (calls of the turn, as their
 /// events carried them) —, the file read as `edit_file` reads it (inside the working folder, through its guard,
@@ -155,12 +176,7 @@ pub fn proposed(
     if !matches!(request.tool.as_str(), "edit_file" | "write_file") {
         return None;
     }
-    let plain = |path: &str| path.trim().trim_start_matches("./").to_owned();
-    let names_target = |args: &Value| {
-        args.get("path")
-            .and_then(Value::as_str)
-            .is_some_and(|path| plain(path) == request.target)
-    };
+    let names_target = |args: &Value| names(args, &request.target);
     // T91: the gate holds the asked call's whole arguments while the question is open; the call's event carries them
     // cut, so it is only the way back for a gate that holds none.
     let gate = parts.tools.gate();
@@ -205,6 +221,46 @@ pub fn proposed(
         }
     };
     Some(Proposed { old, new })
+}
+
+/// The tool that renames: its question's name.
+const LSP: &str = "lsp";
+
+/// What a rename's question shows beside it, while it is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renamed {
+    /// Every file it changes: its path, its text as it is, and as the rename would leave it.
+    Files(Vec<(String, String, String)>),
+    /// More files than are shown one by one.
+    TooMany,
+}
+
+/// The files the rename asked about would change (T91), as the run read them through the folder's guard. `None` where
+/// it holds none, one is held back by a read rule or lies outside the folder: then nothing is shown of any.
+pub fn renamed(parts: &Parts, request: &AskRequest) -> Option<Renamed> {
+    // While another question waits beside the rename's, the gate still holds the rename.
+    if request.tool != LSP {
+        return None;
+    }
+    let gate = parts.tools.gate()?;
+    let shown = gate.asked_rename()?;
+    let Some(files) = shown.get("rename").and_then(Value::as_array) else {
+        let too_many = shown.get("tooMany").and_then(Value::as_bool) == Some(true);
+        return too_many.then_some(Renamed::TooMany);
+    };
+    let text =
+        |file: &Value, field: &str| file.get(field).and_then(Value::as_str).map(str::to_owned);
+    files
+        .iter()
+        .map(|file| {
+            let path = text(file, "path")?;
+            if gate.read_held_back(&path) || path.starts_with(['/', '~']) {
+                return None;
+            }
+            Some((path, text(file, "oldText")?, text(file, "newText")?))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Renamed::Files)
 }
 
 #[cfg(test)]

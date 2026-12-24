@@ -42,7 +42,7 @@ pub const MOST_PATHS: usize = 16;
 const MOST_NAME: usize = 40;
 
 /// Who sent a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum By {
     /// The owner, with `/send` in the other window: it goes in at once.
@@ -50,11 +50,12 @@ pub enum By {
     /// The other window's model, with `tell`.
     Model,
     /// The other window telling that a turn asked about ended (Q8).
+    #[default]
     Notice,
 }
 
 /// A message to a pane of another window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Letter {
     /// The sender's address (`axiomata-glut-cf`, `axiomata-glut-cf/2`).
     pub from: String,
@@ -122,6 +123,18 @@ pub struct Card {
     /// It takes no messages from outside (`/sessions off`).
     pub off: bool,
     pub seats: Vec<Seat>,
+    /// Where its agents work, said even where it takes no messages: another window lets those folders be. Compared,
+    /// never shown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Place>,
+}
+
+/// A folder one of a window's agents works in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub folder: PathBuf,
+    /// Something runs there now.
+    pub works: bool,
 }
 
 /// What one window asks another.
@@ -397,6 +410,7 @@ fn checked(mut card: Card) -> Option<Card> {
     if card.seats.len() > MOST_SEATS {
         return None;
     }
+    card.places.truncate(MOST_SEATS);
     let short = |text: &str| text.chars().count() <= MOST_FIELD;
     for seat in &mut card.seats {
         check_address(&seat.address).ok()?;
@@ -630,6 +644,7 @@ pub fn fake_window(link: &Link, name: &str) -> mpsc::UnboundedReceiver<Letter> {
                         name: name.clone(),
                         off: false,
                         seats: Vec::new(),
+                        places: Vec::new(),
                     }),
                     sent: None,
                 },
@@ -678,6 +693,7 @@ mod tests {
             name: "w-ab".into(),
             off: false,
             seats: vec![long],
+            places: Vec::new(),
         })
         .expect("a long branch keeps the card");
         let seat = &card.seats[0];
@@ -737,6 +753,7 @@ mod tests {
                             name: "beta-xy".into(),
                             off: false,
                             seats: Vec::new(),
+                            places: Vec::new(),
                         }),
                         sent: None,
                     },

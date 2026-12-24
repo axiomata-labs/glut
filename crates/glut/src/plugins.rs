@@ -11,8 +11,8 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axiomata_plugin::semver::Version;
@@ -158,13 +158,6 @@ struct Allowances {
 /// it at the install); none where it does not read.
 fn current_code(root: &std::path::Path, id: &str) -> Option<String> {
     let folder = root.join(id);
-    let small = |path: PathBuf| -> Option<Value> {
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > ALLOWED_BYTES {
-            return None;
-        }
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-    };
     let state = small(folder.join("state.json"))?;
     let current = state.get("current")?.as_str()?;
     // A version is a folder's name: only one that reads as a version, never `..`.
@@ -316,32 +309,95 @@ pub fn log() -> Vec<String> {
         .collect()
 }
 
-/// The owner's plugins (`~/.glut/plugins`), opened once for the whole process: every session shares one engine,
-/// so a plugin changed from another Glut is seen at this one's next start (P4: never during a run). None while the
+/// The owner's plugins (`~/.glut/plugins`) for a session that begins: sessions share one engine for as long as no
+/// plugin changes. After a change — made here, in another Glut or with `glut plugin` — the next session gets them
+/// opened anew, while those already running keep the ones they began with (P4: never during a run). None while the
 /// folder does not exist — nothing is started for an owner without plugins — and where the engine cannot start.
 /// Blocks while the engine starts: call it where a thread may wait.
 pub fn owners() -> Option<Arc<Plugins>> {
-    static OWNERS: OnceLock<Option<Arc<Plugins>>> = OnceLock::new();
+    static OWNERS: std::sync::Mutex<Option<Opened>> = std::sync::Mutex::new(None);
     let root = root(&crate::permissions::settings::home_dir().ok()?);
     if !root.is_dir() {
         return None;
     }
-    let plugins = OWNERS
-        .get_or_init(|| {
-            let log: LogSink =
-                Arc::new(|id, level, line| note(&format!("{id}: {level:?}: {line}")));
-            match open(root, crate::lang::current().code(), log) {
-                Ok(plugins) => Some(Arc::new(plugins)),
-                Err(err) => {
-                    note(&format!("not opened, Glut runs without plugins: {err}"));
-                    None
-                }
+    let mut kept = OWNERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    current(&mut kept, &root)
+}
+
+/// Plugins as they were opened, and what was installed then.
+struct Opened {
+    /// None where the engine did not start: not tried again while nothing changes.
+    plugins: Option<Arc<Plugins>>,
+    installed: Vec<Standing>,
+}
+
+/// What a session would notice of a plugin: its id, its code, whether it is on and its rights.
+type Standing = (String, Option<String>, bool, Vec<String>);
+
+/// How the owner's plugins stand on disk: another than the one a session began with ([`stand`] then) means that a new
+/// one would get others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stand(Vec<Standing>);
+
+/// How the plugins of the owner at `home` stand right now.
+pub fn stand(home: &std::path::Path) -> Stand {
+    Stand(standing(&root(home)))
+}
+
+/// The plugins of `kept`, opened anew where what is installed under `root` is no longer what it was.
+fn current(kept: &mut Option<Opened>, root: &std::path::Path) -> Option<Arc<Plugins>> {
+    let installed = standing(root);
+    if kept.as_ref().is_none_or(|had| had.installed != installed) {
+        let log: LogSink = Arc::new(|id, level, line| note(&format!("{id}: {level:?}: {line}")));
+        let plugins = match open(root.to_owned(), crate::lang::current().code(), log) {
+            Ok(plugins) => Some(Arc::new(plugins)),
+            Err(err) => {
+                note(&format!("not opened, Glut runs without plugins: {err}"));
+                None
             }
-        })
-        .clone()?;
+        };
+        *kept = Some(Opened { plugins, installed });
+    }
+    let plugins = kept.as_ref()?.plugins.clone()?;
     // A plugin's pages and words follow the language the owner chose since.
     plugins.set_language(crate::lang::current().code());
     Some(plugins)
+}
+
+/// Every plugin under `root` as it stands on disk, by id.
+fn standing(root: &std::path::Path) -> Vec<Standing> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let ids = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok());
+    let mut all: Vec<Standing> = ids
+        .filter(|id| axiomata_plugin::manifest::is_id(id))
+        .map(|id| {
+            let state = small(root.join(&id).join("state.json")).unwrap_or_default();
+            let granted = state.get("granted").and_then(Value::as_array);
+            let granted = granted.into_iter().flatten().filter_map(Value::as_str);
+            let on = state.get("enabled").and_then(Value::as_bool);
+            let mut granted: Vec<String> = granted.map(str::to_owned).collect();
+            granted.sort();
+            (current_code(root, &id), on.unwrap_or_default(), granted, id)
+        })
+        .map(|(code, on, granted, id)| (id, code, on, granted))
+        .collect();
+    all.sort();
+    all
+}
+
+/// A plain JSON file of the size a plugin's state or manifest has.
+fn small(path: PathBuf) -> Option<Value> {
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > ALLOWED_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 /// Links Glut's interfaces: each function checks its input, its right and the calling session, and works off the
@@ -999,6 +1055,34 @@ mod tests {
         fn stopped(&self) -> bool {
             self.1.load(std::sync::atomic::Ordering::SeqCst)
         }
+    }
+
+    #[test]
+    fn a_session_begun_after_a_change_gets_the_plugins_anew_and_a_running_one_keeps_its_own() {
+        let dir = scratch("anew");
+        let root = dir.join("plugins");
+        let shelf = opened(&dir);
+        let first = release(&dir, "0.1.0", &[TOOL, COMMAND, FILES]);
+        let mut kept = None;
+        shelf
+            .install(shelf.fetch(&first.display().to_string()).unwrap())
+            .unwrap();
+        let running = current(&mut kept, &root).unwrap();
+        assert_eq!(offered(&running).0.len(), 5);
+        assert!(Arc::ptr_eq(&running, &current(&mut kept, &root).unwrap()));
+        // Looked for an update alone, it is what it was.
+        let state = root.join("test").join("state.json");
+        let mut text: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        text["checked"] = 1.into();
+        std::fs::write(&state, text.to_string()).unwrap();
+        assert!(Arc::ptr_eq(&running, &current(&mut kept, &root).unwrap()));
+
+        shelf.set_enabled("test", false).unwrap();
+        let next = current(&mut kept, &root).unwrap();
+        assert!(!Arc::ptr_eq(&running, &next) && offered(&next).0.is_empty());
+        shelf.set_enabled("test", true).unwrap();
+        assert_eq!(offered(&current(&mut kept, &root).unwrap()).0.len(), 5);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

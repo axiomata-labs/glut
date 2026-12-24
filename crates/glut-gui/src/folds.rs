@@ -28,7 +28,7 @@ pub struct Folds {
 impl Folds {
     /// What the file below `home` keeps; nothing where it cannot be read.
     pub fn read(home: &Path) -> Self {
-        let values = look::values(home);
+        let values = look::values(home).unwrap_or_default();
         let Some(panel) = values.get(PANEL).and_then(Value::as_object) else {
             return Self::default();
         };
@@ -124,7 +124,7 @@ impl Folds {
 
     /// Writes the panel's memory into the file, the rest of it as it stands there now.
     fn write(&self, home: &Path) -> Result<(), String> {
-        let mut values = look::values(home);
+        let mut values = look::values(home)?;
         let parts: Map<String, Value> = self
             .parts
             .iter()
@@ -173,7 +173,8 @@ mod tests {
         assert!(!again.is_open(project, Part::Today, true));
         assert_eq!(again.last(), Some(project));
         assert!(!again.is_open(Path::new("/work/other"), october, false));
-        assert_eq!(look::values(&home).get("theme"), Some(&json!("graphit")));
+        let kept = look::values(&home).expect("readable");
+        assert_eq!(kept.get("theme"), Some(&json!("graphit")));
         // Another window's fold stays when this one keeps its own; a folded part opens for the window's session.
         let mut other = Folds::read(&home);
         other

@@ -61,7 +61,8 @@ crate::catalog! {
         undo_back_step: &'static str,
         /// `glut undo` done, before a whole run: `{path}`, `{run}`, `{commit}`.
         undo_back: &'static str,
-        /// `glut undo`: a folder beside the working one (T60c) not put back, `{what}` which and why.
+        /// `glut undo`: a folder beside the working one (T60c) or something set aside not put back, `{what}` which and
+        /// why.
         undo_beside_missed: &'static str,
         /// `glut models` without a provider.
         models_no_provider: &'static str,
@@ -430,6 +431,16 @@ crate::catalog! {
         plugin_allowances_cleared: &'static str,
         /// `glut plugin wit` wrote the interface into `{folder}`.
         plugin_wit_written: &'static str,
+        /// Where a plugin was looked for there is none.
+        plugin_not_there: &'static str,
+        plugin_unreached: &'static str,
+        plugin_unfetched: &'static str,
+        plugin_checksum: &'static str,
+        plugin_wrong_app: &'static str,
+        plugin_newer_app: &'static str,
+        plugin_manifest_wrong: &'static str,
+        plugin_cannot_run: &'static str,
+        plugin_run_failed: &'static str,
     }
 }
 

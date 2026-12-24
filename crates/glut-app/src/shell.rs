@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use glut::masks::Masks;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Command;
@@ -25,6 +26,35 @@ pub struct Ran {
     pub ok: bool,
     /// What it printed — its errors after its output — cut where it was too long, with how it ended below.
     pub output: String,
+}
+
+/// The owner's command in `text` — `!cmd` or `!!cmd` as its whole line, the command right after the marks — and
+/// whether it is for the owner alone; `None` for any other message ("! wow", "!!!", two lines).
+pub fn owners_command(text: &str) -> Option<(bool, String)> {
+    if text.contains('\n') {
+        return None;
+    }
+    let (alone, rest) = match text.strip_prefix("!!") {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('!')?),
+    };
+    let first = rest.chars().next()?;
+    if first.is_whitespace() || first == '!' {
+        return None;
+    }
+    Some((alone, rest.trim_end().to_owned()))
+}
+
+/// A command's process group, killed when nobody waits for it any more: at its time limit, and where the screen that
+/// started it stopped it or went — a server started with `&` as well as the shell.
+struct Group(Option<Pid>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0.take() {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+    }
 }
 
 /// Runs `command` in `cwd` with the owner's shell (`$SHELL -c`, `/bin/sh` without one).
@@ -53,15 +83,8 @@ async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
             };
         }
     };
-    // The whole group goes when Glut stops waiting: a server started with `&` as well as the shell.
-    let group = child.id().and_then(|id| Pid::from_raw(id as i32));
-    let stop = || {
-        if let Some(group) = group {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-    };
+    let mut group = Group(child.id().and_then(|id| Pid::from_raw(id as i32)));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        stop();
         return Ran {
             ok: false,
             output: "no output streams".into(),
@@ -74,6 +97,8 @@ async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
     };
     match tokio::time::timeout(timeout, reading).await {
         Ok((out, err, status)) => {
+            // It ended by itself: what it left running on purpose stays, and its number may be another's by now.
+            group.0 = None;
             let ok = status.as_ref().is_ok_and(std::process::ExitStatus::success);
             let ending = match status {
                 Ok(status) if status.success() => String::new(),
@@ -85,13 +110,10 @@ async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
                 output: joined(&out, &err, &ending),
             }
         }
-        Err(_) => {
-            stop();
-            Ran {
-                ok: false,
-                output: format!("(stopped after {} s)", timeout.as_secs()),
-            }
-        }
+        Err(_) => Ran {
+            ok: false,
+            output: format!("(stopped after {} s)", timeout.as_secs()),
+        },
     }
 }
 
@@ -142,16 +164,86 @@ fn joined(out: &(Vec<u8>, bool), err: &(Vec<u8>, bool), ending: &str) -> String 
     output
 }
 
+/// What goes on from a command run with `!`: the output as the screen shows it, the owner's message about it, and how
+/// many secrets were hidden in both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub ran: Ran,
+    pub message: String,
+    pub hidden: Vec<String>,
+}
+
+/// What the model is told of `command`, run with `!`, and the owner shown: masked like a tool's result (T58).
+pub fn told(command: &str, mut ran: Ran, masks: Option<&Masks>) -> Told {
+    let Some(masks) = masks else {
+        let message = for_the_model(command, &ran);
+        return Told {
+            ran,
+            message,
+            hidden: Vec::new(),
+        };
+    };
+    let program = command.split_whitespace().next().unwrap_or_default();
+    let at = format!("! {program}");
+    // The command ran with what the owner typed; the model reads of it what it may.
+    let command = masks.mask(command, &at).text;
+    let masked = masks.mask(&ran.output, &at);
+    if !masked.hidden.is_empty() {
+        ran.output = masked.text;
+    }
+    Told {
+        message: for_the_model(&command, &ran),
+        ran,
+        hidden: masked.hidden,
+    }
+}
+
+/// How the owner's message about a command of theirs begins, and what follows the command.
+const RAN: &str = "I ran `";
+const MYSELF: &str = "` myself";
+const FAILED: &str = " (it failed)";
+const OUTPUT: &str = ". Its output:\n";
+
+/// The command and what it did, out of the message [`for_the_model`] made of them: how a kept conversation shows it.
+/// `None` for any other message.
+pub fn read_back(message: &str) -> Option<(&str, Ran)> {
+    let rest = message.strip_prefix(RAN)?;
+    // The marks after the command are Glut's, so the last of them before the output's fence are meant.
+    let fence = rest.find(OUTPUT)?;
+    let (command, state) = rest[..fence].rsplit_once(MYSELF)?;
+    let fenced = &rest[fence + OUTPUT.len()..];
+    let mark = &fenced[..fenced.find(|c| c != '`')?];
+    let output = fenced
+        .strip_prefix(mark)?
+        .strip_prefix('\n')?
+        .strip_suffix(mark)?
+        .strip_suffix('\n')?;
+    let ok = match state {
+        "" => true,
+        FAILED => false,
+        _ => return None,
+    };
+    (mark.len() >= 3).then(|| {
+        (
+            command,
+            Ran {
+                ok,
+                output: output.to_owned(),
+            },
+        )
+    })
+}
+
 /// What the model is told of a command the owner ran with `!`: the command and its output, as the owner's — a key of
 /// the owner's providers that the output shows (`!env`) left out, and the output fenced so no line of it closes the
 /// fence.
 pub fn for_the_model(command: &str, ran: &Ran) -> String {
-    let state = if ran.ok { "" } else { " (it failed)" };
+    let state = if ran.ok { "" } else { FAILED };
     // The owner ran it, but its output is a program's or a file's: it never speaks as Glut (T89).
     let output = glut::planning::unforged(redacted(ran.output.trim_end()));
     let longest = output.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
-    format!("I ran `{command}` myself{state}. Its output:\n{fence}\n{output}\n{fence}")
+    format!("{RAN}{command}{MYSELF}{state}{OUTPUT}{fence}\n{output}\n{fence}")
 }
 
 /// `text` with the values of the provider keys in Glut's environment replaced: they never go to a model.
@@ -213,5 +305,52 @@ mod tests {
         };
         let told = for_the_model("cat README.md", &ran);
         assert!(told.contains("````\nbefore\n```\nafter\n````"), "{told}");
+    }
+
+    #[test]
+    fn a_kept_conversation_gives_the_command_and_its_output_back() {
+        for (command, ok, output) in [
+            ("cat README.md", true, "before\n```\nafter"),
+            ("echo '` myself'", false, "it said: I ran `x` myself"),
+            ("true", true, ""),
+        ] {
+            let ran = Ran {
+                ok,
+                output: output.into(),
+            };
+            let told = for_the_model(command, &ran);
+            assert_eq!(read_back(&told), Some((command, ran)), "{told}");
+        }
+        for message in ["I ran `ls` myself", "I ran the tests myself.", "", "hello"] {
+            assert_eq!(read_back(message), None, "{message:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_bang_right_before_a_command_makes_one() {
+        assert_eq!(owners_command("!ls -la"), Some((false, "ls -la".into())));
+        assert_eq!(
+            owners_command("!!git status "),
+            Some((true, "git status".into()))
+        );
+        for message in ["! wow", "!!!", "!", "!!", "hi !ls", " !ls", "!ls\nmore"] {
+            assert_eq!(owners_command(message), None, "{message:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_nobody_waits_for_any_more_stops_with_all_it_started() {
+        let folder = std::env::temp_dir().join(format!("glut-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mark = folder.join("late");
+        let at = folder.clone();
+        let running =
+            tokio::spawn(async move { run("(sleep 1; touch late) & sleep 5", &at).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        running.abort();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let late = mark.exists();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!late, "what it started went on without it");
     }
 }

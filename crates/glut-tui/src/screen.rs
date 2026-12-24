@@ -366,7 +366,7 @@ async fn run_loop(
                         link.look().await;
                     }
                 });
-                panes.link = Some(link);
+                panes.team.link = Some(link);
                 windows = Some(inlet);
             }
             Err(reason) => panes.active().say(tr!(sessions_failed, reason = reason)),
@@ -449,6 +449,10 @@ async fn run_loop(
         }
         if panes.quitting() {
             graphics.cleared(&mut io::stdout())?;
+            panes.takes_rest().await;
+            while let Ok(taken) = inlets.taken.try_recv() {
+                panes.on_taken(taken);
+            }
             // How the window stood, for the next `glut -c` (TUI9e).
             panes.keep_layout();
             for pane in &mut panes.list {
@@ -614,6 +618,7 @@ async fn run_loop(
                     panes.on_built(built);
                 }
             }
+            Some(taken) = inlets.taken.recv() => panes.on_taken(taken),
             // The tick runs, and a frame is drawn, only while something moves: Glut works, or Glimm is in view.
             _ = tick.tick(), if animated => {
                 for pane in &mut panes.list {
@@ -630,7 +635,6 @@ async fn run_loop(
     }
 }
 
-/// The terminal's keys, pastes and clicks, read on a thread of their own and handed to the loop.
 /// The reader thread's pause for the editor: the loop asks, the reader answers once it no longer reads.
 #[derive(Default)]
 pub(crate) struct Pause {
@@ -638,6 +642,7 @@ pub(crate) struct Pause {
     idle: AtomicBool,
 }
 
+/// The terminal's keys, pastes and clicks, read on a thread of their own and handed to the loop.
 pub(crate) fn terminal_events(
     stop: Arc<AtomicBool>,
     pause: Arc<Pause>,
@@ -669,8 +674,6 @@ pub(crate) fn terminal_events(
     receive
 }
 
-/// The input written in the owner's editor: into a file only the owner can read, the editor on it, the file read
-/// back and removed. Without an editor set (and no `$VISUAL`/`$EDITOR`) it says how to set one.
 /// `file` in the owner's editor, until it ends.
 fn open_in_editor(home: &std::path::Path, file: &std::path::Path) -> Result<(), String> {
     let template = prefs::Prefs::load(home).editor().ok_or(tr!(no_editor))?;
@@ -682,6 +685,8 @@ fn open_in_editor(home: &std::path::Path, file: &std::path::Path) -> Result<(), 
     }
 }
 
+/// The input written in the owner's editor: into a file only the owner can read, the editor on it, the file read
+/// back and removed. Without an editor set (and no `$VISUAL`/`$EDITOR`) it says how to set one.
 fn edit_in_editor(home: &std::path::Path, text: &str) -> Result<String, String> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;

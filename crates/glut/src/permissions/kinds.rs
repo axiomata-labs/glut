@@ -639,17 +639,12 @@ pub fn reaches_out(analysis: &Analysis, command: &str) -> Option<&'static str> {
     let named = analysis.deny_candidates().into_iter().find_map(|words| {
         let first = base(words.first()?).to_ascii_lowercase();
         let args = &words[1..];
-        let has = |word: &str| args.iter().any(|arg| arg == word);
         match first.as_str() {
             "sudo" | "doas" => Some("it runs as another user"),
             name if name.starts_with("mkfs") || HEAVY_PROGRAMS.contains(&name) => {
                 Some("it changes the system")
             }
-            "npm" | "cargo" | "pnpm" | "yarn" | "gem" | "twine"
-                if has("publish") || has("upload") =>
-            {
-                Some("it publishes a package")
-            }
+            name if publishes(name, args) => Some("it publishes a package"),
             "gh" => Some("it acts on GitHub"),
             "git" => without_git_globals(&words)
                 .filter(|core| core.get(1).is_some_and(|sub| sub == "push"))
@@ -678,7 +673,26 @@ pub fn reaches_out(analysis: &Analysis, command: &str) -> Option<&'static str> {
     }
 }
 
-fn heavy_words(words: &[String]) -> Option<&'static str> {
+/// Whether the program `name` with `args` puts a package where others get it.
+fn publishes(name: &str, args: &[String]) -> bool {
+    let word = match name {
+        "npm" | "cargo" | "pnpm" | "yarn" | "bun" | "deno" | "jsr" | "uv" | "poetry" | "pdm"
+        | "hatch" | "flit" | "maturin" | "vsce" | "ovsx" => "publish",
+        "twine" => "upload",
+        "gem" | "docker" | "podman" | "helm" => "push",
+        _ => return false,
+    };
+    // `cargo run -- publish`: a word for the project's own program.
+    let own = name == "cargo"
+        && args
+            .iter()
+            .find(|arg| !arg.starts_with('+'))
+            .is_some_and(|sub| ["run", "test", "bench"].contains(&sub.as_str()));
+    !own && args.iter().any(|arg| arg == word)
+        || name == "maturin" && args.iter().any(|arg| arg == "upload")
+}
+
+pub(super) fn heavy_words(words: &[String]) -> Option<&'static str> {
     let first = base(words.first()?).to_ascii_lowercase();
     let args = &words[1..];
     let flag = |long: &[&str], short: &[char]| {
@@ -717,9 +731,7 @@ fn heavy_words(words: &[String]) -> Option<&'static str> {
         "chmod" | "chown" if flag(&["--recursive"], &['R']) => {
             Some("it changes rights recursively")
         }
-        "npm" | "cargo" | "pnpm" | "yarn" | "gem" | "twine" if has("publish") || has("upload") => {
-            Some("it publishes a package")
-        }
+        name if publishes(name, args) => Some("it publishes a package"),
         name if name.starts_with("mkfs") || HEAVY_PROGRAMS.contains(&name) => {
             Some("it changes the system")
         }
@@ -790,6 +802,10 @@ fn heavy_git(words: &[String]) -> Option<&'static str> {
         "tag" if has(&["-d", "--delete"]) => Some("it deletes a tag"),
         "reflog" if has(&["expire", "delete"]) => Some("it deletes history"),
         "gc" if args.iter().any(|arg| arg.starts_with("--prune")) => Some("it deletes history"),
+        "prune" if !has(&["-n", "--dry-run"]) => Some("it deletes history"),
+        "submodule" if has(&["deinit"]) && has(&["-f", "--force"]) => {
+            Some("it throws a submodule's changes away")
+        }
         _ => None,
     }
 }
