@@ -12109,19 +12109,27 @@ pub(crate) mod tests {
         let (mut app, _reports) = app();
         app.panel = Some(false);
         app.first_start = false;
-        app.news = crate::news::NEWS.iter().take(1).collect();
-        for (height, seen) in [(9, false)]
-            .into_iter()
-            .chain((13..30).map(|rows| (rows, true)))
-        {
-            app.news_shown = false;
-            let screen = screen_of(&mut app, 60, height);
-            assert_eq!(app.news_shown, seen, "{height}: {screen}");
-            screen_of(&mut app, 60, 9);
-            assert_eq!(app.news_shown, seen, "what was read stays read");
-            let again = crate::texts::t().news_again;
-            let again = again.split_whitespace().next().expect("a word");
-            assert_eq!(screen.contains(again), seen, "{height}");
+        let again = crate::texts::t().news_again;
+        let again = again.split_whitespace().next().expect("a word");
+        // From which height on they have room goes by how long a version's news are.
+        for entry in crate::news::NEWS {
+            app.news = vec![entry];
+            let seen: Vec<bool> = (9..30)
+                .map(|height| {
+                    app.news_shown = false;
+                    let screen = screen_of(&mut app, 60, height);
+                    let seen = app.news_shown;
+                    assert_eq!(screen.contains(again), seen, "{height}: {screen}");
+                    screen_of(&mut app, 60, 9);
+                    assert_eq!(app.news_shown, seen, "what was read stays read");
+                    seen
+                })
+                .collect();
+            assert!(!seen[0] && seen[20], "{seen:?}");
+            assert!(
+                seen.is_sorted(),
+                "a higher window hides them again: {seen:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }

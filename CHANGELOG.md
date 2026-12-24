@@ -335,14 +335,13 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `glut::providers::{change, signing_account}`, `glut::mcp::{line, missing_program}` and `glut::mcp::config::{add_whole,
   change, valid_name}`, `glut::planning::without_carried`, `glut::cli::plugin::{install_now, tool_lines, offered,
   in_words}`, `glut::plugins::{Stand, stand}`, `glut::hooks::{held_back, is_held_back}`, `glut::images::renew`,
-  `glut::snapshot::recorded`, `glut::sandbox::{keeps_out, folded}`, `glut::mcp::config::ServerEntry::files_of` and
-  `glut::tools::Toolbox::running_jobs` (a tool of your own may answer `Tool::jobs`); in `glut_app` the modules `arena`,
-  `bench`, `btw`, `clean`, `guides`, `key`, `login`, `mail`, `mcp`, `news`, `plan`, `plugins`, `requests`, `roles`,
-  `schedule`, `scheduled`, `team`, `todos`, `version`, `watch` and `worktree`, most of them from the terminal UI, and
-  the field `Launch::granted`. The arena runs through `glut_app::arena::run` and an editor is spoken to through
-  `glut_app::ide::Link`, in the terminal and the window alike. `glut_app::reasons` says the gate's reasons in the
-  owner's language. `glut::snapshot::restore_all` names in its second value what was set aside and did not come back,
-  beside the folders.
+  `glut::snapshot::recorded` and `glut::tools::Toolbox::running_jobs` (a tool of your own may answer `Tool::jobs`); in
+  `glut_app` the modules `arena`, `bench`, `btw`, `clean`, `guides`, `key`, `login`, `mail`, `mcp`, `news`, `plan`,
+  `plugins`, `requests`, `roles`, `schedule`, `scheduled`, `team`, `todos`, `version`, `watch` and `worktree`, most of
+  them from the terminal UI, and the field `Launch::granted`. The arena runs through `glut_app::arena::run` and an
+  editor is spoken to through `glut_app::ide::Link`, in the terminal and the window alike. `glut_app::reasons` says the
+  gate's reasons in the owner's language. `glut::snapshot::restore_all` names in its second value what was set aside and
+  did not come back, beside the folders.
 - **A long command in an editor's question shows its tail too** (`glut acp`): head and tail, as the terminal's card cuts
   it, so nothing hides behind the cut. What a question shows and which press answers it is shared now: `glut_app::ask`
   (with `SETTLE`, the 400 ms), `glut_app::diff`, a line diff, and `glut_app::notify` are new, and so is
@@ -357,7 +356,6 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   time; inside the sandbox, which writes no such path, it now holds.
 - From a run's second step on, a snapshot recorded files over 2 MB and nested repositories it had rightly left out at
   the first, and a nested repository without a commit ended the snapshots of the run.
-- An arena's model reached the package registries on any port; now on 80 and 443 alone, as said.
 - The words for `auto` without a sandbox said only heavy commands are asked there; every command no rule allows is.
 - **A helper in a copy of its own plays its lead's role**: the copy is no trusted folder and did not know a role of the
   project's, so the helper went on with every tool its mode gives. The role now goes along as the lead has it; where it
@@ -397,8 +395,17 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Security
 
-These gaps are in 0.2.1 and earlier on macOS as well; Linux's sandbox holds files by mounts and had none of the first
-three.
+- A stored MCP header no longer follows its server from `https` to `http`.
+- **The arena keeps your folder before it takes a winner's changes**, says first what they delete, and stops where a
+  file of yours stands in no commit and in no snapshot.
+
+## [0.2.2] — 2026-12-24
+
+Security fixes for 0.2.1 and nothing else. Please update.
+
+### Security
+
+The first three are macOS's alone: Linux's sandbox holds files by mounts.
 
 - macOS: a command could read what the sandbox keeps from it by cloning the folder around it: the copy lay where no
   rule holds (`~/.config` with its sign-ins, another project's `.env`). No folder is cloned whole any more; a copy file
@@ -422,15 +429,14 @@ three.
   (`sub/.vscode`, `sub/.cargo`; before, only at the top), a folder shaped like a repository, a `.env`, a link that leads
   out of the folder. A command could commit them through git's index alone, where they lay in no folder to be seen. It
   also stops where the merge would overwrite a file of yours that git ignores.
-- A stored MCP header no longer follows its server from `https` to `http`. The question about a project's server shows a
-  line's end in a name as such, and says when the server runs a file of the project.
+- The question about a project's MCP server shows a line's end in a name as such, and says when the server runs a file
+  of the project.
+- In the arena, a model's commands reach the package registries on the ports 80 and 443 alone.
 - **Cleaning up follows no link**, on every system: the daily `glut clean` looked for a bench's old folders in the
   temporary folder, under a name any command could make first. A link there, to a folder of yours, had every folder
   in it that was older than a day deleted. They lie in `~/.glut/arena/starts` now, where no command writes.
 - **Protected names are compared as the disk reads them** by Glut's own file tools too: `.vſcode/tasks.json` opened
   `.vscode/tasks.json` on APFS and passed as another name. The sandbox knew two such letters, and now all of them.
-- **The arena keeps your folder before it takes a winner's changes**, says first what they delete, and stops where a
-  file of yours stands in no commit and in no snapshot.
 - The text you type into an editor's diff goes with the one call it was shown for, and with no other of the same file.
 - macOS: a sandboxed command could read the environment and the arguments of any other program of yours — the shell
   Glut was started from, with the keys exported there. The sandbox now answers only for what the command started
@@ -440,6 +446,15 @@ three.
 - Forty more places no command reads: the sign-ins of Codex, Gemini, Cursor and Copilot, `~/.claude.json`, `~/.pgpass`,
   Vercel's, Netlify's, Cloudflare's, Fly's, Railway's, Supabase's, Stripe's and ngrok's, and the histories of vim, node,
   sqlite and redis.
+- A model server on this machine is spoken to directly: a proxy named in the environment got its key and all that was
+  said.
+- `auto` asks before `uv`, `poetry`, `pdm`, `bun`, `deno`, `vsce` and others publish a package, and before an image is
+  pushed with `docker`, `podman` or `helm`, as it did for `npm` and `cargo`.
+
+### Added
+
+- For programs that build on the crate: `glut::sandbox::keeps_out`, `glut::sandbox::folded` and
+  `mcp::config::ServerEntry::files_of` are public.
 
 ## [0.2.1] — 2026-12-22
 
@@ -603,6 +618,8 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.2.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.2
+[0.2.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.1
 [0.2.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.0
 [0.1.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.1.2
 [0.1.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.1.1

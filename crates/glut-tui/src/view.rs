@@ -1171,9 +1171,6 @@ fn news_rows(entry: &crate::news::Entry, width: usize, room: usize) -> Vec<Line<
     rows
 }
 
-/// The least rows the news are worth beginning with: an empty one, their head, a point of two rows, where they are.
-const NEWS_LEAST: usize = 6;
-
 fn draw_welcome(frame: &mut Frame, app: &mut App, area: Rect) {
     app.rows.clear();
     let mut lines = vec![Line::from(Span::styled("Glut", theme::strong()))];
@@ -1206,8 +1203,8 @@ fn draw_welcome(frame: &mut Frame, app: &mut App, area: Rect) {
     let large = glimm::lines(glimm::Size::Large, glimm::Mood::Resting, app.frame);
     let height = usize::from(area.height);
     let news = app.news.first().copied();
-    // The news' head, one point and where the rest is.
-    let least = lines.len() + if news.is_some() { NEWS_LEAST } else { 0 };
+    // An empty row, the news' head, their first point and where the rest is.
+    let least = lines.len() + news.map_or(0, |entry| 1 + news_rows(entry, width, 0).len());
     let figure = if least + large.len() < height {
         large
     } else {

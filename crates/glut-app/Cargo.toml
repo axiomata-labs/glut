@@ -1,6 +1,6 @@
 [package]
 name = "glut-app"
-version = "0.2.1"
+version = "0.2.2"
 edition.workspace = true
 license.workspace = true
 description = "What every surface of Glut shares: a session's turns and questions, its store and its words."
@@ -19,7 +19,7 @@ dev-keys = ["glut/dev-keys"]
 testing = ["dep:sha2"]
 
 [dependencies]
-glut = { version = "0.2.1", path = "../glut" }
+glut = { version = "0.2.2", path = "../glut" }
 # The file an edit asks about, read through its guard as `edit_file` reads it (`ask::proposed`).
 axiomata-files.workspace = true
 # The repository a session belongs to (`projects::of`).
