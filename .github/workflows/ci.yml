@@ -1,5 +1,6 @@
 # Every push and pull request: the gate (fmt, clippy, the tests) on macOS and Linux, and the website built with every
-# internal link and anchor checked; a push to main then puts the site onto glut-ai.com (secret SITE_DEPLOY_KEY).
+# internal link and anchor checked. The site goes onto glut-ai.com (secret SITE_DEPLOY_KEY) only when a run by hand asks
+# for it: main's manual and docs tell of what no release holds yet, so a push must never publish them.
 #
 # Axiomata-Foundation (the guarded file service) is a git dependency, checked out beside this repository and patched in
 # by path as on the owner's machine, so Cargo.lock holds for both (a private Foundation needs the secret
@@ -11,6 +12,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      deploy_site:
+        description: "Put main's website onto glut-ai.com: only right after a release made from main"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -149,7 +155,7 @@ jobs:
         # folder it did not make.
         run: cargo run -p xtask --locked -- site check --out "$RUNNER_TEMP/site"
       - id: deploy-key
-        if: steps.foundation.outputs.use != 'none' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: steps.foundation.outputs.use != 'none' && inputs.deploy_site && github.ref == 'refs/heads/main'
         name: the deploy key, in a step of its own (no cargo, no build script sees it)
         env:
           SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
@@ -161,7 +167,7 @@ jobs:
           (umask 077; printf '%s\n' "$SITE_DEPLOY_KEY" > "$RUNNER_TEMP/site-deploy-key")
           echo "key=$RUNNER_TEMP/site-deploy-key" >> "$GITHUB_OUTPUT"
       - if: steps.deploy-key.outputs.key != ''
-        name: the site onto glut-ai.com (on main, pushed or run by hand)
+        name: the site onto glut-ai.com (on main, asked for by hand)
         working-directory: glut
         # The runners' key of its own is `restrict`ed on the server (no forwarding, no terminal); the server's host keys
         # are pinned in site/deploy/known_hosts. A site with a broken link is never sent: the deploy checks first. Built
