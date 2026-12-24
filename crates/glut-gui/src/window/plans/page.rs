@@ -15,19 +15,17 @@ use schimmer::parts::{
     Badge, BadgeTone, Card, EmptyState, Facts, Key, Notice, NoticeTone, Radio, Radios, ScrollArea,
     SectionHeading, grown, words,
 };
-use schimmer::shell::{Palette, Slab, text_scale};
+use schimmer::shell::{Palette, Slab};
 
 use super::Idea;
 use crate::plans::{self, Listed, Standing};
-use crate::row::{ROW_GAP, ROW_PAD_X, Row};
+use crate::row::{ROW_GAP, ROW_PAD_X, Row, emblem, ring};
+use crate::shelf::Shelf;
 use crate::texts::{fill, t};
 use crate::window::commands::Question;
 use crate::window::providers::whole_lines;
-use crate::window::{GAP, GlutWindow, PAD, PILL_ROOM, mono_of};
+use crate::window::{GAP, GlutWindow, PAD, foot_room, mono_of};
 
-/// The list's slab: its narrowest and its usual width, px.
-const SIDE_MIN: f32 = 200.;
-const SIDE_WIDTH: f32 = 280.;
 /// The widest a plan and its form get, px: a label and what stands by it are read together.
 const PAGE_WIDTH: f32 = 680.;
 /// The room for the scrollbar beside them, px.
@@ -81,15 +79,6 @@ fn standing_said(standing: Standing) -> Option<&'static str> {
     }
 }
 
-fn heading(words: &'static str, palette: &Palette) -> Div {
-    div()
-        .px(grown(ROW_PAD_X))
-        .pt(grown(ROW_GAP))
-        .text_xs()
-        .text_color(palette.quiet)
-        .child(words)
-}
-
 /// A time of day as the owner's system writes it.
 fn clock(then: DateTime<Utc>) -> String {
     let then = then.with_timezone(&Local);
@@ -113,7 +102,7 @@ impl GlutWindow {
     /// The list beside the page; none where there is nothing to list.
     pub(in crate::window) fn plans_side(&self, cx: &mut Context<Self>) -> Option<Slab> {
         let (texts, palette) = (t(), Palette::of(cx));
-        let view = cx.entity().downgrade();
+        let (view, line) = (cx.entity().downgrade(), self.plans.place.line());
         let shown = self.plans.shown().map(|listed| listed.plan.name);
         let now = Utc::now();
         let listed = self.plans.listed();
@@ -146,25 +135,24 @@ impl GlutWindow {
                     cx.notify();
                 },
             )
-            .sign(standing_sign(standing, &palette))
+            .sign(ring(standing_sign(standing, &palette).mt_0(), &palette))
             .about(about)
             .spoken(spoken.into_iter().flatten().collect::<Vec<_>>().join(", "))
             .chosen(shown.as_ref() == Some(&plan.name))
+            .within(&line)
+            .into_any_element()
         });
         let making = self.plans.has_form(&None).then(|| {
             Row::new("plan-draft", texts.plan_draft, &view, |view, cx| {
                 view.new_plan(None, cx);
             })
-            .sign(in_sign(
-                Icon::new(IconName::Pencil)
-                    .xsmall()
-                    .text_color(palette.quiet),
-            ))
+            .sign(emblem(IconName::Pencil, self.plans.making, &palette))
             .chosen(self.plans.making)
+            .within(&line)
+            .into_any_element()
         });
         let loops = self.loops_here(cx);
-        let some_loops = !loops.is_empty();
-        if listed.is_empty() && !some_loops && making.is_none() {
+        if listed.is_empty() && loops.is_empty() && making.is_none() {
             return None;
         }
         let loops = loops.into_iter().map(|(id, name, standing)| {
@@ -179,52 +167,29 @@ impl GlutWindow {
                     }
                 }
             })
-            .sign(in_sign(
-                Icon::new(IconName::Repeat)
-                    .xsmall()
-                    .text_color(palette.quiet),
-            ))
+            .sign(emblem(IconName::Repeat, false, &palette))
             .about(standing)
             .spoken(spoken)
+            .within(&line)
+            .into_any_element()
         });
-        let list = v_flex()
-            .w_full()
-            .gap(grown(2.))
-            .children(making)
-            .children(rows)
-            .when(some_loops, |list| {
-                list.child(heading(texts.plans_loops, &palette))
-            })
-            .children(loops);
-        let add = Key::new("plan-add", texts.plan_new)
-            .icon(IconName::Plus)
+        let add = Key::icon_only("plan-add", IconName::Plus, texts.plan_new)
+            .small()
             .on_click(cx.listener(|view, _, _, cx| view.new_plan(None, cx)));
-        let content = v_flex()
-            .size_full()
-            .gap(px(GAP))
-            .py(px(PAD))
-            .child(div().child(add))
-            .child(div().flex_1().min_h_0().child(ScrollArea::new(
-                "plans-list",
-                texts.page_plans,
-                list,
-            )));
-        let scale = text_scale(cx);
         let folding = view.clone();
-        let side = Slab::new("plans-side", content)
-            .min(SIDE_MIN * scale)
-            .grow(0.)
-            .width(Some(SIDE_WIDTH * scale))
-            .folds(texts.page_plans)
-            .folded(self.plans.folded.unwrap_or(self.narrow))
-            .on_fold(move |folded, _, cx| {
-                folding
-                    .update(cx, |view, cx| {
-                        view.plans.folded = Some(folded);
-                        cx.notify();
-                    })
-                    .ok();
-            });
+        let on_fold = move |folded, _: &mut Window, cx: &mut App| {
+            folding
+                .update(cx, |view, cx| {
+                    view.plans.folded = Some(folded);
+                    cx.notify();
+                })
+                .ok();
+        };
+        let side = Shelf::new("plans-side", texts.page_plans, &self.plans.place)
+            .key(add)
+            .rows(making.into_iter().chain(rows))
+            .group(texts.plans_loops, loops, &palette)
+            .slab(self.plans.folded.unwrap_or(self.narrow), on_fold, cx);
         Some(side)
     }
 
@@ -270,15 +235,13 @@ impl GlutWindow {
             }
         };
         let content = ScrollArea::new(SharedString::from(about), texts.page_plans, content);
+        // In sight however far the form is scrolled; a low window has no room to give them.
+        let keys = keys.filter(|_| !self.low);
         v_flex()
             .size_full()
-            .pb(px(PILL_ROOM))
+            .pb(px(foot_room(keys.is_some())))
             .child(div().flex_1().min_h_0().child(content))
-            // In sight however far the form is scrolled; a low window has no room to give them.
-            .children(
-                keys.filter(|_| !self.low)
-                    .map(|keys| keys.px(px(PAD)).pt(px(GAP))),
-            )
+            .children(keys.map(|keys| keys.px(px(PAD)).pt(px(GAP))))
             .into_any_element()
     }
 
@@ -298,13 +261,15 @@ impl GlutWindow {
             .w_full()
             .gap(px(GAP))
             .child(
-                EmptyState::new(IconName::CalendarClock, texts.plans_none)
-                    .lead(texts.plans_none_lead)
-                    .key(
-                        Key::new("plan-first", texts.plan_new)
-                            .primary()
-                            .on_click(cx.listener(|view, _, _, cx| view.new_plan(None, cx))),
-                    ),
+                Card::new().child(
+                    EmptyState::new(IconName::CalendarClock, texts.plans_none)
+                        .lead(texts.plans_none_lead)
+                        .key(
+                            Key::new("plan-first", texts.plan_new)
+                                .primary()
+                                .on_click(cx.listener(|view, _, _, cx| view.new_plan(None, cx))),
+                        ),
+                ),
             )
             .child(Card::new().title(texts.plans_ideas).children(ideas))
             .into_any_element()
@@ -354,8 +319,7 @@ impl GlutWindow {
             .children(said)
             .child(Card::new().title(texts.plan_task).child(task))
             .child(Card::new().child(self.plan_facts(listed, &palette)))
-            .child(SectionHeading::new("plan-runs", texts.plan_runs))
-            .child(runs)
+            .child(Card::new().title(texts.plan_runs).child(runs))
             .into_any_element()
     }
 

@@ -1,6 +1,13 @@
-Die Eingabe wie in vi bearbeiten.
+Die Nachricht wie in vi bearbeiten, im Terminal und in Gluts Fenster.
 
-/vim on — ⎋ wechselt in den Normal-Modus (Bewegungen, Operatoren, Zähler, u und ⌃R), i a I A o O zurück in den Insert-Modus
+/vim on — die Tasten von Vim: ⎋ wechselt in den Normal-Modus
 /vim off — die üblichen Bearbeitungstasten
 
-/vim allein schaltet ihn ein. ⎋ im Normal-Modus hält Glut an. Bleibt in `~/.glut/prefs.json` erhalten.
+⎋ wechselt in den Normal-Modus, `i a I A o O gi` zurück zum Schreiben. Was der Normal-Modus kennt:
+
+- `h j k l`, `w b e ge`, `W B E`, `0 ^ $`, `gg G`, `%`, `f F t T` + `; ,` — dorthin gehen; eine Zahl davor wiederholt es (`3w`)
+- `d c y`, `gu gU g~`, `> <` — mit einer Bewegung (`dw`), einem Objekt (`ciw`, `di"`, `da(`, `yip`) oder doppelt (`dd`)
+- `x r R ~ J D C Y s S p P` — sofort ändern; `.` wiederholt die letzte Änderung, `u` und ⌃R nehmen zurück und stellen wieder her
+- `v V`, `gv` — nach Zeichen oder Zeilen markieren: Der nächste Befehl gilt dem Markierten
+
+Es gibt keine Befehlszeile, keine Suche und nur ein Register. ⎋ im Normal-Modus hält Glut an. Bleibt in `~/.glut/prefs.json` erhalten.

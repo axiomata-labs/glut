@@ -98,6 +98,7 @@ leaves git's hooks and the like alone, and reaches the network only through Glut
   cost per turn and tool), `⌃X A` the agents.
 - **The footer**: the mode, the model, the context used, the cost, the branch.
 
+`⌃X` alone shows what may follow it: a letter for each tab of the panel, and the keys for panes and the editor.
 `⌃K` lists every key, `/` every command, `/help <command>` opens its page. `/language` switches among the eight
 languages; `--reader` (or `/reader`) is a mode for screen readers.
 

@@ -17,6 +17,10 @@ const TAB: &str = "    ";
 /// The narrowest a table column is squeezed to before its cells wrap.
 const MIN_COLUMN: usize = 4;
 
+/// The most cells a line of running text takes, however wide the terminal is: the eye finds the next line no more in a
+/// longer one. Code and tables have the whole width.
+pub const READING: usize = 120;
+
 /// `text` as lines of at most `width` cells.
 pub fn render(text: &str, width: usize) -> Vec<Line<'static>> {
     let text = clean(&text.replace('\t', TAB));
@@ -173,7 +177,8 @@ impl Renderer {
             Event::Rule => {
                 self.flush();
                 self.gap();
-                let room = self.width.saturating_sub(self.prefix_width());
+                let room = self.width.min(READING);
+                let room = room.saturating_sub(self.prefix_width());
                 let prefix = self.prefix(true);
                 let mut spans = prefix;
                 spans.push(Span::styled("─".repeat(room), theme::quiet()));
@@ -417,8 +422,8 @@ impl Renderer {
         if inline.iter().all(|(text, _)| text.trim().is_empty()) {
             return;
         }
-        let room = self.width.saturating_sub(self.prefix_width()).max(4);
-        for (at, row) in wrap_runs(&inline, room).into_iter().enumerate() {
+        let room = self.width.min(READING).saturating_sub(self.prefix_width());
+        for (at, row) in wrap_runs(&inline, room.max(4)).into_iter().enumerate() {
             let mut spans = self.prefix(at == 0);
             spans.extend(
                 row.into_iter()
@@ -897,5 +902,19 @@ mod tests {
         let rows = text(&render("a\u{1b}[2Jb \u{202e}evil", 40));
         assert_eq!(rows, ["a [2Jb evil"]);
         assert!(text(&render("- [x] done\n- [ ] open", 40)).contains(&"• ☐ open".to_owned()));
+    }
+
+    #[test]
+    fn running_text_ends_where_it_is_read_with_ease_and_code_goes_on() {
+        let words = "word ".repeat(60);
+        let code = "x".repeat(200);
+        let lines = render(&format!("{words}\n\n- {words}\n\n```\n{code}\n```"), 210);
+        let widest = |has: &str| {
+            let rows = lines.iter().filter(|line| line.to_string().contains(has));
+            rows.map(Line::width).max().unwrap()
+        };
+        assert!(widest("word") <= READING, "{}", widest("word"));
+        assert!(widest("word") > READING - 6);
+        assert_eq!(widest("xxx"), 202, "the bar before it, and all of it");
     }
 }

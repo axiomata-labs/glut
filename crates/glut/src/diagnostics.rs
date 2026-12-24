@@ -79,6 +79,19 @@ const SAFE_PROGRAMS: [&str; 9] = [
     "marksman",
 ];
 
+/// Whether the command line `line` starts one of the language servers Glut knows, by its whole path, as Glut starts
+/// them: for the words of a card that asks about it.
+pub fn starts_server(line: &str) -> bool {
+    SAFE_PROGRAMS.iter().any(|name| {
+        line.match_indices(&format!("/{name}")).any(|(at, found)| {
+            let (program, rest) = line.split_at(at + found.len());
+            let program = Path::new(program);
+            // A path may hold spaces: what stands before the name is one only if the program is there.
+            (rest.is_empty() || rest.starts_with(' ')) && program.is_absolute() && program.is_file()
+        })
+    })
+}
+
 /// Most messages a server may have waiting between two edits; past it, the rest is dropped (progress reports, mostly).
 const MAX_WAITING: usize = 1024;
 /// A server that has said nothing within the limit this many times in a row is not asked again in the run.

@@ -700,6 +700,11 @@ fn grown_px(size: f32, window: &Window) -> Pixels {
     grown(size).to_pixels(window.rem_size())
 }
 
+/// Whether a card shows only the head and the tail of `about`.
+pub fn cut_short(about: &str) -> bool {
+    text::wrap(&text::revealed_lines(about), TARGET_WIDTH).len() > TARGET_ROWS
+}
+
 /// The card of a question of the gate.
 pub fn gate(open: &GateAsk, look: &Look<'_>) -> AnyElement {
     let request = &open.request;
@@ -712,10 +717,11 @@ pub fn gate(open: &GateAsk, look: &Look<'_>) -> AnyElement {
     };
     // What the sandbox does not hold, or not all of, is read to its last word before it may run.
     let whole = request.keychain || request.unsandboxed;
+    let about = open.about();
     let target = if whole {
-        text::revealed_lines(&request.target)
+        text::revealed_lines(&about)
     } else {
-        ask::rows(&request.target, TARGET_WIDTH, TARGET_ROWS).join("\n")
+        ask::rows(&about, TARGET_WIDTH, TARGET_ROWS).join("\n")
     };
     let mut body = Vec::new();
     if request.unsandboxed {

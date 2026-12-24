@@ -32,6 +32,9 @@ pub struct Prefs {
     /// How a file opens at a line: `nvim +{line} {file}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// The terminal the window opens an editor in that has no window of its own, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     /// How much of the model's thinking the stream shows (T8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<crate::text::Thinking>,
@@ -211,6 +214,17 @@ pub fn set_editor(home: &Path, command: &str) -> Result<String, String> {
     prefs.editor = Some(command.clone());
     prefs.save(home)?;
     Ok(command)
+}
+
+/// Keeps the terminal the window opens an editor in that has no window of its own.
+///
+/// # Errors
+///
+/// A message when the file cannot be read (it is not written over) or written.
+pub fn set_terminal(home: &Path, name: &str) -> Result<(), String> {
+    let mut prefs = Prefs::read(home)?;
+    prefs.terminal = Some(name.to_owned());
+    prefs.save(home)
 }
 
 /// Keeps how the thinking is shown.

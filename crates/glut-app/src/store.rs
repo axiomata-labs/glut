@@ -186,41 +186,53 @@ impl Session {
         Ok(session)
     }
 
-    /// The sessions of folder `cwd`, newest first.
+    /// The sessions of folder `cwd`, newest first. Which ones they are is told by the files' heads: of the others, and
+    /// of what the list has no room for, no conversation is read.
     pub fn list(home: &Path, cwd: &Path) -> Vec<Session> {
-        let Ok(entries) = std::fs::read_dir(Self::dir(home)) else {
-            return Vec::new();
-        };
+        let mut found: Vec<(DateTime<Utc>, PathBuf)> = Self::files(home)
+            .filter_map(|path| {
+                // A head that does not say it (a file of an older Glut): the whole file does.
+                let (folder, updated) = match head_at(&path) {
+                    Some(head) => (head.cwd, head.updated),
+                    None => read(&path)
+                        .map(|session| (session.cwd, session.updated))
+                        .ok()?,
+                };
+                (folder == cwd).then_some((updated, path))
+            })
+            .collect();
+        found.sort_by_key(|(updated, _)| std::cmp::Reverse(*updated));
         let marks = Marks::load(home);
-        let mut sessions: Vec<Session> = entries
+        found
+            .into_iter()
+            .filter_map(|(_, path)| read(&path).ok())
+            .take(LISTED)
+            .map(|mut session| {
+                marks.name(&mut session);
+                session
+            })
+            .collect()
+    }
+
+    /// The files of every kept session. A plain file only: a FIFO would hold whoever reads them up on its opening (the
+    /// welcome draws from them).
+    fn files(home: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+        std::fs::read_dir(Self::dir(home))
+            .into_iter()
+            .flatten()
             .flatten()
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-            .filter_map(|entry| read(&entry.path()).ok())
-            .filter(|session| session.cwd == cwd)
-            .collect();
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
-        sessions.truncate(LISTED);
-        sessions.iter_mut().for_each(|session| marks.name(session));
-        sessions
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.path())
     }
 
     /// Where and when every kept session worked (T44, the projects), read from each file's head alone: a session is
     /// written with its folder and its last save before its conversation, which can be megabytes.
     pub fn heads(home: &Path) -> Vec<Head> {
-        let Ok(entries) = std::fs::read_dir(Self::dir(home)) else {
-            return Vec::new();
-        };
         let marks = Marks::load(home);
-        entries
-            .flatten()
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-            // A plain file only: a FIFO would hold the list up on its opening (the welcome draws from it).
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-            .filter_map(|entry| {
-                let file = glut::providers::open_no_follow(&entry.path()).ok()?;
-                let mut bytes = Vec::new();
-                file.take(HEAD_BYTES).read_to_end(&mut bytes).ok()?;
-                let mut head = head_of(&String::from_utf8_lossy(&bytes))?;
+        Self::files(home)
+            .filter_map(|path| {
+                let mut head = head_at(&path)?;
                 if let Some(name) = head.id.as_deref().and_then(|id| marks.name_of(id)) {
                     head.title = Some(name.to_owned());
                 }
@@ -239,16 +251,9 @@ impl Session {
     /// Every kept session, of every folder, handed over one at a time: a reader that keeps only part of each (the
     /// search, T55) holds one whole session at once, never all of them.
     pub fn each(home: &Path, mut take: impl FnMut(Session)) {
-        let Ok(entries) = std::fs::read_dir(Self::dir(home)) else {
-            return;
-        };
         let marks = Marks::load(home);
-        entries
-            .flatten()
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-            // A plain file only, as for the heads: the search reads every one.
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-            .filter_map(|entry| read(&entry.path()).ok())
+        Self::files(home)
+            .filter_map(|path| read(&path).ok())
             .for_each(|mut session| {
                 marks.name(&mut session);
                 take(session);
@@ -355,6 +360,14 @@ impl Session {
 
 /// How much of a session file holds its head: its id, folder, title and times come first, as [`Session`] lists them.
 const HEAD_BYTES: u64 = 8 * 1024;
+
+/// The head of the session file at `path`, where its first bytes hold one.
+fn head_at(path: &Path) -> Option<Head> {
+    let file = glut::providers::open_no_follow(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(HEAD_BYTES).read_to_end(&mut bytes).ok()?;
+    head_of(&String::from_utf8_lossy(&bytes))
+}
 
 /// The folder and the last save the start of a session file names; `None` where it names them not.
 fn head_of(text: &str) -> Option<Head> {
@@ -572,6 +585,40 @@ mod tests {
             }]
         );
         assert_eq!(head_of("{\"id\":\"x\"}"), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_newest_are_listed_first_and_one_of_an_older_glut_too() {
+        let home = home();
+        let folder = Path::new("/w");
+        let mut ids = Vec::new();
+        for day in 1..=3 {
+            let mut session = Session::new(folder, "p", "m");
+            session.conversation = vec![Message::user("words")];
+            session.save(&home).unwrap();
+            // Its last save, where the head and the whole file name it.
+            let file = Session::dir(&home).join(format!("{}.json", session.id));
+            let mut kept: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            kept["updated"] = format!("2026-01-0{day}T00:00:00Z").into();
+            let text = if day == 3 {
+                // An older Glut wrote the conversation first: the head says nothing.
+                let rest = kept.as_object_mut().unwrap();
+                let said = rest.remove("conversation").unwrap();
+                let rest = serde_json::to_string(rest).unwrap();
+                format!("{{\"conversation\":{said},{}", &rest[1..])
+            } else {
+                serde_json::to_string(&kept).unwrap()
+            };
+            std::fs::write(&file, text).unwrap();
+            ids.insert(0, session.id);
+        }
+        let listed: Vec<String> = Session::list(&home, folder)
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert_eq!(listed, ids);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

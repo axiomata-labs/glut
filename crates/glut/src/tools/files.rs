@@ -41,7 +41,7 @@ const PRIVATE_DIRS: [&str; 3] = [".git", ".hg", ".jj"];
 /// into `.git/config` (`core.fsmonitor`, an alias with `!`) runs as the owner at their next `git status`; a role, a
 /// task file or an agent's settings — the harness's own rules in `.glut/` included — would be obeyed by the next
 /// session. Security audit of HS1, 2026-10-13.
-pub(crate) const PROTECTED_DIRS: [&str; 11] = [
+pub(crate) const PROTECTED_DIRS: [&str; 13] = [
     ".git",
     ".hg",
     ".jj",
@@ -50,6 +50,9 @@ pub(crate) const PROTECTED_DIRS: [&str; 11] = [
     ".claude",
     ".opencode",
     ".vscode",
+    // Helix and Zed start the programs their settings there name, as VS Code does.
+    ".helix",
+    ".zed",
     ".glut",
     // Run code at the owner's next build or commit: cargo's runner and flags, git hooks of husky.
     ".cargo",
@@ -71,8 +74,9 @@ fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
 
 /// `path` as the rules should see it: relative to the root, through any link inside it to where it really leads; as
 /// written when it cannot be resolved (it does not exist yet, or leads outside — then the tool refuses it anyway).
+/// Taken as it is, as the file is opened: trimmed here once more, ` x/a` would be judged as `x/a` and written as
+/// itself.
 fn real_path(root: &Root, path: &str) -> String {
-    let path = rel(path);
     let full = root.path().join(path);
     let mut existing = full.as_path();
     while !existing.exists() {
@@ -142,6 +146,20 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
     Ok(())
 }
 
+/// Whether Glut may change `path` for a model: no protected folder or file, no second name of one elsewhere, and
+/// nothing that makes git run what stands in it.
+fn guard_change(root: &Root, path: &str) -> Result<(), String> {
+    guard_resolved(root, path, &PROTECTED_DIRS, &PROTECTED_FILES)?;
+    refuse_hard_links(root, path)?;
+    if crate::sandbox::scan::makes_git_run(root.path(), Path::new(&real_path(root, path))) {
+        return Err(format!(
+            "{path} would make its folder a git repository, or change what git runs in one: the run may not write it. \
+             Take another name, or leave it to the user"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the owner's own write at `path` may go there — the review putting a hunk back (TUI T17), whose text came
 /// from a model's earlier turn: the protected folders and files the run's write tools keep out of, also through a
 /// link; no file with more than one name; and no link on the way at all, since one inside the folder (`docs -> .cargo`)
@@ -151,8 +169,7 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
 ///
 /// Why the write may not go there, for the owner to read.
 pub fn guard_owner_write(root: &Root, path: &str) -> Result<(), String> {
-    guard_resolved(root, path, &PROTECTED_DIRS, &PROTECTED_FILES)?;
-    refuse_hard_links(root, path)?;
+    guard_change(root, path)?;
     let mut at = root.path().to_path_buf();
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     for (index, part) in parts.iter().enumerate() {
@@ -716,8 +733,7 @@ struct WriteArgs {
 
 fn write(places: &Places, args: WriteArgs) -> Result<String, String> {
     let (root, path) = &writable(places, &args.path)?;
-    guard_resolved(root, path, &PROTECTED_DIRS, &PROTECTED_FILES)?;
-    refuse_hard_links(root, path)?;
+    guard_change(root, path)?;
     make_parents(root, path)?;
     if let Ok(disk) = read_text(root, path, MAX_READ_BYTES) {
         refuse_unsaved(places, root, path, &disk.content)?;
@@ -780,8 +796,7 @@ struct EditArgs {
 fn edit(places: &Places, args: EditArgs) -> Result<String, String> {
     let (root, inside) = &writable(places, &args.path)?;
     let path = inside.as_str();
-    guard_resolved(root, path, &PROTECTED_DIRS, &PROTECTED_FILES)?;
-    refuse_hard_links(root, path)?;
+    guard_change(root, path)?;
     if args.old_string.is_empty() {
         return Err("old_string is empty; use write_file to fill a file".into());
     }
@@ -827,8 +842,7 @@ pub(crate) struct Opened {
 /// A path out of the folder, into a protected one, with more than one name, or a file that cannot be read as text.
 pub(crate) fn open_for_change(cwd: &Path, path: &str) -> Result<Opened, String> {
     let root = Root::dir(cwd, LinkPolicy::Contained).map_err(describe)?;
-    guard_resolved(&root, path, &PROTECTED_DIRS, &PROTECTED_FILES)?;
-    refuse_hard_links(&root, path)?;
+    guard_change(&root, path)?;
     let file = read_text(&root, path, MAX_READ_BYTES).map_err(describe)?;
     Ok(Opened {
         root,
@@ -1534,6 +1548,15 @@ mod tests {
             "a file that is not there yet"
         );
         assert!(guard_owner_write(&root, ".cargo/config.toml").is_err());
+        // What no command writes no tool writes either, and a command that names it is asked about.
+        for name in crate::sandbox::PROTECTED_IN_ROOT {
+            let refused = |path: &str| guard_owner_write(&root, path).is_err();
+            assert!(refused(name) || refused(&format!("web/{name}/x")), "{name}");
+            assert!(
+                crate::permissions::command::PROTECTED_NAMES.contains(&name),
+                "{name}"
+            );
+        }
         assert!(
             guard_owner_write(&root, "cfg/config.toml").is_err(),
             "through a link"
@@ -1964,6 +1987,81 @@ mod tests {
         }
         assert_eq!(real_path(&root, "src"), "src/");
         assert_eq!(real_path(&root, "."), ".");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Glut writes outside the sandbox: no file of its tools makes a folder one git takes for a repository — standing
+    /// in it, the owner's `git status` would run what its `config` names —, whichever comes last, nor changes what git
+    /// runs in one that is there.
+    #[tokio::test]
+    async fn no_write_makes_a_repository_or_changes_what_git_runs_in_one() {
+        let (dir, tools) = setup();
+        let write = async |path: &str| {
+            let arguments = json!({"path": path, "content": "ref: refs/heads/main"}).to_string();
+            tools.call("write_file", &arguments).await
+        };
+        for made in [
+            "fx/config",
+            "fx/objects/a",
+            "fx/refs/a",
+            "src/HEAD.rs",
+            "src/head.rs",
+        ] {
+            let (ok, text) = write(made).await;
+            assert!(ok, "{made}: {text}");
+        }
+        for refused in ["fx/HEAD", "HEAD", "new/deep/HEAD"] {
+            let (ok, text) = write(refused).await;
+            assert!(!ok && text.contains("git repository"), "{refused}: {text}");
+        }
+        assert!(!dir.join("fx/HEAD").exists() && !dir.join("new").exists());
+        // A file of the owner's by that name: written like any other, but nothing that makes it git's comes beside it.
+        std::fs::create_dir_all(dir.join("own/objects")).unwrap();
+        std::fs::write(dir.join("own/HEAD"), "x").unwrap();
+        for (path, may) in [
+            ("own/HEAD", true),
+            // Its neighbour by a blank has none yet.
+            ("./ own/HEAD", false),
+            ("own/objects/a", true),
+            ("own/refs/a", false),
+            ("own/refs/heads/deep/a", false),
+            ("own/commondir", false),
+        ] {
+            let (ok, text) = write(path).await;
+            assert_eq!(ok, may, "{path}: {text}");
+        }
+        // Written as it stands: a name's leading blank is no slip to be read past, nor what a link will lead to.
+        std::os::unix::fs::symlink(dir.join("fx/HEAD"), dir.join("later")).unwrap();
+        for refused in ["./ /usr/bin/HEAD", "./ fx/HEAD", "later"] {
+            let (ok, text) = write(refused).await;
+            assert!(!ok, "{refused}: {text}");
+        }
+        assert!(
+            !dir.join(" ").exists() && !dir.join(" fx").exists() && !dir.join("fx/HEAD").exists()
+        );
+        // A repository there is, under a name of its own, and through a link.
+        std::fs::create_dir_all(dir.join("own/refs")).unwrap();
+        std::os::unix::fs::symlink(dir.join("own"), dir.join("link")).unwrap();
+        std::fs::write(dir.join("own/config"), "[core]\n").unwrap();
+        for (path, may) in [
+            ("own/config", false),
+            ("link/config", false),
+            ("own/hooks/post-checkout", false),
+            ("own/README", true),
+        ] {
+            let (ok, text) = write(path).await;
+            assert_eq!(ok, may, "{path}: {text}");
+        }
+        let (ok, text) = tools
+            .call(
+                "edit_file",
+                r#"{"path":"own/config","old_string":"[core]","new_string":"[x]"}"#,
+            )
+            .await;
+        assert!(!ok && text.contains("git repository"), "{text}");
+        let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
+        assert!(guard_owner_write(&root, "own/config").is_err());
+        assert!(open_for_change(&dir, "own/config").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

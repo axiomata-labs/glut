@@ -76,7 +76,7 @@ impl Opened<'_> {
         self.visual.run_until_parked();
     }
 
-    fn clicks(&mut self, what: &'static str) {
+    pub(super) fn clicks(&mut self, what: &'static str) {
         let there = self.visual.debug_bounds(what);
         let there = there.unwrap_or_else(|| panic!("no {what}"));
         self.visual
@@ -91,6 +91,30 @@ impl Opened<'_> {
         });
         self.visual.simulate_input(words);
         self.visual.run_until_parked();
+    }
+
+    /// The window is wide enough for the overview beside the conversation, and keeps how it stands.
+    pub(super) fn has_room(&mut self) {
+        self.visual.simulate_resize(size(px(1500.), px(900.)));
+        let home = self.home_of();
+        self.visual.update(|_, cx| look::start(home, cx));
+        self.visual.run_until_parked();
+    }
+
+    pub(super) fn turns_to(&mut self, tab: Tab) {
+        self.view
+            .update(self.visual, |view, cx| view.turn_tab(tab, cx));
+        self.visual.run_until_parked();
+    }
+
+    /// The overview stands at the to-dos, and `words` of a new one are begun.
+    pub(super) fn sends_todo_words(&mut self, words: &str) {
+        self.view.update_in(self.visual, |view, window, cx| {
+            view.show_overview(Tab::Todos, cx);
+            view.overview.item.focus_handle(cx).focus(window, cx);
+        });
+        self.visual.run_until_parked();
+        self.visual.simulate_input(words);
     }
 
     fn writes_message(&mut self) -> bool {
@@ -275,6 +299,20 @@ fn in_a_narrow_window_it_stands_in_the_conversations_place(cx: &mut TestAppConte
     opened.strikes_keys("escape");
     assert_eq!(opened.stands().0, Stands::Not);
     assert!(opened.writes_message());
+    // The key of its tab leads there, and back again.
+    opened.turns_to(Tab::Todos);
+    assert_eq!(opened.stands(), (Stands::Over, Tab::Todos));
+    opened.strikes_keys("x");
+    assert_eq!(opened.typed(), "", "what stands there has no use for it");
+    opened.turns_to(Tab::Todos);
+    assert_eq!(opened.stands().0, Stands::Not);
+    // Wherever the keys are: it stands before everything they could be in.
+    opened.turns_to(Tab::Todos);
+    opened.view.update_in(opened.visual, |view, window, cx| {
+        view.focus.focus(window, cx);
+    });
+    opened.turns_to(Tab::Todos);
+    assert_eq!(opened.stands().0, Stands::Not);
     // The search is the conversation's: it comes back for it.
     opened.strikes_keys(TOGGLE);
     opened.strikes_keys(if cfg!(target_os = "macos") {

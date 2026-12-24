@@ -12,10 +12,10 @@ use glut_app::{guides, tr};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use schimmer::parts::{Dialog, Key};
-use schimmer::shell::{SLAB_PADDING, Slab, text_scale};
+use schimmer::shell::{Ground, SLAB_PADDING, Slab, text_scale};
 
 use super::commands::Question;
-use super::{DETAILS_MIN, GAPS, GlutWindow, PAGE_MIN, PILL_ROOM, PageKind, RAIL, Stage};
+use super::{DETAILS_MIN, GAPS, GlutWindow, PAGE_MIN, PageKind, RAIL, Stage};
 use crate::look;
 use crate::overview::{Crew, Overview, Sheet, Tab};
 use crate::scroll::scrolled_by;
@@ -243,7 +243,7 @@ impl GlutWindow {
             return None;
         }
         let content = if stands == Stands::Beside {
-            self.overview_sheet(0., cx)
+            self.overview_sheet(false, cx)
         } else {
             None
         };
@@ -264,6 +264,7 @@ impl GlutWindow {
             .min(least)
             .grow(0.)
             .width(Some(width))
+            .ground(Ground::Deep)
             .folds(t().overview)
             .folded(stands != Stands::Beside)
             .on_fold(move |folded, _, cx| {
@@ -273,8 +274,8 @@ impl GlutWindow {
         )
     }
 
-    /// Its content, `foot` px of it left free; none before the session is there.
-    fn overview_sheet(&self, foot: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Its content, which in a narrow window `covers` the conversation; none before the session is there.
+    fn overview_sheet(&self, covers: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Stage::Talking(live) = &self.stage else {
             return None;
         };
@@ -284,15 +285,18 @@ impl GlutWindow {
         } else {
             Crew::default()
         };
+        let mut drawing = self.drawing(live.busy(), cx.entity().downgrade(), cx);
+        // Everything of it stands on cards.
+        drawing.palette.ink = drawing.palette.card_ink;
+        drawing.palette.quiet = drawing.palette.card_quiet;
         let sheet = Sheet {
-            drawing: &self.drawing(live.busy(), cx.entity().downgrade(), cx),
+            drawing: &drawing,
             live,
             state: &self.overview,
             crew: &crew,
             said: &self.said,
             tab,
-            covers: foot > 0.,
-            foot,
+            covers,
             inset: (FOLD_TAB * text_scale(cx) + FOLD_CLEAR - SLAB_PADDING).max(0.),
         };
         let content = sheet.draw(cx);
@@ -302,8 +306,13 @@ impl GlutWindow {
     /// It in the conversation's place, where it stands there.
     pub(super) fn overview_over(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         (self.overview_stands(cx) == Stands::Over)
-            .then(|| self.overview_sheet(PILL_ROOM, cx))
+            .then(|| self.overview_sheet(true, cx))
             .flatten()
+    }
+
+    #[cfg(test)]
+    pub(super) fn todo_begun(&self, cx: &App) -> String {
+        self.overview.item.read(cx).value().to_string()
     }
 
     /// ⌥⌘B: opens it, or folds it away; from another page it is gone to.
@@ -317,6 +326,28 @@ impl GlutWindow {
         } else {
             self.fold_overview(true, cx);
         }
+    }
+
+    /// ⌥⌘1 to ⌥⌘5: it stands at `tab`; where that one stands already the keys go into it, and from there it folds.
+    pub(crate) fn turn_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.behind_dialog(cx) {
+            return;
+        }
+        let stands = self.page == PageKind::Conversation
+            && self.overview_stands(cx) != Stands::Not
+            && look::now(cx).overview_tab == tab;
+        if !stands {
+            return self.show_overview(tab, cx);
+        }
+        self.in_window(cx, |view, window, cx| {
+            let over = view.overview_stands(cx) == Stands::Over;
+            if over || view.overview.focus.contains_focused(window, cx) {
+                view.fold_overview(true, cx);
+            } else {
+                view.overview.focus.focus(window, cx);
+                cx.notify();
+            }
+        });
     }
 
     /// Opens it at `tab`.
@@ -614,24 +645,8 @@ impl GlutWindow {
             // The field for a new one is the last of them: its one line has nothing above to go to.
             "up" if !own && tab == Tab::Todos => window.focus_prev(cx),
             way if !writes && own && scrolled_by(self.overview.scroll(tab), way) => cx.notify(),
-            _ => return stands == Stands::Beside && !writes && self.writes_on(key, window, cx),
+            _ => return false,
         }
-        true
-    }
-
-    /// A character while the keys are in the overview, though no field of it has them: it is the message's, which goes
-    /// on with it; and whether it was one.
-    fn writes_on(&self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let written = key.key_char.as_deref();
-        let Some(written) = written.filter(|text| {
-            !text.is_empty() && !text.contains(|c: char| c.is_control() || c.is_whitespace())
-        }) else {
-            return false;
-        };
-        let written = written.to_owned();
-        self.input.focus_handle(cx).focus(window, cx);
-        self.input
-            .update(cx, |field, cx| field.insert(written, window, cx));
         true
     }
 

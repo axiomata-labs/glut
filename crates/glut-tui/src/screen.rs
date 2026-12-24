@@ -17,6 +17,7 @@ use crossterm::terminal::{
 };
 use crossterm::{cursor, execute};
 use glut::Message;
+use glut_app::editing;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::signal::unix::{SignalKind, signal};
@@ -392,11 +393,7 @@ async fn run_loop(
             terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
             graphics.cleared(&mut io::stdout())?;
         }
-        let wanted = panes
-            .active()
-            .vi
-            .as_ref()
-            .is_some_and(|vi| vi.mode == vi::Mode::Normal);
+        let wanted = panes.active().vi.as_ref().is_some_and(vi::Vi::commands);
         if wanted != block_cursor {
             let shape = if wanted {
                 cursor::SetCursorStyle::SteadyBlock
@@ -685,47 +682,18 @@ fn open_in_editor(home: &std::path::Path, file: &std::path::Path) -> Result<(), 
     }
 }
 
-/// The input written in the owner's editor: into a file only the owner can read, the editor on it, the file read
-/// back and removed. Without an editor set (and no `$VISUAL`/`$EDITOR`) it says how to set one.
-fn edit_in_editor(home: &std::path::Path, text: &str) -> Result<String, String> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    /// Removes the file whatever happens after it was made.
-    struct Gone(std::path::PathBuf);
-
-    impl Drop for Gone {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
+/// The input written in the owner's editor, until it ends. Without an editor set (and no `$VISUAL`/`$EDITOR`) it says
+/// how to set one.
+fn edit_in_editor(home: &std::path::Path, text: &str) -> Result<editing::Back, String> {
     let template = prefs::Prefs::load(home).editor().ok_or(tr!(no_editor))?;
-    // A folder only the owner can list: the name of the file is nobody else's to guess.
-    let dir = home.join(glut::providers::DIR).join("tmp");
-    glut::providers::make_private_dir(&dir)
-        .map_err(|err| tr!(cannot_use, path = dir.display(), reason = err))?;
-    let file = dir.join(format!(
-        "message-{}-{}.md",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&file)
-        .map_err(|err| tr!(cannot_write, path = file.display(), reason = err))?;
-    let _gone = Gone(file.clone());
-    out.write_all(text.as_bytes())
-        .map_err(|err| tr!(cannot_write, path = file.display(), reason = err))?;
-    drop(out);
-    let line = text.lines().count().max(1);
-    let (program, args) = prefs::editor_command(&template, &file, line).ok_or(tr!(editor_empty))?;
+    let mut page = editing::Page::new(home, text)?;
+    let (program, args) = page.command(&template).ok_or(tr!(editor_empty))?;
+    let began = std::time::Instant::now();
     match std::process::Command::new(&program).args(&args).status() {
-        Ok(status) if status.success() => std::fs::read_to_string(&file)
-            .map_err(|err| tr!(cannot_read_path, path = file.display(), reason = err)),
-        Ok(status) => Err(tr!(editor_ended_input, program = program, status = status)),
+        Ok(status) => {
+            let badly = (!status.success()).then(|| status.to_string());
+            page.back(&template, badly.as_deref(), Some(began.elapsed()))
+        }
         Err(err) => Err(tr!(editor_unstartable, program = program, reason = err)),
     }
 }

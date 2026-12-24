@@ -104,7 +104,7 @@ impl GlutWindow {
     }
 
     /// Takes what the owner gave the field.
-    fn given(&mut self, given: Given, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn given(&mut self, given: Given, window: &mut Window, cx: &mut Context<Self>) {
         let Stage::Talking(live) = &self.stage else {
             return;
         };
@@ -115,6 +115,7 @@ impl GlutWindow {
             .map(|path| text::clean(&pictures::mention(path, &folder)))
             .collect();
         if !paths.is_empty() {
+            self.block_goes(cx);
             self.input.update(cx, |field, cx| {
                 let (before, at) = (field.value(), field.cursor());
                 let joined = before[..at].chars().last().is_none_or(char::is_whitespace);
@@ -161,27 +162,51 @@ impl GlutWindow {
         kept: Result<glut::images::Image, String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(at) = self.reading_pictures.iter().position(|one| one.id == id) else {
-            return;
+        // Given to a session the window left meanwhile, it stays that one's.
+        let at = self.reading_pictures.iter().position(|one| one.id == id);
+        let (of, name) = match at {
+            Some(at) => (None, self.reading_pictures.remove(at).name),
+            None => match self.sides.read_for(id) {
+                Some((of, coming)) => (Some(of), coming.name),
+                None => return,
+            },
         };
-        let name = self.reading_pictures.remove(at).name;
         cx.notify();
+        let live = match &of {
+            Some(of) => self.live_of(of),
+            None => self.live(),
+        };
+        let called = name.as_deref().unwrap_or(t().picture_pasted);
         let image = match kept {
-            Ok(image) => image,
+            Ok(image) => Some(image),
             Err(reason) => {
-                let name = name.unwrap_or_else(|| t().picture_pasted.to_owned());
-                return self.say(format!("{name}: {}", text::clean(&reason)), Tone::Fault);
+                if let Some(live) = live {
+                    let says = format!("{called}: {}", text::clean(&reason));
+                    live.talk.say(says, Tone::Fault);
+                }
+                None
             }
         };
-        if let Stage::Talking(live) = &self.stage
+        if image.is_some()
+            && let Some(live) = match &of {
+                Some(of) => self.live_of(of),
+                None => self.live(),
+            }
             && live.engine.images == Some(false)
         {
-            let said = name.as_deref().unwrap_or(t().picture_pasted).to_owned();
             let model = text::clean(live.engine.model_name());
-            self.say(tr!(image_unseen, image = said, model = model), Tone::Heed);
+            let says = tr!(image_unseen, image = called, model = model);
+            live.talk.say(says, Tone::Heed);
         }
-        let at = self.pictures.partition_point(|before| before.id < id);
-        self.pictures.insert(at, Picture { id, name, image });
+        let picture = image.map(|image| Picture { id, name, image });
+        match (of, picture) {
+            (Some(of), picture) => self.sides.picture_for(&of, picture),
+            (None, Some(picture)) => {
+                let at = self.pictures.partition_point(|before| before.id < id);
+                self.pictures.insert(at, picture);
+            }
+            (None, None) => {}
+        }
     }
 
     /// The pictures over the field, and those still being read: as many as leave the field and the conversation their
@@ -325,6 +350,7 @@ impl GlutWindow {
         if let Some(given) = pictures::pasted(clipboard, self.user_home().as_deref()) {
             self.given(given, window, cx);
         } else if let Some(text) = text {
+            self.block_goes(cx);
             self.input.update(cx, |field, cx| {
                 field.focus_handle(cx).focus(window, cx);
                 field.insert(text, window, cx);

@@ -16,7 +16,7 @@ use globset::GlobBuilder;
 /// Path components a command must not touch without the owner's say: version-control stores, the configuration a later
 /// session would obey, and files that run code when the owner next builds or enters the folder. Compared without case:
 /// macOS volumes do not tell `.git` from `.GIT`.
-pub const PROTECTED_NAMES: [&str; 15] = [
+pub const PROTECTED_NAMES: [&str; 17] = [
     ".git",
     ".hg",
     ".jj",
@@ -26,6 +26,8 @@ pub const PROTECTED_NAMES: [&str; 15] = [
     ".claude",
     ".opencode",
     ".vscode",
+    ".helix",
+    ".zed",
     ".mcp.json",
     "opencode.json",
     "trusted.json",

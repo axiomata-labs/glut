@@ -19,16 +19,15 @@ use schimmer::parts::{
 use schimmer::shell::{Palette, Slab, text_scale};
 
 use crate::arena::{Fight, Part, View};
+use crate::blank::blank;
 use crate::diffs;
 use crate::live::Live;
-use crate::row::{ROW_GAP, Row};
+use crate::row::{ROW_GAP, Row, emblem, ring};
+use crate::shelf::Shelf;
 use crate::steps::Outline;
 use crate::texts::{fill, t};
-use crate::window::{GAP, GlutWindow, PAD, PILL_ROOM, centred};
+use crate::window::{GAP, GlutWindow, PAD, PILL_ROOM, foot_room};
 
-/// The list's slab: its narrowest and its usual width, px.
-const SIDE_MIN: f32 = 200.;
-const SIDE_WIDTH: f32 = 260.;
 /// The widest the page gets, px: a label and what stands by it are read together.
 pub(super) const PAGE_WIDTH: f32 = 720.;
 /// The same for the comparison: as many models beside each other as there is room for.
@@ -114,7 +113,7 @@ impl GlutWindow {
     /// The list beside the page.
     pub(in crate::window) fn arena_side(&self, cx: &mut Context<Self>) -> Slab {
         let (texts, palette) = (t(), Palette::of(cx));
-        let view = cx.entity().downgrade();
+        let (view, line) = (cx.entity().downgrade(), self.arenas.place.line());
         let shown = self.arena_view();
         let fight = self.arenas.fight.as_deref();
         let progress = fight.map(|fight| self.progress_said(fight));
@@ -126,11 +125,12 @@ impl GlutWindow {
         let to =
             |there: View| move |view: &mut Self, cx: &mut Context<Self>| view.show_arena(there, cx);
         let all = Row::new("arena-all", name, &view, to(View::All))
-            .sign(icon(IconName::Swords, palette.quiet))
+            .sign(emblem(IconName::Swords, shown == View::All, &palette))
             .when_some(progress, |row, progress| {
                 row.spoken(format!("{name}, {progress}")).about(progress)
             })
-            .chosen(shown == View::All);
+            .chosen(shown == View::All)
+            .within(&line);
         let members = fight.into_iter().flat_map(|fight| {
             fight.arena.members.iter().enumerate().map(|(at, member)| {
                 let name = fight.arena.shown_name(at);
@@ -143,45 +143,35 @@ impl GlutWindow {
                     &view,
                     to(View::Model(at)),
                 )
-                .sign(state_sign(&member.state, &palette))
+                .sign(ring(state_sign(&member.state, &palette).mt_0(), &palette))
                 .spoken(format!("{name}, {said}"))
                 .about(said)
                 .chosen(shown == View::Model(at))
+                .within(&line)
+                .into_any_element()
             })
         });
-        let members: Vec<Row> = members.collect();
+        let members: Vec<AnyElement> = members.collect();
         let bench = self.arenas.bench.as_ref().map(bench_said);
         let bench = Row::new("arena-bench", texts.bench, &view, to(View::Bench))
-            .sign(icon(IconName::ListChecks, palette.quiet))
+            .sign(emblem(IconName::ListChecks, shown == View::Bench, &palette))
             .when_some(bench, |row, said| {
                 row.spoken(format!("{}, {said}", texts.bench)).about(said)
             })
-            .chosen(shown == View::Bench);
-        let list = v_flex()
-            .w_full()
-            .gap(grown(2.))
-            .child(all)
-            .children(members)
-            .child(bench);
-        let content = div().size_full().py(px(PAD)).child(ScrollArea::new(
-            "arena-list",
-            texts.page_arena,
-            list,
-        ));
-        let scale = text_scale(cx);
-        Slab::new("arena-side", content)
-            .min(SIDE_MIN * scale)
-            .grow(0.)
-            .width(Some(SIDE_WIDTH * scale))
-            .folds(texts.page_arena)
-            .folded(self.arenas.folded.unwrap_or(self.narrow))
-            .on_fold(move |folded, _, cx| {
-                view.update(cx, |view, cx| {
-                    view.arenas.folded = Some(folded);
-                    cx.notify();
-                })
-                .ok();
+            .chosen(shown == View::Bench)
+            .within(&line);
+        let on_fold = move |folded, _: &mut Window, cx: &mut App| {
+            view.update(cx, |view, cx| {
+                view.arenas.folded = Some(folded);
+                cx.notify();
             })
+            .ok();
+        };
+        Shelf::new("arena-side", texts.page_arena, &self.arenas.place)
+            .rows([all.into_any_element()])
+            .rows(members)
+            .rows([bench.into_any_element()])
+            .slab(self.arenas.folded.unwrap_or(self.narrow), on_fold, cx)
     }
 
     /// What the page shows: a model's only while there is that model.
@@ -244,7 +234,7 @@ impl GlutWindow {
         let content = ScrollArea::new(about, texts.page_arena, content);
         v_flex()
             .size_full()
-            .pb(px(PILL_ROOM))
+            .pb(px(foot_room(keys.is_some())))
             .child(div().flex_1().min_h_0().child(content))
             // In sight however far the form is scrolled; a low window has no room to give them.
             .children(keys.map(|keys| keys.px(px(PAD)).pt(px(GAP))))
@@ -663,7 +653,7 @@ impl GlutWindow {
                 State::Aborted(why) => text::sentence(&text::clean(why)),
                 _ => t().arena_talk_later.to_owned(),
             };
-            return centred(said);
+            return blank(IconName::MessageSquare, said);
         };
         let outline = Outline::of(&live.talk, self.thinking);
         let drawing = self.drawing_model(live, cx.entity().downgrade(), cx);
@@ -687,9 +677,11 @@ impl GlutWindow {
     fn model_changes(&self, fight: &Fight, at: usize) -> AnyElement {
         let texts = t();
         match fight.changes.get(at) {
-            None => centred(texts.arena_changes_later),
-            Some(Err(reason)) => centred(text::sentence(&text::clean(reason))),
-            Some(Ok(changes)) if changes.files == 0 => centred(texts.arena_no_changes),
+            None => blank(IconName::FileDiff, texts.arena_changes_later),
+            Some(Err(reason)) => blank(IconName::CircleX, text::sentence(&text::clean(reason))),
+            Some(Ok(changes)) if changes.files == 0 => {
+                blank(IconName::FileDiff, texts.arena_no_changes)
+            }
             Some(Ok(changes)) => {
                 let id = format!(
                     "arena-diff-{}-{}-{at}",
@@ -760,9 +752,9 @@ impl GlutWindow {
         };
         if sets.sets.is_empty() && sets.standings.is_empty() {
             let lead = fill(texts.bench_none_lead, &[("root", &sets.root)]);
-            return EmptyState::new(IconName::ListChecks, texts.bench_none)
-                .lead(format!("{}\n\n{lead}", texts.bench_lead))
-                .into_any_element();
+            let state = EmptyState::new(IconName::ListChecks, texts.bench_none)
+                .lead(format!("{}\n\n{lead}", texts.bench_lead));
+            return Card::new().child(state).into_any_element();
         }
         let running = self.arenas.bench.as_ref().map(|bench| {
             h_flex()

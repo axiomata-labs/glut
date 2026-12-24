@@ -16,6 +16,7 @@ use schimmer::parts::{ContextMenu, Key, MenuItem, Toast, show_toast, tip};
 use schimmer::shell::Palette;
 
 use super::{Asked, INDENT, ROW_GAP, ROW_PAD_X, ROW_PAD_Y, ROW_ROUND, SessionsPanel, State, grave};
+use crate::row::emblem;
 use crate::texts::{fill, t};
 
 /// What the owner can do to a project, in its menu's order (P6).
@@ -212,14 +213,15 @@ impl SessionsPanel {
                     .xsmall(),
                 ),
             )
-            .child(
-                Icon::new(if gone {
+            .child(emblem(
+                if gone {
                     IconName::FolderX
                 } else {
                     IconName::Folder
-                })
-                .xsmall(),
-            )
+                },
+                open,
+                p,
+            ))
             .child(
                 v_flex()
                     .flex_1()
@@ -236,7 +238,7 @@ impl SessionsPanel {
                         name.child(div().text_xs().text_color(p.quiet).child(texts.lost_title))
                     }),
             )
-            .children(folded.and_then(|state| state.sign(p, false)))
+            .children(folded.and_then(|state| state.sign(p)))
             .child(
                 div()
                     .flex_none()

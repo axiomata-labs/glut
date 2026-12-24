@@ -120,22 +120,29 @@ pub fn forget_available() {
     make_available(None);
 }
 
-/// This build's highlights as `/news` shows them (#158): the title, a line each; a note where there are none.
+/// The highlights of every release up to this one as `/news` shows them (#158), newest first: the title, a line each; a
+/// note where there are none.
 pub fn news_text() -> String {
-    match crate::news::NEWS
+    let mut told: Vec<_> = crate::news::NEWS
         .iter()
-        .find(|entry| entry.version == CURRENT)
-    {
-        Some(entry) => {
-            let mut text = tr!(news_title, version = CURRENT);
+        .filter(|entry| !newer(entry.version, CURRENT))
+        .collect();
+    if told.is_empty() {
+        return tr!(news_none).to_owned();
+    }
+    told.sort_by_key(|entry| std::cmp::Reverse(numbers(entry.version)));
+    let told: Vec<String> = told
+        .into_iter()
+        .map(|entry| {
+            let mut text = tr!(news_title, version = entry.version);
             for line in crate::news::lines(entry, glut::lang::current()) {
                 text.push_str("\n• ");
                 text.push_str(line);
             }
             text
-        }
-        None => tr!(news_none).to_owned(),
-    }
+        })
+        .collect();
+    told.join("\n\n")
 }
 
 /// Whether the owner lets Glut ask: `/update` kept, else the settings' `updateCheck`.

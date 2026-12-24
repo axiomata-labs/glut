@@ -41,8 +41,8 @@ const BEGUN_CELLS: usize = 48;
 /// How long the window has said that a session waits before it says so of others.
 const ASKED_AGAIN: Duration = Duration::from_secs(8);
 /// The commands that show another session, or none.
-const LEAVING: [&str; 7] = [
-    "clear", "close", "show", "resume", "search", "projects", "quit",
+const LEAVING: [&str; 8] = [
+    "clear", "close", "show", "split", "resume", "search", "projects", "quit",
 ];
 /// How often the window looks after the sessions it left: whether a command still runs in one, and how long one rests.
 const LOOKS_EVERY: Duration = Duration::from_secs(5);
@@ -110,7 +110,7 @@ impl Goes {
     }
 
     /// For the owner who is asked whether it is to end.
-    fn says(self) -> String {
+    pub(super) fn says(self) -> String {
         let texts = t();
         let says = [
             (self.works, texts.close_works),
@@ -152,10 +152,16 @@ impl Goes {
 }
 
 /// A running session the owner named.
-struct Named {
-    id: String,
+pub(super) struct Named {
+    pub(super) id: String,
     /// By its whole name, not by a part of it.
     whole: bool,
+}
+
+impl Named {
+    pub(super) fn is_whole(&self) -> bool {
+        self.whole
+    }
 }
 
 impl Behind {
@@ -241,7 +247,7 @@ impl Stood {
 }
 
 /// How `live` stands by itself.
-fn state_of(live: &Live) -> State {
+pub(super) fn state_of(live: &Live) -> State {
     let held = !live.busy() && live.hold == Hold::Word && !live.waiting.is_empty();
     if !live.asks.is_empty() || held || live.waits_for_window() {
         State::Waiting
@@ -364,12 +370,15 @@ impl GlutWindow {
         }
     }
 
-    /// Whether the window keeps `live` as it leaves it: what holds something, and what the owner wrote in here — for
-    /// them to come back to as they left it.
+    /// Whether the window keeps `live` as it leaves it: what holds something, and what the owner wrote in here or began
+    /// to — for them to come back to as they left it.
     pub(super) fn stays(&self, live: &Live, cx: &App) -> bool {
         let changes = Some(&self.changes).filter(|changes| changes.session == live.kept.id);
         live.wrote
             || self.begins_from(&live.kept.id)
+            || self.sides.holds(&live.kept.id)
+            || self.sides.drafted(&live.kept.id)
+            || self.out.is_for(&live.kept.id)
             || self.team.needs(live.seat.id)
             || holds(live, changes, cx)
     }
@@ -381,7 +390,12 @@ impl GlutWindow {
 
     /// Whether `one` may end without a word: it rests, and nothing would be lost.
     fn is_needless(&self, one: &Behind, cx: &App) -> bool {
-        !one.is_needed(&self.team, cx) && !self.begins_from(&one.live.kept.id)
+        let id = &one.live.kept.id;
+        !one.is_needed(&self.team, cx)
+            && !self.begins_from(id)
+            && !self.sides.holds(id)
+            && !self.sides.drafted(id)
+            && !self.out.is_for(id)
     }
 
     /// The window leaves `live`: it goes on behind it.
@@ -426,6 +440,7 @@ impl GlutWindow {
             choose,
             rested: _,
         } = self.behind.remove(at);
+        self.trade_sides(id);
         self.leave(Stage::Closed, cx);
         self.ended.remove(id);
         if let Some(changes) = changes {
@@ -443,6 +458,7 @@ impl GlutWindow {
             }
         }
         self.stage = Stage::Talking(live);
+        self.draft_back(id, cx);
         self.page = PageKind::Conversation;
         self.pressed = None;
         if self.project.as_ref() != Some(&project) {
@@ -452,7 +468,7 @@ impl GlutWindow {
         }
         self.watch_cache(cx);
         self.meet_editor(cx);
-        if self.occupied() {
+        if self.occupied() || self.works_beside() {
             self.run_clock(cx);
         }
         match choose {
@@ -544,13 +560,16 @@ impl GlutWindow {
                 project: one.project.clone(),
                 well: ended.unwrap_or(true),
             };
-            self.ended.insert(id, ended);
+            self.ended.insert(id.clone(), ended);
         }
+        let told = id;
         if asks {
             self.behind_asks(at, before != State::Waiting, cx);
         }
         if now != before {
             self.end_rested(cx);
+            cx.notify();
+        } else if self.in_sight(&told) {
             cx.notify();
         }
     }
@@ -562,6 +581,10 @@ impl GlutWindow {
         if !self.active {
             let tag = format!("{ASK_NOTIFICATION}-{}", live.kept.id);
             return self.tell_asked(live, tag, cx);
+        }
+        // The owner sees it wait.
+        if self.in_sight(&live.kept.id) {
+            return;
         }
         // One at a time: several would lie over the page, and over the card of the session in the window.
         if anew && self.asked_again.is_some() {
@@ -577,7 +600,8 @@ impl GlutWindow {
         let waiting = self
             .behind
             .iter()
-            .filter(|one| one.state() == State::Waiting);
+            .filter(|one| one.state() == State::Waiting)
+            .filter(|one| !(self.active && self.in_sight(&one.live.kept.id)));
         let waiting: Vec<&Live> = waiting.map(|one| &*one.live).collect();
         // The window went from before the owner meanwhile: the system says it.
         if !self.active {
@@ -664,6 +688,7 @@ impl GlutWindow {
     /// To the running session `id`, where nothing stands over the page.
     pub(crate) fn go_to(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.behind_dialog(cx) {
+            self.sides.keys_go_to(id);
             self.bring(id, cx);
         }
     }
@@ -786,6 +811,21 @@ impl GlutWindow {
             }
             _ => None,
         };
+        // What is begun for the helpers that end with it, too.
+        let begun = |id: &str| {
+            self.sides.drafted(id)
+                || self.out.is_for(id)
+                || self.own_id().as_deref() == Some(id) && self.begun_here(cx)
+        };
+        let helped = |live: &Live| {
+            let led = |one: &&Live| {
+                let mut helpers = self.team.helpers_of(live.seat.id);
+                helpers.any(|helper| helper.id == one.seat.id)
+            };
+            self.each_live()
+                .filter(led)
+                .any(|one| begun(&one.kept.id) || !one.waiting.is_empty())
+        };
         let mut behind = self.behind.iter().filter(|one| one.live.kept.id == id);
         let behind = || behind.next().map(|one| (&*one.live, one.changes.as_ref()));
         shown
@@ -794,7 +834,7 @@ impl GlutWindow {
                 works: live.busy() || live.runs_own(),
                 job: live.parts.tools.running_jobs() > 0,
                 looping: live.looping.is_some(),
-                waits: !live.waiting.is_empty(),
+                waits: !live.waiting.is_empty() || begun(id) || helped(live),
                 notes: changes.is_some_and(|changes| changes.holds_words(cx)),
                 helpers: self.team.helpers_of(live.seat.id).next().is_some(),
                 copy: self
@@ -869,6 +909,7 @@ impl GlutWindow {
         Runs {
             shown,
             behind: behind.collect(),
+            beside: self.all_in_sight(),
             ended: self.ended.clone(),
         }
     }
@@ -896,7 +937,8 @@ impl GlutWindow {
 
     /// What the pill says of the sessions behind the window.
     pub(super) fn rest(&self, cx: &App) -> Option<Rest> {
-        let wanting = self.wanting();
+        let mut wanting = self.wanting();
+        wanting.retain(|(_, at)| !self.in_sight(&self.behind[*at].live.kept.id));
         let lines = wanting.iter().map(|(state, at)| {
             let name = self.name_of(&self.behind[*at].live, cx);
             format!("{name} · {}", state.says().unwrap_or_default())
@@ -913,10 +955,16 @@ impl GlutWindow {
         })
     }
 
-    /// To the session behind the window that wants the owner most, of `project` alone where one is named; whether there
-    /// was one.
+    /// To the session behind the window that wants the owner most, of `project` alone where one is named, else of those
+    /// nobody sees; whether there was one.
     pub(super) fn go_to_wanting(&mut self, project: Option<&Path>, cx: &mut Context<Self>) -> bool {
-        let of = |at: usize| project.is_none_or(|project| self.behind[at].project == project);
+        let of = |at: usize| {
+            let one = &self.behind[at];
+            project.map_or_else(
+                || !self.in_sight(&one.live.kept.id),
+                |project| one.project == project,
+            )
+        };
         let Some((_, at)) = self.wanting().into_iter().find(|(_, at)| of(*at)) else {
             return false;
         };
@@ -969,7 +1017,7 @@ impl GlutWindow {
 
     /// The running session that `name` alone fits, wholly or in part: one still being made may be the one that is
     /// meant.
-    fn running_named(&self, name: &str, cx: &App) -> Option<Named> {
+    pub(super) fn running_named(&self, name: &str, cx: &App) -> Option<Named> {
         let wanted = name.to_lowercase();
         if wanted.is_empty() {
             return None;
@@ -1060,8 +1108,8 @@ impl GlutWindow {
     /// are asked first.
     pub(super) fn close_or_ask(&mut self, id: &str, sure: bool, cx: &mut Context<Self>) {
         let mut goes = self.goes(id, cx);
-        // What waits in the one in the window comes back into its field.
-        goes.waits &= self.shown_session().is_none_or(|kept| kept.id != id);
+        // What waits in the one in the window comes back into its field — where that is not another's then.
+        goes.waits &= self.sides.apart() || self.shown_session().is_none_or(|kept| kept.id != id);
         if sure && !goes.any() {
             self.close_session(id, cx);
         } else {
@@ -1113,6 +1161,13 @@ impl GlutWindow {
             .helpers_of(live.seat.id)
             .map(|helper| helper.id)
             .collect();
+        // Its message in the owner's editor goes too: where one was out, they were asked — but for the field that goes
+        // on to the next session, with what they saved.
+        if !self.sides.apart() && self.own_id().as_deref() == Some(id) {
+            self.let_editor_go(cx);
+        } else {
+            self.out.lets_go(id);
+        }
         let helpers = self.each_live().filter(|one| led.contains(&one.seat.id));
         let helpers: Vec<String> = helpers.map(|one| one.kept.id.clone()).collect();
         for helper in &helpers {
@@ -1152,7 +1207,14 @@ impl GlutWindow {
     pub(super) fn end_shown(&mut self, cx: &mut Context<Self>) {
         self.carry = None;
         if let Stage::Talking(live) = std::mem::replace(&mut self.stage, Stage::Closed) {
+            // What was begun for it goes with it, the owner said so: the field is its neighbour's now.
+            let apart = self.sides.apart();
             let (words, pictures) = self.end(live, cx);
+            if apart {
+                self.pictures.clear();
+                self.reading_pictures.clear();
+                return self.empty_field(cx);
+            }
             self.take_in(pictures);
             if !words.is_empty() {
                 self.give_back(words.join("\n"), cx);
@@ -1165,11 +1227,10 @@ impl GlutWindow {
         let next = self.wanting().first().map(|(_, at)| *at);
         let next = next.or(self.behind.len().checked_sub(1));
         let next = next.map(|at| self.behind[at].live.kept.id.clone());
-        match next {
-            Some(id) => {
-                self.bring(&id, cx);
-            }
-            None => self.go(Next::New, cx),
+        // One in sight comes first: the window goes on where the owner sees it.
+        let next = self.neighbour_running().or(next);
+        if !next.is_some_and(|id| self.bring(&id, cx)) {
+            self.go(Next::New, cx);
         }
     }
 

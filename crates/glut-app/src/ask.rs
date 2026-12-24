@@ -98,8 +98,8 @@ pub fn rows(target: &str, width: usize, most: usize) -> Vec<String> {
     shown
 }
 
-/// A long target in at most `most` characters, cleaned: its head, a mark where its middle was left out, and its last
-/// [`TAIL_CHARS`] — for a surface that cuts by characters, not rows.
+/// A long target in at most `most` of its characters, what draws as nothing named: its head, a mark where its middle
+/// was left out, and its last [`TAIL_CHARS`] — for a surface that cuts by characters, not rows.
 pub fn head_and_tail(target: &str, most: usize) -> String {
     head_and_tail_of(target, most, target.chars().count())
 }
@@ -109,7 +109,7 @@ pub fn head_and_tail(target: &str, most: usize) -> String {
 pub fn head_and_tail_of(target: &str, most: usize, whole: usize) -> String {
     let count = target.chars().count();
     if count <= most {
-        return clean(target);
+        return revealed_lines(target);
     }
     let tail = TAIL_CHARS.min(most / 2);
     let head = most.saturating_sub(tail);
@@ -117,9 +117,9 @@ pub fn head_and_tail_of(target: &str, most: usize, whole: usize) -> String {
     let last: String = target.chars().skip(count - tail).collect();
     format!(
         "{}\n{}\n{}",
-        clean(&first),
+        revealed_lines(&first),
         tr!(more_chars, n = whole.max(count) - head - tail),
-        clean(&last)
+        revealed_lines(&last)
     )
 }
 
@@ -136,6 +136,19 @@ pub fn why(reason: &str) -> Option<String> {
     let told = crate::reasons::told(reason);
     let line = one_line(&glut::permissions::printable(&told), WHY_CHARS);
     (!only_the_mode && !line.is_empty()).then_some(line)
+}
+
+/// As [`why`], with what a start of a language server ([`crate::calls::starts_server`]) is for before it.
+pub fn why_of(server: bool, reason: Option<&str>) -> Option<String> {
+    let reason = reason.and_then(why);
+    if !server {
+        return reason;
+    }
+    let server = tr!(ask_server).to_owned();
+    Some(match reason {
+        Some(reason) => format!("{server}; {reason}"),
+        None => server,
+    })
 }
 
 /// Words another party chose (a plugin's or an agent's name, a second model's note) as one line of at most `most`
@@ -268,6 +281,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_language_servers_start_says_what_it_is_for_before_why_it_asks() {
+        let reason = "it reaches the network";
+        let why = why_of(false, Some(reason));
+        assert!(why.is_some());
+        assert_eq!(why_of(false, None), None);
+        assert_eq!(why_of(true, None).as_deref(), Some(tr!(ask_server)));
+        let both = format!("{}; {}", tr!(ask_server), why.unwrap());
+        assert_eq!(why_of(true, Some(reason)), Some(both));
+    }
+
+    #[test]
     fn plain_keys_answer_by_the_terminals_rules() {
         assert_eq!(answer_of(Key::Char('y'), 0), Some(Answer::Allow));
         assert_eq!(answer_of(Key::Char('j'), 0), Some(Answer::Allow));
@@ -306,6 +330,8 @@ mod tests {
         assert_eq!(shown[0], "line1");
         assert!(shown[3].contains("25"), "{shown:?}");
         assert_eq!(shown[5], "line30");
+        let hidden = head_and_tail("rm\u{200b} -r build\nls", 100);
+        assert_eq!(hidden, "rm⟨U+200B⟩ -r build\nls");
         let short = head_and_tail("a short one", 100);
         assert_eq!(short, "a short one");
         let long = format!("{}{}", "a".repeat(3_000), "rm -rf /");

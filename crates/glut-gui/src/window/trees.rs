@@ -197,12 +197,19 @@ fn held_after_end(home: &Path, id: &str) -> Result<Option<Held>, String> {
 }
 
 impl GlutWindow {
-    /// A new session in a worktree of its own: of `project`, or of the open one.
-    pub(crate) fn new_in_tree(&mut self, project: Option<PathBuf>, cx: &mut Context<Self>) {
+    /// A new session in a worktree of its own: of `project`, or of the open one, its branch `named` so where a name is
+    /// given, playing `role`.
+    pub(crate) fn new_in_tree(
+        &mut self,
+        project: Option<PathBuf>,
+        named: String,
+        role: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = project.or_else(|| self.project.clone()) else {
             return;
         };
-        if self.behind_dialog(cx) || self.treeing {
+        if self.behind_dialog(cx) || self.treeing.is_some() {
             return;
         }
         self.panel_done(cx);
@@ -214,28 +221,37 @@ impl GlutWindow {
             return self.turn_to(PageKind::Conversation, cx);
         }
         self.drop_load();
-        self.treeing = true;
+        // Else the next of them would come first, and the worktree go again.
+        self.sides.goes_alone();
         let load = self.loads;
+        self.treeing = Some(load);
         let home = self.home.clone();
         let made = cx.background_spawn(async move {
-            let tree = worktree::begin(&home, &project, "")?;
+            let tree = worktree::begin(&home, &project, &named)?;
             let beside = worktree::uncommitted_beside(&tree).unwrap_or_default();
             Ok::<_, String>((tree, beside))
         });
         cx.spawn(async move |this, cx| {
             let made = made.await;
             this.update(cx, |view, cx| {
-                view.treeing = false;
+                view.treeing = None;
                 match made {
                     Ok((tree, beside)) if view.loads == load => {
                         Self::tell_beside(beside, cx);
                         let mut wanted = Wanted::new(tree.place.clone());
                         wanted.tree = Some(tree);
+                        wanted.role = role;
                         view.open(wanted, cx);
                     }
                     // The owner went elsewhere meanwhile.
-                    Ok((tree, _)) => view.drop_tree(tree, cx),
-                    Err(reason) => panel::grave(text::sentence(&text::clean(&reason)), cx),
+                    Ok((tree, _)) => {
+                        view.drop_tree(tree, cx);
+                        show_toast(Toast::new(t().tree_called_off, t().dismiss), cx);
+                    }
+                    Err(reason) => {
+                        view.sides.goes_on();
+                        panel::grave(text::sentence(&text::clean(&reason)), cx);
+                    }
                 }
             })
             .ok();
@@ -244,13 +260,18 @@ impl GlutWindow {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MAKING_SHOWS).await;
             this.update(cx, |view, cx| {
-                if view.treeing {
+                if view.tree_comes() {
                     show_toast(Toast::new(t().tree_making, t().dismiss), cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Whether a worktree is being made that the window goes to: the owner went nowhere else since.
+    pub(super) fn tree_comes(&self) -> bool {
+        self.treeing == Some(self.loads)
     }
 
     /// Says that a new worktree lacks the `files` nobody committed in the project's folder.
@@ -314,6 +335,13 @@ impl GlutWindow {
     }
 
     /// A worktree nobody worked in goes again; one that holds something stays, and the owner is told where.
+    pub(super) fn drops(&mut self, tree: Option<Tree>, cx: &mut Context<Self>) {
+        if let Some(tree) = tree {
+            self.drop_tree(tree, cx);
+        }
+    }
+
+    /// Removes a worktree made for a session that never came to be, where nothing of anybody's is in it.
     pub(super) fn drop_tree(&mut self, tree: Tree, cx: &mut Context<Self>) {
         let (told, waits) = tokio::sync::oneshot::channel();
         let ending = self.runtime.spawn_blocking(move || {
@@ -656,7 +684,7 @@ impl GlutWindow {
         }
         let shown = self.shown_session().map(|kept| kept.id.clone());
         if shown.is_some_and(|id| going.contains(&id)) {
-            self.open_new(cx);
+            self.open_new(None, cx);
         }
         // One left with a job running goes on behind the window: not when it is deleted.
         for id in &going {

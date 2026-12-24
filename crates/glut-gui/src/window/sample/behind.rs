@@ -1,10 +1,11 @@
 //! The samples of several sessions at once: one in the window, and behind it one that waits, one at work, one that is
-//! done — and in another project one that failed; the list `/show` offers; and a question that waits behind the
-//! overview while the owner writes a to-do.
+//! done — and in another project one that failed; some of them in sight beside and under it; the list `/show` offers; a
+//! question that waits behind the overview while the owner writes a to-do.
 
 use super::*;
 use crate::overview::Tab;
 use crate::panel::Ended;
+use crate::stood::{Seat, Stood};
 use crate::window::behind::Behind;
 
 /// How long a page is drawn before it is posed further.
@@ -26,8 +27,9 @@ pub fn pose(
     cx: &mut Context<GlutWindow>,
 ) {
     match page {
-        "behind" | "behind-list" => {}
+        "behind" | "behind-list" | "behind-beside" | "behind-under" | "behind-grid" => {}
         "behind-todo" => return waits_behind_a_todo(view, window, cx),
+        "behind-again" => return stood_together(view, project),
         _ => return,
     }
     let other = project.with_file_name("seekarte");
@@ -43,6 +45,7 @@ pub fn pose(
     done.ended(None, vec![Message::user("sample")]);
     let elsewhere = one("Load the tiles from the new server", &other);
     let id = done.kept.id.clone();
+    let ids = [&asks, &works, &done, &elsewhere].map(|live| live.kept.id.clone());
     for (live, project) in [
         (asks, project),
         (works, project),
@@ -59,9 +62,31 @@ pub fn pose(
             well: true,
         },
     );
-    if page == "behind-list" {
-        view.show_running("", cx).ok();
+    let [asks, works, done, elsewhere] = ids.map(Some);
+    match page {
+        "behind-list" => {
+            view.show_running("", cx).ok();
+        }
+        "behind-beside" => view.pose_sides(vec![vec![None], vec![works]]),
+        "behind-under" => view.pose_sides(vec![vec![None, asks]]),
+        "behind-grid" => {
+            view.pose_sides(vec![vec![asks, works], vec![None], vec![done, elsewhere]]);
+        }
+        _ => {}
     }
+}
+
+/// A new session right after the start, and three that stood together when the window closed.
+fn stood_together(view: &mut GlutWindow, project: &Path) {
+    view.stage = Stage::Talking(Box::new(live(project)));
+    let seat = |id: &str| Seat {
+        id: id.to_owned(),
+        project: project.to_owned(),
+    };
+    view.offers_again(Stood {
+        columns: vec![vec![seat("a")], vec![seat("b"), seat("c")]],
+        own: "a".into(),
+    });
 }
 
 /// The overview before the conversation, a to-do begun, and a question behind it.

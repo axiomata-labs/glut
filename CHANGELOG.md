@@ -96,6 +96,39 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   you see or `/close <name>` ends one: at once where nothing goes with it, else asked first — a turn, a command its
   agent left running, a message that waits, a note you began. One that rests for ten minutes ends by itself and stays in
   the list. Quitting says how many are still at work.
+- **Several sessions in sight in the window** (`/split`, ⌘D beside, ⇧⌘D below): up to seven stand side by side and under
+  one another, each under its name with how it stands, and go on where you see them. A click into one, or ⌥⌘ and an
+  arrow, gives it the keys; every one stays in its place, the widths and heights you gave too, and what you were writing
+  stays with the session it was for. *Open beside* and *Open below* in a session's menu, `/split <name>`, `/split here`
+  or `/split tree [branch]`, each `as <role>`, say which one comes, `/swap` trades places, the × takes one away — it
+  goes on behind the window — and `/split off` leaves only the one with the keys. One that only starts goes on starting
+  while you write in its neighbour, and a file let go over one is given to that one. What stood together when you closed
+  the window is offered at the next start, and comes back to where it stood.
+- **vi's keys, far more of them, and in the window too** (`/vim`, in the window also Settings → *Writing*): text objects
+  (`ciw`, `di"`, `ya(`, `dap`), `f F t T` with `;` and `,`, `%`, `gg G`, `W B E ge`, counts, `.` to do it again,
+  `x r R ~ J D C Y s S`, `gu gU > <`, Visual mode by character and by line (`v V gv`), and undo and redo step by step —
+  each checked against Neovim's own answer. What it has not, `:w`, `/word` or a macro, writes nothing into the message:
+  Glut says that there is no command line. What is marked shows, and the mode stands in the terminal's footer and the
+  window's pill. In the window the mouse, ⌘A and a double click mark as well, signs that take ⌥ or a dead key (`{`, `^`,
+  `~` on many keyboards) are commands like the others, and `u` takes a paste, a dropped file or ⌘⌫ back too. In the
+  terminal a paste, ⌥⌫ and a new line in Normal mode can be undone now, and ⇥ writes no space there.
+- **The window by its keys**: ⌘R reads the conversation block by block — ↑ and ↓ go on, ⏎ folds a step, a thought or a
+  list, `c` copies the block, `/` searches, ⎋ is back at the message —, ⌘U folds or unfolds every step and ⌘T every
+  thought at once, ⇧⇥ takes the next mode, Page Up and Page Down scroll while you write, ⌥⌘1 to ⌥⌘5 open a tab of the
+  overview, go into it at the second press and fold it at the third, and ⌘O opens another project. ⌘W closes another
+  page first, then takes the session with the keys out of sight where several stand together, and closes the window
+  last. A letter typed after a click anywhere in the conversation goes on in the message. ⌘/ shows every key there is
+  (Settings → *Keys*, or the new *Help* menu). On Linux they lie on `Alt` and `Ctrl`, as that page says.
+- **The message in your own editor, from the window too** (⇧⌘E, `Alt+E` on Linux, *Edit* menu): it opens in the editor
+  picked under Settings → *Writing* or with `/editor` — nvim and the like in the terminal you pick there — and stands in
+  the field again once you save and close it, in the session it was for, wherever the window is by then. Until then a
+  line over the field says where it is, with a key to go on without it. What you save there counts, however the editor
+  ends — its terminal closed, an error —, in the terminal too; before, only a clean end did. What you typed there and
+  did not save stays where Vim or Neovim laid it, and Glut says how to have it back. An editor that returns at once
+  instead of waiting is said to be one, and its file stays for a week; one saved a little after its program returned
+  comes into the field all the same.
+- **Escape stops Glut in the window**, as in the terminal: first it closes what lies over the message — a list, the
+  search, a side question —, the next one stops the turn, wherever the keys are. Held down it does but one thing.
 - **The window's sessions work together**: their agents write to each other, ask and answer, as in the terminal, and
   with those of other Glut windows. What another agent writes stands in the conversation under its session's name, never
   as yours, in an export too. A message from a session that may less than the one it goes to waits on a card for you:
@@ -145,6 +178,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   first and opens the browser on your key alone. The models are searched by typing (`/model`, or the model in the pill
   at the foot): with price and context, sorted by ⌃S, the free ones alone by ⌃F, and a name no list has is taken as
   you wrote it.
+- **One look for what stands beside a page**: the sessions, the changed files, the schedules, the arena's models and the
+  settings' sections stand on a ground of their own, in named groups, each with a round sign as in the rail; the one
+  shown lies on it as a card, and ↑ and ↓ go from row to row. The overview's parts stand on cards too. A new session
+  begins with a card that names its project, folder and branch and the first keys, and a page with nothing to show says
+  so on one.
 - **The window's settings**, in two panels: the sections at the left, the chosen one's settings at the right. The theme
   — Paper, Graphite, or whichever your system shows — and, on macOS, the glass, through which the desktop shows blurred;
   the typeface and the size of the interface, and apart from them those of what you read and write — the conversation, a
@@ -172,6 +210,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Changed
 
+- **`/vim` alone** offers on and off in the terminal and takes the other of the two in the window. It used to switch on
+  only.
 - **`auto` asks only what is worth a question.** It asked before every `rm -rf`, `git restore` or `git reset --hard`;
   now it looks at what would really go. What the snapshot taken just before holds, what a build makes again (`target/`,
   `node_modules/`, an ignored `dist/`) and what the session itself put into a temporary folder goes unasked. What no
@@ -193,6 +233,26 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   (`cargo test && git tag -d v1`), and a question an "always" settled while it waited is not asked again.
 - **A card says why Glut asks in your language**, in the terminal, the window and an editor, and so does the reason a
   folder is refused; before, both were English.
+- **The terminal says what a step is about**: a row names the file, the search or the order in words, never as raw
+  JSON, and under an edit stand its changed lines in colour. A card for a call without a target of its own — a task for
+  a subagent, a tool of an MCP server or a plugin — shows what it would be given.
+- **`⌃X` shows what may follow it** in the terminal, on a card over the input: every tab of the panel by its letter —
+  now also the plan (L), the gate (G), the meter (M), the to-dos (D) and the keys (K) — and the keys for panes. The
+  panel's tabs stand there with their whole names, on as many lines as that takes.
+- **The terminal's panel opens in a narrow window too**: below 100 columns a tab lies over the conversation for as long
+  as it has the keys. Before, Glut only said that the window was too narrow.
+- **A sign-in's address opens only while you can read it** in the terminal: under a list, the help or a view `⏎` belongs
+  to those, and the question waits until they are gone.
+- **Commands that set something open a list** in the terminal when they are given without a word, the way it is now
+  marked: `/thinking`, `/footer`, `/cache`, `/motion`, `/links`, `/images`, `/nudge`, `/reader`, `/notify` and `/vim`.
+  `/theme light` offers the light ones. A list explains the chosen entry whole and is no taller than it has to be.
+- **The terminal's help is sorted by topic** as long as nothing is searched for in it.
+- **The terminal's welcome shows the newest version's highlights alone**, set in a block that is read with ease; `/news`
+  shows those of every version. In a low window the news come before the figure, and count as seen only once they
+  stood there. Its first start speaks your language to the last line.
+- **Running text ends at 120 columns** in a very wide terminal; code and tables have the whole width.
+- **`/resume` opens at once** with many long sessions: it reads the head of each file, and whole only those it lists.
+- **The question before a language server starts says what it is for**, in the terminal and the window.
 - A step that failed has a mark of its own in the terminal (`✗`), and one at work a ring (`○`) that fills when it is
   done; before, only the colour told them apart.
 - **The terminal's first start tries the key before it keeps it**, as the window does, and says why a provider did not
@@ -270,11 +330,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **Deleting a plan ends its run under way**, a run by hand (`glut schedule run`) takes the plan's own `PATH`, and a
   change of a plan's rules no longer puts off its next run. Two Gluts that write plans at the same time lose none.
 - **`glut clean` counts `worktrees`**, the copies and worktrees below `~/.glut/worktrees`, as an item of its own; it
-  removes none.
-- **For library users, new in this release**: `glut::permissions::Gate::hand_on`, `glut::providers::{change,
-  signing_account}`, `glut::mcp::{line, missing_program}` and `glut::mcp::config::{add_whole, change, valid_name}`,
-  `glut::planning::without_carried`, `glut::cli::plugin::{install_now, tool_lines, offered, in_words}`,
-  `glut::plugins::{Stand, stand}`, `glut::hooks::{held_back, is_held_back}`, `glut::images::renew`,
+  removes none. `messages` is another: what was written in your editor and left behind, gone after a week.
+- **For library users, new in this release**: `glut::permissions::Gate::hand_on`, `glut::starts_server`,
+  `glut::providers::{change, signing_account}`, `glut::mcp::{line, missing_program}` and `glut::mcp::config::{add_whole,
+  change, valid_name}`, `glut::planning::without_carried`, `glut::cli::plugin::{install_now, tool_lines, offered,
+  in_words}`, `glut::plugins::{Stand, stand}`, `glut::hooks::{held_back, is_held_back}`, `glut::images::renew`,
   `glut::snapshot::recorded`, `glut::sandbox::{keeps_out, folded}`, `glut::mcp::config::ServerEntry::files_of` and
   `glut::tools::Toolbox::running_jobs` (a tool of your own may answer `Tool::jobs`); in `glut_app` the modules `arena`,
   `bench`, `btw`, `clean`, `guides`, `key`, `login`, `mail`, `mcp`, `news`, `plan`, `plugins`, `requests`, `roles`,
@@ -291,6 +351,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **An edit whose language server you refused no longer reads as refused**: it was made, and its step says so now, with
+  the server beside it. The same for a command that was kept from one host, in the terminal too.
 - "Always" on a command that names a protected path (`cp x .cargo/config.toml`) was kept and then asked again each
   time; inside the sandbox, which writes no such path, it now holds.
 - From a run's second step on, a snapshot recorded files over 2 MB and nested repositories it had rightly left out at
@@ -317,7 +379,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **A copy a helper left behind** — Glut ended all at once — no longer keeps the next one of its name from starting.
 - **A message typed on while a question comes up answers nothing**: a key pressed before the question stood for 400 ms,
   held down, or saying nothing to it starts that time anew, so a letter in the middle of a word allows no command — in
-  the terminal and the window.
+  the terminal and the window. Whoever reads the conversation block by block keeps the keys as well, where `j` goes on
+  and would be a yes on the card: ⎋ ends the reading and leads to it.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 - **The footer reads in a light terminal**: its fields were tinted from the theme's dark background while their text
   is the terminal's own colour, dark in a light terminal — dark on dark. They, and the reading mode's underlay, are now
@@ -346,10 +409,15 @@ three.
 - macOS: a disk image mounted over a folder of the project brought a `.git/config` of its own. Images go to `/Volumes`
   alone.
 - A folder shaped like a repository under another name (`HEAD`, `objects`, `refs`) ran a command's code at your next
-  `git status` in it. None is made in the project any more (`git init --bare` there fails), also inside a
-  `node_modules/` or `target/` that was made to hide one, and in submodules whose name holds a `/`.
+  `git status` in it. No command makes one in the project any more (`git init --bare` there fails), also inside a
+  `node_modules/` or `target/` that was made to hide one, and in submodules whose name holds a `/`; nor do Glut's own
+  file tools, which write no file named `HEAD` and change no `config` or hook of such a folder. What is moved deep into
+  a `node_modules/` or `target/` that was there before is not found ([docs/security.md](docs/security.md)).
 - Jujutsu's configuration inside a `.jj` is not written by a command.
-- `git` runs with `safe.bareRepository=explicit` in every command and wherever Glut asks it about a repository of yours.
+- The settings of Helix and Zed in the project (`.helix`, `.zed`) are written by no command and no tool, as VS Code's
+  are not: Helix starts the programs its `languages.toml` names there as soon as a file is opened, your message too.
+- Glut's own `git` calls for worktrees and the arena, and `git` in a command that was given the Keychain, run with
+  `safe.bareRepository=explicit`.
 - **Taking over a worktree's branch is judged by all it brings**, on every system: a protected name at any depth
   (`sub/.vscode`, `sub/.cargo`; before, only at the top), a folder shaped like a repository, a `.env`, a link that leads
   out of the folder. A command could commit them through git's index alone, where they lay in no folder to be seen. It
@@ -367,7 +435,8 @@ three.
 - macOS: a sandboxed command could read the environment and the arguments of any other program of yours — the shell
   Glut was started from, with the keys exported there. The sandbox now answers only for what the command started
   itself.
-- macOS: the `.env` files of your other projects are closed to commands, as the working folder's own are.
+- macOS: the `.env` files of your other projects in your home folder are closed to commands. Where you let commands
+  write there as well (`sandbox.allowWrite`), one can still be moved with its folder and read.
 - Forty more places no command reads: the sign-ins of Codex, Gemini, Cursor and Copilot, `~/.claude.json`, `~/.pgpass`,
   Vercel's, Netlify's, Cloudflare's, Fly's, Railway's, Supabase's, Stripe's and ngrok's, and the histories of vim, node,
   sqlite and redis.

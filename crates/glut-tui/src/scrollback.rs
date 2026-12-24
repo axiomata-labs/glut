@@ -116,6 +116,7 @@ mod tests {
             target: evil.into(),
             state: crate::transcript::ToolState::Done,
             gate: Some(evil.into()),
+            edit: None,
             output: evil.into(),
             unfolded: true,
             depth: 0,

@@ -330,19 +330,6 @@ impl Input {
         now
     }
 
-    /// The characters of line `row`.
-    pub(crate) fn chars(&self, row: usize) -> Vec<char> {
-        self.lines[row].chars().collect()
-    }
-
-    /// Line `row` set to `chars`, the cursor kept inside it.
-    pub(crate) fn set_line(&mut self, row: usize, chars: &[char]) {
-        self.lines[row] = chars.iter().collect();
-        if row == self.row {
-            self.col = self.col.min(chars.len());
-        }
-    }
-
     /// Whether the cursor stands where a word begins: at a line's start or after a space.
     pub fn at_word_start(&self) -> bool {
         self.col == 0

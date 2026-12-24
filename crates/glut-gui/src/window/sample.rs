@@ -356,6 +356,29 @@ fn pose(
             view.page = PageKind::Settings;
             view.settings.update(cx, |settings, _| settings.show_look());
         }
+        "vim" | "vim-visual" | "vim-insert" => view.pose_vim(page, window, cx),
+        "written-out" => view.pose_out(),
+        "blocks" => view.read_blocks(cx),
+        "settings-keys" => {
+            view.page = PageKind::Settings;
+            view.settings.update(cx, |settings, cx| {
+                settings.show_keys(cx);
+            });
+        }
+        "settings-writing" => {
+            view.page = PageKind::Settings;
+            let writes = crate::settings::Writes {
+                vim: true,
+                editor: Some("nvim +{line} {file}".into()),
+                editors: glut_app::prefs::EDITORS.to_vec(),
+                terminal: Some("Ghostty"),
+                terminals: vec!["Ghostty", "Terminal"],
+            };
+            view.settings.update(cx, |page, cx| {
+                page.know_writing(writes, cx);
+                page.show_writing();
+            });
+        }
         "failed" => {
             view.stage = Stage::Failed {
                 reason: "the folder holds a .glut/settings.json that cannot be read".into(),
@@ -528,7 +551,7 @@ fn folders(view: &mut GlutWindow, project: &Path, cx: &mut Context<GlutWindow>) 
         let checked = glut::folders::check(&name.to_string_lossy(), project, &home, &[]);
         let _ = checked.map(|folder| folders.add(folder));
     }
-    view.pick(crate::talk::Does::Runs("folder".into()), cx);
+    view.pick(None, crate::talk::Does::Runs("folder".into()), cx);
     let Some(live) = view.live() else { return };
     let _ = folders.remove("~/Documents/Notes", project, &home);
     if let Err(refused) = glut_app::said::add_folder(&live.parts, "~/Development/axiomata-files") {

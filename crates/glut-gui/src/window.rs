@@ -21,6 +21,9 @@ mod attach_tests;
 mod behind;
 #[cfg(test)]
 mod behind_tests;
+mod blocks;
+#[cfg(test)]
+mod blocks_tests;
 mod changes;
 #[cfg(test)]
 mod changes_tests;
@@ -59,14 +62,29 @@ mod send;
 #[cfg(test)]
 mod server_tests;
 mod servers;
+mod side;
+#[cfg(test)]
+mod side_tests;
+#[cfg(test)]
+mod side_ways_tests;
+mod start;
+#[cfg(test)]
+mod start_tests;
+mod talk_keys;
 mod team;
 #[cfg(test)]
 mod team_tests;
 #[cfg(test)]
 mod tree_tests;
 mod trees;
+mod vim;
+#[cfg(test)]
+mod vim_tests;
+mod writing;
+#[cfg(test)]
+mod writing_tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -86,6 +104,7 @@ use glut_app::providers::Lacking;
 use glut_app::session::{self, Report};
 use glut_app::team::{Queued, Team};
 use glut_app::text::Thinking;
+use glut_app::vi::Mode as Vi;
 use glut_app::worktree::{self, Tree};
 use glut_app::{projects, store, text, tr};
 use gpui_kit::assets::IconName;
@@ -96,8 +115,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
 use schimmer::parts::{
-    ChatAsk, ChatHistory, ChatInput, ChatPlace, Dialog, DiffRow, Key, Notice, NoticeTone, grown,
-    tip,
+    ChatAsk, ChatHistory, ChatInput, ChatPlace, Dialog, DiffRow, EmptyState, Key, Notice,
+    NoticeTone, Tip, grown, tip,
 };
 use schimmer::shell::{Anchor, Float, Page, Palette, Rail, Shell, Slab, text_scale};
 use schimmer::theme;
@@ -110,6 +129,7 @@ use tokio::task::JoinHandle;
 
 use crate::arena::Arenas;
 use crate::asks::Open;
+use crate::blank;
 use crate::card;
 use crate::changes::Changes;
 use crate::diffs::Unfolded;
@@ -125,13 +145,14 @@ use crate::pill::{self, Fit, Pill, Spend};
 use crate::place::Place;
 use crate::plans::Plans;
 use crate::settings::{self, SettingsPage};
-use crate::steps::{BAR_ROOM, Drawing, Outline, READING_WIDTH};
+use crate::steps::{BAR_ROOM, Drawing, Outline, READ_ACROSS, READING_WIDTH};
 use crate::supply::{Supplying, Target};
 use crate::talk::Talk;
 use crate::texts::{fill, t};
 use commands::How;
 use overview::OVERVIEW_WIDTH;
 use providers::Unmade;
+pub(crate) use side::{To, Where};
 
 /// The window's size at its first opening, px.
 const WINDOW: (f32, f32) = (1100., 760.);
@@ -142,6 +163,11 @@ const PAD: f32 = 16.;
 const GAP: f32 = 12.;
 /// The room the pill takes at the window's foot, kept free under the conversation's field, px.
 pub(crate) const PILL_ROOM: f32 = 56.;
+/// The room under a page that scrolls, px: only what stands fast at its foot — its `keys` — keeps clear of the pill,
+/// what scrolls goes down to it.
+pub(crate) fn foot_room(keys: bool) -> f32 {
+    if keys { PILL_ROOM } else { 0. }
+}
 /// The pill's seams between its parts: their height, px, and how faint.
 const PILL_SEAM: f32 = 14.;
 const PILL_SEAM_INK: f32 = 0.35;
@@ -304,6 +330,8 @@ pub struct GlutWindow {
     carry: Option<Task<()>>,
     /// The sessions that go on behind the one in the window, the one left last at the end.
     behind: Vec<behind::Behind>,
+    /// Those of them that stand in sight beside the window's own.
+    sides: side::Sides,
     /// How those ended that the owner has not looked at since, by their ids.
     ended: HashMap<String, panel::Ended>,
     /// `/bg`'s words whose sessions are still being made.
@@ -319,7 +347,7 @@ pub struct GlutWindow {
     /// What went between the sessions.
     said: Said,
     /// A worktree is being made for a new session.
-    treeing: bool,
+    treeing: Option<u64>,
     /// How the sessions stood that the window ended by itself, by their ids.
     stood: HashMap<String, behind::Stood>,
     /// Wakes for the round of a loop that is due next.
@@ -382,6 +410,12 @@ pub struct GlutWindow {
     escaped: Option<Instant>,
     /// What the owner sent from this window, and how far back in it ↑ went.
     sent: keys::Sent,
+    /// The field is edited the vi way (`/vim`).
+    vim: Option<vim::Vim>,
+    /// The words an open list stood for when Escape closed it: the next one stops Glut.
+    list_left: Option<SharedString>,
+    /// The message in the owner's own editor.
+    out: writing::Out,
     /// Answers keys before the field and the dialogs hear them.
     _keys: Subscription,
     /// What the system is to tell the owner, as `/notify` last said it.
@@ -423,7 +457,7 @@ pub struct GlutWindow {
     /// The owner's plugins as the settings manage them.
     shelf: plugins::Shelf,
     house: house::House,
-    _supplies: [Subscription; 5],
+    _supplies: [Subscription; 6],
     changes: Changes,
     /// The window's own focus: a card's keys answer also where the key the owner clicked went with the card before.
     focus: FocusHandle,
@@ -435,6 +469,10 @@ pub struct GlutWindow {
     finding: Option<find::Finding>,
     /// How far the owner read in a side question's answer.
     aside: aside::Reading,
+    /// Where the owner was as they had every key shown.
+    before_keys: PageKind,
+    /// The conversation is read block by block, with the keys alone.
+    reader: Option<blocks::Reader>,
     /// Where the last search was closed, in a text that was only shown for it.
     left: Option<crate::find::Left>,
     /// The words to look for in a session once it is open: it was found by them.
@@ -454,7 +492,9 @@ pub struct GlutWindow {
     /// The height the conversation and the search's bar over it have together, px, as it was drawn last.
     history_height: f32,
     /// How Enter was pressed last.
-    enter: keys::Enter,
+    enter: keys::HeldKey,
+    /// The same of Escape.
+    escape: keys::HeldKey,
     /// The key now on its way was taken before anything heard it.
     taken: bool,
     /// How much the pill says, by the page's width as last laid out.
@@ -465,6 +505,8 @@ pub struct GlutWindow {
     unfolded: (u64, Unfolded),
     /// What the owner filled in on the open question's card so far.
     pub(crate) draft: Option<Draft>,
+    /// What the field is about to hold: it changes only with the window at hand, a moment after what goes on here.
+    due: VecDeque<side::Due>,
     /// The card's own focus, and whether a card stood when the page was last drawn: what had the keys went with it.
     ask_focus: FocusHandle,
     carded: bool,
@@ -473,6 +515,9 @@ pub struct GlutWindow {
     /// When Enter or the space bar went down on one of the card's keys, and whether ⇥ went there from another.
     struck: Option<Instant>,
     tabbing: bool,
+    /// What has the keys since the mouse was pressed in the conversation; none once they went on from there. Never held
+    /// by this alone: what is gone has them no more.
+    talk_pressed: Option<WeakFocusHandle>,
     /// The window has the room for Details beside the conversation; else the card shows what stands there.
     beside: bool,
     /// Whether the window is in front: a question asked while it is not says so by a system notification, and the
@@ -555,12 +600,14 @@ impl GlutWindow {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let panel = cx.new(|cx| SessionsPanel::new(home.clone(), window, cx));
         let thinking = Prefs::load(&home).thinking.unwrap_or_default();
+        let vim = Self::vim_of(&home);
         let (overview, _adding) = Self::make_overview(window, cx);
         let view = cx.weak_entity();
         cx.on_system_notification_response(move |pressed, cx| {
             view.update(cx, |view, cx| view.notice_pressed(&pressed.tag, cx))
                 .ok();
         });
+        let sides = side::Sides::of(&home);
         Self {
             _asked: cx.subscribe_in(&panel, window, |view, _, asked: &Asked, window, cx| {
                 view.asked_by_panel(asked.clone(), window, cx);
@@ -588,6 +635,7 @@ impl GlutWindow {
             started: 0,
             carry: None,
             behind: Vec::new(),
+            sides,
             ended: HashMap::new(),
             begins: Vec::new(),
             server_acts: HashMap::new(),
@@ -596,7 +644,7 @@ impl GlutWindow {
             team: Team::new(false),
             team_watch: None,
             said: Said::default(),
-            treeing: false,
+            treeing: None,
             stood: HashMap::new(),
             loop_watch: None,
             plans: Plans::new(),
@@ -618,7 +666,10 @@ impl GlutWindow {
                 async {}
             }),
             window: window.window_handle(),
-            _typed: cx.observe(&input, |view, _, cx| view.typed(cx)),
+            _typed: cx.observe_in(&input, window, |view, _, window, cx| {
+                view.vim_sees(window, cx);
+                view.typed(cx);
+            }),
             input,
             hint: None,
             own: None,
@@ -637,6 +688,9 @@ impl GlutWindow {
             dialog_tabbed: false,
             escaped: None,
             sent: keys::Sent::default(),
+            vim,
+            list_left: None,
+            out: writing::Out::default(),
             _keys: Self::hear_keys(cx),
             notify: None,
             thinking,
@@ -658,6 +712,9 @@ impl GlutWindow {
                 cx.subscribe(&settings, |view, _, asked: &settings::AskedAbout, cx| {
                     view.asked_about(asked, cx);
                 }),
+                cx.subscribe(&settings, |view, _, asked: &settings::AskedWriting, cx| {
+                    view.asked_of_writing(asked, cx);
+                }),
             ],
             shelf: plugins::Shelf::default(),
             house: house::House::default(),
@@ -668,6 +725,8 @@ impl GlutWindow {
             history: History::default(),
             finding: None,
             aside: aside::Reading::default(),
+            before_keys: PageKind::Conversation,
+            reader: None,
             left: None,
             to_find: None,
             under_dialog: None,
@@ -678,15 +737,18 @@ impl GlutWindow {
             reading: card::Reading::default(),
             page_width: f32::from(window.viewport_size().width),
             history_height: f32::from(window.viewport_size().height),
-            enter: keys::Enter::default(),
+            enter: keys::HeldKey::default(),
+            escape: keys::HeldKey::default(),
             taken: false,
             pill_fit: Fit::default(),
             diff_rows: None,
             unfolded: Default::default(),
             draft: None,
+            due: VecDeque::new(),
             ask_focus: cx.focus_handle(),
             carded: false,
             pressed: None,
+            talk_pressed: None,
             struck: None,
             tabbing: false,
             beside: true,
@@ -695,6 +757,7 @@ impl GlutWindow {
                 view.active = window.is_window_active();
                 // Where another window came to the front meanwhile, a key let go was told to that one.
                 view.enter.let_go();
+                view.escape.let_go();
                 if view.active {
                     // Files may have changed in another program meanwhile, and an editor been opened.
                     view.read_changes(cx);
@@ -853,7 +916,7 @@ impl GlutWindow {
         let granted = stood.map(|stood| stood.granted.clone()).unwrap_or_default();
         self.leave(Stage::Starting(wanted), cx);
         let started = self.started;
-        self.page = PageKind::Conversation;
+        self.shows_talk();
         let (reports, inbox) = mpsc::unbounded_channel();
         let on = behind::On {
             provider,
@@ -895,12 +958,11 @@ impl GlutWindow {
             Stage::Starting(wanted) if started == self.started => wanted,
             other => {
                 self.stage = other;
-                return self.hand_back(built);
+                return self.built_beside(started, built, reports, inbox, cx);
             }
         };
-        let folder = &wanted.folder;
-        let (parts, engine) = match built {
-            Ok(built) => built,
+        let made = match built {
+            Ok(made) => made,
             Err(unmade) => {
                 self.stage = match unmade {
                     Unmade::Lacks(lacking) => Stage::Lacking { wanted, lacking },
@@ -912,26 +974,24 @@ impl GlutWindow {
                 return cx.notify();
             }
         };
-        // Again with the owner's read-deny list as the sandbox holds it: a folder it hides is no place to work.
-        let deny_read = parts
-            .config
-            .sandbox
-            .as_ref()
-            .map(|sandbox| sandbox.deny_read.clone())
-            .unwrap_or_default();
-        if let Err(reason) = worktree::check_working(folder, &parts.home, &deny_read) {
-            self.hand_back((parts, engine));
-            self.close_project(Some(refused_folder(&reason)), cx);
+        if let Err(reason) = Self::may_work_in(&wanted, &made) {
+            self.hand_back(made);
+            self.close_project(Some(reason), cx);
             return;
         }
         let inbox: Inbox = Arc::new(tokio::sync::Mutex::new(inbox));
         self.branch = Branch::default();
         self.takes_sent(wanted.talk.mine_sent());
-        let mut live = Live::new(wanted, parts, engine, reports, Arc::clone(&inbox));
-        self.ended.remove(&live.kept.id);
-        if let Some(stood) = self.stood.remove(&live.kept.id) {
-            stood.back_in(&mut live);
-        }
+        let live = match self.live_from(wanted, made, reports, Arc::clone(&inbox), cx) {
+            Ok(live) => live,
+            Err(reason) => {
+                self.stage = Stage::Failed {
+                    reason,
+                    wanted: None,
+                };
+                return cx.notify();
+            }
+        };
         self.carry = Some(Self::carries(live.kept.id.clone(), inbox, cx));
         self.stage = Stage::Talking(Box::new(live));
         self.sync_team(cx);
@@ -939,6 +999,58 @@ impl GlutWindow {
         self.meet_editor(cx);
         self.ask_branch_files(cx);
         cx.notify();
+    }
+
+    /// Why Glut does not work in the folder of `wanted`: asked again with the owner's read-deny list as the sandbox of
+    /// what was `made` holds it — a folder it hides is no place to work.
+    fn may_work_in(wanted: &Wanted, (parts, _): &behind::Made) -> Result<(), String> {
+        let sandbox = parts.config.sandbox.as_ref();
+        let deny_read = sandbox.map(|sandbox| sandbox.deny_read.clone());
+        worktree::check_working(&wanted.folder, &parts.home, &deny_read.unwrap_or_default())
+            .map(drop)
+            .map_err(|reason| refused_folder(&reason))
+    }
+
+    /// The session `wanted`, of what was `made` for it, in its role and as the owner left it.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not come to be: Glut may not work there, or without its role it would be free to do more than the
+    /// owner meant.
+    fn live_from(
+        &mut self,
+        mut wanted: Wanted,
+        made: behind::Made,
+        reports: mpsc::UnboundedSender<Report>,
+        inbox: Inbox,
+        cx: &mut Context<Self>,
+    ) -> Result<Live, String> {
+        if let Err(reason) = Self::may_work_in(&wanted, &made) {
+            self.hand_back(made);
+            self.drops(wanted.tree, cx);
+            return Err(reason);
+        }
+        let role = wanted.role.take();
+        let mut live = Live::new(wanted, made.0, made.1, reports, inbox);
+        if let Some(role) = role
+            && let Err(reason) = live.play(Some(&role))
+        {
+            self.end(Box::new(live), cx);
+            return Err(reason);
+        }
+        self.ended.remove(&live.kept.id);
+        if let Some(stood) = self.stood.remove(&live.kept.id) {
+            stood.back_in(&mut live);
+        }
+        Ok(live)
+    }
+
+    /// The conversation stands in the window — but where those that stood together come back by themselves: whoever
+    /// looks something up elsewhere meanwhile stays there.
+    fn shows_talk(&mut self) {
+        if !self.sides.come_back() {
+            self.page = PageKind::Conversation;
+        }
     }
 
     /// A session's parts the window no longer wants go back to the runtime, which ends them.
@@ -950,12 +1062,24 @@ impl GlutWindow {
     /// and a session still being built is no longer wanted.
     fn leave(&mut self, next: Stage, cx: &mut Context<Self>) {
         self.started += 1;
+        // Said for one still being read: whatever overtakes it has no part in it.
+        let arrived = self.loading.is_none() && !self.tree_comes();
+        let comes = self.sides.goes_on().filter(|_| arrived);
+        if matches!(next, Stage::Closed) {
+            // To one that runs ([`Self::bring`]): what was on its way back meanwhile comes after.
+            if !(arrived && self.settled()) {
+                self.sides.comes_later();
+            }
+        } else if comes.is_none() && !matches!(self.stage, Stage::Closed) {
+            // The owner goes elsewhere: what was still to come stays away. One only goes on over `Closed`.
+            self.sides.goes_alone();
+        }
         self.drop_load();
         let carry = self.carry.take();
         self.quitting = false;
         self.ask = None;
         // What Glut still asked about, or what waited, goes with the owner, in the field: it was never sent.
-        let asked = match self.asking.take() {
+        let mut asked = match self.asking.take() {
             Some(commands::Question::Secrets { words, .. }) => Some(words),
             // About a session by its name, whichever the window shows: it stands until it is answered.
             tree @ Some(commands::Question::Tree(_)) => {
@@ -964,8 +1088,13 @@ impl GlutWindow {
             }
             _ => None,
         };
+        let id = self.own_id();
         let left = std::mem::replace(&mut self.stage, next);
         let mut unsent = Vec::new();
+        self.sides_go_on(comes, id.clone());
+        if let Some(id) = id.filter(|id| self.sides.apart() || self.out.is_for(id)) {
+            self.hold_draft(&id, asked.take(), cx);
+        }
         if let Stage::Talking(live) = left {
             if self.stays(&live, cx) {
                 let draft = self.draft.take();
@@ -991,6 +1120,7 @@ impl GlutWindow {
     /// kept, its parts ended, all on the runtime. What the owner wrote that no model got is theirs again.
     fn end(&mut self, mut live: Box<Live>, cx: &mut Context<Self>) -> (Vec<String>, Vec<Picture>) {
         let unsent = live.unsent();
+        self.gone_from_sight(&live.kept.id);
         let runtime = self.runtime.clone();
         self.leave_shared_tree(&mut live);
         let copy = self.team.helper_ends(live.seat.id);
@@ -1059,7 +1189,8 @@ impl GlutWindow {
             // Folded, its name bears the sign of a session of it: a click on it goes there.
             Asked::Project(project) if self.go_to_wanting(Some(&project), cx) => {}
             Asked::NewIn(project) | Asked::Project(project) => self.go(Next::Project(project), cx),
-            Asked::NewTree(project) => self.new_in_tree(Some(project), cx),
+            Asked::There { id, project, way } => self.open_there(id, project, way, cx),
+            Asked::NewTree(project) => self.new_in_tree(Some(project), String::new(), None, cx),
             Asked::NewHere(folder) => self.new_here(folder, cx),
             Asked::Tree(id, takes) => self.ask_tree(&id, takes, cx),
             Asked::NewProject => self.pick_folder(cx),
@@ -1159,6 +1290,8 @@ impl GlutWindow {
             || !self.pictures.is_empty()
             || !self.reading_pictures.is_empty()
             || !self.input.read(cx).value().trim().is_empty()
+            || self.sides.holds_words()
+            || self.out.holds_words()
             || self.changes.holds_words(cx)
             || self.overview.holds_words(cx)
             || self.plans.holds_words(cx)
@@ -1179,6 +1312,11 @@ impl GlutWindow {
 
     /// Goes to `next`; an agent at work here goes on behind the window.
     fn go(&mut self, next: Next, cx: &mut Context<Self>) {
+        self.sides.goes_alone();
+        self.go_to_next(next, cx);
+    }
+
+    fn go_to_next(&mut self, next: Next, cx: &mut Context<Self>) {
         match next {
             Next::Session { id, project, find } => {
                 self.to_find = find.map(|words| (id.clone(), words));
@@ -1186,15 +1324,18 @@ impl GlutWindow {
                     self.load(id, Some(project), None, cx);
                 }
             }
-            Next::New => self.open_new(cx),
+            Next::New => self.open_new(None, cx),
             Next::Project(project) => self.open_folder(project, cx),
         }
     }
 
-    /// A new session in the project's main folder.
-    fn open_new(&mut self, cx: &mut Context<Self>) {
+    /// A new session in the project's main folder, playing `role`.
+    fn open_new(&mut self, role: Option<String>, cx: &mut Context<Self>) {
         match self.project.clone() {
-            Some(project) if project.is_dir() => self.open(Wanted::new(project), cx),
+            Some(project) if project.is_dir() => {
+                let wanted = Wanted::new(project);
+                self.open(Wanted { role, ..wanted }, cx);
+            }
             // Gone: nowhere to start one; the panel lists the projects.
             Some(_) => self.close_project(None, cx),
             None => {}
@@ -1262,6 +1403,7 @@ impl GlutWindow {
                         view.open_kept(wanted, taken, cx);
                     }
                     Err(reason) => {
+                        view.sides.goes_on();
                         let reason = text::clean(&reason);
                         panel::grave(fill(t().session_not_opened, &[("reason", &reason)]), cx);
                         view.panel.update(cx, |panel, cx| panel.refresh(cx));
@@ -1275,6 +1417,7 @@ impl GlutWindow {
 
     /// A kept session still being read is not opened any more: the owner chose otherwise.
     fn drop_load(&mut self) {
+        self.sides.goes_on();
         self.loads += 1;
         self.loading = None;
     }
@@ -1299,7 +1442,7 @@ impl GlutWindow {
             why,
         };
         self.leave(Stage::Reading(Box::new(reading)), cx);
-        self.page = PageKind::Conversation;
+        self.shows_talk();
         cx.notify();
     }
 
@@ -1345,6 +1488,7 @@ impl GlutWindow {
 
     /// Back to no project open, from a card.
     pub(crate) fn back_to_projects(&mut self, cx: &mut Context<Self>) {
+        self.sides.goes_alone();
         self.close_project(None, cx);
     }
 
@@ -1364,6 +1508,7 @@ impl GlutWindow {
         {
             eprintln!("glut-gui: {reason}");
         }
+        self.keep_sides();
         self.keep_shared_trees();
         self.drop_arena();
         // Those behind it end beside each other, each within its own grace, as the ones left a moment ago do.
@@ -1666,14 +1811,22 @@ impl GlutWindow {
             .size_full()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::on_key))
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                if view.escape_left(&event.keystroke, cx) {
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if view.escape_left(key, cx)
+                    || view.stop_left(key, window, cx)
+                    // Held down since it answered a question, it is no letter of the message's.
+                    || !event.is_held && view.types_left(key, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_key_up(cx.listener(|view, event: &KeyUpEvent, _, _| {
-                if event.keystroke.key == "enter" {
-                    view.enter.let_go();
+                match event.keystroke.key.as_str() {
+                    "enter" => view.enter.let_go(),
+                    // Ctrl+[ is Escape too where the owner writes the vi way.
+                    "escape" | "[" => view.escape.let_go(),
+                    _ => {}
                 }
             }))
             .child(shell)
@@ -1693,6 +1846,30 @@ impl GlutWindow {
             return;
         }
         self.turn_to(page, cx);
+    }
+
+    /// ⌘/: every key on a page of the settings, and back from there to where the owner was.
+    pub(crate) fn show_keys(&mut self, cx: &mut Context<Self>) {
+        if self.behind_dialog(cx) {
+            return;
+        }
+        let stood = self.settings.update(cx, SettingsPage::show_keys);
+        if stood && self.page == PageKind::Settings {
+            return self.turn_to(self.before_keys, cx);
+        }
+        self.before_keys = match self.page {
+            // From another section: there is no way back to it.
+            PageKind::Settings => PageKind::Conversation,
+            page => page,
+        };
+        self.turn_to(PageKind::Settings, cx);
+    }
+
+    /// ⌘O: another project, picked in the system's own dialog.
+    pub(crate) fn open_project(&mut self, cx: &mut Context<Self>) {
+        if !self.behind_dialog(cx) {
+            self.pick_folder(cx);
+        }
     }
 
     /// Sizes what is read a step, or as the interface again (⌘+, ⌘−, ⌘0).
@@ -1783,6 +1960,16 @@ impl GlutWindow {
             // Once this frame is drawn: whoever sent the message still has the keys on their way.
             window.defer(cx, move |window, cx| window_keys.focus(window, cx));
         }
+        // What had them may go with this frame — a key pressed that is there no more, the conversation read block by
+        // block —: from the window they go on to the message, or to the card that waits. Nobody would hear the next.
+        cx.defer_in(window, |view, window, cx| {
+            let talks = matches!(view.stage, Stage::Talking(_));
+            let here = talks && view.page == PageKind::Conversation && !view.behind_dialog(cx);
+            if here && window.focused(cx).is_none() {
+                view.focus.focus(window, cx);
+                cx.notify();
+            }
+        });
     }
 
     /// What the pill shows now; `None` without a session.
@@ -1832,6 +2019,7 @@ impl GlutWindow {
             branch,
             editor: live.editor.name(),
             behind,
+            vim: self.vim.as_ref().map(vim::Vim::mode),
         })
     }
 
@@ -1931,7 +2119,7 @@ impl GlutWindow {
                 let log = self.history(&reading.talk, false, cx);
                 return talk_page(log, [], Self::read_only(reading.why, cx), cx);
             }
-            Stage::Starting(_) => return centred(texts.starting),
+            Stage::Starting(_) => return blank::waits("starting", texts.starting, cx),
             Stage::Trusting {
                 wanted, offered, ..
             } => {
@@ -1941,7 +2129,7 @@ impl GlutWindow {
             Stage::Failed { reason, wanted } => {
                 return self.failed_page(reason, wanted.is_some(), cx);
             }
-            Stage::Empty { refused } => return empty_page(refused.as_deref(), cx),
+            Stage::Empty { refused } => return empty_page(refused.as_deref()),
             Stage::Closed => return div().into_any_element(),
         };
         let busy = live.busy();
@@ -2030,6 +2218,8 @@ impl GlutWindow {
                 .filter(|_| !(asks && self.low)),
             held,
             self.undo_over(live, cx).filter(|_| !(asks && self.low)),
+            self.stood_over(live, cx),
+            self.out_over(live, cx),
             self.aside_over(live, cx),
             card,
             own,
@@ -2092,6 +2282,7 @@ impl GlutWindow {
                 .as_ref()
                 .map(|finding| finding.marked(&self.history.place)),
             left: self.left.as_ref(),
+            chosen: self.chosen_block(),
             model: match &self.stage {
                 Stage::Talking(live) => live.talk.model.as_deref(),
                 _ => None,
@@ -2099,7 +2290,8 @@ impl GlutWindow {
         }
     }
 
-    /// For a session of the arena's: nobody goes back in it, searches it or answers it.
+    /// For a session that stands beside the window's own, or one of the arena's: nobody goes back in it, searches it
+    /// or answers it from here.
     fn drawing_model<'a>(
         &'a self,
         live: &'a Live,
@@ -2107,7 +2299,7 @@ impl GlutWindow {
         cx: &App,
     ) -> Drawing<'a> {
         Drawing {
-            in_use: Vec::new(),
+            in_use: self.in_use(live, cx),
             session: live.kept.id.clone(),
             waiting: None,
             asking: false,
@@ -2116,6 +2308,7 @@ impl GlutWindow {
             marks: &[],
             found: None,
             left: None,
+            chosen: None,
             model: live.talk.model.as_deref(),
             ..self.drawing(live.busy(), view, cx)
         }
@@ -2131,10 +2324,10 @@ impl GlutWindow {
         place: &ChatPlace,
         entry: impl Fn(&Self, usize, WeakEntity<Self>, &App) -> Option<AnyElement> + 'static,
         cx: &Context<Self>,
-    ) -> ChatHistory {
+    ) -> Div {
         let texts = t();
         let view = cx.entity().downgrade();
-        ChatHistory::new(
+        let log = ChatHistory::new(
             SharedString::from(id),
             texts.history,
             texts.to_latest,
@@ -2144,13 +2337,26 @@ impl GlutWindow {
                 let shown = view.upgrade();
                 let drawn = shown.and_then(|shown| entry(shown.read(cx), at, view.clone(), cx));
                 // The scrollbar stands beside it.
-                let entry = drawn.map(|entry| div().w_full().pr(grown(BAR_ROOM)).child(entry));
+                let entry = drawn.map(|entry| {
+                    let room = div().w_full().pl(grown(READ_ACROSS)).pr(grown(BAR_ROOM));
+                    room.child(entry)
+                });
                 entry.map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element)
             },
         )
         .track(place)
-        .reading_width(READING_WIDTH + BAR_ROOM)
-        .when_some(says, ChatHistory::announce)
+        .reading_width(READ_ACROSS + READING_WIDTH + BAR_ROOM)
+        .when_some(says, ChatHistory::announce);
+        // It reaches out to the left by the room for the mark round a block, which it would cut off else.
+        div().relative().size_full().child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .left(grown(-READ_ACROSS))
+                .child(log),
+        )
     }
 
     /// The conversation `talk`, following its end; only what is in sight of it is drawn.
@@ -2159,7 +2365,7 @@ impl GlutWindow {
         let drawing = self.drawing(busy, cx.entity().downgrade(), cx);
         let unread = (0..drawing.on_the_way.len()).map(|at| ("way", at).into());
         let keys: Vec<ElementId> = outline.keys().chain(unread).collect();
-        let says = drawing.says(talk);
+        let says = self.says_block().or_else(|| drawing.says(talk));
         let id = self
             .shown_session()
             .map_or_else(String::new, |kept| kept.id.clone());
@@ -2180,7 +2386,7 @@ impl GlutWindow {
             .size_full()
             .child(self.history.stands())
             .child(log);
-        let log = match self.find_bar(cx) {
+        let log = match self.find_bar(cx).or_else(|| self.reader_bar(cx)) {
             Some(bar) => v_flex()
                 .size_full()
                 .gap(px(GAP))
@@ -2192,8 +2398,19 @@ impl GlutWindow {
         div()
             .relative()
             .size_full()
+            .capture_any_mouse_down(cx.listener(|_, _, window, cx| {
+                // The press itself gives them on, after this.
+                cx.defer_in(window, |view, window, cx| {
+                    view.talk_pressed = window.focused(cx).map(|focus| focus.downgrade());
+                });
+            }))
+            .on_mouse_down_out(cx.listener(|view, _, _, _| view.talk_pressed = None))
             .child(self.measured_history(cx))
             .child(log)
+            .children(
+                self.start_card(cx)
+                    .map(|card| div().absolute().inset_0().child(card)),
+            )
             .into_any_element()
     }
 
@@ -2315,7 +2532,9 @@ impl GlutWindow {
 
     /// The files of the pictures the window still needs, whatever session is deleted meanwhile.
     fn held_pictures(&self) -> Vec<PathBuf> {
-        let over = self.pictures.iter().map(|picture| &picture.image);
+        let begun = self.sides.pictures();
+        let over = self.pictures.iter().chain(begun);
+        let over = over.map(|picture| &picture.image);
         let shown = match &self.stage {
             Stage::Talking(live) => Some(live),
             _ => None,
@@ -2346,13 +2565,17 @@ impl GlutWindow {
                 0.
             };
         let least = PAGE_MIN * reading.max(interface) + DETAILS_MIN * reading;
-        self.beside = size.width >= px(RAIL * interface + 2. * GAPS + least);
+        self.beside = size.width >= px(RAIL * interface + 2. * GAPS + least)
+            && self.leaves_room_beside(f32::from(size.width), cx);
         let read = if self.beside { read } else { PAGE_LEAST };
-        let narrow = size.width < px(SIDES * interface + read * reading);
+        let wide =
+            |columns: usize| px(SIDES * interface + (read + Self::sides_want(columns)) * reading);
+        let narrow = size.width < wide(self.sides_wide());
         if narrow != self.narrow {
             self.narrow = narrow;
             self.panel_called = false;
         }
+        self.measure_sides(window, |columns| size.width < wide(columns), cx);
     }
 
     /// Whether there is room beside the conversation for what the open question is about; else it stands on the card.
@@ -2424,7 +2647,12 @@ impl GlutWindow {
                 p.quiet
             }))
             .child(session::mode_label(pill.mode))
-            .tooltip(tip(texts.pill_mode))
+            .tooltip({
+                let says = texts.pill_mode;
+                move |window: &mut Window, cx: &mut App| {
+                    Tip::new(says).keys("shift-tab").build(window, cx)
+                }
+            })
             .on_click(move |_, _, cx| {
                 this.update(cx, |view, cx| view.cycle_mode(cx)).ok();
             });
@@ -2533,8 +2761,18 @@ impl GlutWindow {
                         view.go_to_wanting(None, cx);
                     }
                 }))
-                .children(rest.state.sign(&p, false))
+                .children(rest.state.sign(&p))
                 .child(count)
+        });
+        // As a vi user looks for it; what only types is no news where there is little room.
+        let commands = pill.vim.is_some_and(|mode| mode != Vi::Insert);
+        let vim = pill.vim.filter(|_| commands || !bare).map(|mode| {
+            pill_part("pill-vim", None, tr!(vim_on))
+                .debug_selector(|| "pill-vim".into())
+                .role(Role::Label)
+                .aria_label(mode.name())
+                .when(commands, |part| part.text_color(p.ink))
+                .child(mode.name())
         });
         h_flex()
             .items_center()
@@ -2545,6 +2783,7 @@ impl GlutWindow {
             .text_xs()
             .text_color(p.quiet)
             .child(mode)
+            .when_some(vim, |row, vim| row.child(vim))
             .when_some(keychain, |row, keychain| row.child(keychain))
             .when_some(role, |row, role| row.child(seam()).child(role))
             .child(seam())
@@ -2582,6 +2821,7 @@ impl Render for GlutWindow {
             self.title = title;
         }
         self.hold_overview(window, cx);
+        self.tidy_sides(cx);
         self.take_width(window, cx);
         self.watch_behind(cx);
         self.tell_panel(cx);
@@ -2594,6 +2834,9 @@ impl Render for GlutWindow {
         self.keep_overview_keys(window, cx);
         self.stand_find(cx);
         self.stand_aside();
+        self.stand_reader(window);
+        // Reads the branch, which a session that begins names in its middle too.
+        let mut pill = self.pill(cx);
         let content = match self.page {
             PageKind::Conversation => match self.overview_over(cx) {
                 Some(overview) => overview,
@@ -2604,11 +2847,22 @@ impl Render for GlutWindow {
             PageKind::Arena => self.arena_page(cx),
             PageKind::Settings => self.settings.clone().into_any_element(),
         };
-        let content = div()
+        let mut content = div()
             .relative()
             .size_full()
             .child(content)
-            .child(self.measured_page(cx));
+            .child(self.measured_page(cx))
+            .into_any_element();
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        if self.is_split() {
+            // It stands over the window's own session, not over what is under that.
+            let pill = pill.take_if(|_| self.stands_over_another()).map(|pill| {
+                let pill = self.pill_element(pill, cx);
+                pill.into_any_element()
+            });
+            content = self.own_page(content, pill, cx);
+            (left, content, right) = self.grid(content, cx);
+        }
         let mut shell = Shell::new("glut-session").rail(self.rail(cx));
         match self.page {
             PageKind::Settings => {
@@ -2635,7 +2889,13 @@ impl Render for GlutWindow {
         let least = (PAGE_MIN * look::reading_scale(cx).max(interface))
             .min(f32::from(window.viewport_size().width) - RAIL * interface - GAPS)
             .max(0.);
-        shell = shell.slab(Slab::new(page_slab(self.page), content).min(least).grow(1.));
+        for column in left {
+            shell = shell.slab(column);
+        }
+        shell = shell.slab(Slab::new(self.own_slab(), content).min(least).grow(1.));
+        for column in right {
+            shell = shell.slab(column);
+        }
         // Beside the conversation, what the open question is about.
         if let Some(details) = self.details(cx) {
             let least = DETAILS_MIN * look::reading_scale(cx);
@@ -2644,11 +2904,11 @@ impl Render for GlutWindow {
         if let Some(overview) = self.overview_slab(window, cx) {
             shell = shell.slab(overview);
         }
-        if let Some(pill) = self.pill(cx) {
+        if let Some(pill) = pill {
             // Over the middle of the page's foot, going where the page goes as the rail folds.
             let float = Float::new("pill", self.pill_element(pill, cx))
                 .anchor(Anchor::Bottom)
-                .over_slab(page_slab(self.page));
+                .over_slab(self.own_slab());
             shell = shell.float(float);
         }
         self.keyed(shell, cx)
@@ -2718,17 +2978,15 @@ fn talk_page(
 }
 
 /// The page where no project is open (P8): why the last folder was refused, and where to go.
-fn empty_page(refused: Option<&str>, cx: &mut App) -> AnyElement {
-    let quiet = Palette::of(cx).quiet;
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap(px(GAP))
-        .p(px(PAD))
-        .children(refused.map(|refused| div().child(refused.to_owned())))
-        .child(div().text_color(quiet).child(t().projects_choose))
-        .into_any_element()
+fn empty_page(refused: Option<&str>) -> AnyElement {
+    let choose = t().projects_choose;
+    match refused {
+        None => blank::blank(IconName::Folder, choose),
+        Some(refused) => {
+            let state = EmptyState::new(IconName::FolderX, refused.to_owned()).lead(choose);
+            blank::card(state)
+        }
+    }
 }
 
 /// `kept` in the folder it worked in — in `project` where that is gone.
@@ -2803,18 +3061,6 @@ fn project_name(folder: &Path) -> String {
         || folder.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     ))
-}
-
-/// One line in the middle of a page.
-fn centred(words: impl Into<SharedString>) -> AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(PAD))
-        .child(words.into())
-        .into_any_element()
 }
 
 /// The worktree made for the session `stage` was to begin, if that never came to be.

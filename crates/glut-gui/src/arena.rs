@@ -21,6 +21,7 @@ use tokio::runtime::Handle;
 use crate::diffs;
 use crate::live::Live;
 use crate::live::aside::Aside;
+use crate::row::Place;
 
 /// What the page shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub struct Arenas {
     pub said: Option<Result<String, String>>,
     pub sets: Option<Rc<Sets>>,
     pub folded: Option<bool>,
+    pub place: Place,
     /// Looks after the arena while it runs.
     pub watch: Option<Task<()>>,
     pub works: Works,

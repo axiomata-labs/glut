@@ -105,14 +105,13 @@ const SAFE_KEYS: [&str; 42] = [
 /// Beside what the sandbox keeps out ([`glut::sandbox::keeps_out`]), names a merged branch must not bring into the
 /// owner's folder at any depth, in any case: git's own attributes, submodules and lfs settings (a filter or a source of
 /// the branch's choosing), and other tools' settings that run things.
-const MORE_NAMES: [&str; 11] = [
+const MORE_NAMES: [&str; 10] = [
     ".gitattributes",
     ".gitmodules",
     ".lfsconfig",
     ".githooks",
     ".pre-commit-config.yaml",
     ".idea",
-    ".zed",
     ".cursor",
     ".gemini",
     ".codex",
@@ -327,7 +326,7 @@ fn alone(pin: &Pin, args: &[&str]) -> (Command, Duration) {
 
 /// [`git_alone`]'s output as text, trimmed.
 fn git_alone_text(pin: &Pin, args: &[&str]) -> Result<String, String> {
-    git_alone(pin, args, None).map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    git_alone(pin, args, None).map(|out| String::from_utf8_lossy(&out).trim_end().to_owned())
 }
 
 /// Git's command on the pinned folders, and how long it may take.
@@ -396,7 +395,8 @@ fn scrub(command: &mut Command) {
 /// Runs `command` with its output bounded and its time limited: past `limit` git and what it started (a filter, gpg)
 /// are asked to end, then killed — a lock file it leaves is named in the message.
 fn run(command: Command, limit: Duration) -> Result<String, String> {
-    run_bytes(command, limit, None).map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    // Its end alone: the first name of a list may begin with a blank.
+    run_bytes(command, limit, None).map(|out| String::from_utf8_lossy(&out).trim_end().to_owned())
 }
 
 /// [`run`]'s output as it came.
@@ -658,10 +658,9 @@ fn open_files(pin: &Pin) -> Result<Vec<String>, String> {
     ];
     let said = git(pin, &status)?;
     let entries = said.split('\0').filter(|entry| !entry.is_empty());
-    // Two letters for what became of it and a space stand before the path; the first entry's came trimmed.
+    // Two letters for what became of it and a space stand before the path.
     Ok(entries
-        .map(|entry| entry.trim_start().split_once(' '))
-        .map(|entry| entry.map_or_else(String::new, |(_, path)| path.to_owned()))
+        .map(|entry| entry.get(3..).unwrap_or_default().to_owned())
         .collect())
 }
 
@@ -3266,6 +3265,15 @@ mod tests {
             "nothing staged is left"
         );
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    #[test]
+    fn a_lists_first_name_keeps_the_blank_it_begins_with() {
+        let (_home, top) = repo("blank");
+        commit(&top, " first", "x");
+        let listed = git(&pinned(&top).pin(), &["ls-files", "-z"]).unwrap();
+        assert_eq!(names(&listed)[0], " first");
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// What a branch brings is judged by all it holds, not by its first names and what lies in its worktree (security

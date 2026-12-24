@@ -60,7 +60,7 @@ impl<'a> Opened<'a> {
         opened
     }
 
-    fn home_of(&mut self) -> PathBuf {
+    pub(super) fn home_of(&mut self) -> PathBuf {
         self.view
             .read_with(self.visual, |view, _| view.home.clone())
     }

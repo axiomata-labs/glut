@@ -663,9 +663,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_host_is_a_bad_gateway() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Taken, with nobody listening: given back, the port could be another test's by then.
+        let taken = tokio::net::TcpSocket::new_v4().unwrap();
+        taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = taken.local_addr().unwrap().port();
         let proxy = proxy(None).await;
         let answer = through(
             &proxy,

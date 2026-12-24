@@ -189,7 +189,7 @@ impl Sheet<'_> {
             .flex_none()
             .w(px(SIGN))
             .pt(grown(SIGN_DOWN))
-            .children(mate.state.sign(&self.drawing.palette, false));
+            .children(mate.state.sign(&self.drawing.palette));
         let row = Row::new(
             format!("{list}-{at}"),
             mate.name.clone(),

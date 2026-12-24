@@ -535,7 +535,7 @@ pub const COMMANDS: [Command; 72] = [
     command(
         Topic::Settings,
         "vim",
-        "on|off",
+        "[on|off]",
         "edit the input the vi way: /vim on or off",
     ),
     command(Topic::Help, "help", "", "commands and keys"),
@@ -568,7 +568,7 @@ const fn key(topic: Topic, key: &'static str, what: &'static str, command: &'sta
 }
 
 /// Every key Glut has, grouped as [`COMMANDS`] are; a topic without keys shows no heading.
-pub const KEYS: [Key; 47] = [
+pub const KEYS: [Key; 48] = [
     key(
         Topic::Session,
         "⇧⇥",
@@ -616,6 +616,12 @@ pub const KEYS: [Key; 47] = [
         "⌃N",
         "the meter: context, tokens and cost per turn and tool",
         "/meter",
+    ),
+    key(
+        Topic::View,
+        "⌃X",
+        "then a letter: a card lists each tab's and each pane's key",
+        "",
     ),
     key(
         Topic::View,

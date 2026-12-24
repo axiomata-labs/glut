@@ -1,47 +1,51 @@
-//! The Settings page in two panels, as IDEs have it and as Lohe does: the tree of sections on a slab of its own at the
+//! The Settings page in two panels, as IDEs have it and as Lohe does: the sections on a shelf of their own at the
 //! left, the chosen section's settings on cards at the right: the window's theme and glass, and the typefaces and sizes
 //! of the interface and of what is read, kept by the window itself ([`crate::look`]), Glut's language, the owner's
 //! providers ([`providers`]), MCP servers ([`servers`]) and plugins ([`plugins`]), what Glut keeps on the disk
-//! ([`storage`]), and Glut itself ([`about`]).
+//! ([`storage`]), how a message is written ([`writing`]), and Glut itself ([`about`]).
 
 mod about;
+mod keys;
 mod plugins;
 mod providers;
 mod servers;
 mod storage;
+mod writing;
 
 use std::collections::BTreeMap;
 
 use glut::lang::Lang;
 use glut_app::providers::Listed;
 use glut_app::warm::CacheMode;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use schimmer::font;
 use schimmer::parts::{
     Card, Choice, Divider, FontPicker, Key, Markdown, Notice, NoticeTone, Picker, ScrollArea,
-    SettingRow, Switch, Tree, TreeItem, grown,
+    SettingRow, Switch, grown,
 };
 use schimmer::shell::{MASKED_GLASS, Palette, SLAB_PADDING, Slab, text_scale};
 use schimmer::theme::Appearance;
 
 use crate::look::{self, Letters, Look, SIZES};
 use crate::menus::TEXT_KEYS;
+use crate::row::{Place, Row, emblem};
+use crate::shelf::Shelf;
 use crate::texts::{Texts, fill, t};
-use crate::window::PILL_ROOM;
+use crate::window::foot_room;
 
 pub use about::{AskedAbout, SITE};
+pub use keys::first_keys;
 pub use plugins::{Around, AskedPlugin, right_said};
 pub use providers::{Asked, Said, cache_said};
 pub use servers::{AskedServer, Server};
 pub use storage::{AskedStorage, days_said, sized};
+pub use writing::{AskedWriting, Writes};
 
 /// The room around a panel's content and between its parts, px.
 const PAD: f32 = 16.;
 const GAP: f32 = 12.;
-/// The tree's slab: its narrowest, and its width until the owner pulls it, px.
-const SIDE_MIN: f32 = 180.;
-const SIDE_WIDTH: f32 = 220.;
 /// The widest a card of settings gets, px: the words and their control are read together.
 const CARD_WIDTH: f32 = 640.;
 /// The room for the scrollbar beside the cards, px.
@@ -70,6 +74,10 @@ enum Section {
     Plugins,
     /// The window's theme and glass.
     Look,
+    /// How a message is written.
+    Writing,
+    /// Every key of the window.
+    Keys,
     /// What Glut keeps on the disk.
     Storage,
     /// Glut itself: its version and what is new in it.
@@ -77,14 +85,11 @@ enum Section {
 }
 
 impl Section {
-    /// In the tree's order.
-    const ALL: [Self; 6] = [
-        Self::Providers,
-        Self::Servers,
-        Self::Plugins,
-        Self::Look,
-        Self::Storage,
-        Self::About,
+    /// As they stand on the shelf, in their groups: what works for Glut, how the window is used, Glut itself.
+    const GROUPS: [&[Self]; 3] = [
+        &[Self::Providers, Self::Servers, Self::Plugins],
+        &[Self::Look, Self::Writing, Self::Keys],
+        &[Self::Storage, Self::About],
     ];
 
     fn name(self) -> &'static str {
@@ -93,19 +98,53 @@ impl Section {
             Self::Servers => t().servers_title,
             Self::Plugins => t().plugins_title,
             Self::Look => t().settings_look,
+            Self::Writing => t().writing_title,
+            Self::Keys => t().keys_title,
             Self::Storage => t().storage_title,
             Self::About => t().about_title,
         }
     }
 
-    /// The section of the row at `path`.
-    fn at(path: &[usize]) -> Option<Self> {
-        Self::ALL.get(*path.first()?).copied()
+    /// What is found there, in a few words.
+    fn about(self) -> &'static str {
+        let texts = t();
+        match self {
+            Self::Providers => texts.providers_in,
+            Self::Servers => texts.servers_in,
+            Self::Plugins => texts.plugins_in,
+            Self::Look => texts.look_in,
+            Self::Writing => texts.writing_in,
+            Self::Keys => texts.keys_in,
+            Self::Storage => texts.storage_in,
+            Self::About => texts.about_in,
+        }
     }
 
-    fn path(self) -> Option<Vec<usize>> {
-        let row = Self::ALL.iter().position(|section| *section == self)?;
-        Some(vec![row])
+    fn icon(self) -> IconName {
+        match self {
+            Self::Providers => IconName::Bot,
+            Self::Servers => IconName::Server,
+            Self::Plugins => IconName::Puzzle,
+            Self::Look => IconName::Palette,
+            Self::Writing => IconName::PenLine,
+            Self::Keys => IconName::Keyboard,
+            Self::Storage => IconName::HardDrive,
+            Self::About => IconName::Info,
+        }
+    }
+
+    /// Its row's id.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Providers => "settings-providers",
+            Self::Servers => "settings-servers",
+            Self::Plugins => "settings-plugins",
+            Self::Look => "settings-look",
+            Self::Writing => "settings-writing",
+            Self::Keys => "settings-keys",
+            Self::Storage => "settings-storage",
+            Self::About => "settings-about",
+        }
     }
 }
 
@@ -124,6 +163,7 @@ pub struct SettingsPage {
     section: Section,
     /// The owner folded the tree's slab, or opened it; until then the window's width says.
     folded: Option<bool>,
+    list: Place,
     /// Why the last choice could not be kept.
     failed: Option<String>,
     /// Where the file that could not be read lies now.
@@ -138,6 +178,7 @@ pub struct SettingsPage {
     shelf: plugins::Shelf,
     kept: storage::Kept,
     itself: about::Itself,
+    writes: writing::Writes,
 }
 
 impl SettingsPage {
@@ -145,6 +186,7 @@ impl SettingsPage {
         Self {
             section: Section::Providers,
             folded: None,
+            list: Place::default(),
             failed: None,
             aside: None,
             width: f32::MAX,
@@ -155,6 +197,7 @@ impl SettingsPage {
             shelf: plugins::Shelf::default(),
             kept: storage::Kept::default(),
             itself: about::Itself::default(),
+            writes: writing::Writes::default(),
         }
     }
 
@@ -502,6 +545,8 @@ impl SettingsPage {
             Section::Plugins => return self.plugin_cards(cx),
             Section::Storage => self.storage_cards(cx),
             Section::About => self.about_cards(cx),
+            Section::Writing => self.writing_cards(cx),
+            Section::Keys => self.key_cards(cx),
             Section::Look => {
                 let letters = look::now(cx).letters;
                 // The language first: whoever cannot read the rest looks for it.
@@ -516,53 +561,66 @@ impl SettingsPage {
         cards.into_iter().map(Card::into_any_element).collect()
     }
 
-    /// The slab of the tree, beside the page: it folds away by the tab Schimmer hangs on the page's edge.
+    /// The shelf of the sections, beside the page: it folds away by the tab Schimmer hangs on the page's edge.
     pub fn side(page: &Entity<Self>, narrow: bool, cx: &App) -> Slab {
+        let (texts, palette) = (t(), Palette::of(cx));
         let this = page.read(cx);
-        let (picking, folding) = (page.downgrade(), page.downgrade());
-        let tree = Tree::new(
-            "settings-tree",
-            t().page_settings,
-            Section::ALL.map(|section| TreeItem::new(section.name()).leaf()),
-        )
-        .chosen(this.section.path())
-        .on_pick(move |path, _, cx| {
-            if let Some(section) = Section::at(path) {
-                picking
-                    .update(cx, |page, cx| {
-                        page.section = section;
-                        match section {
-                            Section::Providers => cx.emit(Asked::Providers),
-                            Section::Servers => cx.emit(AskedServer::Servers),
-                            Section::Plugins => {
-                                // A press on the row leads back to all of them.
-                                page.show_plugins(cx);
-                                cx.emit(AskedPlugin::Plugins);
-                            }
-                            Section::Storage => cx.emit(AskedStorage::Storage),
-                            Section::About => cx.emit(AskedAbout::About),
-                            Section::Look => {}
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-            }
-        });
-        let content = v_flex().size_full().p(px(PAD)).child(tree);
-        Slab::new("settings-side", content)
-            .min(SIDE_MIN * text_scale(cx))
-            .grow(0.)
-            .width(Some(SIDE_WIDTH * text_scale(cx)))
-            .folds(t().page_settings)
-            .folded(this.folded.unwrap_or(narrow))
-            .on_fold(move |folded, _, cx| {
-                folding
-                    .update(cx, |page, cx| {
-                        page.folded = Some(folded);
-                        cx.notify();
-                    })
-                    .ok();
+        let (view, line) = (page.downgrade(), this.list.line());
+        let row = |section: Section| {
+            let chosen = section == this.section;
+            let (name, about) = (section.name(), section.about());
+            Row::new(section.key(), name, &view, move |page, cx| {
+                page.turn_to(section, cx);
             })
+            .sign(emblem(section.icon(), chosen, &palette))
+            .about(about)
+            .spoken(format!("{name}, {about}"))
+            .chosen(chosen)
+            .within(&line)
+            .into_any_element()
+        };
+        let groups = [
+            texts.settings_of_models,
+            texts.settings_of_window,
+            texts.settings_of_glut,
+        ];
+        let mut shelf = Shelf::new("settings-side", texts.page_settings, &this.list);
+        for (name, sections) in groups.into_iter().zip(Section::GROUPS) {
+            shelf = shelf.group(name, sections.iter().copied().map(&row), &palette);
+        }
+        let folding = view.clone();
+        let on_fold = move |folded, _: &mut Window, cx: &mut App| {
+            folding
+                .update(cx, |page, cx| {
+                    page.folded = Some(folded);
+                    cx.notify();
+                })
+                .ok();
+        };
+        shelf.slab(this.folded.unwrap_or(narrow), on_fold, cx)
+    }
+
+    #[cfg(test)]
+    pub fn section(&self) -> &'static str {
+        self.section.key()
+    }
+
+    /// Shows `section`, and has read what it says.
+    fn turn_to(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        match section {
+            Section::Providers => cx.emit(Asked::Providers),
+            Section::Servers => cx.emit(AskedServer::Servers),
+            Section::Plugins => {
+                // A press on the row leads back to all of them.
+                self.show_plugins(cx);
+                cx.emit(AskedPlugin::Plugins);
+            }
+            Section::Storage => cx.emit(AskedStorage::Storage),
+            Section::About => cx.emit(AskedAbout::About),
+            Section::Look | Section::Writing | Section::Keys => {}
+        }
+        cx.notify();
     }
 }
 
@@ -577,7 +635,8 @@ impl Render for SettingsPage {
             .pr(px(PAD + BAR_ROOM))
             .children(notices)
             .children(self.cards(cx));
-        div().size_full().pb(px(PILL_ROOM)).child(ScrollArea::new(
+        let room = px(foot_room(false));
+        div().size_full().pb(room).child(ScrollArea::new(
             "settings-cards",
             self.section.name(),
             cards,
@@ -597,13 +656,12 @@ mod tests {
     use crate::look::{self, Letters, Look};
 
     #[test]
-    fn a_row_of_the_tree_picks_its_section() {
-        for section in Section::ALL {
-            let path = section.path().expect("a row");
-            assert_eq!(Section::at(&path), Some(section));
-        }
-        assert_eq!(Section::at(&[7]), None);
-        assert_eq!(Section::at(&[]), None);
+    fn every_section_stands_on_the_shelf_once() {
+        let mut keys: Vec<_> = Section::GROUPS.concat().iter().map(|s| s.key()).collect();
+        assert_eq!(keys.len(), 8);
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), 8);
     }
 
     #[gpui_kit::test]

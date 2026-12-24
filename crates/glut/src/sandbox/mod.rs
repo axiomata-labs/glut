@@ -178,13 +178,15 @@ const HOME_SECRETS: [&str; 106] = [
 /// Names in the working folder no command writes (the same configuration the file tools protect; the git folder is
 /// handled on its own: commits may write it). Public for what else must not bring them in: a pane's worktree merged
 /// back (T36a) would put them in the owner's folder.
-pub const PROTECTED_IN_ROOT: [&str; 12] = [
+pub const PROTECTED_IN_ROOT: [&str; 14] = [
     ".glut",
     ".axiomata",
     ".lohe",
     ".claude",
     ".opencode",
     ".vscode",
+    ".helix",
+    ".zed",
     ".cargo",
     ".husky",
     ".envrc",
@@ -722,13 +724,14 @@ impl Policy {
     /// [`Policy::stays`] as rules, and no file system put over a folder: an image a command brings would hold a
     /// `.git/config` of its own there.
     fn hold(&self, found: &scan::Found, out: &mut String) {
-        let stays = self.stays(found);
-        out.push_str("(deny file-write-unlink file-write-create\n");
+        let mut stays = self.stays(found);
         let few = stays.len() <= MOST_STAYING;
-        for path in stays
-            .iter()
-            .filter(|path| few || self.root.starts_with(path))
-        {
+        if !few {
+            // However much a command puts into the folder, what is held whatever lies there stays named.
+            stays = self.stays(&scan::Found::default());
+        }
+        out.push_str("(deny file-write-unlink file-write-create\n");
+        for path in &stays {
             out.push_str(&format!("  (literal {})\n", quoted(path)));
         }
         out.push_str(")\n");
@@ -1520,6 +1523,13 @@ mod tests {
             ),
             (
                 format!(
+                    "mkdir -p {0}/app/.helix; echo x > {0}/app/.helix/languages.toml",
+                    vault.display()
+                ),
+                "the programs Helix starts for a project in it",
+            ),
+            (
+                format!(
                     "mkdir -p {0}/app/.Cargo; echo x > {0}/app/.Cargo/config.toml",
                     vault.display()
                 ),
@@ -1749,11 +1759,51 @@ mod tests {
         }
     }
 
+    /// More than the profile names one by one, made by a command: what is held whatever lies in the folder stays held.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_full_of_env_files_frees_nothing_held() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("full-home"), temp("full"));
+        let away = temp("full-away");
+        let token = home.join(".cache/huggingface/token");
+        for file in [&token, &root.join("keys/live"), &root.join("web/.env")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "SECRET").unwrap();
+        }
+        let mut policy = Policy::new(&root, &home, &[], &[]);
+        policy.read_denied.push(root.join("keys/live"));
+        let fill = format!("mkdir e && cd e && touch {{0..{MOST_STAYING}}}.env && echo FULL");
+        assert!(sandboxed(&policy, &fill).contains("FULL"));
+        let away = away.display();
+        for (from, file) in [
+            (token.parent().unwrap().to_path_buf(), "token"),
+            (root.join("keys"), "live"),
+            (root.join("web"), ".env"),
+        ] {
+            let from = from.display();
+            let script = format!("mv {from} {away}/g; cat {away}/g/{file} || echo REFUSED");
+            let out = sandboxed(&policy, &script);
+            assert!(
+                out.contains("REFUSED") && !out.contains("SECRET"),
+                "{from}: {out}"
+            );
+        }
+        let out = sandboxed(&policy, "mv keys/live keys/x; cat keys/x || echo REFUSED");
+        assert!(out.contains("REFUSED") && !out.contains("SECRET"), "{out}");
+        for dir in [&home, &root] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn a_profile_names_what_stays_and_past_its_most_holds_every_folder() {
         let (root, home) = (PathBuf::from("/w/project"), PathBuf::from("/h"));
         let mut policy = Policy::new(&root, &home, &[], &[]);
         policy.writable = vec!["/w".into()];
+        policy.read_denied.push("/w/project/keys/live".into());
         let mut found = scan::Found {
             env_files: ["web/.env", "api/.env.example", "node_modules/x/.env"]
                 .map(|file| root.join(file))
@@ -1780,7 +1830,14 @@ mod tests {
             profile
                 .contains("(require-all (vnode-type DIRECTORY) (regex #\"^/w/project(/.*)?$\"))")
         );
-        assert!(profile.contains("(literal \"/w/project\")"));
+        // What is held whatever lies in the folder is named still: a command that fills it frees nothing.
+        let block = "(deny file-write-unlink file-write-create\n";
+        let named = profile.split(block).nth(1).unwrap().split("\n)").next();
+        for path in ["/w/project", "/w/project/keys", "/w/project/keys/live"] {
+            let named = named.unwrap().lines();
+            let line = format!("  (literal {})", quoted(Path::new(path)));
+            assert!(named.into_iter().any(|named| named == line), "{path}");
+        }
     }
 
     /// A folder with git's parts under another name is a repository to the owner's next `git status` in it: none is

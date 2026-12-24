@@ -228,7 +228,7 @@ impl Rule {
                 None => Pattern::Wild(rule_words(p).join(" ")),
             }),
             Some(p) => Some(Pattern::Path(
-                GlobBuilder::new(&normal_path(p))
+                GlobBuilder::new(&normal_path(p.trim()))
                     .literal_separator(true)
                     .case_insensitive(CASE_INSENSITIVE_PATHS)
                     .build()
@@ -498,7 +498,7 @@ fn rule_words(text: &str) -> Vec<String> {
 pub fn normal_path(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let mut above = 0usize;
-    for component in Path::new(path.trim()).components() {
+    for component in Path::new(path).components() {
         match component {
             Component::Normal(name) => parts.push(name.to_str().unwrap_or("")),
             Component::ParentDir => {
@@ -3061,11 +3061,18 @@ fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
         // An MCP call's allowance is the tool's own rule, which names it exactly (M5).
         Access::Mcp { server, tool } => one(format!("mcp__{server}__{tool}")),
         Access::Plugin { plugin, tool } => one(format!("{PLUGIN_PREFIX}{plugin}__{tool}")),
+        // It lets every call of the tool from then on, whatever this one names: the label says the tool.
         Access::Own
         | Access::Other
         | Access::Memory { .. }
         | Access::Agent { .. }
-        | Access::Pane { .. } => one(tool.to_owned()),
+        | Access::Pane { .. } => one(tool.to_owned())
+            .into_iter()
+            .map(|scope| Scope {
+                label: tool.to_owned(),
+                ..scope
+            })
+            .collect(),
         // T37b: this once only — no "always" for a write of a skill, an agent or a hook.
         Access::GlutFile { .. } => Vec::new(),
     }
@@ -4543,6 +4550,8 @@ mod tests {
         );
         assert_eq!(normal_path("../x"), "../x");
         assert_eq!(normal_path("./"), ".");
+        // Another folder than `docs`, however alike they look: a rule about that one says nothing of it.
+        assert_eq!(normal_path("./ docs/x"), " docs/x");
     }
 
     #[tokio::test]

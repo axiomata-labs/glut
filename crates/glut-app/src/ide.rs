@@ -27,6 +27,9 @@ pub const PORT_VARIABLE: &str = "GLUT_IDE_PORT";
 const VERSION: u64 = 1;
 /// How long a question to the editor may take before Glut goes on without it.
 const ASK_WAIT: Duration = Duration::from_secs(5);
+/// How often a port's holders are asked for while there are two, and how far apart.
+const HOLDERS_ASKED: u32 = 5;
+const HOLDERS_APART: Duration = Duration::from_millis(20);
 
 /// An editor that left its file for Glut.
 #[derive(Debug, Clone)]
@@ -121,11 +124,26 @@ pub fn fitting(home: &Path, cwd: &Path) -> Vec<Found> {
         .collect()
 }
 
-/// The process listening on `port` on loopback, by the kernel's own tables: the socket listening there in
-/// `/proc/net/tcp`, then the one process holding it open (`lsof` is often not installed on Linux); `None` where none
-/// is, or it cannot be told.
-#[cfg(target_os = "linux")]
+/// The process listening on `port` on loopback; `None` where none is, or it cannot be told: two that hold one socket
+/// are no answer to trust. They are asked about again a few times, since a program that starts another shares what it
+/// holds open with it for a moment.
 fn listener_of(port: u16) -> Option<i32> {
+    for _ in 0..HOLDERS_ASKED {
+        let mut holders = holders_of(port)?;
+        holders.dedup();
+        match holders[..] {
+            [] => return None,
+            [one] => return Some(one),
+            _ => std::thread::sleep(HOLDERS_APART),
+        }
+    }
+    None
+}
+
+/// The processes that hold the socket listening on `port` on loopback, by the kernel's own tables: the socket in
+/// `/proc/net/tcp`, then who has it open (`lsof` is often not installed on Linux).
+#[cfg(target_os = "linux")]
+fn holders_of(port: u16) -> Option<Vec<i32>> {
     // `127.0.0.1` as the kernel writes it on a little-endian machine, and the port in hex; `0A` is LISTEN.
     let wanted = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
     let table = std::fs::read_to_string("/proc/net/tcp").ok()?;
@@ -153,19 +171,17 @@ fn listener_of(port: u16) -> Option<i32> {
             })
         })
     };
-    let mut pids = std::fs::read_dir("/proc")
+    let pids = std::fs::read_dir("/proc")
         .ok()?
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
         .filter(|pid| holds(*pid));
-    let pid = pids.next()?;
-    // Two holders of one socket is no answer to trust.
-    pids.all(|other| other == pid).then_some(pid)
+    Some(pids.collect())
 }
 
-/// The process listening on `port` on loopback, by `lsof`; `None` where none is, or it cannot be told.
+/// The processes that listen on `port` on loopback, by `lsof`.
 #[cfg(not(target_os = "linux"))]
-fn listener_of(port: u16) -> Option<i32> {
+fn holders_of(port: u16) -> Option<Vec<i32>> {
     // Its own place on macOS, not whatever a PATH names first.
     let program = if Path::new("/usr/sbin/lsof").exists() {
         "/usr/sbin/lsof"
@@ -184,12 +200,10 @@ fn listener_of(port: u16) -> Option<i32> {
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut pids = text
+    let pids = text
         .lines()
         .filter_map(|line| line.strip_prefix('p')?.parse::<i32>().ok());
-    let pid = pids.next()?;
-    // Two listeners on one port is no answer to trust.
-    pids.all(|other| other == pid).then_some(pid)
+    Some(pids.collect())
 }
 
 /// The connection to one editor.

@@ -117,7 +117,7 @@ impl Opened<'_> {
         self.visual.run_until_parked();
     }
 
-    fn sized(&mut self, width: f32, height: f32) {
+    pub(super) fn sized(&mut self, width: f32, height: f32) {
         self.visual.simulate_resize(size(px(width), px(height)));
         self.visual.run_until_parked();
     }

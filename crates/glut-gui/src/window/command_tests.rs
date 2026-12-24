@@ -3,16 +3,17 @@
 
 use std::sync::Arc;
 
+use glut::permissions::Answer;
 use glut::{Event, FinishReason, Message, RunOutcome, Usage};
 use glut_app::prefs::Prefs;
 use glut_app::session::Report;
 use glut_app::text::Thinking;
 use glut_app::warm::CacheMode;
-use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext};
+use gpui_kit::{Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext};
 
 use super::card_tests::{Opened, scratch, settle};
 use super::commands::Question;
-use super::{How, Stage};
+use super::{How, PageKind, Stage};
 use crate::live::{Hold, Live, Work};
 use crate::talk::{Does, Said};
 
@@ -130,9 +131,9 @@ fn what_no_command_does_is_said_and_stays_written(cx: &mut TestAppContext) {
     opened.sends("/theme rosa");
     assert!(opened.told().contains("rosa"));
     assert_eq!(opened.typed(), "/theme rosa");
-    opened.sends("/vim on");
+    opened.sends("/footer plain");
     assert!(opened.told().contains("glut"), "the terminal has it");
-    assert_eq!(opened.typed(), "/vim on");
+    assert_eq!(opened.typed(), "/footer plain");
     // A path is no command: it is a message.
     opened.sends("/usr/bin holds what?");
     assert!(opened.live(|live| live.busy()));
@@ -541,7 +542,7 @@ fn help_knows_a_second_name_a_skill_and_what_only_the_terminal_has(cx: &mut Test
     };
     assert!(said("deploy").contains("/deploy"));
     assert!(said("q").contains("/quit"));
-    assert!(said("vim").contains("glut"));
+    assert!(said("footer").contains("glut"));
 }
 
 #[gpui_kit::test]
@@ -616,7 +617,7 @@ fn a_folder_beside_is_added_by_the_dialog_and_taken_away_from_the_list(cx: &mut 
     let does = lifts.clone();
     opened
         .view
-        .update(opened.visual, |view, cx| view.pick(does, cx));
+        .update(opened.visual, |view, cx| view.pick(None, does, cx));
     assert!(listed(&mut opened).is_empty());
     assert_eq!(
         offered(&mut opened),
@@ -624,4 +625,142 @@ fn a_folder_beside_is_added_by_the_dialog_and_taken_away_from_the_list(cx: &mut 
         "the list stays, its key goes"
     );
     let _ = std::fs::remove_dir_all(&beside);
+}
+
+#[gpui_kit::test]
+fn escape_stops_glut_and_a_list_goes_first(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    opened.sends("first");
+    let cancel = opened.live(|live| live.cancel.clone().expect("a turn"));
+    // Glut's list of commands stands over the field: the first one is its own.
+    opened.writes("/th");
+    opened.strikes("escape");
+    assert!(!cancel.is_cancelled());
+    opened.strikes("escape");
+    assert!(cancel.is_cancelled());
+    assert_eq!(opened.typed(), "/th", "what was begun stays");
+}
+
+#[gpui_kit::test]
+fn a_list_open_anew_goes_first_again(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    opened.sends("first");
+    let cancel = opened.live(|live| live.cancel.clone().expect("a turn"));
+    opened.writes("/th");
+    opened.strikes("escape");
+    opened.writes("");
+    // The same words once more, and the list with them.
+    opened.writes("/th");
+    opened.strikes("escape");
+    assert!(!cancel.is_cancelled());
+    opened.strikes("escape");
+    assert!(cancel.is_cancelled());
+}
+
+#[gpui_kit::test]
+fn escape_stops_glut_wherever_the_keys_are(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    opened.writes("");
+    for away in ["a click", "tab"] {
+        opened.sends("fix the parser");
+        let id = opened.shown();
+        let cancel = opened.live(|live| live.cancel.clone().expect("a turn"));
+        if away == "tab" {
+            opened.visual.update(|window, cx| window.focus_next(cx));
+        } else {
+            let field = opened.visual.debug_bounds("field").expect("the field");
+            let talk = gpui_kit::point(field.center().x, gpui_kit::px(200.));
+            opened
+                .visual
+                .simulate_click(talk, gpui_kit::Modifiers::default());
+        }
+        opened.visual.run_until_parked();
+        let in_the_field = opened.view.update_in(opened.visual, |view, window, cx| {
+            view.input.focus_handle(cx).is_focused(window)
+        });
+        assert!(!in_the_field, "{away}");
+        opened.strikes("escape");
+        assert!(cancel.is_cancelled(), "{away}");
+        opened.ends_of(&id, glut::FinishReason::Cancelled);
+        opened.view.update_in(opened.visual, |view, window, cx| {
+            view.input.focus_handle(cx).focus(window, cx);
+        });
+        opened.writes("");
+    }
+}
+
+#[gpui_kit::test]
+fn escape_held_down_does_but_one_thing(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    opened.sends("first");
+    let cancel = opened.live(|live| live.cancel.clone().expect("a turn"));
+    opened.writes("/th");
+    let press = |opened: &mut Opened<'_>, is_held| {
+        opened.visual.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("escape").expect("a key"),
+            is_held,
+            prefer_character_input: false,
+        });
+        opened.visual.run_until_parked();
+    };
+    for is_held in [false, true, true] {
+        press(&mut opened, is_held);
+        assert!(!cancel.is_cancelled(), "it closed the list, no more");
+    }
+    opened.visual.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("escape").expect("a key"),
+    });
+    press(&mut opened, false);
+    assert!(cancel.is_cancelled());
+}
+
+/// Let go over another window, nobody told this one: pressed again here it is no key held down.
+#[gpui_kit::test]
+fn escape_counts_anew_once_the_window_comes_back(cx: &mut TestAppContext) {
+    for goes in [false, true] {
+        let mut opened = Opened::talking(cx);
+        opened.sends("first");
+        let cancel = opened.live(|live| live.cancel.clone().expect("a turn"));
+        opened.writes("/th");
+        let press = |opened: &mut Opened<'_>| {
+            opened.visual.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("escape").expect("a key"),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            opened.visual.run_until_parked();
+        };
+        press(&mut opened);
+        if goes {
+            opened.visual.deactivate_window();
+            opened.visual.update(|window, _| window.activate_window());
+            opened.visual.run_until_parked();
+        }
+        press(&mut opened);
+        assert_eq!(cancel.is_cancelled(), goes);
+    }
+}
+
+#[gpui_kit::test]
+fn escape_stops_nothing_from_another_page_nor_while_a_question_stands(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    opened.sends("first");
+    let id = opened.shown();
+    let cancel = opened.live(|live| live.cancel.clone().expect("a turn"));
+    opened.view.update(opened.visual, |view, cx| {
+        view.page = PageKind::Settings;
+        cx.notify();
+    });
+    opened.strikes("escape");
+    opened.view.update(opened.visual, |view, cx| {
+        view.page = PageKind::Conversation;
+        cx.notify();
+    });
+    let mut answer = opened.asks_of(&id, "cargo test");
+    settle();
+    opened.strikes("escape");
+    assert_eq!(answer.try_recv(), Ok(Answer::Deny), "the card's");
+    assert!(!cancel.is_cancelled());
+    opened.strikes("escape");
+    assert!(cancel.is_cancelled());
 }

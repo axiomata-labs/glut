@@ -9,10 +9,13 @@
 
 mod arena;
 mod asks;
+mod blank;
+mod blocks;
 mod card;
 mod changes;
 mod commands;
 mod diffs;
+mod editors;
 mod find;
 mod folds;
 mod form;
@@ -31,7 +34,9 @@ mod plans;
 mod row;
 mod scroll;
 mod settings;
+mod shelf;
 mod steps;
+mod stood;
 mod supply;
 mod talk;
 mod texts;
@@ -71,6 +76,13 @@ gpui_kit::assets::icon_assets!(
         Hourglass,
         ListChecks,
         CodeXml,
+        Server,
+        Puzzle,
+        PenLine,
+        Keyboard,
+        FileText,
+        FilePlus,
+        Footprints,
     ]
 );
 

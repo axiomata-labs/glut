@@ -36,11 +36,12 @@ use glut_app::spoken::{self, Spoken};
 use glut_app::text::Tone;
 use glut_app::watch::Watch;
 use glut_app::worktree::Tree;
-use glut_app::{forms, prefs, said, shell, store, text, tr, warm};
+use glut_app::{calls, forms, prefs, said, shell, store, text, tr, warm};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::asks::{self, Asks, Details, GateAsk, What};
+use crate::card;
 use crate::diffs::Changed;
 use crate::pictures::{self, Picture};
 use crate::talk::Talk;
@@ -133,6 +134,8 @@ pub struct Wanted {
     pub on: Option<String>,
     /// The worktree the window made for it, where it has one of its own.
     pub tree: Option<Tree>,
+    /// The role it is to play from the start.
+    pub role: Option<String>,
 }
 
 impl Wanted {
@@ -145,6 +148,7 @@ impl Wanted {
             talk: Talk::default(),
             on: None,
             tree: None,
+            role: None,
         }
     }
 
@@ -157,6 +161,7 @@ impl Wanted {
             held,
             on: None,
             tree: None,
+            role: None,
         }
     }
 }
@@ -358,6 +363,8 @@ impl Live {
             talk,
             on: _,
             tree,
+            // Played once the session stands.
+            role: _,
         } = wanted;
         let kept = kept.map_or_else(
             || store::Session::new(&folder, &engine.provider, engine.model_name()),
@@ -437,10 +444,19 @@ impl Live {
         }
         // The gate holds the reason and the whole arguments while this question is open: read them now.
         let gate = self.parts.tools.gate();
-        let why = gate
-            .and_then(|gate| gate.asked_reason())
-            .and_then(|reason| ask::why(&reason));
-        let details = self.details_of(&request);
+        let reason = gate.and_then(|gate| gate.asked_reason());
+        let arguments = gate.and_then(|gate| gate.asked_arguments());
+        let server = calls::starts_server(&request, arguments.as_ref());
+        let why = ask::why_of(server, reason.as_deref());
+        let call = calls::asked(&request, arguments.as_ref());
+        let details = self.details_of(&request).or_else(|| {
+            // Longer than the card shows it, it is read whole beside it.
+            let call = call.as_deref()?;
+            card::cut_short(&calls::shown(&request, Some(call))).then(|| Details::Whole {
+                title: t().asked_whole.to_owned(),
+                text: text::revealed_lines(call),
+            })
+        });
         let is_plan = request.tool == glut::planning::EXIT_PLAN;
         let bare_auto = is_plan && !session::sandboxed(&self.parts);
         if is_plan {
@@ -457,6 +473,7 @@ impl Live {
         let number = self.asks.push(What::Gate(Box::new(GateAsk {
             request: request.clone(),
             why,
+            call,
             reply,
             details,
             bare_auto,

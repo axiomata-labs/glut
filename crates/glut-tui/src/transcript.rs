@@ -14,14 +14,17 @@ use unicode_width::UnicodeWidthStr;
 use crate::store::Session;
 pub use crate::text::{Thinking, Tone, clean, cut, glut_note, hides, tokens_short, wrap};
 use crate::theme;
+use glut_app::calls;
+use glut_app::diff::Change;
 use glut_app::spoken::{self, Spoken};
+use glut_app::watch;
 
 /// The tool that starts a subagent.
 const TASK: &str = "task";
 
 /// How many lines of a tool's result an unfolded tool line shows.
 const RESULT_LINES: usize = 40;
-/// How many lines of a step's change (`/steps`) the stream shows.
+/// How many lines of a change — an edit's, a step's (`/steps`) — the stream shows.
 const DIFF_LINES: usize = 600;
 
 /// How a tool call stands.
@@ -47,8 +50,10 @@ pub enum Kind {
         name: String,
         target: String,
         state: ToolState,
-        /// The gate's word when it was not a plain allow: "asked", a refusal's reason.
+        /// The gate's word when it was not a plain allow: the owner's own, a refusal's reason.
         gate: Option<String>,
+        /// The change an `edit_file` call asks for: its size stands on the line, its lines under it.
+        edit: Option<Box<calls::Edit>>,
         output: String,
         unfolded: bool,
         /// How deep in subagents the call is (HS8): 0 for the session's own.
@@ -179,7 +184,7 @@ impl Agent {
                 name, arguments, ..
             } => {
                 self.calls += 1;
-                self.live = format!("{name} {}", target_of(arguments));
+                self.live = doing(name, arguments);
             }
             Event::TextDelta { text, .. } => {
                 self.streamed += text.chars().count();
@@ -199,7 +204,7 @@ impl Agent {
                     name, arguments, ..
                 } = innermost(event)
                 {
-                    self.live = format!("↳ {name} {}", target_of(arguments));
+                    self.live = format!("↳ {}", doing(name, arguments));
                 }
             }
             _ => {}
@@ -313,6 +318,7 @@ impl Transcript {
                     ToolState::Failed
                 },
                 gate: None,
+                edit: None,
                 output: ran.output,
                 unfolded: false,
                 depth: 0,
@@ -473,9 +479,10 @@ impl Transcript {
                         .ok()
                         .and_then(|value| value.get("agent")?.as_str().map(str::to_owned))
                         .filter(|agent| !agent.trim().is_empty());
+                    let order = calls::about(name, arguments);
                     let task = match &agent {
-                        Some(agent) => format!("{agent}: {}", target_of(arguments)),
-                        None => target_of(arguments),
+                        Some(agent) => format!("{agent}: {order}"),
+                        None => order,
                     };
                     self.push(Kind::Agent(Box::new(Agent {
                         id: id.clone(),
@@ -502,9 +509,10 @@ impl Transcript {
                 self.push(Kind::Tool {
                     id: id.clone(),
                     name: name.clone(),
-                    target: target_of(arguments),
+                    target: calls::about(name, arguments),
                     state: ToolState::Running,
                     gate: None,
+                    edit: calls::change(name, arguments).map(Box::new),
                     output: String::new(),
                     unfolded: false,
                     depth,
@@ -512,20 +520,31 @@ impl Transcript {
             }
             Event::Permission {
                 id,
+                tool,
+                target,
                 allowed,
                 reason,
                 ..
             } => {
                 if let Some(block) = self.tool(id) {
+                    let aside = match &block.kind {
+                        Kind::Tool { name, .. } => watch::beside_the_call(name, tool, target),
+                        _ => None,
+                    };
                     if let Some((state, gate)) = judged(&mut block.kind) {
-                        if !allowed {
-                            *state = ToolState::Refused;
-                            *gate = Some(reason.clone());
-                        } else if reason.contains("owner")
-                            || reason.contains("asked")
-                            || reason.starts_with(glut::permissions::JUDGED_READING)
-                        {
-                            *gate = Some(reason.clone());
+                        let word = watch::beside(*allowed, reason);
+                        match aside {
+                            None => {
+                                if !allowed {
+                                    *state = ToolState::Refused;
+                                }
+                                *gate = word.or_else(|| gate.take());
+                            }
+                            // The call goes on: only what it wanted beside it was judged.
+                            Some(aside) => {
+                                let word = word.map(|word| format!("{}: {word}", aside.name()));
+                                *gate = word.or_else(|| gate.take());
+                            }
                         }
                     }
                     block.touch();
@@ -864,6 +883,13 @@ impl Transcript {
     }
 }
 
+/// What a call does, as a tile's live line says it.
+fn doing(name: &str, arguments: &str) -> String {
+    format!("{name} {}", calls::about(name, arguments))
+        .trim_end()
+        .to_owned()
+}
+
 /// The state and the gate's word of a tool line or a tile.
 fn judged(kind: &mut Kind) -> Option<(&mut ToolState, &mut Option<String>)> {
     match kind {
@@ -873,42 +899,16 @@ fn judged(kind: &mut Kind) -> Option<(&mut ToolState, &mut Option<String>)> {
     }
 }
 
-/// What a tool call works on, from its arguments: the command, the path, the pattern — else the arguments cut short.
-fn target_of(arguments: &str) -> String {
-    const KEYS: [&str; 8] = [
-        "command",
-        "path",
-        "file_path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-        "code",
-    ];
-    let found = serde_json::from_str::<serde_json::Value>(arguments)
-        .ok()
-        .and_then(|value| {
-            KEYS.iter().find_map(|key| {
-                value
-                    .get(*key)
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-        });
-    let text = found.unwrap_or_else(|| arguments.to_owned());
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    cut(&line, 160)
-}
-
 /// A block as lines of the screen's width.
 fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
     let width = usize::from(width.max(8));
+    let reading = (width - 2).min(crate::markdown::READING);
     let mut lines = Vec::new();
     match kind {
         Kind::Owner(text) => {
             lines.push(Line::default());
             let style = Style::default().fg(theme::c().owner);
-            for (at, row) in wrap(text, width - 2).into_iter().enumerate() {
+            for (at, row) in wrap(text, reading).into_iter().enumerate() {
                 let mark = if at == 0 { "› " } else { "  " };
                 lines.push(Line::from(vec![
                     Span::styled(mark, theme::quiet()),
@@ -941,6 +941,7 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
             target,
             state,
             gate,
+            edit,
             output,
             unfolded,
             depth,
@@ -964,10 +965,12 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
             let gate = gate
                 .as_deref()
                 .map(|gate| format!("  ({})", cut(&clean(gate), 48)));
+            let size = edit.as_ref().map(|edit| format!("  {}", edit.size()));
             let used = indent.len()
                 + 2
                 + name.width()
                 + 1
+                + size.as_deref().map_or(0, UnicodeWidthStr::width)
                 + gate.as_deref().map_or(0, UnicodeWidthStr::width);
             let room = width.saturating_sub(used).max(8);
             let mut head = vec![
@@ -977,10 +980,16 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
                 Span::raw(" "),
                 Span::styled(cut(&clean(target), room), theme::quiet()),
             ];
+            if let Some(size) = size {
+                head.push(Span::raw(size));
+            }
             if let Some(gate) = gate {
                 head.push(Span::styled(gate, theme::quiet()));
             }
             lines.push(Line::from(head));
+            if let Some(edit) = edit.as_ref().filter(|_| *unfolded) {
+                edited(edit, &indent, width, &mut lines);
+            }
             if *unfolded && !output.is_empty() {
                 let shown: Vec<&str> = output.lines().collect();
                 let most = if diff { DIFF_LINES } else { RESULT_LINES };
@@ -1045,7 +1054,7 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
             lines.push(Line::from(header));
             if open {
                 let italic = theme::quiet().add_modifier(Modifier::ITALIC);
-                for row in wrap(text.trim(), width.saturating_sub(2)) {
+                for row in wrap(text.trim(), reading) {
                     lines.push(Line::from(vec![Span::raw("  "), Span::styled(row, italic)]));
                 }
             }
@@ -1087,15 +1096,61 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
                 Tone::Pane(number) => Style::default().fg(theme::soft(theme::pane_hue(*number))),
             };
             // A note may name keys: the reader mode says them in words (TUI9b).
-            for row in wrap(&crate::motion::spoken_keys(text), width - 2) {
+            for (at, row) in points(&crate::motion::spoken_keys(text), reading)
+                .into_iter()
+                .enumerate()
+            {
+                let mark = if at == 0 { "· " } else { "  " };
                 lines.push(Line::from(vec![
-                    Span::styled("· ", theme::quiet()),
+                    Span::styled(mark, theme::quiet()),
                     Span::styled(row, style),
                 ]));
             }
         }
     }
     lines
+}
+
+/// `text` wrapped at `width`, a point of a list (`• …`) with its further rows under its words.
+fn points(text: &str, width: usize) -> Vec<String> {
+    const POINT: &str = "• ";
+    text.split('\n')
+        .flat_map(|line| match line.strip_prefix(POINT) {
+            Some(point) => wrap(point, width.saturating_sub(POINT.width()))
+                .into_iter()
+                .enumerate()
+                .map(|(at, row)| format!("{}{row}", if at == 0 { POINT } else { "  " }))
+                .collect(),
+            None => wrap(line, width),
+        })
+        .collect()
+}
+
+/// What an edit takes and brings, under its line: as `/steps` shows a step's change, in the same colours.
+fn edited(edit: &calls::Edit, indent: &str, width: usize, lines: &mut Vec<Line<'static>>) {
+    for (change, text) in edit.lines.iter().take(DIFF_LINES) {
+        let (sign, style) = match change {
+            Change::Same => (' ', theme::quiet()),
+            Change::Added => ('+', Style::default().fg(theme::c().fine)),
+            Change::Removed => ('-', Style::default().fg(theme::c().fault)),
+        };
+        for part in wrap(
+            &format!("{sign}{text}"),
+            width.saturating_sub(indent.len() + 4),
+        ) {
+            lines.push(Line::from(vec![
+                Span::raw(format!("{indent}  │ ")),
+                Span::styled(part, style),
+            ]));
+        }
+    }
+    let left = edit.lines.len().saturating_sub(DIFF_LINES);
+    if left > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("{indent}  │ {}", tr!(more_lines, n = left)),
+            theme::quiet().add_modifier(Modifier::ITALIC),
+        )));
+    }
 }
 
 /// A subagent as a tile of three rows: its task and state on the frame, what it does (or answered) inside, its calls
@@ -1196,6 +1251,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_points_further_rows_stand_under_its_words() {
+        assert_eq!(
+            points("New:\n• one two three\n\nend", 10),
+            ["New:", "• one two", "  three", "", "end"]
+        );
+    }
+
+    #[test]
     fn a_thinking_subagent_shows_how_much_it_thought_until_its_reply_ends() {
         let mut stream = Transcript::default();
         stream.take(&Event::ToolCall {
@@ -1263,6 +1326,7 @@ mod tests {
             target: "ls".into(),
             state,
             gate: None,
+            edit: None,
             output: String::new(),
             unfolded: false,
             depth: 0,
@@ -1378,7 +1442,7 @@ mod tests {
             .collect();
         assert_eq!(
             live,
-            [("glob {}".to_owned(), 2), ("grep {}".to_owned(), 1)],
+            [("glob".to_owned(), 2), ("grep".to_owned(), 1)],
             "{live:?}"
         );
     }
@@ -1525,6 +1589,49 @@ mod tests {
         assert_eq!(rows(&mut stream), 3);
         stream.toggle(0);
         assert_eq!(rows(&mut stream), 2, "in the open mode a click folds one");
+    }
+
+    #[test]
+    fn what_a_call_wanted_beside_it_may_be_refused_while_the_call_is_done() {
+        for (name, tool, target, said) in [
+            (
+                "edit_file",
+                "bash",
+                "/opt/bin/rust-analyzer",
+                "rust-analyzer: ",
+            ),
+            ("bash", "network", "example.com", "example.com: "),
+        ] {
+            let mut stream = Transcript::default();
+            stream.take(&Event::ToolCall {
+                turn: 1,
+                id: "c1".into(),
+                name: name.into(),
+                arguments: "{}".into(),
+            });
+            stream.take(&Event::Permission {
+                turn: 1,
+                id: "c1".into(),
+                tool: tool.into(),
+                target: target.into(),
+                allowed: false,
+                reason: "refused when asked (mode build)".into(),
+            });
+            stream.take(&Event::ToolResult {
+                turn: 1,
+                id: "c1".into(),
+                name: name.into(),
+                ok: true,
+                output: "done".into(),
+                truncated: false,
+            });
+            let Kind::Tool { state, gate, .. } = &stream.blocks[0].kind else {
+                panic!("a call");
+            };
+            assert!(matches!(state, ToolState::Done), "{name}");
+            let word = format!("{said}{}", tr!(you_refused));
+            assert_eq!(gate.as_deref(), Some(word.as_str()));
+        }
     }
 
     #[test]

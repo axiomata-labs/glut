@@ -79,6 +79,7 @@ mod transcript;
 use glut_app::version;
 mod vi;
 mod view;
+mod words;
 use glut_app::warm;
 mod watch;
 use glut_app::worktree;

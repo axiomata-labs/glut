@@ -12,6 +12,7 @@ use glut_app::{looping, projects, tr};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, Entity, Subscription, Task};
 
+use crate::row::Place;
 use crate::texts::{fill, t};
 
 /// How many of its last runs a plan shows.
@@ -176,6 +177,7 @@ pub struct Plans {
     opened: Option<(String, Option<DateTime<Utc>>)>,
     /// The owner folded the list's slab, or opened it; until then the window's width says.
     pub folded: Option<bool>,
+    pub place: Place,
     /// What was told of the runs so far.
     pub seen: Option<Seen>,
     /// Reads them anew while their page shows.
@@ -195,6 +197,7 @@ impl Plans {
             said: None,
             opened: None,
             folded: None,
+            place: Place::default(),
             seen: None,
             watch: None,
             news: None,

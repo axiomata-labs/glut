@@ -10,12 +10,14 @@ use glut::images::Image;
 use glut::model::Role;
 use glut::{Event, Message};
 use glut_app::ask;
+use glut_app::calls::{among_agents, field_of};
 use glut_app::finder;
 use glut_app::sessions::By;
 use glut_app::spoken::{self, Spoken};
 use glut_app::store::Session;
 use glut_app::tell::{self, From, Mark, Told};
 use glut_app::text::{self, Tone};
+use glut_app::watch::{Aside, beside_the_call};
 use serde_json::Value;
 
 use crate::pictures;
@@ -55,16 +57,10 @@ pub const TASK: &str = "task";
 /// How a command the owner ran themselves is named among the steps, and one of a kept session known.
 pub const OWN: &str = "!";
 const OWN_KEPT: &str = "own";
-/// The tool that has helpers begin.
-const START_HELPERS: &str = glut::TEAM_TOOLS[0];
 /// The tool that asks a language server, or renames a symbol across the project.
 pub const LSP: &str = "lsp";
-/// The tool a judgement on a command's connection names: it is about a host, not about the step itself.
-const NETWORK: &str = "network";
 /// The characters a token holds, roughly: what streams is guessed by it until the provider counts.
 const CHARS_PER_TOKEN: usize = 4;
-/// The most characters an escape cut in two leaves at the end of a JSON string (`\ud83d\ude0`).
-const LONGEST_ESCAPE: usize = 12;
 
 /// How far a tool call has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,8 +106,8 @@ pub struct Call {
     /// What it gave back, cleaned for the screen: its head and its tail where it is long.
     pub output: String,
     pub cut: Cut,
-    /// The hosts it was kept from while it ran.
-    pub blocked: Vec<String>,
+    /// What was refused beside it, while it went on itself: a host, a language server.
+    pub blocked: Vec<Aside>,
     /// How many secrets Glut hid in what it gave back.
     pub hidden: usize,
     /// When it began, and how long it took once it ended — as this window saw it.
@@ -692,40 +688,24 @@ impl Talk {
                     }),
                 }
             }
-            // A command's connection judged while it ran: the command itself was not refused.
             Event::Permission {
                 id,
                 tool,
                 target,
                 allowed,
-                ..
-            } if tool == NETWORK => {
-                if let Some(call) = self.call(id).filter(|_| !allowed) {
-                    let host = one_line(target);
-                    if !call.blocked.contains(&host) {
-                        call.blocked.push(host);
-                    }
-                }
-            }
-            Event::Permission {
-                id,
-                target,
-                allowed: true,
-                ..
-            } => {
-                if let Some(call) = self.call(id) {
-                    call.name_target(target);
-                }
-            }
-            Event::Permission {
-                id,
-                target,
-                allowed: false,
                 reason,
                 ..
             } => {
-                if let Some(call) = self.call(id) {
-                    call.name_target(target);
+                let Some(call) = self.call(id) else { return };
+                // What the call wanted beside it was judged, the call itself was not refused.
+                if let Some(aside) = beside_the_call(&call.name, tool, target) {
+                    if !allowed && !call.blocked.contains(&aside) {
+                        call.blocked.push(aside);
+                    }
+                    return;
+                }
+                call.name_target(target);
+                if !allowed {
                     call.state = CallState::Refused;
                     call.refused = Some(text::cut(
                         &text::clean(reason).replace('\n', " "),
@@ -903,36 +883,12 @@ impl Talk {
     }
 }
 
-/// What a call to another agent is about: whom it is for and what is said, for its row, and all of it, for reading
-/// under that. `None` for any other call, and for one whose arguments came cut.
-fn among_agents(name: &str, arguments: &str) -> Option<(String, String)> {
-    let said: Value = serde_json::from_str(arguments).ok()?;
-    let field = |of: &Value, key: &str| {
-        let text = of.get(key).and_then(Value::as_str);
-        text.unwrap_or_default().trim().to_owned()
-    };
-    let named = |of: &Value, key: &str, text: String| match field(of, key) {
-        whom if whom.is_empty() => text,
-        whom => format!("{whom}: {text}"),
-    };
-    match name {
-        tell::NAME => {
-            let text = field(&said, "text");
-            Some((named(&said, "pane", text.clone()), text))
-        }
-        START_HELPERS => {
-            let all = said.get("helpers")?.as_array()?;
-            let names: Vec<String> = all.iter().map(|helper| field(helper, "name")).collect();
-            let tasks = all
-                .iter()
-                .map(|helper| named(helper, "name", field(helper, "task")));
-            Some((names.join(", "), tasks.collect::<Vec<_>>().join("\n")))
-        }
-        _ => None,
-    }
-}
-
 impl Call {
+    /// Whether there is something to read under its row.
+    pub fn unfolds(&self) -> bool {
+        self.inner.is_some() || !self.output.trim().is_empty() || self.asked.is_some()
+    }
+
     /// What it is about in the gate's words, where its arguments came cut before they said it.
     fn name_target(&mut self, target: &str) {
         if self.target.is_empty() {
@@ -1110,38 +1066,6 @@ fn called(arguments: &str, said: impl Fn(&str) -> bool) -> String {
     ask::head_and_tail(text::clean(&texts.join("\n\n")).trim(), CALLED_CHARS)
 }
 
-/// The text field `key` of a call's `arguments`. A long call's come cut by its event, which is no JSON any more: then
-/// the field is read as far as it came.
-fn field_of(arguments: &str, key: &str) -> Option<String> {
-    if let Ok(whole) = serde_json::from_str::<Value>(arguments) {
-        return whole.get(key)?.as_str().map(str::to_owned);
-    }
-    // Inside another field's text the name's quotes are escaped, so it is not found there.
-    let after = arguments.split_once(&format!("\"{key}\""))?.1;
-    let text = after.trim_start().strip_prefix(':')?.trim_start();
-    let text = text.strip_prefix('"')?;
-    let mut escaped = false;
-    let end = text
-        .char_indices()
-        .find(|(_, c)| {
-            let ends = *c == '"' && !escaped;
-            escaped = *c == '\\' && !escaped;
-            ends
-        })
-        .map_or(text.len(), |(at, _)| at);
-    let mut raw = &text[..end];
-    // Cut in the middle of an escape it is no string: that rest goes.
-    for _ in 0..=LONGEST_ESCAPE {
-        if let Ok(read) = serde_json::from_str::<String>(&format!("\"{raw}\"")) {
-            return Some(read);
-        }
-        let mut shorter = raw.chars();
-        shorter.next_back()?;
-        raw = shorter.as_str();
-    }
-    None
-}
-
 /// `text` cleaned, on one line and cut for a row.
 fn one_line(text: &str) -> String {
     text::cut(&text::clean(text).replace('\n', " "), TARGET_CHARS)
@@ -1266,7 +1190,12 @@ mod tests {
     #[test]
     fn a_refused_call_stays_refused_when_its_failed_result_comes() {
         let mut talk = Talk::default();
-        talk.event(&call("c1", r#"{"command":"rm -rf x"}"#));
+        talk.event(&Event::ToolCall {
+            turn: 1,
+            id: "c1".into(),
+            name: "bash".into(),
+            arguments: r#"{"command":"rm -rf x"}"#.into(),
+        });
         talk.event(&Event::Permission {
             turn: 1,
             id: "c1".into(),
@@ -1369,7 +1298,7 @@ mod tests {
             talk.event(&Event::Permission {
                 turn: 1,
                 id: "c1".into(),
-                tool: NETWORK.into(),
+                tool: "network".into(),
                 target: "stats.example".into(),
                 allowed: false,
                 reason: "rule".into(),
@@ -1385,8 +1314,31 @@ mod tests {
         let call = &last_calls(&talk)[0];
         assert_eq!(call.state, CallState::Done);
         assert_eq!(call.output, "added 3 packages");
-        assert_eq!(call.blocked, ["stats.example"], "said once");
-        assert_eq!(NETWORK, glut::sandbox::proxy::NETWORK_TOOL);
+        let host = Aside::Host("stats.example".into());
+        assert_eq!(call.blocked, [host], "said once");
+    }
+
+    #[test]
+    fn an_edit_whose_language_server_was_refused_is_made() {
+        let mut talk = Talk::default();
+        talk.event(&Event::ToolCall {
+            turn: 1,
+            id: "c1".into(),
+            name: "edit_file".into(),
+            arguments: r#"{"path":"src/a.rs"}"#.into(),
+        });
+        talk.event(&Event::Permission {
+            turn: 1,
+            id: "c1".into(),
+            tool: "bash".into(),
+            target: "/opt/bin/rust-analyzer".into(),
+            allowed: false,
+            reason: "refused when asked (mode build)".into(),
+        });
+        talk.event(&Event::tool_result(1, "c1", "edit_file", true, "changed"));
+        let call = &last_calls(&talk)[0];
+        assert_eq!((call.state, call.refused.as_ref()), (CallState::Done, None));
+        assert_eq!(call.blocked, [Aside::Server("rust-analyzer".into())]);
     }
 
     #[test]
@@ -1477,7 +1429,7 @@ mod tests {
         );
         assert_eq!(step(tell::NAME, r#"{"text":"hello"}"#).0, "hello");
         let two = r#"{"helpers":[{"name":"docs","task":"write"},{"name":"tests","task":"run"}]}"#;
-        let (target, asked) = step(START_HELPERS, two);
+        let (target, asked) = step(glut::TEAM_TOOLS[0], two);
         assert_eq!(
             (&*target, &*asked),
             ("docs, tests", "docs: write\ntests: run")

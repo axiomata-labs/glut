@@ -42,6 +42,9 @@ type Read = (
     Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>,
 );
 
+/// The most characters a card keeps of what a call would do: it is wrapped anew with every frame.
+const ASKED_CALL_CHARS: usize = 8_000;
+
 /// A question of the gate on the screen.
 pub struct OpenAsk {
     /// Which one it is: an answer in the editor names it (T64c).
@@ -49,6 +52,11 @@ pub struct OpenAsk {
     pub request: AskRequest,
     /// Why the gate asks, in its own words, where it said so: the card shows it under what is asked.
     pub reason: Option<String>,
+    /// What the call would do, where what is asked about names it alone (`glut_app::calls::asked`): a subagent's
+    /// order, a server's tool with what it is called with.
+    pub call: Option<String>,
+    /// Glut's own start of a language server, not a command of the model's.
+    pub starts_server: bool,
     reply: oneshot::Sender<Answer>,
     /// When the card came up: keys before [`ASK_SETTLE`] has passed do not answer it.
     opened: Instant,
@@ -62,6 +70,12 @@ pub struct OpenAsk {
 }
 
 impl OpenAsk {
+    /// What the card shows as asked about: the target, and under it what the call would do where that alone does not
+    /// say it.
+    pub fn about(&self) -> String {
+        glut_app::calls::shown(&self.request, self.call.as_deref())
+    }
+
     /// Whether a 🔑 card's command was shown to its end, every row of it: only then does a key allow it.
     pub fn seen_end(&self) -> bool {
         self.rows > 0 && self.seen_rows >= self.rows
@@ -291,6 +305,8 @@ pub struct App {
     pub overlay_rows: usize,
     /// Ctrl+X was pressed: the next key finishes a chord (Ctrl+X E: the editor).
     chord: bool,
+    /// The last frame had room for the card of what may follow it.
+    pub chord_card: bool,
     /// The input, handed to the editor by the main loop (T29), which owns the terminal.
     pub edit_request: Option<String>,
     /// A file to open in the owner's editor, by the main loop, which owns the terminal (`/memory open`).
@@ -396,12 +412,14 @@ pub struct App {
     reading_kept: Arc<std::sync::atomic::AtomicBool>,
     /// Where the stream ended at the last frame, the panel right of it: a click there is not the stream's.
     pub stream_width: u16,
-    /// Whether the last frame drew the side panel (a narrow screen leaves it out though it is on).
+    /// Whether the last frame drew the side panel (a narrow screen leaves it out though it is on, but while it has the
+    /// keys: [`Self::panel_over`]), and where.
     pub panel_drawn: bool,
+    pub panel_area: ratatui::layout::Rect,
     /// Where the last frame drew the panel's tab names and list rows, for a click (T71).
     pub panel_spots: Vec<(ratatui::layout::Rect, PanelSpot)>,
-    /// The last frame's stream was wide enough for the panel beside it: Ctrl+K opens the Keys tab, else the sheet
-    /// over the stream.
+    /// The last frame's stream was wide enough for the panel beside it; else it lies over the stream while it has the
+    /// keys, and Ctrl+K opens the sheet.
     pub panel_fits: bool,
     /// The Keys sheet over the stream (T38, a window too narrow for the panel): how far it is scrolled.
     pub keys_sheet: Option<usize>,
@@ -645,6 +663,7 @@ impl App {
             offered_plan: None,
             overlay_rows: 0,
             chord: false,
+            chord_card: false,
             edit_request: None,
             open_request: None,
             busy: None,
@@ -698,8 +717,9 @@ impl App {
             reading_kept: Arc::default(),
             stream_width: u16::MAX,
             panel_drawn: false,
+            panel_area: ratatui::layout::Rect::default(),
             panel_spots: Vec::new(),
-            panel_fits: false,
+            panel_fits: true,
             keys_sheet: None,
             keys_scroll: 0,
             panel_scroll: 0,
@@ -991,7 +1011,44 @@ impl App {
     /// Whether the screen moves on its own: while Glut works, and while Glimm is in view — on the welcome or at the
     /// head of the side panel.
     pub fn animated(&self) -> bool {
-        self.working() || self.welcoming() || self.panel == Some(true) || self.toast().is_some()
+        self.working()
+            || self.welcoming()
+            || self.panel == Some(true)
+            || self.panel_over()
+            || self.toast().is_some()
+    }
+
+    /// Whether the side panel lies over the stream: the window has no room for both, and the panel has the keys. It
+    /// goes with them, and is no choice that is kept. Never over what an open question is about.
+    pub fn panel_over(&self) -> bool {
+        self.panel_focus && !self.panel_fits && self.opening.is_none()
+    }
+
+    /// Whether what opens at the owner's word — an address, a project's server — waits for it, with nothing over the
+    /// stream, where it is written.
+    pub fn asks_to_open(&self) -> bool {
+        self.opening.is_some() && !self.overlaid()
+    }
+
+    /// Whether the panel of the last frame stands still.
+    pub fn panel_stands(&self) -> bool {
+        self.panel_drawn && (self.panel == Some(true) || self.panel_over())
+    }
+
+    /// Whether the panel stands at `tab`, or will at the next frame.
+    fn shows_tab(&self, tab: Tab) -> bool {
+        let shown = if self.panel_fits {
+            self.panel == Some(true)
+        } else {
+            self.panel_focus
+        };
+        shown && self.tab == tab
+    }
+
+    /// Whether the mouse at `column` is over the panel, and nothing lies over that.
+    fn over_panel(&self, column: u16) -> bool {
+        let covered = self.panel_over() && self.overlaid();
+        self.panel_stands() && column >= self.stream_width && !covered
     }
 
     /// The toast while it is fresh.
@@ -1300,10 +1357,7 @@ impl App {
             let on = match word.trim() {
                 "on" => true,
                 "off" => false,
-                _ => {
-                    let now = if crate::tiles::on() { "on" } else { "off" };
-                    return self.tell(tr!(notify_tiles_now, now = now));
-                }
+                _ => return self.choose_setting("notify", rest),
             };
             crate::tiles::set(on);
             return match prefs::set_tiles(&home, on) {
@@ -1334,14 +1388,7 @@ impl App {
             };
         }
         let Some(when) = crate::notify::parse(rest) else {
-            let choice = crate::notify::choice();
-            let way = crate::notify::Env::read().way(choice.when);
-            return self.tell(tr!(
-                notify_now,
-                when = crate::notify::word(choice.when),
-                after = choice.after,
-                way = way.label()
-            ));
+            return self.choose_setting("notify", rest);
         };
         crate::notify::set(Some(when), kept.notify_after, self.parts.notify);
         match prefs::set_notify(&home, when) {
@@ -1940,7 +1987,10 @@ impl App {
                     // The first plan opens the panel, unless the owner closed it once.
                     if self.panel.is_none() {
                         self.panel = Some(true);
-                        self.tab = Tab::Plan;
+                        // Another tab the owner has over the stream stays under their hands.
+                        if !self.panel_over() {
+                            self.tab = Tab::Plan;
+                        }
                     }
                 }
                 // A server that did not come up is said once (T56): one that wants a sign-in names the command.
@@ -2019,12 +2069,21 @@ impl App {
                 }
                 let request_for_diff = request.clone();
                 // The gate holds its reason while its question is open: read now, the card keeps it.
-                let reason = self.parts.tools.gate().and_then(|gate| gate.asked_reason());
+                let gate = self.parts.tools.gate();
+                let reason = gate.and_then(|gate| gate.asked_reason());
+                let arguments = gate.and_then(|gate| gate.asked_arguments());
+                let call = glut_app::calls::asked(&request, arguments.as_ref())
+                    .map(|call| glut_app::ask::head_and_tail(&call, ASKED_CALL_CHARS));
                 self.asked += 1;
                 self.ask = Some(OpenAsk {
                     number: self.asked,
                     request,
                     reason,
+                    starts_server: glut_app::calls::starts_server(
+                        &request_for_diff,
+                        arguments.as_ref(),
+                    ),
+                    call,
                     reply,
                     opened: Instant::now(),
                     scroll: 0,
@@ -2363,6 +2422,7 @@ impl App {
                         target: tr!(step_changes, turn = turn),
                         state: crate::transcript::ToolState::Done,
                         gate: None,
+                        edit: None,
                         output: change,
                         unfolded: true,
                         depth: 0,
@@ -2546,6 +2606,7 @@ impl App {
                                 self.attach_files(&paths);
                             }
                             None => {
+                                self.vi_makes_room(self.input_selection.is_some());
                                 // A paste over a selection replaces it, as typing does (T71).
                                 if let Some((from, to)) = self.input_selection.take() {
                                     self.input_keyed = false;
@@ -2635,6 +2696,8 @@ impl App {
                         side.roll(WHEEL_LINES as isize);
                     }
                 }
+                // Nor does the stream roll unseen under the panel.
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if self.panel_over() => {}
                 MouseEventKind::ScrollUp => self.scroll_by(WHEEL_LINES as isize),
                 MouseEventKind::ScrollDown => self.scroll_by(-(WHEEL_LINES as isize)),
                 // A question waits for its key: the panel takes no click meanwhile.
@@ -2684,10 +2747,7 @@ impl App {
                         None => {
                             if let Some((line, col)) = press {
                                 // Vi's Normal mode stands on a character, never after the last.
-                                let normal = self
-                                    .vi
-                                    .as_ref()
-                                    .is_some_and(|vi| vi.mode == crate::vi::Mode::Normal);
+                                let normal = self.vi_commands();
                                 let col = if normal {
                                     col.saturating_sub(usize::from(self.input.ends_at(line, col)))
                                 } else {
@@ -2701,7 +2761,10 @@ impl App {
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.selection = None;
                     self.input_selection = None;
-                    if mouse.column < self.stream_width {
+                    let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+                    if mouse.column < self.stream_width
+                        || self.panel_over() && !self.panel_area.contains(at)
+                    {
                         self.leave_panel();
                     }
                     self.press = (mouse.column < self.stream_width)
@@ -2717,7 +2780,11 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, key: KeyEvent) {
+    fn on_key(&mut self, mut key: KeyEvent) {
+        // Esc by its other name, which a terminal with the keyboard protocol sends as typed.
+        if key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL {
+            (key.code, key.modifiers) = (KeyCode::Esc, KeyModifiers::NONE);
+        }
         // What was selected in the input is the input's keys' to act on (T71); a key anything else takes lets it go,
         // a press under way too.
         let selection = self.input_selection.take();
@@ -2764,7 +2831,12 @@ impl App {
             self.last_esc = None;
         }
         // A question or a list over the screen takes the keys from the panel for good: after it, keys type again.
-        if self.plan_asks() || self.ask.is_some() || self.form.is_some() || self.picker.is_some() {
+        if self.plan_asks()
+            || self.ask.is_some()
+            || self.form.is_some()
+            || self.opening.is_some()
+            || self.picker.is_some()
+        {
             self.leave_panel();
         }
         if self.form.is_some() {
@@ -2774,13 +2846,26 @@ impl App {
             return self.on_plan_key(key);
         }
         if self.ask.is_some() {
+            // Whoever reads block by block keeps the keys: the next `j` there would be a yes here. The question's
+            // moment begins once ⎋ ends the reading.
+            if self.reads_on() {
+                self.on_reading_key(key);
+                if let Some(open) = &mut self.ask {
+                    open.opened = Instant::now();
+                }
+                return;
+            }
             return self.on_ask_key(key);
         }
         if self.secret.is_some() {
             return self.on_secret_key(key);
         }
-        if self.opening.is_some() {
+        if self.asks_to_open() {
             return self.on_opening_key(key);
+        }
+        // Under a list or a view it waits, and its moment begins once that is gone.
+        if let Some(opening) = &mut self.opening {
+            opening.opened = Instant::now();
         }
         if self.picker.is_some() {
             return self.on_picker_key(key);
@@ -2851,8 +2936,25 @@ impl App {
         if let Some(vi) = &mut self.vi
             && !self.chord
         {
-            match vi.key(&mut self.input, key) {
+            match crate::vi::key(vi, &mut self.input, key) {
                 crate::vi::Outcome::Done => return,
+                crate::vi::Outcome::NoLine => return self.say(tr!(vim_no_line)),
+                crate::vi::Outcome::Pass if !vi.commands() => {}
+                crate::vi::Outcome::Pass if crate::vi::changes(key) => {
+                    let marked = vi.marked(&self.input).is_some();
+                    vi.makes_room(&mut self.input);
+                    // It took out what was marked, and no word beside it.
+                    if marked && matches!(key.code, KeyCode::Backspace | KeyCode::Delete) {
+                        return;
+                    }
+                }
+                crate::vi::Outcome::Pass if crate::vi::types(key) => {
+                    // While Glut works, ⇥ still puts the message behind the turn.
+                    if key.code == KeyCode::Tab && self.working() {
+                        self.queue_next();
+                    }
+                    return;
+                }
                 crate::vi::Outcome::Pass => {}
             }
         }
@@ -2975,6 +3077,12 @@ impl App {
                 KeyCode::Char('t' | 'T') => return self.open_tab(Tab::Team),
                 // Plugins step 5: the Plugins tab.
                 KeyCode::Char('p' | 'P') => return self.open_tab(Tab::Plugins),
+                // The tabs with a key of their own have a letter here too: one way to each of them, as the card lists.
+                KeyCode::Char('l' | 'L') => return self.open_tab(Tab::Plan),
+                KeyCode::Char('g' | 'G') => return self.open_tab(Tab::Gate),
+                KeyCode::Char('m' | 'M') => return self.open_tab(Tab::Meter),
+                KeyCode::Char('d' | 'D') => return self.show_todos(),
+                KeyCode::Char('k' | 'K') => return self.show_keys(),
                 KeyCode::Up => return self.start_reading(),
                 KeyCode::Tab => return self.focus_panel(),
                 // Esc only lets the chord go; another key says it is none (T71) instead of vanishing.
@@ -3009,7 +3117,7 @@ impl App {
                 if let Some(vi) = &mut self.vi
                     && self.input.is_empty()
                 {
-                    vi.mode = crate::vi::Mode::Insert;
+                    vi.starts();
                 }
             }
             KeyCode::BackTab => self.cycle_mode(),
@@ -3157,13 +3265,11 @@ impl App {
         };
         // ⇧ only makes a capital: ⌥B or ⌃W are motions and edits of their own, the selection only lets go before them.
         let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
-        let normal = self
-            .vi
-            .as_ref()
-            .is_some_and(|vi| vi.mode == crate::vi::Mode::Normal);
+        let normal = self.vi_commands();
         match key.code {
             KeyCode::Esc => self.input_selection = Some((anchor, head)),
             KeyCode::Backspace | KeyCode::Delete => {
+                self.vi_makes_room(true);
                 self.input.delete_between(from, to);
                 return true;
             }
@@ -3193,6 +3299,7 @@ impl App {
             && self.reading.is_none()
             && !self.panel_focus
             && self.input.at_end()
+            && !self.vi_commands()
             && self.suggestions().is_empty()
             && self.paths_closed.as_deref() != Some(text.as_str());
         let projects = self.parts.projects;
@@ -3277,7 +3384,8 @@ impl App {
     /// The commands that fit what is typed: the input is a `/` and part of a name, nothing after it yet.
     pub fn suggestions(&self) -> Vec<&'static crate::commands::Command> {
         let text = self.input.text();
-        let Some(typed) = text.strip_prefix('/') else {
+        // In vi's Normal mode the arrows are the text's.
+        let Some(typed) = text.strip_prefix('/').filter(|_| !self.vi_commands()) else {
             return Vec::new();
         };
         if typed.contains([' ', '\n', '/'])
@@ -3540,6 +3648,7 @@ impl App {
                 }
                 .into(),
             ),
+            edit: None,
             output: String::new(),
             unfolded: true,
             depth: 0,
@@ -3823,29 +3932,14 @@ impl App {
             }),
             "scrollback" => self.scrollback_request = true,
             "vim" => match rest {
-                "on" | "" => self.set_vi(true),
+                "on" => self.set_vi(true),
                 "off" => self.set_vi(false),
-                other => self
-                    .transcript
-                    .note(tr!(vim_unknown, word = other), Tone::Fault),
+                word => self.choose_setting(name, word),
             },
             "footer" => match rest {
                 "powerline" => self.set_footer(crate::footer::Separators::Powerline),
                 "plain" => self.set_footer(crate::footer::Separators::Plain),
-                "" => {
-                    let why = match self.separators_from {
-                        Some(Some(terminal)) => tr!(footer_guessed, terminal = terminal),
-                        Some(None) => tr!(footer_guessed_unknown).to_owned(),
-                        None => tr!(your_choice).to_owned(),
-                    };
-                    self.transcript.note(
-                        tr!(footer_now, footer = self.separators.label(), why = why),
-                        Tone::Quiet,
-                    );
-                }
-                other => self
-                    .transcript
-                    .note(tr!(footer_unknown, word = other), Tone::Fault),
+                word => self.choose_setting(name, word),
             },
             "arena" => self.arena_command(rest),
             "split" => match crate::panes::parse_split(rest) {
@@ -3888,7 +3982,7 @@ impl App {
             "peek" => self.pane_request = Some(crate::panes::Request::Peek(Some(rest.to_owned()))),
             "cache" => match crate::warm::CacheMode::parse(rest) {
                 Some(mode) => self.set_cache(mode),
-                None => self.tell(tr!(cache_now, cache = self.cache_mode.label())),
+                None => self.choose_setting(name, rest),
             },
             "rule" => self.rule_command(rest),
             "role" if rest.is_empty() => self.picker = Some(self.roles_picker()),
@@ -3913,15 +4007,7 @@ impl App {
             "rewind" => self.open_rewind(),
             "motion" => match crate::motion::Motion::parse(rest) {
                 Some(motion) => self.set_motion(motion),
-                None => {
-                    let now = Prefs::load(&self.parts.home).motion.unwrap_or_default();
-                    let still = if crate::motion::still() && now == crate::motion::Motion::Full {
-                        format!(" ({})", tr!(motion_held))
-                    } else {
-                        String::new()
-                    };
-                    self.tell(tr!(motion_now, motion = now.label(), still = still));
-                }
+                None => self.choose_setting(name, rest),
             },
             "notify" => self.notify_command(rest),
             "secrets" => self.secrets_command(rest),
@@ -3941,14 +4027,7 @@ impl App {
                         Err(reason) => self.transcript.note(reason, Tone::Fault),
                     }
                 }
-                None => self.tell(tr!(
-                    links_now,
-                    links = if crate::links::clickable() {
-                        "clickable"
-                    } else {
-                        "plain"
-                    }
-                )),
+                None => self.choose_setting(name, rest),
             },
             "images" => match crate::pictures::Drawing::parse(rest) {
                 Some(drawing) => {
@@ -3959,7 +4038,7 @@ impl App {
                         Err(reason) => self.transcript.note(reason, Tone::Fault),
                     }
                 }
-                None => self.tell(tr!(images_now, images = crate::pictures::drawing().label())),
+                None => self.choose_setting(name, rest),
             },
             "maxsteps" => match crate::said::maxsteps(&self.parts, rest) {
                 Ok(said) if rest.is_empty() => self.tell(said),
@@ -3982,18 +4061,17 @@ impl App {
             }
             "update" => self.update_command(rest),
             "news" => self.tell(crate::version::news_text()),
-            "nudge" => match crate::said::nudge(&self.parts, rest) {
-                Ok(said) if matches!(rest, "on" | "off") => self.say(said),
-                Ok(said) => self.tell(said),
-                Err(reason) => self.transcript.note(reason, Tone::Fault),
-            },
+            "nudge" if matches!(rest, "on" | "off") => {
+                match crate::said::nudge(&self.parts, rest) {
+                    Ok(said) => self.say(said),
+                    Err(reason) => self.transcript.note(reason, Tone::Fault),
+                }
+            }
+            "nudge" => self.choose_setting(name, rest),
             "reader" => match rest {
                 "on" => self.set_reader(true),
                 "off" => self.set_reader(false),
-                _ => self.tell(tr!(
-                    reader_now,
-                    reader = if crate::motion::reader() { "on" } else { "off" }
-                )),
+                word => self.choose_setting(name, word),
             },
             "theme" if rest.is_empty() => self.picker = Some(theme_picker()),
             "language" if rest.is_empty() => self.picker = Some(language_picker()),
@@ -4015,11 +4093,9 @@ impl App {
             "theme" => self.set_theme(rest),
             "thinking" => match rest {
                 "off" => self.set_thinking(Thinking::Off),
-                "folded" | "fold" | "" => self.set_thinking(Thinking::Folded),
+                "folded" | "fold" => self.set_thinking(Thinking::Folded),
                 "open" | "on" => self.set_thinking(Thinking::Open),
-                other => self
-                    .transcript
-                    .note(tr!(thinking_unknown, word = other), Tone::Fault),
+                word => self.choose_setting(name, word),
             },
             name if self.names_skill(name) => self.skill(line),
             other => {
@@ -4031,6 +4107,60 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The words setting `/name` takes to pick from, those in force marked; a `word` it does not know is said first.
+    fn choose_setting(&mut self, name: &str, word: &str) {
+        if !word.is_empty() && !(name == "notify" && word == "tiles") {
+            let word = crate::transcript::clean(word);
+            let known = crate::words::known(name);
+            self.transcript.note(
+                tr!(setting_unknown, name = name, word = word, known = known),
+                Tone::Fault,
+            );
+            return;
+        }
+        let switch = |on: bool| if on { "on" } else { "off" };
+        let mut aside = None;
+        let now = match name {
+            "vim" => switch(self.vi.is_some()),
+            "thinking" => match self.transcript.thinking {
+                Thinking::Off => "off",
+                Thinking::Folded => "folded",
+                Thinking::Open => "open",
+            },
+            "footer" => {
+                aside = Some(match self.separators_from {
+                    Some(Some(terminal)) => tr!(footer_guessed, terminal = terminal),
+                    Some(None) => tr!(footer_guessed_unknown).to_owned(),
+                    None => tr!(your_choice).to_owned(),
+                });
+                self.separators.label()
+            }
+            "cache" => self.cache_mode.label(),
+            "motion" => {
+                let motion = Prefs::load(&self.parts.home).motion.unwrap_or_default();
+                if crate::motion::still() && motion == crate::motion::Motion::Full {
+                    aside = Some(tr!(motion_held).to_owned());
+                }
+                motion.label()
+            }
+            "links" if crate::links::clickable() => "clickable",
+            "links" => "plain",
+            "images" => crate::pictures::drawing().label(),
+            "nudge" => switch(crate::said::nudges(&self.parts)),
+            "reader" => switch(crate::motion::reader()),
+            _ => crate::notify::word(crate::notify::choice().when),
+        };
+        let mut now = vec![(now.to_owned(), aside)];
+        if name == "notify" {
+            let choice = crate::notify::choice();
+            let way = crate::notify::Env::read().way(choice.when);
+            now[0].1 = Some(way.label().to_owned());
+            now.push(("after <s>".into(), Some(choice.after.to_string())));
+            now.push((format!("tiles {}", switch(crate::tiles::on())), None));
+        }
+        self.picker = Some(crate::words::picker(name, &now));
     }
 
     /// Builds the engine of another provider or model in the background; the session goes on with the same
@@ -4192,7 +4322,7 @@ impl App {
             // `/todo` alone shows the list, never hides it.
             "" => {
                 self.project_todos.search_again();
-                if self.panel != Some(true) || self.tab != Tab::Todos {
+                if !self.shows_tab(Tab::Todos) {
                     self.show_tab(Tab::Todos);
                 }
                 self.focus_tab();
@@ -4326,7 +4456,7 @@ impl App {
         if self.chord {
             return false;
         }
-        let shown = self.panel == Some(true) && self.panel_drawn && self.tab == Tab::Todos;
+        let shown = self.panel_stands() && self.tab == Tab::Todos;
         if !shown {
             self.project_todos.keys = false;
             return false;
@@ -4366,7 +4496,7 @@ impl App {
                     self.input.insert_text("/todo ");
                     // In vi's Normal mode the item is to be typed: Insert mode, as `a` means there.
                     if let Some(vi) = &mut self.vi {
-                        vi.mode = crate::vi::Mode::Insert;
+                        vi.starts();
                     }
                 } else {
                     self.transcript.note(tr!(todo_input_full), Tone::Quiet);
@@ -4389,7 +4519,7 @@ impl App {
         if self.chord {
             return false;
         }
-        let shown = self.panel == Some(true) && self.panel_drawn && self.tab == Tab::Runs;
+        let shown = self.panel_stands() && self.tab == Tab::Runs;
         if !shown || !key.modifiers.is_empty() {
             self.runs.keys = false;
             return false;
@@ -4425,7 +4555,7 @@ impl App {
         if self.chord {
             return false;
         }
-        let shown = self.panel == Some(true) && self.panel_drawn && self.tab == Tab::Plugins;
+        let shown = self.panel_stands() && self.tab == Tab::Plugins;
         let typing = self.plugin_shelf.editing.is_some();
         let plain = key.modifiers.is_empty() || (typing && key.modifiers == KeyModifiers::SHIFT);
         if !shown || !plain {
@@ -4520,7 +4650,7 @@ impl App {
 
     /// A run's tile clicked (T60b): the Runs tab at its plan, the list taking the keys.
     pub fn open_runs(&mut self, plan: &str) {
-        if !(self.panel == Some(true) && self.tab == Tab::Runs) {
+        if !self.shows_tab(Tab::Runs) {
             self.show_tab(Tab::Runs);
         }
         self.focus_tab();
@@ -4617,9 +4747,6 @@ impl App {
     pub fn toggle_panel(&mut self) {
         let shown = !self.panel.unwrap_or(false);
         self.panel = Some(shown);
-        if shown && self.stream_width < crate::view::PANEL_MIN_SCREEN {
-            self.transcript.note(tr!(panel_needs_room), Tone::Quiet);
-        }
         if let Err(reason) = prefs::set_panel(&self.parts.home, shown) {
             self.transcript.note(reason, Tone::Fault);
         }
@@ -4656,24 +4783,18 @@ impl App {
 
     /// The mouse at `column` is over the Plan, Gate or Meter tab of a panel drawn.
     fn over_scrolled_tab(&self, column: u16) -> bool {
-        self.panel == Some(true)
-            && self.panel_drawn
-            && matches!(self.tab, Tab::Plan | Tab::Gate | Tab::Meter)
-            && column >= self.stream_width
+        self.over_panel(column) && matches!(self.tab, Tab::Plan | Tab::Gate | Tab::Meter)
     }
 
     /// The mouse at `column` is over the Keys tab of a panel drawn.
     fn over_keys_tab(&self, column: u16) -> bool {
-        self.panel == Some(true)
-            && self.panel_drawn
-            && self.tab == Tab::Keys
-            && column >= self.stream_width
+        self.over_panel(column) && self.tab == Tab::Keys
     }
 
     /// A tab's key (T71: ⌃B ⌃G ⌃N ⌃K ⌃Y, ⌃X A): the panel opens on the tab or turns to it, and the tab takes the
     /// keys; on it already, the panel goes — with the keys or without (a panel the plan opened goes at one key).
     fn open_tab(&mut self, tab: Tab) {
-        let shown = self.panel == Some(true) && self.tab == tab;
+        let shown = self.shows_tab(tab);
         self.show_tab(tab);
         if !shown {
             self.focus_tab();
@@ -4688,12 +4809,16 @@ impl App {
         self.key_the_tab();
     }
 
-    /// The panel opens on `tab` or turns to it; on it already, the panel goes. The keys stay where they are.
+    /// The panel opens on `tab` or turns to it; on it already, the panel goes. The keys stay where they are — but where
+    /// it has room only over the stream, it takes them, and stands for as long as it has them.
     pub fn show_tab(&mut self, tab: Tab) {
-        if self.panel == Some(true) && self.tab == tab {
+        if self.shows_tab(tab) {
             // The panel goes, and the keys it had with it.
             self.leave_panel();
-            return self.toggle_panel();
+            if self.panel_fits {
+                self.toggle_panel();
+            }
+            return;
         }
         self.tab = tab;
         self.panel_scroll = 0;
@@ -4703,7 +4828,9 @@ impl App {
         {
             self.meter.read_lean_all(path);
         }
-        if self.panel != Some(true) {
+        if !self.panel_fits {
+            self.focus_tab();
+        } else if self.panel != Some(true) {
             self.toggle_panel();
         }
     }
@@ -4773,11 +4900,16 @@ impl App {
     }
 
     /// The editor's text is back (or why not): it becomes the input.
-    pub fn edited(&mut self, result: Result<String, String>) {
+    pub fn edited(&mut self, result: Result<glut_app::editing::Back, String>) {
         match result {
-            Ok(text) => {
-                self.input.clear();
-                self.input.insert_text(text.trim_end());
+            Ok(back) => {
+                if let Some(text) = back.text {
+                    self.input.clear();
+                    self.input.insert_text(&text);
+                }
+                if let Some(note) = back.note {
+                    self.transcript.note(note, Tone::Heed);
+                }
             }
             Err(reason) => self.transcript.note(reason, Tone::Fault),
         }
@@ -5288,6 +5420,22 @@ impl App {
         });
     }
 
+    /// Whether letters are commands in the input now, not text.
+    fn vi_commands(&self) -> bool {
+        self.vi.as_ref().is_some_and(crate::vi::Vi::commands)
+    }
+
+    /// The input is about to be changed by no command of the vi mode's: `u` brings back what stands there. What is
+    /// `selected` with the mouse or ⇧ goes instead of what the mode marks.
+    fn vi_makes_room(&mut self, selected: bool) {
+        if let Some(vi) = &mut self.vi {
+            if selected && vi.commands() {
+                vi.mode = glut_app::vi::Mode::Normal;
+            }
+            vi.makes_room(&mut self.input);
+        }
+    }
+
     /// Turns the vi mode on (in Insert mode, as a message starts) or off, and keeps it.
     fn set_vi(&mut self, on: bool) {
         self.vi = on.then(crate::vi::Vi::default);
@@ -5340,6 +5488,13 @@ impl App {
     /// Uses and keeps the theme `name`; every block takes its colours at the next frame.
     fn set_theme(&mut self, name: &str) {
         if !crate::theme::set(name) {
+            // A part of a name, or what one is (`light`): those that have it, to pick from.
+            let mut picker = theme_picker();
+            picker.set_query(name);
+            if !picker.shown().is_empty() {
+                self.picker = Some(picker);
+                return;
+            }
             let names: Vec<&str> = crate::theme::all().map(|palette| palette.name).collect();
             return self.transcript.note(
                 tr!(no_theme, name = name, known = names.join(", ")),
@@ -5597,6 +5752,7 @@ impl App {
             target: command.to_owned(),
             state: crate::transcript::ToolState::Running,
             gate: Some(gate.to_owned()),
+            edit: None,
             output: String::new(),
             unfolded: true,
             depth: 0,
@@ -6098,6 +6254,7 @@ impl App {
                         self.switch(Some(provider), None, Some(self.engine.endpoint.effort))
                     }
                     Some(Pick::Effort(effort)) => self.switch_effort(effort),
+                    Some(Pick::Command(line)) => self.command(&line),
                     Some(Pick::KeyKeep(keep)) => self.answer_key(keep),
                     Some(Pick::Editor(command)) => self.set_editor(&command),
                     // A turn under way holds the conversation: opening another now would save the turn into it.
@@ -6216,7 +6373,7 @@ impl App {
                 .to_owned()
         };
         if let Some(open) = &self.ask {
-            return tr!(agent_asks_live, target = first_line(&open.request.target));
+            return tr!(agent_asks_live, target = first_line(&open.about()));
         }
         if let Some(form) = &self.form {
             return tr!(agent_asks_live, target = format!("⬡ {}", form.asked.server));
@@ -6464,7 +6621,7 @@ impl App {
 
     /// A tile's click (T69): the Agents tab shown, its list taking the keys at `row`.
     pub fn open_agents(&mut self, row: crate::agents::Row) {
-        if !(self.panel == Some(true) && self.tab == Tab::Agents) {
+        if !self.shows_tab(Tab::Agents) {
             self.show_tab(Tab::Agents);
         }
         self.focus_tab();
@@ -6649,7 +6806,7 @@ impl App {
         if self.chord {
             return false;
         }
-        let shown = self.panel == Some(true) && self.panel_drawn && self.tab == Tab::Agents;
+        let shown = self.panel_stands() && self.tab == Tab::Agents;
         let Some(current) = self.agents_row().filter(|_| shown) else {
             self.agents_list = None;
             return false;
@@ -6738,7 +6895,9 @@ impl App {
     /// opened it opens without being remembered, as the first plan does; a shown panel turns to it unless it shows a
     /// plan under way. The keys stay with the input.
     fn second_agent_opens_tab(&mut self) {
-        if self.transcript.agents_this_turn() != 2 || self.panel == Some(false) {
+        // Nor under the hands of an owner who has another tab over the stream.
+        if self.transcript.agents_this_turn() != 2 || self.panel == Some(false) || self.panel_over()
+        {
             return;
         }
         if self.panel.is_none() {
@@ -7705,6 +7864,18 @@ impl App {
         true
     }
 
+    /// Whether the conversation is read block by block with nothing over it.
+    pub fn reads_on(&self) -> bool {
+        self.reading.is_some()
+            && self.picker.is_none()
+            && self.help.is_none()
+            && self.keys_sheet.is_none()
+            && !self.review.open
+            && self.plan_view.is_none()
+            && self.agent_view.is_none()
+            && self.picture_view.is_none()
+    }
+
     /// `⌃X ⇥` (TUI9a): the side panel takes the keys — opened first if it is hidden —, or gives them back.
     fn focus_panel(&mut self) {
         if self.panel_focus {
@@ -7712,7 +7883,7 @@ impl App {
         }
         self.search = None;
         self.reading = None;
-        if self.panel != Some(true) {
+        if self.panel_fits && self.panel != Some(true) {
             self.toggle_panel();
         }
         self.panel_focus = true;
@@ -7763,7 +7934,7 @@ impl App {
             Tab::Plugins,
             Tab::Keys,
         ];
-        if self.panel != Some(true) || !self.panel_drawn {
+        if !self.panel_stands() {
             self.leave_panel();
             return false;
         }
@@ -8034,6 +8205,8 @@ impl App {
                 });
             }
             Step::Open { address } => {
+                // The address is the stream's last word: in sight before a key opens it.
+                self.scroll = 0;
                 self.opening = Some(crate::mcp::Opening {
                     what: crate::mcp::Opens::Address(address),
                     opened: Instant::now(),
@@ -8679,6 +8852,119 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_the_vi_mode_marks_is_lit_and_its_mode_named() {
+        let (mut app, _reports) = app();
+        type_text(&mut app, "one two");
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::SHIFT));
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::SHIFT));
+        type_text(&mut app, "three");
+        app.set_vi(true);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        type_text(&mut app, "gg0wvjj");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, &mut app))
+            .unwrap();
+        let (area, _, _) = app.input_spot.expect("the input was drawn");
+        let buffer = terminal.backend().buffer();
+        let lit = |row: u16| -> String {
+            let cells = (area.x..area.right()).map(|x| &buffer[(x, area.y + row)]);
+            cells
+                .filter(|cell| cell.modifier.contains(ratatui::style::Modifier::REVERSED))
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        assert_eq!([lit(0), lit(1), lit(2)], ["two", " ", "three"]);
+        let drawn: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(drawn.contains("VISUAL"), "{drawn}");
+        // ⎋ lets it go, the next one is the app's; the message sent starts the next in Insert mode.
+        type_text(&mut app, "d");
+        assert_eq!(app.input.text(), "one ");
+        assert!(app.vi.as_ref().is_some_and(crate::vi::Vi::commands));
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// The app with the vi mode on, `words` written, in Normal mode.
+    fn in_vi(words: &str) -> (App, mpsc::UnboundedReceiver<Report>) {
+        let (mut app, reports) = app();
+        app.set_vi(true);
+        type_text(&mut app, words);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.vi_commands());
+        (app, reports)
+    }
+
+    #[test]
+    fn what_no_vi_command_changes_in_normal_mode_u_brings_back() {
+        let shift = KeyModifiers::SHIFT;
+        let (alt, ctrl) = (KeyModifiers::ALT, KeyModifiers::CONTROL);
+        for (code, held, wanted) in [
+            (KeyCode::Backspace, alt, "two"),
+            (KeyCode::Enter, shift, "one \ntwo"),
+            (KeyCode::Enter, alt, "one \ntwo"),
+            (KeyCode::Char('j'), ctrl, "one \ntwo"),
+        ] {
+            let (mut app, _reports) = in_vi("one two");
+            type_text(&mut app, "xu0w");
+            app.on_terminal(key(code, held));
+            assert_eq!(app.input.text(), wanted, "{code:?}");
+            type_text(&mut app, "u");
+            assert_eq!(app.input.text(), "one two", "{code:?} and u");
+            let _ = std::fs::remove_dir_all(&app.parts.home);
+        }
+        // A paste, in Visual mode over what is marked.
+        let (mut app, _reports) = in_vi("one two");
+        type_text(&mut app, "0w");
+        app.on_terminal(TermEvent::Paste("and ".into()));
+        assert_eq!(app.input.text(), "one and two");
+        type_text(&mut app, "u0ve");
+        app.on_terminal(TermEvent::Paste("NEW".into()));
+        assert_eq!(app.input.text(), "NEW two");
+        assert!(app.vi_commands());
+        type_text(&mut app, "u");
+        assert_eq!(app.input.text(), "one two");
+        // What ⇧ selected.
+        type_text(&mut app, "0");
+        app.on_terminal(key(KeyCode::Right, shift));
+        app.on_terminal(key(KeyCode::Right, shift));
+        app.on_terminal(key(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(app.input.text(), "e two");
+        type_text(&mut app, "u");
+        assert_eq!(app.input.text(), "one two");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn in_vis_normal_mode_nothing_is_typed_and_no_list_opens() {
+        let (none, alt) = (KeyModifiers::NONE, KeyModifiers::ALT);
+        let (mut app, _reports) = in_vi("one two");
+        app.on_terminal(key(KeyCode::Tab, none));
+        app.on_terminal(key(KeyCode::Char('x'), alt));
+        app.on_terminal(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text(), "one two");
+        app.on_terminal(key(KeyCode::Char('b'), alt));
+        type_text(&mut app, "D");
+        assert_eq!(app.input.text(), "one ", "⌥B goes back a word as ever");
+        // `:w` and Enter send nothing, and say why.
+        type_text(&mut app, ":w");
+        app.on_terminal(key(KeyCode::Enter, none));
+        assert_eq!((app.input.text().as_str(), app.working()), ("one ", false));
+        assert_eq!(
+            app.toast.as_ref().map(|(said, _)| said.as_str()),
+            Some(tr!(vim_no_line))
+        );
+        // A list is the writer's; ⌃[ is Esc by its other name.
+        type_text(&mut app, "cc/th");
+        assert!(!app.suggestions().is_empty());
+        app.on_terminal(key(KeyCode::Char('['), KeyModifiers::CONTROL));
+        assert!(app.vi_commands() && app.suggestions().is_empty());
+        type_text(&mut app, "a");
+        assert!(!app.suggestions().is_empty());
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
     fn shift_selects_in_the_input_and_a_key_acts_on_the_selection() {
         let (mut app, _reports) = app();
         type_text(&mut app, "hello world");
@@ -8982,7 +9268,18 @@ pub(crate) mod tests {
         app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
         // ⌃X names its second keys while it waits; one it does not know says so.
         app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
-        assert!(wide_screen(&mut app).contains("2 split"));
+        let screen = wide_screen(&mut app);
+        for (key, does) in [("2", "split"), ("M", "meter"), ("L", "plan"), ("⇥", "keys")] {
+            assert!(
+                screen.contains(&format!(" {key}   {does}")),
+                "{key}: {screen}"
+            );
+        }
+        // Each tab has its letter there, those with a key of their own too.
+        app.on_terminal(key(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert!(app.tab == Tab::Gate && !wide_screen(&mut app).contains(" ⌃X ─"));
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
         app.on_terminal(key(KeyCode::Char('z'), KeyModifiers::NONE));
         assert_eq!(app.toast(), Some("⌃X Z does nothing — ⌃K lists the keys"));
         assert_eq!(app.input.text(), "hi", "and types nothing");
@@ -9959,12 +10256,52 @@ pub(crate) mod tests {
     }
 
     fn wide_screen(app: &mut App) -> String {
+        screen_of(app, 140, 30)
+    }
+
+    fn screen_of(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| crate::view::draw(frame, app))
             .unwrap();
         format!("{:?}", terminal.backend().buffer())
+    }
+
+    /// ⌃X's card shows all of its keys or does not stand there.
+    #[test]
+    fn the_keys_of_a_chord_are_never_cut_off() {
+        let (mut app, _reports) = app();
+        app.panel = Some(false);
+        app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        let last = crate::texts::t().chord_words[crate::view::CHORD_KEYS.len() - 1];
+        let mut stood = 0;
+        for width in [44, 60, 90] {
+            for height in 10..36 {
+                let screen = screen_of(&mut app, width, height);
+                if app.chord_card {
+                    stood += 1;
+                    let whole = screen.contains(&format!(" ⇥   {last}"));
+                    assert!(whole, "{width}x{height}: {screen}");
+                }
+            }
+        }
+        assert!(stood > 0, "there is room for it somewhere");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn a_marking_goes_by_the_key_that_takes_out_a_word_and_no_word_with_it() {
+        for held in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            let (mut app, _reports) = app();
+            app.vi = Some(crate::vi::Vi::default());
+            app.input.insert_text("one two three");
+            app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+            type_text(&mut app, "bvl");
+            app.on_terminal(key(KeyCode::Backspace, held));
+            assert_eq!(app.input.text(), "one two ree");
+            let _ = std::fs::remove_dir_all(&app.parts.home);
+        }
     }
 
     #[test]
@@ -11247,6 +11584,7 @@ pub(crate) mod tests {
             target: "a.rs".into(),
             state: crate::transcript::ToolState::Done,
             gate: None,
+            edit: None,
             output: "fn main() {}\n".into(),
             unfolded: false,
             depth: 0,
@@ -11309,7 +11647,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reading_steps_over_what_draws_nothing_and_a_question_takes_the_keys_from_it() {
+    fn reading_steps_over_what_draws_nothing_and_keeps_the_keys_from_a_question() {
         let (mut app, _reports) = app();
         app.transcript
             .push(crate::transcript::Kind::Owner("first".into()));
@@ -11327,7 +11665,7 @@ pub(crate) mod tests {
             Some(0),
             "the thought draws nothing"
         );
-        // A question arriving meanwhile is answered only by its own keys, after its moment to be read.
+        // A question arriving meanwhile is answered only once the reading ended, after its moment to be read.
         let (reply, mut answer) = oneshot::channel();
         app.on_report(Report::Ask(
             AskRequest {
@@ -11342,17 +11680,27 @@ pub(crate) mod tests {
             },
             reply,
         ));
-        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(answer.try_recv().is_err(), "too soon to be read");
-        if let Some(open) = &mut app.ask {
-            open.opened = Instant::now() - ASK_SETTLE * 2;
+        let stands = |app: &mut App| {
+            if let Some(open) = &mut app.ask {
+                open.opened = Instant::now() - ASK_SETTLE * 2;
+            }
+        };
+        for read in ['j', 'y'] {
+            stands(&mut app);
+            app.on_terminal(key(KeyCode::Char(read), KeyModifiers::NONE));
+            assert!(answer.try_recv().is_err() && app.reading.is_some());
         }
-        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(answer.try_recv().is_ok());
-        assert!(app.reading.is_some(), "the reading mode waits behind it");
         // A paste types nothing while reading.
         app.on_terminal(TermEvent::Paste("pasted".into()));
         assert!(app.input.is_empty());
+        stands(&mut app);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.reading.is_none());
+        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(answer.try_recv().is_err(), "too soon to be read");
+        stands(&mut app);
+        app.on_terminal(key(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(answer.try_recv().is_ok());
     }
 
     #[test]
@@ -11546,6 +11894,235 @@ pub(crate) mod tests {
         app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
         app.on_terminal(key(KeyCode::Tab, KeyModifiers::NONE));
         assert!(!app.panel_focus);
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// Where the window has no room for the panel beside the stream, a tab's key lays it over it, for as long as the
+    /// tab has the keys; whether the owner wants the panel stays as it was.
+    #[test]
+    fn in_a_narrow_window_every_tab_lies_over_the_stream_while_it_has_the_keys() {
+        let (mut app, _reports) = app();
+        app.panel = Some(false);
+        for _ in 0..60 {
+            app.transcript.note("under it", Tone::Quiet);
+        }
+        assert!(screen_of(&mut app, 80, 24).contains("under it"));
+        let names = crate::texts::t().tab_names;
+        let tabs = [
+            ('l', Tab::Plan, names[0]),
+            ('g', Tab::Gate, names[1]),
+            ('m', Tab::Meter, names[2]),
+            ('a', Tab::Agents, names[3]),
+            ('t', Tab::Team, names[7]),
+            ('d', Tab::Todos, names[4]),
+            ('r', Tab::Runs, names[5]),
+            ('p', Tab::Plugins, names[8]),
+        ];
+        let chord = |app: &mut App, letter| {
+            app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
+            app.on_terminal(key(KeyCode::Char(letter), KeyModifiers::NONE));
+        };
+        for (letter, tab, name) in tabs {
+            chord(&mut app, letter);
+            let screen = screen_of(&mut app, 80, 24);
+            assert!(app.panel_drawn && app.tab == tab, "{name}");
+            assert!(screen.contains(name) && !screen.contains("under it"));
+            assert!(screen.contains('⎋'), "how to leave it: {screen}");
+            assert_eq!(app.panel, Some(false), "no choice for good");
+        }
+        // Its own key closes it, ←→ go round the tabs, Esc and a word typed give the keys back.
+        chord(&mut app, 'p');
+        assert!(screen_of(&mut app, 80, 24).contains("under it"));
+        assert_eq!(app.panel, Some(false), "nor as it goes");
+        chord(&mut app, 'm');
+        screen_of(&mut app, 80, 24);
+        app.on_terminal(key(KeyCode::Left, KeyModifiers::NONE));
+        screen_of(&mut app, 80, 24);
+        assert!(app.panel_drawn && app.tab == Tab::Gate);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(screen_of(&mut app, 80, 24).contains("under it"));
+        chord(&mut app, 'g');
+        screen_of(&mut app, 80, 24);
+        type_text(&mut app, "h");
+        assert_eq!(app.input.text(), "h");
+        assert!(screen_of(&mut app, 80, 24).contains("under it"));
+        app.input.clear();
+        // So do the commands, and a click beside it; one on it, and the wheel, are the panel's.
+        type_text(&mut app, "/meter");
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        screen_of(&mut app, 80, 24);
+        assert!(app.panel_drawn && app.tab == Tab::Meter);
+        let mouse = |kind, column, row| {
+            TermEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        chord(&mut app, 't');
+        screen_of(&mut app, 80, 24);
+        app.on_terminal(mouse(MouseEventKind::ScrollUp, 40, 10));
+        assert_eq!(app.scroll, 0, "nothing rolls unseen");
+        app.on_terminal(mouse(MouseEventKind::Down(MouseButton::Left), 40, 12));
+        assert!(app.panel_focus, "a click on it");
+        app.on_terminal(mouse(MouseEventKind::Down(MouseButton::Left), 40, 0));
+        assert!(!app.panel_focus, "a click beside it");
+        // With room for both it is the panel beside the stream again.
+        wide_screen(&mut app);
+        chord(&mut app, 'g');
+        assert!(wide_screen(&mut app).contains("under it"));
+        assert!(app.panel_focus && app.panel == Some(true));
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// What comes by itself takes no tab from under the owner's hands.
+    #[test]
+    fn a_first_plan_leaves_the_tab_that_lies_over_the_stream() {
+        let (mut app, _reports) = app();
+        app.panel = None;
+        screen_of(&mut app, 80, 24);
+        app.on_terminal(key(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        screen_of(&mut app, 80, 24);
+        app.on_report(Report::Event(Event::Todo {
+            turn: 1,
+            items: Vec::new(),
+        }));
+        assert!(app.panel_over() && app.tab == Tab::Gate);
+        assert_eq!(app.panel, Some(true), "there once the window is wider");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// A sign-in's address opens only for who has it before their eyes: no tab and no list lies over it.
+    #[test]
+    fn an_address_waits_for_its_word_until_nothing_covers_it() {
+        let (mut app, _reports) = app();
+        app.panel = Some(false);
+        for _ in 0..60 {
+            app.transcript.note("before it", Tone::Quiet);
+        }
+        screen_of(&mut app, 80, 24);
+        app.on_terminal(key(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        screen_of(&mut app, 80, 24);
+        assert!(app.panel_over());
+        app.scroll = 20;
+        let address = "https://example.invalid/sign-in";
+        let arrives = |app: &mut App| {
+            app.on_report(Report::Mcp(crate::mcp::Step::Note(
+                address.into(),
+                Tone::Heed,
+            )));
+            app.on_report(Report::Mcp(crate::mcp::Step::Open {
+                address: address.into(),
+            }));
+        };
+        let long_ago = |app: &mut App| {
+            let opening = app.opening.as_mut().expect("it waits");
+            opening.opened = Instant::now() - ASK_SETTLE * 2;
+        };
+        arrives(&mut app);
+        let asks = crate::texts::t().mcp_open_ask;
+        let screen = screen_of(&mut app, 80, 24);
+        assert!(
+            screen.contains(address) && screen.contains(asks),
+            "{screen}"
+        );
+        long_ago(&mut app);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.opening.is_none() && !app.panel_focus);
+
+        // Under the help the keys are the help's; closed, the question's moment begins anew.
+        arrives(&mut app);
+        app.help = Some(crate::helpbox::HelpBox::default());
+        assert!(!screen_of(&mut app, 80, 24).contains(asks));
+        long_ago(&mut app);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.help.is_none());
+        assert!(
+            app.opening
+                .as_ref()
+                .is_some_and(|one| one.opened.elapsed() < ASK_SETTLE)
+        );
+        assert!(screen_of(&mut app, 80, 24).contains(asks));
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// The explanation of a list's chosen entry stands whole: beside its name, or under the list.
+    #[test]
+    fn a_list_explains_the_chosen_entry_whole_and_is_no_taller_than_it_must() {
+        let (mut app, _reports) = app();
+        app.panel = Some(false);
+        let long = "it says the last thing first and goes on for so long that no row of eighty has the room for it";
+        let entries = |details: [&str; 2]| {
+            let items = details.map(|detail| Item::plain("one", detail, Pick::Shown));
+            Picker::new("a list", items.to_vec(), None)
+        };
+        app.picker = Some(entries([long, "short"]));
+        let rows = |screen: &str| {
+            let rows: Vec<String> = screen
+                .lines()
+                .filter(|line| line.contains(['│', '┌', '└', '╭', '╰']))
+                .map(str::to_owned)
+                .collect();
+            rows
+        };
+        let screen = screen_of(&mut app, 80, 24);
+        let said: String = rows(&screen)
+            .iter()
+            .map(|row| row.trim_matches(|c: char| "\" ,│".contains(c)).to_owned() + " ")
+            .collect();
+        let squeezed = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            squeezed.contains("for so long that no row of eighty has the room for it"),
+            "{squeezed}"
+        );
+        assert!(squeezed.contains('…'), "cut in the list itself");
+        let tall = rows(&screen).len();
+        assert!(tall < 12, "{tall}");
+        // Nothing moves as the other one is chosen, though it has nothing to explain.
+        app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
+        let screen = screen_of(&mut app, 80, 24);
+        assert_eq!(rows(&screen).len(), tall);
+        assert!(!screen.contains("has the room for it"));
+        app.picker = Some(entries(["short", "short"]));
+        assert!(rows(&screen_of(&mut app, 80, 24)).len() < tall);
+        // Nothing to list is not nothing found.
+        app.picker = Some(Picker::new("a list", Vec::new(), None));
+        let t = crate::texts::t();
+        assert!(screen_of(&mut app, 80, 24).contains(t.nothing_here));
+        type_text(&mut app, "x");
+        assert!(screen_of(&mut app, 80, 24).contains(t.nothing_matches));
+        let mut only_dear = entries(["short", "short"]);
+        only_dear.free_only = true;
+        app.picker = Some(only_dear);
+        assert!(!screen_of(&mut app, 80, 24).contains(t.nothing_here));
+        // Longer than there is room for, it says that it goes on.
+        app.picker = Some(entries([&"word ".repeat(200), "short"]));
+        let last = rows(&screen_of(&mut app, 80, 24));
+        assert!(last[last.len() - 2].contains('…'), "{last:?}");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// What is new counts as seen only once it stood there: a low window leaves the figure out for it.
+    #[test]
+    fn the_news_are_seen_only_where_they_had_room() {
+        let (mut app, _reports) = app();
+        app.panel = Some(false);
+        app.first_start = false;
+        app.news = crate::news::NEWS.iter().take(1).collect();
+        for (height, seen) in [(9, false)]
+            .into_iter()
+            .chain((13..30).map(|rows| (rows, true)))
+        {
+            app.news_shown = false;
+            let screen = screen_of(&mut app, 60, height);
+            assert_eq!(app.news_shown, seen, "{height}: {screen}");
+            screen_of(&mut app, 60, 9);
+            assert_eq!(app.news_shown, seen, "what was read stays read");
+            let again = crate::texts::t().news_again;
+            let again = again.split_whitespace().next().expect("a word");
+            assert_eq!(screen.contains(again), seen, "{height}");
+        }
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 
@@ -12795,8 +13372,20 @@ pub(crate) mod tests {
         app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
         app.on_terminal(key(KeyCode::Char('e'), KeyModifiers::NONE));
         assert_eq!(app.edit_request.as_deref(), Some("a long thought"));
-        app.edited(Ok("an edited thought\n".into()));
+        app.edited(Ok(glut_app::editing::Back {
+            text: Some("an edited thought".into()),
+            note: None,
+        }));
         assert_eq!(app.input.text(), "an edited thought");
+        // Saved, and then the editor died: the owner has both, their words and why.
+        app.edited(Ok(glut_app::editing::Back {
+            text: Some("an edited thought".into()),
+            note: Some("vim ended with 1".into()),
+        }));
+        app.edited(Err("nvim is not there".into()));
+        assert_eq!(app.input.text(), "an edited thought");
+        let said = text_of(&app);
+        assert!(said.contains("vim ended with 1") && said.contains("nvim is not there"));
         app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
         app.on_terminal(key(KeyCode::Char('q'), KeyModifiers::NONE));
         assert_eq!(
@@ -13817,5 +14406,19 @@ pub(crate) mod tests {
         }
         html.push_str("</pre>");
         html
+    }
+
+    #[test]
+    fn a_word_that_is_no_theme_offers_those_that_have_it() {
+        let (mut app, _reports) = app();
+        let before = crate::theme::c().name;
+        app.command("theme light");
+        let picker = app.picker.take().expect("some are light");
+        let names: Vec<&str> = picker.shown().iter().map(|item| &*item.label).collect();
+        assert!(names.contains(&"github-light"), "{names:?}");
+        assert!(!names.contains(&"tokyo-night"), "{names:?}");
+        app.command("theme no-such");
+        assert!(app.picker.is_none(), "there is nothing to pick from");
+        assert_eq!(crate::theme::c().name, before);
     }
 }

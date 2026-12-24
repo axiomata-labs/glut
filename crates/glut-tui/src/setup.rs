@@ -10,6 +10,7 @@ use glut::providers::catalog::{self, CATALOG, SignIn};
 use glut::providers::secrets::SecretStore;
 use glut::providers::{self, Entry, Providers, models};
 use glut_app::key;
+use glut_app::providers::{Way, way_said};
 
 /// How many models the setup offers by number.
 const OFFERED: usize = 15;
@@ -26,7 +27,12 @@ pub async fn first_provider(home: &Path) -> Result<bool, String> {
     }
     println!("{}\n", tr!(setup_pick_provider));
     for (at, known) in CATALOG.iter().enumerate() {
-        println!("  {:>2}  {:<26} {}", at + 1, known.name, known.note);
+        // Where it runs is said behind it, in the owner's language.
+        let name = match glut_app::providers::way(known) {
+            Way::Here => known.name.split(" (").next().unwrap_or(known.name),
+            _ => known.name,
+        };
+        println!("  {:>2}  {name:<26} {}", at + 1, way_said(known));
     }
     let known = chosen_provider(tr!(setup_provider_prompt), ask)?;
     let mut entry = Entry {

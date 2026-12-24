@@ -25,8 +25,6 @@ dev-keys = ["glut/dev-keys", "glut-app/dev-keys"]
 glut = { version = "0.2.1", path = "../glut" }
 # What every surface shares: sessions, turns, questions, the store, the words.
 glut-app = { version = "0.2.1", path = "../glut-app" }
-# The folder's files for the `@` finder, walked as the file tools walk them (`.gitignore` kept).
-axiomata-files.workspace = true
 # An owner's `!cmd` in a process group of its own, stopped as a whole (as Glut's shell tool does).
 rustix = { workspace = true, features = ["process", "event"] }
 # Layout and widgets (T2); the stream itself is our own model.
@@ -35,7 +33,6 @@ crossterm.workspace = true
 # `net` for the tests of the windows' sockets (T83, `glut-app`'s `sessions.rs`); `io-std` for `glut acp`'s stdin.
 tokio = { workspace = true, features = ["net", "io-std"] }
 clap.workspace = true
-serde.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 unicode-width.workspace = true

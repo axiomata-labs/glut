@@ -46,6 +46,19 @@ impl History {
         self.drawn.entries.borrow_mut().clear();
     }
 
+    /// The session `session`, seen beside the one that shows, has a place of its own from here on.
+    pub fn keeps(&mut self, session: &str) {
+        if self.session != session && self.place_of(session).is_none() {
+            self.others.push((session.to_owned(), ChatPlace::default()));
+        }
+    }
+
+    /// Where the owner stood in `session`, which does not show.
+    pub fn place_of(&self, session: &str) -> Option<&ChatPlace> {
+        let kept = self.others.iter().find(|(of, _)| of == session);
+        kept.map(|(_, place)| place)
+    }
+
     /// Whether entry `at` was in sight, a part of it at least.
     pub fn shows(&self, at: usize) -> bool {
         self.drawn.entries.borrow().contains(&at)

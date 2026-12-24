@@ -156,9 +156,10 @@ pub fn draw_panes(frame: &mut Frame, panes: &mut crate::panes::Panes) {
                 Vec::new()
             },
         };
-        draw_in(frame, &mut pane.app, areas[at], &chrome);
-        pane.app.panel_drawn = at == active && shows_panel;
         pane.app.panel_fits = room;
+        draw_in(frame, &mut pane.app, areas[at], &chrome);
+        // Beside the panes; what lies over the pane's own stream was drawn with it.
+        pane.app.panel_drawn |= at == active && shows_panel;
     }
     if let Some(tabs) = &placed.tabs {
         draw_tabs(frame, panes, tabs);
@@ -511,7 +512,7 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
             };
             let (target, under) = match said {
                 Some((line, quietly)) => {
-                    let together = format!("{}\n{line}", open.request.target);
+                    let together = format!("{}\n{line}", open.about());
                     let together = glut_app::text::revealed_lines(&together);
                     let mut rows = glut_app::ask::rows(&together, width, most);
                     let own = wrap(&line, width).len();
@@ -529,18 +530,13 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
                         .collect();
                     (rows, under)
                 }
-                None => (
-                    glut_app::ask::rows(&open.request.target, width, most),
-                    Vec::new(),
-                ),
+                None => (glut_app::ask::rows(&open.about(), width, most), Vec::new()),
             };
             // Why the gate asks, where that is more than the mode: shown only where the pane has the room. A run
             // outside the sandbox has said its reason already, in the title and the line under the command.
-            let why = open
-                .reason
-                .as_deref()
+            let reason = open.reason.as_deref();
+            let why = glut_app::ask::why_of(open.starts_server, reason)
                 .filter(|_| !open.request.unsandboxed)
-                .and_then(glut_app::ask::why)
                 .map(|reason| {
                     let mut rows = wrap(&tr!(ask_why, reason = reason), width);
                     if rows.len() > ASK_WHY_ROWS {
@@ -678,6 +674,17 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
         .branch
         .name(&cwd)
         .map(|name| crate::transcript::clean(name).replace('\n', " "));
+    app.chord_card = chord_card_fits(stream);
+    // Over the stream while it has the keys, where there is no room for it beside: every tab is reached in a narrow
+    // window too.
+    if chrome.active && app.panel_over() {
+        let cwd = app.parts.config.cwd.clone();
+        app.project_todos.refresh(&cwd);
+        frame.render_widget(Clear, stream);
+        draw_panel(frame, app, stream);
+        app.stream_width = stream.x;
+        app.panel_drawn = true;
+    }
     draw_keys(frame, app, keys, branch, chrome);
     // The window takes the wheel only where it was drawn whole this frame.
     if let Some(side) = &mut app.side {
@@ -702,6 +709,8 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
         draw_suggestions(frame, app, stream);
         draw_paths(frame, app, stream);
     }
+    // Over whatever stands there: what the next key does comes first.
+    draw_chord(frame, app, stream);
 }
 
 /// The side answer's window (T79) between the stream and the input: its rows and its height — one row while a list
@@ -751,6 +760,7 @@ fn side_folded(app: &App) -> bool {
         || app.plan_view.is_some()
         || app.agent_view.is_some()
         || app.picture_view.is_some()
+        || app.panel_over()
         || app.paths.is_some()
         || !app.suggestions().is_empty()
 }
@@ -1105,11 +1115,68 @@ fn left_width(spans: &[Span]) -> usize {
     spans.iter().map(|span| span.content.width()).sum()
 }
 
+/// The widest a text on the start page is set: past it the eye loses the next row.
+const WELCOME_WIDTH: usize = 76;
+
+/// `rows` filled to the longest of them: centred, they keep their left edge.
+fn set_left(rows: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    let widest = rows.iter().map(Line::width).max().unwrap_or(0);
+    rows.into_iter()
+        .map(|mut row| {
+            let fill = widest.saturating_sub(row.width());
+            row.spans.push(Span::raw(" ".repeat(fill)));
+            row
+        })
+        .collect()
+}
+
+/// What is new in `entry`, in the language read now, in at most `room` rows: a point is there whole or not at all —
+/// the first in any case —, and last the command that shows it all.
+fn news_rows(entry: &crate::news::Entry, width: usize, room: usize) -> Vec<Line<'static>> {
+    let mut rows = vec![Line::from(Span::styled(
+        tr!(news_title, version = entry.version),
+        theme::strong(),
+    ))];
+    for (at, point) in crate::news::lines(entry, glut::lang::current())
+        .iter()
+        .enumerate()
+    {
+        let parts = crate::transcript::wrap(point, width.saturating_sub(2));
+        if at > 0 && rows.len() + parts.len() + 1 > room {
+            break;
+        }
+        let mut code = false;
+        for (at, part) in parts.into_iter().enumerate() {
+            let mut spans = vec![Span::styled(
+                if at == 0 { "• " } else { "  " },
+                theme::glow(),
+            )];
+            // What stands in backticks is typed as it is: set apart, without them.
+            for (at, piece) in part.split('`').enumerate() {
+                code ^= at > 0;
+                let style = if code {
+                    theme::strong()
+                } else {
+                    theme::quiet()
+                };
+                spans.push(Span::styled(piece.to_owned(), style));
+            }
+            rows.push(Line::from(spans));
+        }
+    }
+    rows.push(Line::from(Span::styled(
+        crate::motion::spoken(tr!(news_again)).into_owned(),
+        theme::glow(),
+    )));
+    rows
+}
+
+/// The least rows the news are worth beginning with: an empty one, their head, a point of two rows, where they are.
+const NEWS_LEAST: usize = 6;
+
 fn draw_welcome(frame: &mut Frame, app: &mut App, area: Rect) {
     app.rows.clear();
-    let mut lines: Vec<Line> = glimm::lines(glimm::Size::Large, glimm::Mood::Resting, app.frame);
-    lines.push(Line::default());
-    lines.push(Line::from(Span::styled("Glut", theme::strong())));
+    let mut lines = vec![Line::from(Span::styled("Glut", theme::strong()))];
     lines.push(Line::from(Span::styled(
         app.disguise
             .clone()
@@ -1117,48 +1184,47 @@ fn draw_welcome(frame: &mut Frame, app: &mut App, area: Rect) {
         theme::quiet(),
     )));
     lines.push(Line::from(Span::styled(app.folder.clone(), theme::quiet())));
+    // Read left to right, a block is easier than lines each centred for itself: its rows start under each other.
+    let width = usize::from(area.width.saturating_sub(4)).clamp(20, WELCOME_WIDTH);
     // The very first start (TUI9c): the keys to begin with, and `/init` where the folder has no guide yet.
     if app.first_start {
-        lines.push(Line::default());
-        let mut first = vec![tr!(welcome_keys).to_owned(), tr!(welcome_modes).to_owned()];
+        let mut first = vec![tr!(welcome_keys), tr!(welcome_modes)];
         if !app.parts.config.cwd.join("AGENTS.md").exists() {
-            first.push(tr!(welcome_init).to_owned());
+            first.push(tr!(welcome_init));
         }
-        for line in first {
-            lines.push(Line::from(Span::styled(
-                crate::motion::spoken(&line).into_owned(),
-                theme::glow(),
-            )));
-        }
-    }
-    // #158: once after an update, what is new — until the first message or command.
-    // Wrapped to the screen, each in the language read now; drawn, they count as seen with the next message.
-    let width = usize::from(area.width.saturating_sub(4)).max(20);
-    for entry in app.news.clone() {
+        let rows = first
+            .into_iter()
+            .flat_map(|line| crate::transcript::wrap(&crate::motion::spoken(line), width))
+            .map(|row| Line::from(Span::styled(row, theme::glow())))
+            .collect();
         lines.push(Line::default());
-        lines.push(Line::from(Span::styled(
-            tr!(news_title, version = entry.version),
-            theme::strong(),
-        )));
-        for line in crate::news::lines(entry, glut::lang::current()) {
-            for (at, part) in crate::transcript::wrap(line, width.saturating_sub(2))
-                .into_iter()
-                .enumerate()
-            {
-                let lead = if at == 0 { "• " } else { "  " };
-                lines.push(Line::from(Span::styled(
-                    format!("{lead}{part}"),
-                    theme::quiet(),
-                )));
-            }
-        }
-        app.news_shown = true;
+        lines.extend(set_left(rows));
     }
-    if !app.news.is_empty() {
-        lines.push(Line::from(Span::styled(
-            crate::motion::spoken(tr!(news_again)).into_owned(),
-            theme::glow(),
-        )));
+    // #158: once after an update, what is new — until the first message or command. The newest version alone: what
+    // came before it, and what the screen has no room for, is /news'.
+    // Glimm above them all, as large as there is room for: what is to be read comes first.
+    let large = glimm::lines(glimm::Size::Large, glimm::Mood::Resting, app.frame);
+    let height = usize::from(area.height);
+    let news = app.news.first().copied();
+    // The news' head, one point and where the rest is.
+    let least = lines.len() + if news.is_some() { NEWS_LEAST } else { 0 };
+    let figure = if least + large.len() < height {
+        large
+    } else {
+        glimm::lines(glimm::Size::Mini, glimm::Mood::Resting, app.frame)
+    };
+    let figure = if least + figure.len() < height {
+        figure.into_iter().chain([Line::default()]).collect()
+    } else {
+        Vec::new()
+    };
+    let mut lines: Vec<Line> = figure.into_iter().chain(lines).collect();
+    let room = height.saturating_sub(lines.len() + 1);
+    if let Some(entry) = news {
+        lines.push(Line::default());
+        lines.extend(set_left(news_rows(entry, width, room)));
+        // Cut off, it was not read: it comes again.
+        app.news_shown |= lines.len() <= height;
     }
     // T44: started where no session was kept yet, the newest projects — `/projects` picks one, no key of its own.
     let home = app.parts.home.clone();
@@ -1611,7 +1677,7 @@ fn draw_input(
     // its rule, its mark and its whole line in the theme's warning colour, so a shell command about to run is told
     // apart from a message while it is still being typed (`! glut` is not one and stays plain). A secret, a sign-in
     // or the search in the input's place hides the line, and the warning with it.
-    let command = if app.secret.is_none() && app.opening.is_none() && app.search.is_none() {
+    let command = if app.secret.is_none() && !app.asks_to_open() && app.search.is_none() {
         crate::shell::owners_command(&app.input.text())
     } else {
         None
@@ -1660,7 +1726,7 @@ fn draw_input(
         return;
     }
     // A sign-in's address waits for the owner's word to open it (T56).
-    if let Some(opening) = &app.opening {
+    if let Some(opening) = app.opening.as_ref().filter(|_| app.asks_to_open()) {
         let asks = match &opening.what {
             glut_app::mcp::Opens::Address(_) => tr!(mcp_open_ask),
             glut_app::mcp::Opens::Server(_) => tr!(mcp_allow_ask),
@@ -1702,8 +1768,11 @@ fn draw_input(
         None => Span::styled("› ", theme::glow()),
     };
     app.input_spot = Some((text, first, width));
-    // What a drag selected, lit as the stream lights its selection.
-    let spans = app.input_selection.map(|_| app.input.row_spans(width));
+    // What a drag or the vi mode marked, lit as the stream lights its selection.
+    let marked = app
+        .input_selection
+        .or_else(|| app.vi.as_ref()?.marked(&app.input));
+    let spans = marked.map(|_| app.input.row_spans(width));
     let lines: Vec<Line> = rows
         .iter()
         .enumerate()
@@ -1715,9 +1784,7 @@ fn draw_input(
             } else {
                 Span::raw("  ")
             };
-            let lit = app
-                .input_selection
-                .zip(spans.as_ref().and_then(|spans| spans.get(at)));
+            let lit = marked.zip(spans.as_ref().and_then(|spans| spans.get(at)));
             match lit {
                 Some(((a, b), &(line, start, end))) => {
                     let (from, to) = if a <= b { (a, b) } else { (b, a) };
@@ -1736,6 +1803,8 @@ fn draw_input(
                         start
                     };
                     let chars: Vec<char> = row.chars().collect();
+                    // An empty line that is marked shows as one cell of it.
+                    let break_alone = chars.is_empty() && (from.0..to.0).contains(&line);
                     let part = |a: usize, b: usize| -> String {
                         chars[a.saturating_sub(start).min(chars.len())
                             ..b.saturating_sub(start).min(chars.len())]
@@ -1746,7 +1815,11 @@ fn draw_input(
                         mark,
                         Span::raw(part(start, lo)),
                         Span::styled(
-                            part(lo, hi.max(lo)),
+                            if break_alone {
+                                " ".to_owned()
+                            } else {
+                                part(lo, hi.max(lo))
+                            },
                             Style::default().add_modifier(Modifier::REVERSED),
                         ),
                         Span::raw(part(hi.max(lo), end)),
@@ -1826,9 +1899,11 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
     }
     // The vi mode's state first, where a vi user looks for it.
     if let Some(vi) = &app.vi {
-        segments.push(match vi.mode {
-            crate::vi::Mode::Normal => Segment::marked("NORMAL", theme::c().glow, 0),
-            crate::vi::Mode::Insert => Segment::calm("INSERT", 0),
+        let name = vi.mode.name();
+        segments.push(if vi.commands() {
+            Segment::marked(name, theme::c().glow, 0)
+        } else {
+            Segment::calm(name, 0)
         });
     }
     // The mode is where the owner looks before sending: auto glows, it does the most without asking.
@@ -1941,7 +2016,12 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
         .map_or(0, |open| open.request.scopes.len().min(9));
     // An open question's keys come before any toast.
     let hints = if app.chord_waits() {
-        tr!(hint_chord).to_owned()
+        // Its card lists the keys; the line does only where there is no room for that.
+        if app.chord_card {
+            tr!(chord_leaves).to_owned()
+        } else {
+            tr!(hint_chord).to_owned()
+        }
     } else if let Some(form) = &app.form {
         if form.is_page() {
             tr!(hint_page).to_owned()
@@ -1962,12 +2042,14 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
         tr!(hint_secret).to_owned()
     } else if app.side.is_some() && app.ask.is_none() {
         tr!(hint_btw).to_owned()
-    } else if app.opening.is_some() {
+    } else if app.asks_to_open() {
         tr!(hint_opening).to_owned()
     } else if app.search.is_some() {
         tr!(hint_search).to_owned()
     } else if app.plan_asks() {
         tr!(hint_plan).to_owned()
+    } else if app.ask.is_some() && app.reads_on() {
+        tr!(hint_reading).to_owned()
     } else if app.ask.is_some() && scopes > 0 {
         // `a` is the first scope's other key (T71): named, as it works.
         let keys = if scopes == 1 {
@@ -2048,21 +2130,35 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         (Tab::Plugins, names[8]),
         (Tab::Keys, names[6]),
     ];
-    let title = tab_titles(&tabs, app.tab, usize::from(area.width.saturating_sub(1)));
-    // Each name where a click finds it (T71): the title stands right of the edge, a name and a gap by turns.
+    app.panel_area = area;
+    // The names stand right of the edge, over the panel's own rows where one row does not take them all; each where a
+    // click finds it (T71).
+    let mut rows = Vec::new();
     app.panel_spots.clear();
-    let mut x = area.x + 1;
-    for (at, span) in title.spans.iter().enumerate() {
-        let cells = u16::try_from(span.content.width()).unwrap_or(u16::MAX);
-        if at % 2 == 0
-            && let Some((tab, _)) = tabs.get(at / 2)
-        {
-            let spot = Rect::new(x, area.y, cells, 1).intersection(area);
-            app.panel_spots
-                .push((spot, crate::app::PanelSpot::Tab(*tab)));
+    for (down, names) in tab_rows(&tabs, usize::from(area.width.saturating_sub(1)))
+        .into_iter()
+        .enumerate()
+    {
+        let (mut spans, mut x) = (Vec::new(), area.x + 1);
+        for (tab, name) in names {
+            let cells = u16::try_from(name.width()).unwrap_or(u16::MAX);
+            if let Some(tab) = tab {
+                let y = area.y + u16::try_from(down).unwrap_or(u16::MAX);
+                let spot = Rect::new(x, y, cells, 1).intersection(area);
+                app.panel_spots
+                    .push((spot, crate::app::PanelSpot::Tab(tab)));
+            }
+            x = x.saturating_add(cells);
+            // The shown one as the panes' tabs show theirs: filled, so it is seen without its colour too.
+            spans.push(if tab == Some(app.tab) {
+                Span::styled(name, theme::strong().add_modifier(Modifier::REVERSED))
+            } else {
+                Span::styled(name, theme::quiet())
+            });
         }
-        x = x.saturating_add(cells);
+        rows.push(Line::from(spans));
     }
+    let title = rows.remove(0);
     let block = Block::default()
         .borders(Borders::LEFT)
         .border_style(edge)
@@ -2071,7 +2167,9 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
     let width = usize::from(area.width.saturating_sub(4)).max(8);
     // One quiet line heads the panel with the session's state; Glimm stays out of it (owner, 2026-11-05: a figure
     // there was too playful).
-    let mut lines: Vec<Line> = vec![Line::default(), panel_state(app)];
+    let mut lines: Vec<Line> = rows;
+    lines.push(Line::default());
+    lines.push(panel_state(app));
     if app.tab == Tab::Meter {
         lines.push(Line::default());
         // T42: a guide grown too large heads the meter, in orange, as long as it is.
@@ -2081,12 +2179,13 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             lines.push(Line::default());
         }
-        let room = usize::from(area.height).saturating_sub(lines.len() + 2);
+        let keys = panel_keys(app, width);
+        let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 2);
         let body =
             crate::meter::Lines::lines(&app.meter, &app.meter_window(), width + 2, PANEL_BODY_MOST);
         lines.extend(scrolled(body, &mut app.panel_scroll, room));
         lines.push(Line::default());
-        lines.extend(panel_keys(app, width));
+        lines.extend(keys);
         frame.render_widget(Paragraph::new(lines).block(block), area);
         return;
     }
@@ -2262,11 +2361,12 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         lines.push(Line::default());
         let guard = crate::watch::Guard::of(&app.parts);
         // The last row is the panel's hint.
-        let room = usize::from(area.height).saturating_sub(lines.len() + 2);
+        let keys = panel_keys(app, width);
+        let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 2);
         let body = crate::watch::Lines::lines(&app.watch, &guard, width + 2, PANEL_BODY_MOST);
         lines.extend(scrolled(body, &mut app.panel_scroll, room));
         lines.push(Line::default());
-        lines.extend(panel_keys(app, width));
+        lines.extend(keys);
         frame.render_widget(Paragraph::new(lines).block(block), area);
         return;
     }
@@ -2457,67 +2557,173 @@ fn row_spots(
         .collect()
 }
 
-/// The panel's tab names in `width` cells: each with room around it and a dot between where they fit; else the
-/// others close together; else the others by their first letter — the shown one always whole, none cut.
-fn tab_titles(
+/// The most rows the tabs' names take: past them a narrow panel's own rows would go under.
+const TAB_ROWS: usize = 3;
+
+/// The panel's tabs in rows of `width` cells, each name whole: with room around each where the rows take it, else with
+/// one cell between them; `None` is what stands between two. A tab takes the same cells shown or not, so nothing moves
+/// under a click.
+fn tab_rows(
     tabs: &[(crate::app::Tab, &str)],
-    shown: crate::app::Tab,
     width: usize,
-) -> Line<'static> {
-    let fits = |names: &[String], gap: &str| {
-        names.iter().map(|name| name.width()).sum::<usize>()
-            + gap.width() * names.len().saturating_sub(1)
-            <= width
-    };
-    // Short, a tab keeps as much of its name as tells it from the others: "A" and "Au" for Agenten and Aufgaben.
-    let short_of = |name: &str| -> String {
-        let chars: Vec<char> = name.chars().collect();
-        (1..=chars.len())
-            .map(|len| chars[..len].iter().collect::<String>())
-            .find(|prefix| {
-                tabs.iter()
-                    .filter(|(_, other)| other.starts_with(prefix.as_str()))
-                    .count()
-                    == 1
-            })
-            .unwrap_or_else(|| name.to_owned())
-    };
-    let named = |short: bool, pad: bool| -> Vec<String> {
-        tabs.iter()
-            .map(|(tab, name)| {
-                if *tab == shown {
-                    format!(" {name} ")
-                } else if short {
-                    short_of(name)
-                } else if pad {
-                    format!(" {name} ")
-                } else {
-                    (*name).to_owned()
-                }
-            })
-            .collect()
-    };
-    let (names, gap) = [(false, true, "·"), (false, false, " "), (true, false, " ")]
-        .into_iter()
-        .map(|(short, pad, gap)| (named(short, pad), gap))
-        .find(|(names, gap)| fits(names, gap))
-        .unwrap_or_else(|| (named(true, false), " "));
-    let mut spans = Vec::new();
-    for ((tab, _), name) in tabs.iter().zip(names) {
-        if !spans.is_empty() {
-            spans.push(Span::styled(gap, theme::quiet()));
+) -> Vec<Vec<(Option<crate::app::Tab>, String)>> {
+    let laid = |airy: bool| {
+        let mut rows = Vec::new();
+        let (mut row, mut used) = (Vec::new(), 0);
+        for (tab, name) in tabs {
+            let name = if airy {
+                format!(" {name} ")
+            } else {
+                (*name).to_owned()
+            };
+            let gap = usize::from(!airy && used > 0);
+            if used > 0 && used + gap + name.width() > width {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            } else if gap > 0 {
+                row.push((None, " ".to_owned()));
+                used += gap;
+            }
+            used += name.width();
+            row.push((Some(*tab), name));
         }
-        spans.push(if *tab == shown {
-            Span::styled(name, theme::glow().add_modifier(Modifier::BOLD))
-        } else {
-            Span::styled(name, theme::quiet())
-        });
+        rows.push(row);
+        rows
+    };
+    let airy = laid(true);
+    if airy.len() < TAB_ROWS {
+        return airy;
     }
-    Line::from(spans)
+    let mut rows = laid(false);
+    rows.truncate(TAB_ROWS);
+    rows
 }
 
-/// The panel's last rows: the shown tab's key hides it, the others' turn to them; the Agents list's own keys while it
-/// has them.
+/// The key that shows a tab at once, and hides it again.
+fn tab_key(tab: crate::app::Tab) -> &'static str {
+    use crate::app::Tab;
+    match tab {
+        Tab::Plan => "⌃B",
+        Tab::Gate => "⌃G",
+        Tab::Meter => "⌃N",
+        Tab::Agents => "⌃X A",
+        Tab::Team => "⌃X T",
+        Tab::Todos => "⌃Y",
+        Tab::Runs => "⌃X R",
+        Tab::Plugins => "⌃X P",
+        Tab::Keys => "⌃K",
+    }
+}
+
+/// What follows ⌃X, as its card lists it: each tab by its letter, then what a letter does — its words are the
+/// catalog's `chord_words`, in this order.
+const CHORD_TABS: [(&str, usize); 9] = [
+    ("L", 0),
+    ("G", 1),
+    ("M", 2),
+    ("A", 3),
+    ("T", 7),
+    ("D", 4),
+    ("R", 5),
+    ("P", 8),
+    ("K", 6),
+];
+pub const CHORD_KEYS: [&str; 8] = ["2", "0", "{}", "B", "H", "E", "↑", "⇥"];
+
+/// The card over the input once ⌃X was pressed: every key that may follow it, in columns.
+fn draw_chord(frame: &mut Frame, app: &App, area: Rect) {
+    if !app.chord_card || !app.chord_waits() {
+        return;
+    }
+    let ChordCard {
+        entries,
+        keys,
+        cell,
+        columns,
+        rows,
+    } = ChordCard::in_width(area.width);
+    let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).min(area.height);
+    let width = u16::try_from(cell * columns + 2).unwrap_or(area.width);
+    let card = Rect::new(
+        area.x,
+        area.bottom().saturating_sub(height),
+        width.min(area.width),
+        height,
+    );
+    let lines: Vec<Line> = (0..rows)
+        .map(|row| {
+            let mut spans = Vec::new();
+            for column in 0..columns {
+                let Some((key, word)) = entries.get(column * rows + row) else {
+                    continue;
+                };
+                let gap = 2 + keys - key.width();
+                let pad = cell.saturating_sub(keys + word.width() + 3);
+                spans.push(Span::styled(
+                    format!(" {key}{}", " ".repeat(gap)),
+                    theme::glow().add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::raw(format!("{word}{}", " ".repeat(pad))));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme::quiet())
+        .title(Span::styled(" ⌃X ", theme::strong()))
+        .title_bottom(Span::styled(
+            format!(" {} ", tr!(chord_leaves)),
+            theme::quiet(),
+        ));
+    frame.render_widget(Clear, card);
+    frame.render_widget(Paragraph::new(lines).block(block), card);
+}
+
+/// ⌃X's card: each key with its word, in as many columns as there is room for.
+struct ChordCard {
+    entries: Vec<(&'static str, &'static str)>,
+    /// The widest key, in cells.
+    keys: usize,
+    /// One column's width.
+    cell: usize,
+    columns: usize,
+    rows: usize,
+}
+
+impl ChordCard {
+    fn in_width(width: u16) -> Self {
+        let texts = crate::texts::t();
+        let tabs = CHORD_TABS
+            .iter()
+            .map(|(key, name)| (*key, texts.tab_words[*name]));
+        let others = CHORD_KEYS
+            .iter()
+            .copied()
+            .zip(texts.chord_words.iter().copied());
+        let entries: Vec<(&str, &str)> = tabs.chain(others).collect();
+        let keys = entries.iter().map(|(key, _)| key.width()).max();
+        let words = entries.iter().map(|(_, word)| word.width()).max();
+        let keys = keys.unwrap_or_default();
+        let cell = keys + words.unwrap_or_default() + 5;
+        let columns = (usize::from(width.saturating_sub(2)) / cell).clamp(1, 4);
+        ChordCard {
+            rows: entries.len().div_ceil(columns),
+            entries,
+            keys,
+            cell,
+            columns,
+        }
+    }
+}
+
+/// Whether ⌃X's card has room in the stream's `area`, every key of it: else the keys' row says them.
+fn chord_card_fits(area: Rect) -> bool {
+    let card = ChordCard::in_width(area.width);
+    usize::from(area.width) >= card.cell + 2 && usize::from(area.height) >= card.rows + 2
+}
+
+/// The panel's last rows: how to hide it and where the other tabs' keys are; a list's own keys while it has them.
 fn panel_keys(app: &App, width: usize) -> Vec<Line<'static>> {
     use crate::app::Tab;
     // With the panel's focus, ←→ go round the tabs (TUI9a).
@@ -2562,28 +2768,8 @@ fn panel_keys(app: &App, width: usize) -> Vec<Line<'static>> {
     } else if app.panel_focus {
         tr!(keys_focus).to_owned()
     } else {
-        let names = crate::texts::t().tab_words;
-        [
-            (Tab::Plan, "⌃B", names[0]),
-            (Tab::Gate, "⌃G", names[1]),
-            (Tab::Meter, "⌃N", names[2]),
-            (Tab::Agents, "⌃X A", names[3]),
-            (Tab::Team, "⌃X T", names[7]),
-            (Tab::Todos, "⌃Y", names[4]),
-            (Tab::Runs, "⌃X R", names[5]),
-            (Tab::Plugins, "⌃X P", names[8]),
-            (Tab::Keys, "⌃K", names[6]),
-        ]
-        .iter()
-        .map(|(tab, key, name)| {
-            if *tab == app.tab {
-                tr!(key_hides, key = key)
-            } else {
-                format!("{key} {name}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
+        let hides = tr!(key_hides, key = tab_key(app.tab));
+        format!("{hides} · {}", tr!(panel_more))
     };
     wrap(&crate::motion::spoken(&text), width)
         .into_iter()
@@ -2822,11 +3008,66 @@ fn draw_help(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Paragraph::new(lines).block(block), place);
 }
 
+/// The most rows a picker takes, its frame and the row typed in with them; the rows of a list that is worth
+/// explaining, and the most its explanation gets.
+const PICKER_ROWS: u16 = 20;
+const PICKER_FRAME: usize = 3;
+const LEAST_LISTED: usize = 3;
+const EXPLAINED_ROWS: usize = 6;
+
+/// What stands beside an entry's name.
+fn picker_detail(item: &crate::picker::Item) -> String {
+    if item.dim {
+        // Not allowed by the account (OpenRouter's settings), or of an API Glut does not speak yet (a gateway's).
+        tr!(not_usable, detail = item.detail)
+    } else {
+        item.detail.clone()
+    }
+}
+
+/// The cells before it: the mark, the box to tick, the name and the space after it.
+fn picker_ahead(picker: &crate::picker::Picker, item: &crate::picker::Item) -> usize {
+    let tick = if picker.marked.is_some() { 4 } else { 0 };
+    2 + tick + item.label.width() + 2
+}
+
+fn picker_fits(picker: &crate::picker::Picker, item: &crate::picker::Item, width: usize) -> bool {
+    picker_ahead(picker, item) + picker_detail(item).width() <= width
+}
+
+/// The rows under the list that explain the chosen entry, an empty one above them: as many as the longest takes of
+/// those with no room beside their names, so that nothing moves as ↑↓ go on. None where all have, and under kept
+/// sessions, whose words are only where the search found them.
+fn picker_foot(picker: &crate::picker::Picker, width: usize) -> usize {
+    if picker.finding.is_some() {
+        return 0;
+    }
+    let cut = picker
+        .all()
+        .iter()
+        .filter(|item| !picker_fits(picker, item, width));
+    cut.map(|item| wrap(&picker_detail(item), width.saturating_sub(2)).len())
+        .max()
+        .map_or(0, |rows| rows.min(EXPLAINED_ROWS) + 1)
+}
+
 /// The picker over the stream: its title, what was typed, and the entries that match, the chosen one marked.
 fn draw_picker(frame: &mut Frame, app: &App, area: Rect) {
     let Some(picker) = &app.picker else { return };
     let width = area.width.saturating_sub(4).min(100);
-    let height = area.height.saturating_sub(4).min(20);
+    let inside = usize::from(width.saturating_sub(2));
+    let shown = picker.shown();
+    let foot = picker_foot(picker, inside);
+    // As tall as the whole list asks for, not as what was typed leaves of it: it stands still under the typing. One
+    // that is still being read may grow.
+    let rows = match &picker.finding {
+        Some(_) => usize::from(PICKER_ROWS),
+        None => picker.all().len().max(1) + foot + PICKER_FRAME,
+    };
+    let height = u16::try_from(rows)
+        .unwrap_or(PICKER_ROWS)
+        .min(PICKER_ROWS)
+        .min(area.height.saturating_sub(4));
     // Two rows above the input: the stream's last line, often what led to the picker, stays readable.
     let place = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
@@ -2863,8 +3104,11 @@ fn draw_picker(frame: &mut Frame, app: &App, area: Rect) {
             None => block,
         },
     };
-    let shown = picker.shown();
-    let rows = usize::from(height.saturating_sub(3));
+    // What is explained gives way to the list where there is room for but a few of its rows.
+    let rows = usize::from(height).saturating_sub(PICKER_FRAME);
+    let least = LEAST_LISTED.min(picker.all().len());
+    let foot = if rows >= foot + least { foot } else { 0 };
+    let rows = rows - foot;
     let first = picker.selected.saturating_sub(rows.saturating_sub(1));
     let mut lines = vec![Line::from(vec![
         Span::styled("› ", theme::glow()),
@@ -2892,12 +3136,9 @@ fn draw_picker(frame: &mut Frame, app: &App, area: Rect) {
             (false, true) => theme::quiet().add_modifier(Modifier::DIM),
             (false, false) => Style::default(),
         };
-        let detail = if item.dim {
-            // Not allowed by the account (OpenRouter's settings), or of an API Glut does not speak yet (a gateway's).
-            format!("  {}", tr!(not_usable, detail = item.detail))
-        } else {
-            format!("  {}", item.detail)
-        };
+        let ahead = picker_ahead(picker, item);
+        let detail = crate::transcript::cut(&picker_detail(item), inside.saturating_sub(ahead));
+        let detail = format!("  {detail}");
         let mut spans = vec![Span::styled(mark, theme::glow())];
         spans.extend(tick);
         spans.push(Span::styled(item.label.clone(), style));
@@ -2909,10 +3150,34 @@ fn draw_picker(frame: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(spans));
     }
     if shown.is_empty() {
+        let says = if picker.all().is_empty() && picker.query.is_empty() {
+            tr!(nothing_here)
+        } else {
+            tr!(nothing_matches)
+        };
         lines.push(Line::from(Span::styled(
-            format!("  {}", tr!(nothing_matches)),
+            format!("  {says}"),
             theme::quiet(),
         )));
+    }
+    // What had no room beside the chosen entry's name stands below, whole.
+    if let Some(item) = shown.get(picker.selected).filter(|_| foot > 0) {
+        lines.resize(rows + 1, Line::default());
+        lines.push(Line::default());
+        if !picker_fits(picker, item, inside) {
+            let inside = inside.saturating_sub(2);
+            let mut said = wrap(&picker_detail(item), inside);
+            if said.len() >= foot {
+                said.truncate(foot - 1);
+                if let Some(last) = said.last_mut() {
+                    *last = crate::transcript::cut(&format!("{last}…"), inside);
+                }
+            }
+            let said = said.into_iter();
+            lines.extend(
+                said.map(|row| Line::from(Span::styled(format!("  {row}"), theme::quiet()))),
+            );
+        }
     }
     frame.render_widget(Clear, place);
     frame.render_widget(Paragraph::new(lines).block(block), place);
@@ -3015,7 +3280,7 @@ mod tests {
         );
     }
 
-    use super::{footer_name, marked, panel_state, panel_width, tab_titles};
+    use super::{footer_name, marked, panel_state, panel_width};
     use crate::meter::tokens;
     use crate::theme;
     use ratatui::text::Line;
@@ -3052,44 +3317,56 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_names_close_up_before_they_would_be_cut_and_the_shown_one_stays_whole() {
+    fn the_tab_names_stand_whole_in_as_many_rows_as_they_need() {
         use crate::app::Tab;
         let tabs = [
             (Tab::Plan, "Plan"),
             (Tab::Gate, "Gate"),
-            (Tab::Meter, "Meter"),
-            (Tab::Agents, "Agents"),
-            (Tab::Todos, "To-dos"),
-            (Tab::Keys, "Keys"),
+            (Tab::Meter, "Messung"),
+            (Tab::Agents, "Agenten"),
+            (Tab::Team, "Team"),
+            (Tab::Todos, "To-dos 3"),
+            (Tab::Runs, "Läufe"),
+            (Tab::Plugins, "Plugins"),
+            (Tab::Keys, "Tasten"),
         ];
-        let text = |width| {
-            tab_titles(&tabs, Tab::Keys, width)
-                .spans
+        let text = |width| -> Vec<String> {
+            super::tab_rows(&tabs, width)
                 .iter()
-                .map(|span| span.content.to_string())
-                .collect::<String>()
+                .map(|row| row.iter().map(|(_, name)| name.as_str()).collect())
+                .collect()
         };
-        assert_eq!(text(60), " Plan · Gate · Meter · Agents · To-dos · Keys ");
-        assert_eq!(text(40), "Plan Gate Meter Agents To-dos  Keys ");
-        assert_eq!(text(31), "P G M A T  Keys ");
-        for width in [31, 40, 60] {
-            assert!(text(width).width() <= width);
+        assert_eq!(text(80).len(), 1);
+        assert_eq!(
+            text(44),
+            [
+                " Plan  Gate  Messung  Agenten  Team ",
+                " To-dos 3  Läufe  Plugins  Tasten ",
+            ]
+        );
+        // The narrowest panel: closer together, still every name whole.
+        assert_eq!(
+            text(31),
+            [
+                "Plan Gate Messung Agenten Team",
+                "To-dos 3 Läufe Plugins Tasten",
+            ]
+        );
+        for lang in glut::lang::Lang::ALL {
+            let names = crate::texts::of(lang).tab_names;
+            let named: Vec<(Tab, &str)> = tabs
+                .iter()
+                .zip(names.iter())
+                .map(|((tab, _), name)| (*tab, *name))
+                .collect();
+            let rows = super::tab_rows(&named, 31);
+            let shown = rows.iter().flatten().filter(|(tab, _)| tab.is_some());
+            assert_eq!(shown.count(), 9, "{}", lang.code());
+            for row in &rows {
+                let cells: usize = row.iter().map(|(_, name)| name.width()).sum();
+                assert!(cells <= 31, "{}: {rows:?}", lang.code());
+            }
         }
-        // Short, two names alike at the start keep as much as tells them apart (T48: Tâches and Touches).
-        let alike = [
-            (Tab::Plan, "计划"),
-            (Tab::Gate, "Gate"),
-            (Tab::Meter, "计量"),
-            (Tab::Agents, "Tâches"),
-            (Tab::Todos, "Touches"),
-            (Tab::Keys, "Keys"),
-        ];
-        let short: String = tab_titles(&alike, Tab::Keys, 24)
-            .spans
-            .iter()
-            .map(|span| span.content.to_string())
-            .collect();
-        assert_eq!(short, "计划 G 计量 Tâ To  Keys ");
     }
 
     #[test]

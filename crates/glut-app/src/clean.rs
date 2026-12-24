@@ -29,7 +29,7 @@ const MARKER: &str = "cleaned";
 /// The lock one pass at a time holds, in `~/.glut`: two windows starting together sweep once.
 const LOCK: &str = "clean.lock";
 /// The kinds a report lists, in its order: the fixed words of `--json`.
-pub const ITEMS: [&str; 13] = [
+pub const ITEMS: [&str; 14] = [
     "snapshots",
     "journals",
     "sessions",
@@ -42,6 +42,7 @@ pub const ITEMS: [&str; 13] = [
     "version",
     "plugins",
     "worktrees",
+    "messages",
     "other",
 ];
 /// Where Glut's worktrees lie, in `~/.glut`.
@@ -114,8 +115,19 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
     worktrees.bytes = glut::clean::size_of(&trees);
     worktrees.count = glut::clean::entries_in(&trees);
     let mut items = vec![
-        snapshots, journals, sessions, results, images, exports, lean, quarantine, arena, version,
-        plugins, worktrees,
+        snapshots,
+        journals,
+        sessions,
+        results,
+        images,
+        exports,
+        lean,
+        quarantine,
+        arena,
+        version,
+        plugins,
+        worktrees,
+        messages(home, dry, SystemTime::now()),
     ];
     let mut other = Tally::new("other", None);
     other.bytes = total_bytes.saturating_sub(items.iter().map(|item| item.bytes).sum());
@@ -162,6 +174,24 @@ fn arena(home: &Path, dry: bool, now: SystemTime) -> Tally {
             if !dry {
                 let _ = std::fs::remove_dir_all(&path);
             }
+        }
+    }
+    tally
+}
+
+/// The messages written in the owner's editor (`~/.glut/tmp`): one is gone once its editor ended, and what a Glut left
+/// behind goes after a week ([`crate::editing::old`]).
+fn messages(home: &Path, dry: bool, now: SystemTime) -> Tally {
+    let dir = crate::editing::dir(home);
+    let mut tally = Tally::new("messages", None);
+    tally.bytes = glut::clean::size_of(&dir);
+    tally.count = glut::clean::entries_in(&dir);
+    for path in crate::editing::old(&dir, now) {
+        // A link is a file of its own here: what it names is not counted, and not removed.
+        tally.freeable_bytes += std::fs::symlink_metadata(&path).map_or(0, |meta| meta.len());
+        tally.freeable_count += 1;
+        if !dry {
+            let _ = std::fs::remove_file(&path);
         }
     }
     tally

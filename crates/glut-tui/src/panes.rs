@@ -1095,7 +1095,7 @@ impl Panes {
     /// Whether the active pane shows its Agents tab: what it lists needs no tile.
     fn agents_shown(&self) -> bool {
         let app = &self.list[self.active].app;
-        app.panel == Some(true) && app.panel_drawn && app.tab == crate::app::Tab::Agents
+        app.panel_stands() && app.tab == crate::app::Tab::Agents
     }
 
     /// A tile for what the pane at `at` reported (T69), unless the owner sees it already: a question of any pane but

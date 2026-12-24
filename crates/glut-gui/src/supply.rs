@@ -7,12 +7,13 @@ use std::rc::Rc;
 
 use glut::mcp::config::{self, ServerConfig};
 use glut::mcp::line;
-use glut::providers::catalog::{self, CATALOG, Known, Plan};
+use glut::providers::catalog::{self, CATALOG, Known};
 use glut::providers::{Entry, Providers};
 use glut_app::mcp::{self, SecretFor};
 use glut_app::models::{self, Offer, Sort};
 use glut_app::plugins;
-use glut_app::providers::{self, Way};
+use glut_app::providers;
+pub use glut_app::providers::way_said;
 use glut_app::text;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InputState;
@@ -158,18 +159,6 @@ impl Catalog {
 /// The name of `known`, without where it runs: that is said beside it, in the owner's language.
 pub fn name_of(known: &Known) -> &'static str {
     known.name.split(" (").next().unwrap_or(known.name)
-}
-
-/// How the owner gets on with `known`, in words.
-pub fn way_said(known: &Known) -> &'static str {
-    let texts = t();
-    match providers::way(known) {
-        Way::Key(_) if known.plan != Plan::None => texts.way_plan_key,
-        Way::Key(true) => texts.way_key_or_sign_in,
-        Way::Key(false) => texts.way_key,
-        Way::SignIn => texts.way_sign_in,
-        Way::Here => texts.way_here,
-    }
 }
 
 /// An endpoint of the owner's own.

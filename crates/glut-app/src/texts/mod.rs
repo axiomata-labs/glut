@@ -212,6 +212,8 @@ glut::catalog! {
         not_usable: &'static str,
         /// A list where nothing fits what was typed.
         nothing_matches: &'static str,
+        /// A list without entries, nothing typed yet.
+        nothing_here: &'static str,
         /// The side panel's tabs: Plan, Gate, Meter, Agents, To-dos, Runs, Keys, Team — in this order.
         tab_names: &'static [&'static str],
         /// The Meter tab's heading of the context window.
@@ -417,6 +419,9 @@ glut::catalog! {
         review_keys: &'static str,
         /// The side panel's tabs as the panel's key hints name them (`⌃B plan`), in `tab_names`' order.
         tab_words: &'static [&'static str],
+        /// What the keys after ⌃X do beside the tabs, on its card: split, close, width, a background agent, hide,
+        /// the editor, read, the panel's keys — in this order.
+        chord_words: &'static [&'static str],
         /// How a model list is sorted: by name, newest, cheapest, largest window — in this order.
         sort_names: &'static [&'static str],
         /// The session could not be saved: `{reason}`.
@@ -579,30 +584,18 @@ glut::catalog! {
         footer_guessed_unknown: &'static str,
         /// A setting the owner picked.
         your_choice: &'static str,
-        /// `/footer` alone: `{footer}` the joins, `{why}`.
-        footer_now: &'static str,
-        /// `/footer` with a word it does not take.
-        footer_unknown: &'static str,
         /// `/show` alone.
         show_usage: &'static str,
         /// `/cache` alone: `{cache}` how it is kept now.
         cache_now: &'static str,
         /// Why full motion holds still.
         motion_held: &'static str,
-        /// `/motion` alone: `{motion}`, `{still}` why it holds still or nothing.
-        motion_now: &'static str,
         /// Links set clickable.
         links_clickable: &'static str,
         /// Links set plain.
         links_plain: &'static str,
-        /// `/links` alone: `{links}` how they are drawn.
-        links_now: &'static str,
         /// Images set to be drawn so: `{images}`.
         images_set: &'static str,
-        /// `/images` alone: `{images}` how they are drawn.
-        images_now: &'static str,
-        /// `/reader` alone: `{reader}` on or off.
-        reader_now: &'static str,
         /// A turn stopped at the step limit `{n}` (T73b).
         steps_reached: &'static str,
         /// A turn ended by `{reason}` that ⏎ goes on from: Glut stopped a model repeating itself (T88).
@@ -746,8 +739,6 @@ glut::catalog! {
         todos_dropped: &'static str,
         /// `/todo open` with no list yet: `{name}`.
         todos_no_file: &'static str,
-        /// The panel opened in a narrow window.
-        panel_needs_room: &'static str,
         /// A token budget: `{left}` of `{max}`.
         budget_tokens_left: &'static str,
         /// A money budget: `{left}` of `{max}`.
@@ -1591,8 +1582,6 @@ glut::catalog! {
         notify_after_set: &'static str,
         /// `/notify after` without seconds it takes: `{most}` the most.
         notify_after_bad: &'static str,
-        /// `/notify` alone: `{when}` the choice, `{after}` the seconds, `{way}` how it goes out.
-        notify_now: &'static str,
         /// An export's heading of the owner's messages (T54).
         export_owner: &'static str,
         /// An export's heading of the model's answers.
@@ -1769,8 +1758,6 @@ glut::catalog! {
         agent_rests_state: &'static str,
         /// A tile of several subagents that ended: `{n}`, two or more.
         tiles_subagents: &'static str,
-        /// `/notify tiles` alone: `{now}` on or off.
-        notify_tiles_now: &'static str,
         /// Tiles switched on.
         notify_tiles_on: &'static str,
         /// Tiles switched off.
@@ -2807,6 +2794,7 @@ glut::catalog! {
         link_opening: &'static str,
         more_lines: &'static str,
         works_quit: &'static str,
+        /// A take-over that would write over files of the owner's no commit holds: `{branch}`, `{files}`.
         merge_overwrites: &'static str,
         mcp_allow_file: &'static str,
         role_plans: &'static str,
@@ -2834,6 +2822,40 @@ glut::catalog! {
         setup_key_again: &'static str,
         /// More than one editor fits as the terminal comes to the front.
         ide_several: &'static str,
+        /// `:`, `/` or `?` and Enter in the vi mode, which has neither commands nor a search.
+        vim_no_line: &'static str,
+        /// Beside a step the owner was asked about and allowed.
+        you_allowed: &'static str,
+        /// Beside a step the owner was asked about and refused.
+        you_refused: &'static str,
+        /// Under the side panel: ⌃X lists the keys of its tabs.
+        panel_more: &'static str,
+        /// Under ⌃X's card.
+        chord_leaves: &'static str,
+        /// How one gets on with a provider: a key of its coding plan.
+        way_plan_key: &'static str,
+        /// An API key, or a sign-in in the browser that gives one.
+        way_key_or_sign_in: &'static str,
+        /// An API key.
+        way_key: &'static str,
+        /// A sign-in with an account.
+        way_sign_in: &'static str,
+        /// No key: it runs on this machine.
+        way_here: &'static str,
+        /// A word a setting does not know, and those it does.
+        setting_unknown: &'static str,
+        /// Why a language server's start is asked about.
+        ask_server: &'static str,
+        /// An editor ended badly, and what it saved is the input: `{program}`, `{status}`.
+        editor_ended_saved: &'static str,
+        /// After `{said}`, how its editor ended: what was typed and not saved is still there, `{path}` leads to it.
+        editor_unsaved: &'static str,
+        /// An editor that returned at once: `{program}`, `{path}` where the message lies.
+        editor_at_once: &'static str,
+        /// An editor nobody waited for any more saved the message once more: `{program}`, `{path}`.
+        editor_saved_later: &'static str,
+        /// How an editor ended whose terminal is gone, as `{status}` of the ends above.
+        editor_status_gone: &'static str,
     }
 }
 
@@ -3077,6 +3099,7 @@ mod tests {
             let texts = of(lang);
             assert_eq!(texts.tab_names.len(), 9, "{}", lang.code());
             assert_eq!(texts.tab_words.len(), 9, "{}", lang.code());
+            assert_eq!(texts.chord_words.len(), 8, "{}", lang.code());
             assert_eq!(texts.sort_names.len(), 4, "{}", lang.code());
             assert_eq!(texts.key_words.len(), 13, "{}", lang.code());
             assert!(

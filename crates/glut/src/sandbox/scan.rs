@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 
@@ -526,9 +526,47 @@ const GIT_PARTS: [&str; 3] = ["objects", "refs", "commondir"];
 /// Whether git takes `dir` for a repository though it is not named `.git`: standing in it, `git status` — the owner's
 /// own, or their prompt's — runs what its `config` names (measured with git 2.98, 2026-12-23).
 fn is_git_folder(dir: &Path) -> bool {
-    let there = |name: &str| std::fs::metadata(dir.join(name)).is_ok();
+    // A link that leads nowhere yet counts: what it names may come later, past every look at this folder.
+    let there = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
     std::fs::symlink_metadata(dir.join("HEAD")).is_ok_and(|head| !head.is_dir())
         && (there("commondir") || there("objects") && there("refs"))
+}
+
+/// Whether a file written at `inside` below the folder `root` (both as they really lie) would make git run what a model
+/// wrote: one named `HEAD`, whichever part of a repository comes last beside one, and the settings and hooks of a
+/// folder git takes for a repository already. For Glut's own file tools, which write where no sandbox holds them.
+pub(crate) fn makes_git_run(root: &Path, inside: &Path) -> bool {
+    let mut dir = root.to_path_buf();
+    let mut parts = inside.components().peekable();
+    while let Some(part) = parts.next() {
+        if !matches!(part, Component::Normal(_) | Component::CurDir) {
+            // Not below `root` at all: nothing that could be judged here.
+            return true;
+        }
+        let written = part.as_os_str().to_string_lossy();
+        let name = super::folded(&written);
+        if is_git_folder(&dir) {
+            if GIT_RUNS.contains(&name.as_str()) {
+                return true;
+            }
+        } else {
+            let head = std::fs::symlink_metadata(dir.join("HEAD"));
+            // Linux's disks tell `head`, a name of its own, from git's.
+            let heads = written == "HEAD" || cfg!(target_os = "macos") && name == GIT_HEAD;
+            if heads && parts.peek().is_none() && head.is_err() {
+                return true;
+            }
+            let there =
+                |part: &str| name == part || std::fs::symlink_metadata(dir.join(part)).is_ok();
+            if head.is_ok_and(|head| !head.is_dir())
+                && (there("commondir") || there("objects") && there("refs"))
+            {
+                return true;
+            }
+        }
+        dir.push(part);
+    }
+    false
 }
 
 /// What a name may not become in a folder, while a command runs (T59's watch): the same rules the search follows,

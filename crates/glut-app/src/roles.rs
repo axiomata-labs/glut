@@ -12,13 +12,19 @@ use crate::session::Parts;
 ///
 /// No agent of that name, or one that narrows where no gate would.
 pub fn play(parts: &Parts, name: Option<&str>) -> Result<Option<String>, String> {
-    let agents = &parts.config.agents;
-    let known = |name| {
-        let agent = agents.get(name);
-        agent.ok_or_else(|| tr!(no_role, name = name, known = agents.known()))
-    };
-    let agent = name.map(known).transpose()?;
+    let agent = name.map(|name| known(parts, name)).transpose()?;
     play_as(parts, agent)
+}
+
+/// The role `name` as the session of `parts` knows it.
+///
+/// # Errors
+///
+/// No agent of that name; which there are.
+pub fn known<'a>(parts: &'a Parts, name: &str) -> Result<&'a Agent, String> {
+    let agents = &parts.config.agents;
+    let agent = agents.get(name);
+    agent.ok_or_else(|| tr!(no_role, name = name, known = agents.known()))
 }
 
 /// As [`play`], the role as another session has it: this one may know no such role — a copy of a repository is no

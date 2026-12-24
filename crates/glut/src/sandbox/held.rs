@@ -89,7 +89,7 @@ impl Held {
                 named.then(|| {
                     format!(
                         "[the sandbox: no command makes a file named HEAD (`{shown}`), it could turn the folder into a \
-                         git repository. Write it with `write_file`, or under another name]\n"
+                         git repository. Take another name, or leave it to the user]\n"
                     )
                 })
             }

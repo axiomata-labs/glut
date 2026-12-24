@@ -64,12 +64,8 @@ impl State {
     }
 
     /// Its sign: a dot while it works, a ring while a command of it runs, else a small icon; nothing for one at rest.
-    /// On the `chosen` row its form alone tells, in the row's own ink: a colour of its own would not stand out there.
-    pub fn sign(self, p: &Palette, chosen: bool) -> Option<AnyElement> {
-        let icon = |icon, hue| {
-            let hue = if chosen { p.chosen_ink } else { hue };
-            Icon::new(icon).xsmall().text_color(hue).into_any_element()
-        };
+    pub fn sign(self, p: &Palette) -> Option<AnyElement> {
+        let icon = |icon, hue: Hsla| Icon::new(icon).xsmall().text_color(hue).into_any_element();
         let sign = match self {
             Self::Resting => return None,
             Self::Working => div()
@@ -81,7 +77,7 @@ impl State {
                 .size(px(DOT))
                 .rounded_full()
                 .border_1()
-                .border_color(if chosen { p.chosen_ink } else { p.quiet })
+                .border_color(p.quiet)
                 .into_any_element(),
             Self::Looping => icon(IconName::Repeat, p.quiet),
             Self::Waiting => icon(IconName::CircleQuestionMark, p.warning),
@@ -132,6 +128,8 @@ pub struct Runs {
     pub shown: Option<Shown>,
     /// Those that go on behind it.
     pub behind: Vec<Shown>,
+    /// Those of them that stand in sight beside it.
+    pub beside: Vec<String>,
     /// How those ended that the owner has not looked at since, by their ids.
     pub ended: HashMap<String, Ended>,
 }
@@ -256,6 +254,7 @@ mod tests {
         let mut runs = Runs {
             shown: Some(shown("a", "/x", State::Resting)),
             behind: vec![shown("b", "/x", State::Working)],
+            beside: Vec::new(),
             ended: HashMap::new(),
         };
         let x = Path::new("/x");

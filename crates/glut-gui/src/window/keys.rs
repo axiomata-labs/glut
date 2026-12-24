@@ -19,18 +19,18 @@ const MOST_SENT: usize = 200;
 /// window never heard the first one let go.
 const LONGEST_HOLD: Duration = Duration::from_secs(3);
 
-/// How Enter was pressed last. What hears a key before the field cannot tell a held one from a new one — GPUI says it
-/// only to those after —, so the window keeps it.
+/// How Enter, or Escape, was pressed last. What hears a key before the field cannot tell a held one from a new one —
+/// GPUI says it only to those after —, so the window keeps it.
 #[derive(Debug, Default)]
-pub(super) struct Enter {
+pub(super) struct HeldKey {
     down: bool,
     /// It came again only because it is held down.
     pub(super) held: bool,
     last: Option<Instant>,
 }
 
-impl Enter {
-    /// Enter came: whether it was pressed anew, and not twice in a moment.
+impl HeldKey {
+    /// It came: whether it was pressed anew, and not twice in a moment.
     fn pressed(&mut self) -> bool {
         let since = self.last.replace(Instant::now()).map(|last| last.elapsed());
         let held = std::mem::replace(&mut self.down, true);
@@ -82,7 +82,7 @@ impl Sent {
     }
 
     /// The one before `written`: from a new message to the last, then on to older ones.
-    fn older(&mut self, written: &str) -> Option<&str> {
+    pub(super) fn older(&mut self, written: &str) -> Option<&str> {
         let at = if self.stands(written) {
             self.at?.checked_sub(1)?
         } else {
@@ -95,7 +95,7 @@ impl Sent {
     }
 
     /// The one after `written`; after the last, what was being written.
-    fn newer(&mut self, written: &str) -> Option<&str> {
+    pub(super) fn newer(&mut self, written: &str) -> Option<&str> {
         let at = self.at.filter(|_| self.stands(written))? + 1;
         self.at = (at < self.words.len()).then_some(at);
         Some(self.words.get(at).unwrap_or(&self.draft))
@@ -125,9 +125,15 @@ impl GlutWindow {
             self.enter.pressed()
         } else {
             // Another key ends the repeats of one held down: the next Enter is a new one.
-            self.enter = Enter::default();
+            self.enter = HeldKey::default();
             true
         };
+        let escape = self.is_escape(key);
+        if escape {
+            self.escape.pressed();
+        } else {
+            self.escape = HeldKey::default();
+        }
         if self.quitting || self.asking.is_some() {
             return self.key_of_dialog(key, anew, window, cx);
         }
@@ -137,8 +143,11 @@ impl GlutWindow {
         if self.key_of_changes(key, anew, cx)
             || self.key_of_plans(key, anew, cx)
             || self.key_of_arena(key, anew, window, cx)
+            || self.key_of_reader(key, anew, window, cx)
             || self.key_of_sessions(key, window, cx)
             || self.key_of_overview(key, window, cx)
+            // Out of what is being written first: then the search and the side question go.
+            || escape && self.key_of_vim(key, window, cx)
             || self.key_of_find(key, window, cx)
             || self.key_of_aside(key, window, cx)
         {
@@ -147,11 +156,14 @@ impl GlutWindow {
         if self.key_of_field(key, window, cx)
             || self.key_of_card(key, window, cx)
             || self.pastes(key, window, cx)
+            || self.key_of_talk(key, window, cx)
+            || self.key_of_vim(key, window, cx)
         {
             return true;
         }
-        if key.key == "escape" && !key.modifiers.modified() {
-            return self.escaped(cx);
+        if escape {
+            // Held down it comes again and again: what it did first — a list closed, Insert mode left — was all of it.
+            return !self.escape.held && (self.stops(window, cx) || self.escaped(cx));
         }
         if key.modifiers.modified() || !self.input.focus_handle(cx).is_focused(window) {
             return false;

@@ -29,13 +29,18 @@ fn pages(lang: Lang) -> &'static [(&'static str, &'static str)] {
 
 /// Command `name`'s page in the language read now, else in English; empty for no command of that name.
 pub fn page(name: &str) -> &'static str {
+    page_in(glut::lang::current(), name)
+}
+
+/// As [`page`], in `lang`.
+pub fn page_in(lang: Lang, name: &str) -> &'static str {
     let find = |pages: &'static [(&'static str, &'static str)]| {
         pages
             .iter()
             .find(|(page, _)| *page == name)
             .map(|(_, text)| *text)
     };
-    let text = find(pages(glut::lang::current()))
+    let text = find(pages(lang))
         .or_else(|| find(&en::PAGES))
         .unwrap_or_default();
     // A Markdown file ends with a line break the help box does not show.

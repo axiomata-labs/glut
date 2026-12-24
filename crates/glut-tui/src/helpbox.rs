@@ -141,8 +141,8 @@ impl HelpBox {
             Span::styled("› ", theme::glow()),
             Span::raw(self.query.clone()),
         ])];
-        let room = rows.saturating_sub(1).max(1);
-        let first = self.chosen.saturating_sub(room.saturating_sub(1));
+        // Nothing typed, the list is whole: each topic's name stands over its commands.
+        let whole = self.query.trim().is_empty();
         // The names in a column as wide as the longest shown, what each does beside it.
         let name_width = entries
             .iter()
@@ -150,8 +150,19 @@ impl HelpBox {
             .max()
             .unwrap_or(0)
             .min(width / 2);
-        for (at, entry) in entries.iter().enumerate().skip(first).take(room) {
+        let mut list = Vec::new();
+        let mut chosen_row = 0;
+        for (at, entry) in entries.iter().enumerate() {
             let chosen = at == self.chosen;
+            if let Some(topic) = topic_over(&entries, at).filter(|_| whole) {
+                if at > 0 {
+                    list.push(Line::default());
+                }
+                list.push(Line::from(Span::styled(topic, theme::glow())));
+            }
+            if chosen {
+                chosen_row = list.len();
+            }
             let mark = if chosen { "▸ " } else { "  " };
             let name = cut(&entry_name(*entry), name_width);
             let pad = name_width.saturating_sub(name.width());
@@ -165,13 +176,17 @@ impl HelpBox {
             } else {
                 theme::strong()
             };
-            lines.push(Line::from(vec![
+            list.push(Line::from(vec![
                 Span::styled(mark, theme::glow()),
                 Span::styled(name, style),
                 Span::raw(" ".repeat(pad + 2)),
                 Span::styled(what, theme::quiet()),
             ]));
         }
+        // The first of them all shows its topic too.
+        let room = rows.saturating_sub(1).max(1);
+        let first = (chosen_row + 1).saturating_sub(room);
+        lines.extend(list.into_iter().skip(first).take(room));
         if entries.is_empty() {
             lines.push(Line::from(Span::styled(
                 format!("  {}", tr!(nothing_matches)),
@@ -189,6 +204,17 @@ impl HelpBox {
             tr!(help_list_keys)
         }
     }
+}
+
+/// The topic's name that stands over entry `at`: where a new one begins, and over what is neither command nor key.
+fn topic_over(entries: &[Entry], at: usize) -> Option<&'static str> {
+    let topic = |entry: &Entry| match entry {
+        Entry::Command(command) => Some(command.topic),
+        Entry::More => None,
+    };
+    let here = topic(&entries[at])?;
+    let new = at == 0 || topic(&entries[at - 1]) != Some(here);
+    new.then(|| here.label())
 }
 
 /// An entry's name as the list shows it: `/loop`.
@@ -313,6 +339,21 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn a_topic_stands_once_over_the_commands_that_belong_to_it() {
+        let help = HelpBox::default();
+        let entries = help.entries();
+        let named: Vec<&str> = (0..entries.len())
+            .filter_map(|at| topic_over(&entries, at))
+            .collect();
+        assert_eq!(topic_over(&entries, 0), named.first().copied());
+        let mut once = named.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), named.len(), "none comes twice: {named:?}");
+        assert_eq!(topic_over(&entries, entries.len() - 1), None, "the keys");
     }
 
     #[test]

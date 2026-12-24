@@ -3989,7 +3989,10 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 },
                 None => Access::Other,
             };
-            let judged = gate.judge(crate::task::NAME, &access).await;
+            // Its order is for the card the owner reads, as any other call's arguments: it weighs nothing.
+            let judged = gate
+                .judge_call(crate::task::NAME, &access, parsed.as_ref().ok())
+                .await;
             for entry in gate.take_log() {
                 sink.emit(Event::permission(self.turns, &call.id, &entry));
                 if !entry.allowed {

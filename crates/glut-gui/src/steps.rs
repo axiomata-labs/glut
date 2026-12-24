@@ -2,7 +2,9 @@
 //! and its answers, the steps it took as rows that unfold what each gave back, a subagent's own conversation inside its
 //! step, Glut's notes, and the task list over the field. What is unfolded is the window's to keep (`toggle`).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use glut::images::Image;
 use glut::planning::{TodoItem, TodoStatus};
@@ -10,16 +12,18 @@ use glut::sandbox::proxy::NETWORK_TOOL;
 use glut_app::store::Mark;
 use glut_app::text::{self, Thinking, Tone};
 use glut_app::tr;
+use glut_app::watch::Aside;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::parts::{
-    self, ChatMessage, CopyKey, Key, Markdown, ScrollArea, Spinner, grown, words,
+    self, ChatMessage, ChatPlace, CopyKey, Key, Markdown, ScrollArea, Spinner, grown, words,
 };
 use schimmer::shell::Palette;
 
+use crate::blocks::{Block, Holds};
 use crate::find::{Left, Marked};
 use crate::live::Work;
 use crate::pictures;
@@ -76,6 +80,10 @@ const UNREAD_INK: f32 = 0.6;
 const EDGE_INK: f32 = 0.22;
 const BLOCK_GROUND: f32 = 0.45;
 const HOVER_INK: f32 = 0.06;
+/// How far the mark round the block being read reaches over it on both sides, px: the conversation keeps that room. And
+/// the most of the window that is brought into sight of one.
+pub const READ_ACROSS: f32 = 8.;
+const READ_SHARE: f32 = 0.3;
 /// The corner of a picture, px.
 const PICTURE_CORNER: f32 = 10.;
 /// A quarter turn: the chevron points down once open.
@@ -183,6 +191,36 @@ impl Outline {
         self.0.len()
     }
 
+    /// The blocks of `talk`, whose texts are drawn under `path`, from the top down.
+    pub fn blocks<'a>(&self, talk: &'a Talk, path: &str) -> Vec<Block<'a>> {
+        let ids = Ids::new(path);
+        let mut blocks = Vec::with_capacity(self.len());
+        for (entry, line) in self.0.iter().enumerate() {
+            let mut add = |id, holds| blocks.push(Block { id, entry, holds });
+            let id = ids.entry(line.said);
+            match talk.said.get(line.said) {
+                Some(Said::Mine { text, images, .. }) => add(id, Holds::Mine(text, images)),
+                Some(Said::Letter(letter)) => add(id, Holds::Letter(letter)),
+                Some(Said::Own { call, .. }) => add(id, Holds::Step(call)),
+                Some(Said::Thinking { text, .. }) => add(id, Holds::Thought(text)),
+                Some(Said::Answer { text, calls }) => {
+                    if !text.trim().is_empty() {
+                        add(id, Holds::Words(text));
+                    }
+                    for &(at, nth) in &line.steps {
+                        if let Some(call) = calls.get(at) {
+                            add(step_of(path, call, nth), Holds::Step(call));
+                        }
+                    }
+                }
+                Some(Said::Note { text, .. }) => add(id, Holds::Words(text)),
+                Some(Said::List(list)) => add(id, Holds::List(list)),
+                None => {}
+            }
+        }
+        blocks
+    }
+
     /// Which of them shows what stands at `said` in the conversation.
     pub fn place_of(&self, said: usize) -> Option<usize> {
         self.0.binary_search_by_key(&said, |line| line.said).ok()
@@ -273,6 +311,16 @@ pub struct Drawing<'a> {
     pub found: Option<Marked<'a>>,
     /// Where the last search was closed.
     pub left: Option<&'a Left>,
+    /// The block the owner reads with the keys alone.
+    pub chosen: Option<Chosen<'a>>,
+}
+
+/// The block the owner reads, and what brings it into sight as they came to it.
+#[derive(Clone, Copy)]
+pub struct Chosen<'a> {
+    pub id: &'a str,
+    pub jumps: &'a Rc<Cell<bool>>,
+    pub reader: &'a ChatPlace,
 }
 
 impl Drawing<'_> {
@@ -372,21 +420,23 @@ impl Drawing<'_> {
             return Empty.into_any_element();
         };
         let id = Ids::new(path).entry(line.said);
+        let read = |entry| self.read(&id, false, entry);
         match said {
-            Said::Mine { text, images, at } => self.mine(id, text, images, *at),
-            Said::Letter(letter) => self.letter(&id, letter),
-            Said::Own { call, alone } => self.own(call, id, *alone),
+            Said::Mine { text, images, at } => read(self.mine(id.clone(), text, images, *at)),
+            Said::Letter(letter) => read(self.letter(&id, letter)),
+            Said::Own { call, alone } => read(self.own(call, id.clone(), *alone)),
             Said::Thinking { text, live } if line.named => v_flex()
                 .w_full()
                 .gap(grown(ROW_GAP / 2.))
                 .child(self.name(&id))
-                .child(self.thought(id, text, *live))
+                .child(read(self.thought(id.clone(), text, *live)))
                 .into_any_element(),
-            Said::Thinking { text, live } => self.thought(id, text, *live),
+            Said::Thinking { text, live } => read(self.thought(id.clone(), text, *live)),
             Said::Answer { text, calls } => {
                 let answer = (!text.trim().is_empty()).then(|| {
                     let last = calls.is_empty() && ends_turn(&talk.said[line.said + 1..]);
-                    self.answer(&id, text, line.named, last)
+                    let answer = self.answer(&id, text, line.named, last);
+                    read(answer.into_any_element())
                 });
                 let name = (answer.is_none() && line.named).then(|| self.name(&id));
                 let waiting = self.waiting.and_then(|tool| {
@@ -396,7 +446,9 @@ impl Drawing<'_> {
                 let steps = line.steps.iter().filter_map(|&(at, nth)| {
                     let call = calls.get(at)?;
                     let waits = waiting.is_some_and(|open| std::ptr::eq(open, call));
-                    Some(self.step(call, step_of(path, call, nth), waits))
+                    let id = step_of(path, call, nth);
+                    let step = self.step(call, id.clone(), waits);
+                    Some(self.read(&id, true, step))
                 });
                 let steps: Vec<_> = steps.collect();
                 v_flex()
@@ -407,9 +459,48 @@ impl Drawing<'_> {
                     .when(!steps.is_empty(), |line| line.child(self.steps(steps)))
                     .into_any_element()
             }
-            Said::Note { text, tone } => self.note(id, text, *tone),
-            Said::List(list) => self.list(&id, list),
+            Said::Note { text, tone } => read(self.note(id.clone(), text, *tone)),
+            Said::List(list) => read(self.list(&id, list)),
         }
+    }
+
+    /// The block `id`, marked where it is the one the owner reads: round it, or `inside` a row of others.
+    fn read(&self, id: &str, inside: bool, block: AnyElement) -> AnyElement {
+        let Some(chosen) = self.chosen.filter(|chosen| chosen.id == id) else {
+            return block;
+        };
+        let (jumps, reader) = (Rc::clone(chosen.jumps), chosen.reader.clone());
+        let came = canvas(
+            move |bounds: Bounds<Pixels>, window, cx| {
+                if jumps.replace(false) {
+                    // Of one higher than the window its beginning.
+                    let most = window.viewport_size().height * READ_SHARE;
+                    let height = bounds.size.height.min(most);
+                    let there = Bounds::new(bounds.origin, size(bounds.size.width, height));
+                    reader.into_sight(there, window, cx);
+                }
+            },
+            |_, (), _, _| {},
+        );
+        let across = if inside { 0. } else { -READ_ACROSS };
+        let mark = div()
+            .absolute()
+            .left(grown(across))
+            .right(grown(across))
+            .top_0()
+            .bottom_0()
+            .rounded(grown(BLOCK_CORNER))
+            .border_1()
+            .border_color(self.palette.ink)
+            .bg(self.palette.ink.opacity(HOVER_INK));
+        div()
+            .debug_selector(|| "read".into())
+            .relative()
+            .w_full()
+            .child(mark)
+            .child(came.absolute().inset_0())
+            .child(block)
+            .into_any_element()
     }
 
     fn name(&self, id: &SharedString) -> AnyElement {
@@ -536,13 +627,15 @@ impl Drawing<'_> {
         };
         let stop = (call.state == CallState::Running).then(|| {
             let (view, own) = (self.view.clone(), call.id.clone());
+            let of = self.session.clone();
             Key::new(
                 SharedString::from(format!("{id}/stop")),
                 self.texts.own_stop,
             )
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                view.update(cx, |view, cx| view.stop_own(&own, cx)).ok();
+                view.update(cx, |view, cx| view.stop_own(&of, &own, cx))
+                    .ok();
             })
         });
         let stop = stop.map(|stop| div().debug_selector(|| "own-stop".into()).child(stop));
@@ -723,6 +816,7 @@ impl Drawing<'_> {
                     mono,
                     in_use: self.texts.in_use,
                     palette: self.palette,
+                    of: Some(self.session.clone()),
                     view: self.view.clone(),
                 });
                 at += 1;
@@ -770,6 +864,7 @@ impl Drawing<'_> {
     /// An entry of a list with the key that takes it away; one that went stays as a quiet word.
     fn liftable(&self, id: &str, entry: &Entry, there: bool) -> AnyElement {
         let (view, does) = (self.view.clone(), entry.does.clone());
+        let of = self.session.clone();
         let key = there.then(|| {
             Key::icon_only(
                 SharedString::from(format!("{id}/lift")),
@@ -780,7 +875,8 @@ impl Drawing<'_> {
             .small()
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                view.update(cx, |view, cx| view.pick(does.clone(), cx)).ok();
+                view.update(cx, |view, cx| view.pick(Some(&of), does.clone(), cx))
+                    .ok();
             })
         });
         h_flex()
@@ -874,9 +970,7 @@ impl Drawing<'_> {
         let texts = self.texts;
         let over = call.state != CallState::Running;
         let found = self.found.as_ref();
-        let unfolds = call.inner.is_some()
-            || !call.output.trim().is_empty()
-            || call.asked.is_some()
+        let unfolds = call.unfolds()
             || found.is_some_and(|found| found.about(&called_of(&id)).is_some())
             || self.left.is_some_and(|left| left.is_in(&called_of(&id)));
         // The owner reads what their own command printed at once.
@@ -949,10 +1043,10 @@ impl Drawing<'_> {
             );
         let hidden =
             (call.hidden > 0).then(|| fill(texts.step_hidden, &[("n", &call.hidden.to_string())]));
-        let blocked = call
-            .blocked
-            .iter()
-            .map(|host| fill(texts.step_blocked, &[("host", host)]));
+        let blocked = call.blocked.iter().map(|aside| match aside {
+            Aside::Host(host) => fill(texts.step_blocked, &[("host", host)]),
+            Aside::Server(name) => fill(texts.step_unstarted, &[("name", name)]),
+        });
         let said = call
             .refused
             .clone()
@@ -1449,6 +1543,7 @@ pub fn pick_row(
         mono: None,
         in_use: t().in_use,
         palette,
+        of: None,
         view,
     }
     .into_any_element()
@@ -1465,6 +1560,8 @@ struct PickRow {
     mono: Option<SharedString>,
     in_use: &'static str,
     palette: Palette,
+    /// The session whose list it stands in; none where the window itself asks.
+    of: Option<String>,
     view: WeakEntity<GlutWindow>,
 }
 
@@ -1492,7 +1589,7 @@ impl RenderOnce for PickRow {
             .chain(now.then_some(self.in_use))
             .filter(|part| !part.is_empty())
             .collect();
-        let (spoken, view) = (spoken.join(", "), self.view);
+        let (spoken, of, view) = (spoken.join(", "), self.of, self.view);
         BaseButton::new(self.id)
             .accessibility_label(spoken)
             .debug_selector(|| "entry".into())
@@ -1518,7 +1615,8 @@ impl RenderOnce for PickRow {
             .hover(move |style| style.bg(hover))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                view.update(cx, |view, cx| view.pick(does.clone(), cx)).ok();
+                view.update(cx, |view, cx| view.pick(of.as_deref(), does.clone(), cx))
+                    .ok();
             })
             .child(
                 div()
@@ -1610,7 +1708,7 @@ pub fn doing(talk: &Talk, texts: &'static Texts) -> Option<String> {
 }
 
 /// What a step does, in the owner's words; an MCP server's tool by the server's name and its own.
-fn verb(call: &Call, texts: &'static Texts) -> String {
+pub fn verb(call: &Call, texts: &'static Texts) -> String {
     if call.renames {
         return texts.step_rename.to_owned();
     }

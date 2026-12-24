@@ -522,11 +522,6 @@ glut::catalog! {
         endpoint_taken: &'static str,
         first_openrouter: &'static str,
         first_ollama: &'static str,
-        way_key: &'static str,
-        way_plan_key: &'static str,
-        way_key_or_sign_in: &'static str,
-        way_sign_in: &'static str,
-        way_here: &'static str,
         key_title: &'static str,
         key_field: &'static str,
         key_show: &'static str,
@@ -1539,6 +1534,144 @@ glut::catalog! {
         diff_hidden_rest: &'static str,
         arena_back_title: &'static str,
         arena_back_about: &'static str,
+        /// The menu item and key that bring another running session, or a new one, into sight.
+        menu_beside: &'static str,
+        menu_under: &'static str,
+        menu_left: &'static str,
+        menu_right: &'static str,
+        menu_up: &'static str,
+        menu_down: &'static str,
+        menu_alone: &'static str,
+        /// In the menu of a session in the panel.
+        session_beside: &'static str,
+        session_under: &'static str,
+        split_narrow: &'static str,
+        split_low: &'static str,
+        split_most: &'static str,
+        /// The key at the head of a session in sight: it goes on behind the window.
+        split_away: &'static str,
+        /// The seam between two sessions under one another, for a screen reader.
+        split_seam: &'static str,
+        swap_none: &'static str,
+        /// `{name}`: a session in sight that does not have the keys; a click there goes to it.
+        side_message: &'static str,
+        /// Over that line, where the session asks something.
+        side_waits: &'static str,
+        about_split: &'static str,
+        about_swap: &'static str,
+        /// `{n}`: over the field of a new session, right after the start.
+        stood_together: &'static str,
+        stood_open: &'static str,
+        /// The section of the settings about writing a message.
+        writing_title: &'static str,
+        writing_vim: &'static str,
+        /// ⎋ is the Escape key.
+        writing_vim_about: &'static str,
+        /// Neither beside nor below is there room for another session.
+        split_full: &'static str,
+        /// `/split resume`, which the terminal has: here the sessions stand in the panel, `beside` and `below` in the
+        /// menu of each.
+        split_resume: &'static str,
+        /// Where there is no room for the sentence before it: how many sessions open again.
+        stood_open_n: &'static str,
+        /// Of the sessions that stood together, how many could not be opened to go on with.
+        stood_missing: &'static str,
+        /// Edit → the message in the owner’s own editor (⇧⌘E).
+        menu_write: &'static str,
+        /// Over the field while the message is open in the owner’s editor.
+        written_out: &'static str,
+        /// In its place where `{terminal}` was handed the message and nothing began.
+        written_unbegun: &'static str,
+        /// The key there: the owner goes on in the field.
+        written_here: &'static str,
+        written_still: &'static str,
+        editors_none: &'static str,
+        no_terminal: &'static str,
+        writing_editor: &'static str,
+        /// `{keys}` as one reads them on the keyboard.
+        writing_editor_about: &'static str,
+        /// In the picker while there is none.
+        writing_editor_none: &'static str,
+        writing_terminal: &'static str,
+        /// `{name}`: the editor.
+        writing_terminal_about: &'static str,
+        /// Which editor it is, in the card named after it.
+        writing_editor_which: &'static str,
+        /// Read block by block: `{n}` of `{count}`.
+        blocks_at: &'static str,
+        blocks_step: &'static str,
+        blocks_fold: &'static str,
+        /// Gives the keys back to the message.
+        blocks_end: &'static str,
+        /// The conversation read with the keys alone.
+        menu_read: &'static str,
+        menu_steps: &'static str,
+        menu_thoughts: &'static str,
+        /// The session in sight beside others goes on out of sight.
+        menu_put_away: &'static str,
+        /// The submenu of the overview's tabs.
+        menu_tabs: &'static str,
+        menu_help: &'static str,
+        /// The settings' section that shows every key.
+        keys_title: &'static str,
+        keys_writing: &'static str,
+        keys_working: &'static str,
+        keys_send: &'static str,
+        keys_line: &'static str,
+        keys_commands: &'static str,
+        keys_files: &'static str,
+        /// A command of the owner's own, with `!`.
+        keys_own: &'static str,
+        keys_picture: &'static str,
+        keys_older: &'static str,
+        keys_stop: &'static str,
+        /// ⏎ while Glut works.
+        keys_steer: &'static str,
+        /// ⇥ while Glut works.
+        keys_queue: &'static str,
+        /// ⌥↑: the last message that waits.
+        keys_back: &'static str,
+        keys_mode: &'static str,
+        keys_scroll: &'static str,
+        /// What the letters do while the conversation is read block by block, one word for each.
+        keys_reading: &'static str,
+        /// The keys of the text's ends, on an empty line.
+        keys_ends: &'static str,
+        keys_rewind: &'static str,
+        /// The neighbours of a session in sight.
+        keys_sides: &'static str,
+        /// The next file on the page of the changes.
+        keys_files_step: &'static str,
+        keys_vim: &'static str,
+        /// Under the list of the commands: `{keys}` shows every key.
+        help_keys: &'static str,
+        blocks_copy: &'static str,
+        stood_missing_one: &'static str,
+        stood_wait: &'static str,
+        tree_called_off: &'static str,
+        side_lacks: &'static str,
+        /// Over what a call would do, whole, beside its question.
+        asked_whole: &'static str,
+        /// As `written_still`, for another session: `{session}` its title.
+        written_still_for: &'static str,
+        /// Messages written in the owner’s editor, and what is said of them.
+        storage_messages: &'static str,
+        storage_messages_about: &'static str,
+        /// A language server refused after an edit, which was made all the same: `{name}`.
+        step_unstarted: &'static str,
+        /// The groups of the settings.
+        settings_of_models: &'static str,
+        settings_of_window: &'static str,
+        settings_of_glut: &'static str,
+        /// What each part of the settings holds, in two or three words.
+        providers_in: &'static str,
+        servers_in: &'static str,
+        plugins_in: &'static str,
+        look_in: &'static str,
+        writing_in: &'static str,
+        keys_in: &'static str,
+        storage_in: &'static str,
+        about_in: &'static str,
     }
 }
 

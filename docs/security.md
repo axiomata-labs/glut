@@ -179,8 +179,8 @@ What a sandboxed command may do, on both systems:
 **Write** only in the working folder (and folders you added beside it), the temporary folders, the package caches
 (`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. Within those:
 
-- **Protected names at any depth, in any case** are never written: `.glut`, `.claude`, `.vscode`, `.cargo`,
-  `.husky`, `.envrc`, `.mcp.json`, `opencode.json`, `.opencode`, `.axiomata`, `.hg`. These are files your next
+- **Protected names at any depth, in any case** are never written: `.glut`, `.claude`, `.vscode`, `.helix`, `.zed`,
+  `.cargo`, `.husky`, `.envrc`, `.mcp.json`, `opencode.json`, `.opencode`, `.axiomata`, `.hg`. These are files your next
   build, editor, shell or harness would obey. The one exception is a package's `.vscode` inside `node_modules`.
 - **Git's runnable parts** are never written: `config`, `config.worktree`, `hooks`, `info`, `commondir`, `gitdir`,
   in the repository's git folder and in every submodule's or worktree's; no `.git` is created, moved or removed below
@@ -189,6 +189,8 @@ What a sandboxed command may do, on both systems:
   or a `commondir` — runs what its `config` says as soon as you type `git status` in it. No command makes one in the
   working folder: macOS refuses the file `HEAD` there, and on both systems the check after the command moves such a
   folder to `~/.glut/quarantine`. So `git init --bare` inside the project does not work; in a temporary folder it does.
+  Glut's own file tools write no file named `HEAD`, nothing that completes such a folder, and no `config` or hook of one
+  that is there.
 - **Jujutsu's own configuration** in a `.jj` is not written, and the `.jj` itself neither made nor moved.
 - **What is held stays where it is** (macOS). Seatbelt's rules go by path, so a folder moved out, changed there and
   moved back would leave them behind. No command moves, removes or replaces a `.env` file, a protected name, a `.git`,
@@ -204,7 +206,8 @@ sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, passw
 `HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder
 is closed too; on macOS in your whole home folder, so in your other projects as well, but for the package caches. In
 the working folder a command there sees the size and the time of such a file, which git needs for its `status`, never
-a word of it.
+a word of it. That goes by where the file lies: a project you let commands write in (`sandbox.allowWrite`) can be moved
+elsewhere by one, and its `.env` read there. A folder you add with `/folder` is held like the working one.
 You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
 covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 
@@ -449,8 +452,10 @@ unlistable. That check is best effort, not a wall:
   a repository that came after a background job began is not held for that job.
 - **Deep in what a tool fills.** In `target/`, `node_modules/` and a virtualenv Glut looks for repositories only where
   tools put them (`.venv/src/<name>`, `node_modules/@<scope>/<name>`), since every command waits for the search. One
-  that lay deeper before can be moved out, changed and moved back. A folder that became such a one only through the command
-  is searched whole.
+  that lay deeper before can be moved out, changed and moved back, and one made elsewhere can be moved in as deep. A
+  folder that became such a one only through the command is searched whole.
+- **Inside a bare repository of the project.** Git makes folders with a `HEAD` in one itself (`worktrees/`, `modules/`),
+  so what a command makes there is not looked at: do not run git in a folder below one that you did not make.
 - **A link.** A symbolic link in the project pointing at a prepared folder outside it brings that folder's
   `.cargo/config.toml` or git hooks to any tool you start inside the link.
 - **Very large folders.** Past 500,000 entries the search stops; on macOS the command still runs, without the check

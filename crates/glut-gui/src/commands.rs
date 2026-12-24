@@ -12,7 +12,7 @@ use crate::talk::{Does, Entry, List, Part};
 use crate::texts::{fill, t};
 
 /// The commands of the catalogue the window does; the rest the terminal alone has so far.
-pub const HERE: [&str; 59] = [
+pub const HERE: [&str; 63] = [
     "panel",
     "meter",
     "agents",
@@ -45,6 +45,8 @@ pub const HERE: [&str; 59] = [
     "context",
     "cache",
     "thinking",
+    "vim",
+    "editor",
     "memory",
     "skill",
     "init",
@@ -66,6 +68,8 @@ pub const HERE: [&str; 59] = [
     "loop",
     "schedule",
     "show",
+    "split",
+    "swap",
     "close",
     "send",
     "role",
@@ -77,7 +81,7 @@ pub const HERE: [&str; 59] = [
 /// brackets: Enter on such a suggestion runs it, as on every one that needs nothing more.
 const CHOOSERS: [&str; 6] = ["handoff", "thinking", "notify", "nudge", "send", "cache"];
 /// What some of them take here, where that is less or else than in the terminal.
-const ARGS_HERE: [(&str, &str); 9] = [
+const ARGS_HERE: [(&str, &str); 10] = [
     (
         "arena",
         "[<model>, <model>: <task>|tasks [<set> [<xN>]]|results|say <text>|take <n>|judge|check [command]|\
@@ -88,6 +92,10 @@ const ARGS_HERE: [(&str, &str); 9] = [
     ("memory", "[name]"),
     ("bg", "[--tree] <message> [as <role>]"),
     ("show", "[name]"),
+    (
+        "split",
+        "[off | [below] [<name>|here|tree [branch]] [as <role>]]",
+    ),
     ("close", "[name]"),
     ("send", "[n|name] <text>|plan"),
     ("role", "[name|none]"),
@@ -191,6 +199,8 @@ fn short(command: &Command) -> &'static str {
         "loop" => t().about_loop,
         "schedule" => t().about_schedule,
         "show" => t().about_show,
+        "split" => t().about_split,
+        "swap" => t().about_swap,
         "close" => t().about_close,
         "send" => t().about_send,
         "role" => t().about_role,
@@ -462,7 +472,7 @@ mod tests {
             );
             assert_eq!(known(name, &[]), Known::Here);
         }
-        assert_eq!(known("vim", &[]), Known::Elsewhere);
+        assert_eq!(known("footer", &[]), Known::Elsewhere);
         assert_eq!(known("usr", &skills()), Known::Nothing);
         for name in CHOOSERS
             .iter()
@@ -555,7 +565,7 @@ mod tests {
         assert_eq!(hint("/provider ").as_deref(), Some("[id | add | key [id]]"));
         assert_eq!(hint("/provider ol").as_deref(), Some("lama"));
         assert_eq!(hint("/theme gr").as_deref(), Some("aphit"));
-        assert_eq!(hint("/vim "), None);
+        assert_eq!(hint("/footer "), None);
         assert_eq!(hint("a message"), None);
     }
 
@@ -565,10 +575,10 @@ mod tests {
         let entries: usize = list.parts.iter().map(|part| part.entries.len()).sum();
         assert_eq!(entries, HERE.len());
         let foot = list.foot.expect("the terminal's");
-        assert!(foot.contains("vim") && !foot.contains("model") && !foot.contains("exit"));
+        assert!(foot.contains("footer") && !foot.contains("model") && !foot.contains("exit"));
         assert!(help("/model", &[]).is_some_and(|list| list.parts.len() == 1));
-        let vim = help("vim", &[]).expect("the terminal has it");
-        assert!(vim.parts.is_empty() && vim.foot.is_some());
+        let footer = help("footer", &[]).expect("the terminal has it");
+        assert!(footer.parts.is_empty() && footer.foot.is_some());
         assert!(help("nothing-such", &[]).is_none());
     }
 }

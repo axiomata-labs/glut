@@ -13,9 +13,10 @@ library in another program, read [`library.md`](library.md). The security model 
 - **`crates/glut-tui`** (binary `glut`, library `glut_tui`): the terminal UI. Every headless command is also a
   subcommand of it (`glut run …` reaches `glut::cli::dispatch`). It adds its own subcommands: `watch`, `export`,
   `search`, `schedule`, `clean` and `acp`.
-- **`crates/glut-app`** (library `glut_app`): what every surface shares — a session's turns and questions
-  (`session.rs`, `host.rs`), the store, the text commands (`said.rs`), the messages between agents and windows, the
-  catalog of words (`texts/`). The terminal UI, `glut acp` and the window build on it; nothing of the terminal is in it.
+- **`crates/glut-app`** (library `glut_app`): what every surface shares — a session's turns and questions (`session.rs`,
+  `host.rs`), the store, the text commands (`said.rs`), the messages between agents and windows, vi's keys over any text
+  (`vi.rs`: a surface gives it its field as a `Buffer`), the catalog of words (`texts/`). The terminal UI, `glut acp`
+  and the window build on it; nothing of the terminal is in it.
 - **`crates/glut-gui`** (binary `glut-gui`, not published yet): Glut's window on Schimmer and GPUI — the projects and
   their sessions in one panel (`panel.rs`, `panel/tree.rs`), a session through `glut_app::session` on a tokio runtime of
   its own, the reports carried into the window's thread; what the window keeps (look, place, the panel's folds and the

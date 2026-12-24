@@ -20,8 +20,8 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::parts::{
-    CopyKey, EmptyState, Facts, Key, Notice, NoticeTone, Progress, ScrollArea, SectionHeading,
-    Spinner, Tabs, TextField, grown, words,
+    Card, CopyKey, EmptyState, Facts, Key, Notice, NoticeTone, Progress, ScrollArea,
+    SectionHeading, Spinner, Tabs, TextField, grown, words,
 };
 
 pub use self::crew::{At, Crew, Mate, Said, about};
@@ -30,11 +30,14 @@ use crate::row::{ROW_GAP, ROW_PAD_Y, Row};
 use crate::steps::{BAR_ROOM, Drawing, agent_facts, asked, doing, tasks_title, verb_of};
 use crate::talk::{Call, CallState, Place, Talk};
 use crate::texts::{Texts, fill};
-use crate::window::GlutWindow;
+use crate::window::{GlutWindow, foot_room};
 
 /// The room under what it shows, and between its parts, px.
 const PAD: f32 = 16.;
 const GAP: f32 = 12.;
+/// The room inside one of its cards, and the card's corner, px.
+const CARD_PAD: f32 = 14.;
+const CARD_CORNER: f32 = 14.;
 /// How far a quiet key's words stand in it, px: its words begin where the others under it do.
 const KEY_IN: f32 = 10.;
 /// The room between a heading's rows, px.
@@ -96,7 +99,7 @@ impl Tab {
         Self::ALL.into_iter().find(|tab| tab.key() == key)
     }
 
-    fn name(self, texts: &'static Texts) -> &'static str {
+    pub fn name(self, texts: &'static Texts) -> &'static str {
         match self {
             Self::Plan => texts.step_plan,
             Self::Todos => texts.overview_todos,
@@ -218,9 +221,8 @@ pub struct Sheet<'a> {
     pub crew: &'a Crew,
     pub said: &'a Said,
     pub tab: Tab,
-    /// It stands in the conversation's place: a key closes it, and `foot` px of it lie under the pill.
+    /// It stands in the conversation's place: a key closes it.
     pub covers: bool,
-    pub foot: f32,
     /// How far it stands in, px: clear of the tab at the slab's edge, which grows with the words.
     pub inset: f32,
 }
@@ -297,8 +299,10 @@ impl Sheet<'_> {
             .track_focus(&self.state.focus)
             .capture_any_mouse_down(cx.listener(|view, _, window, cx| view.presses(window, cx)))
             .size_full()
+            .when(self.covers, |sheet| {
+                sheet.pb(px(foot_room(self.tab == Tab::Todos)))
+            })
             .pl(px(self.inset))
-            .pb(px(self.foot))
             .gap(grown(GAP))
             .children(asked)
             .child(
@@ -309,7 +313,15 @@ impl Sheet<'_> {
                     .child(div().flex_1().min_w_0().child(tabs))
                     .children(close),
             )
-            .child(div().relative().flex_1().min_h_0().child(area))
+            // The scrollbar stands in the slab's own room: the cards end where the tabs do.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .mr(grown(-BAR_ROOM))
+                    .child(area),
+            )
             .children((self.tab == Tab::Todos).then(|| {
                 div().flex_none().child(
                     TextField::new(&self.state.item)
@@ -327,11 +339,9 @@ impl Sheet<'_> {
         title: impl Into<SharedString>,
         rows: impl IntoIterator<Item = AnyElement>,
     ) -> AnyElement {
-        v_flex()
-            .w_full()
-            .gap(grown(LINE_GAP))
-            .child(SectionHeading::new(id, title))
-            .children(rows)
+        sheet_card()
+            .title(title)
+            .child(v_flex().id(id).w_full().gap(grown(LINE_GAP)).children(rows))
             .into_any_element()
     }
 
@@ -406,9 +416,7 @@ impl Sheet<'_> {
                 texts.menu_copy,
                 texts.copied,
             );
-            v_flex()
-                .w_full()
-                .gap(grown(GAP))
+            sheet_card()
                 .child(
                     h_flex()
                         .w_full()
@@ -432,9 +440,8 @@ impl Sheet<'_> {
                 .into_any_element()
         });
         if plan.is_none() && tasks.is_empty() {
-            return EmptyState::new(IconName::Map, texts.plan_none)
-                .lead(texts.tasks_none)
-                .into_any_element();
+            let none = EmptyState::new(IconName::Map, texts.plan_none).lead(texts.tasks_none);
+            return sheet_card().child(none).into_any_element();
         }
         let list = (!tasks.is_empty()).then(|| {
             let rows = tasks.iter().enumerate();
@@ -482,7 +489,8 @@ impl Sheet<'_> {
             return v_flex()
                 .w_full()
                 .children(faults)
-                .child(EmptyState::new(IconName::Check, says))
+                .gap(grown(GAP))
+                .child(sheet_card().child(EmptyState::new(IconName::Check, says)))
                 .into_any_element();
         }
         let (open, done) = (todos.open(), todos.done());
@@ -519,16 +527,18 @@ impl Sheet<'_> {
         let none = rows.is_empty() && faults.is_empty();
         let rows = rows.into_iter().enumerate();
         let rows = rows.map(|(at, row)| self.todo(at, &row, cx));
-        v_flex()
+        let list = v_flex()
             .w_full()
             .gap(grown(LINE_GAP))
-            .child(head)
-            .children(faults)
             .children(rows)
             .when(none, |list| {
                 let says = fill(texts.todos_empty, &[("name", &name)]);
                 list.child(self.quiet("todos-empty", says))
-            })
+            });
+        sheet_card()
+            .child(head)
+            .children(faults)
+            .child(list)
             .into_any_element()
     }
 
@@ -583,19 +593,20 @@ impl Sheet<'_> {
         let agents = self.live.talk.agents();
         let crew = self.crew(cx);
         if agents.is_empty() && crew.is_empty() {
-            return EmptyState::new(IconName::Bot, self.texts().agents_none).into_any_element();
+            let none = EmptyState::new(IconName::Bot, self.texts().agents_none);
+            return sheet_card().child(none).into_any_element();
         }
         let rows = agents.into_iter().enumerate();
         let rows = rows.map(|(at, (path, call))| self.agent_row(at, path, call, cx));
         let rows: Vec<AnyElement> = rows.collect();
         if crew.is_empty() {
-            return self.under(rows);
+            return sheet_card().child(self.under(rows)).into_any_element();
         }
         let own = (!rows.is_empty())
             .then(|| self.part("agents-own", self.texts().agents_own, [self.under(rows)]));
         v_flex()
             .w_full()
-            .gap(grown(PAD))
+            .gap(grown(GAP))
             .children(own)
             .children(crew)
             .into_any_element()
@@ -802,9 +813,7 @@ impl Sheet<'_> {
         v_flex()
             .w_full()
             .gap(grown(GAP))
-            .child(facts)
-            .children(near)
-            .children(said)
+            .child(sheet_card().child(facts).children(near).children(said))
             .children(rules.into_iter().flatten())
             .child(self.part("guard-hosts", tr!(gate_network), hosts))
             .child(self.part("guard-judged", texts.guard_judged, judged))
@@ -1276,6 +1285,15 @@ impl Sheet<'_> {
             })
             .into_any_element()
     }
+}
+
+/// The card a part of the overview stands on, closer than a page's: the column is narrow.
+#[track_caller]
+fn sheet_card() -> Card {
+    Card::new()
+        .w_full()
+        .p(grown(CARD_PAD))
+        .rounded(grown(CARD_CORNER))
 }
 
 /// How a tool is named where `known` says that what it does stands beside it: as the model calls it, else as the

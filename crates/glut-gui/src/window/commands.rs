@@ -19,18 +19,19 @@ use glut_app::warm::CacheMode;
 use glut_app::{export, login, models, projects, roster, said, shell, text, tr};
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
-use schimmer::parts::{ChatAsk, ChatQueued, ChatSuggestion, Dialog, Key};
+use schimmer::parts::{ChatAsk, ChatQueued, ChatSuggestion, Dialog, Key, Toast, show_toast};
 use schimmer::theme::Appearance;
 use tokio::runtime::Handle;
 
 use super::overview::Stands;
 use super::rewind::Rewinding;
+use super::side::Due;
 use super::{CLOCK, GlutWindow, Next, PageKind, Stage};
 use crate::changes::Of;
 use crate::commands::{self, Known, Names, Skills, THEMES};
 use crate::live::{Hold, Live, Waiting};
 use crate::look::{self, Look};
-use crate::menus;
+use crate::menus::{self, SHEET_KEYS};
 use crate::overview::Tab;
 use crate::panel;
 use crate::pictures::Picture;
@@ -131,6 +132,11 @@ pub(super) struct Files {
 impl GlutWindow {
     /// What the owner wrote, sent. Something like a secret in it is asked about first (T58).
     pub(super) fn send(&mut self, words: String, how: How, cx: &mut Context<Self>) {
+        // The window goes from one session to the next by itself: which of them the owner means nobody can tell.
+        if self.sides.come_back() {
+            show_toast(Toast::new(t().stood_wait, t().dismiss), cx);
+            return self.give_back(words, cx);
+        }
         let Stage::Talking(live) = &self.stage else {
             return self.give_back(words, cx);
         };
@@ -166,20 +172,24 @@ impl GlutWindow {
             self.give_back(words, cx);
             return cx.notify();
         }
+        self.vim_anew();
         let left = self.sent.keep(&words);
         let pictures = if takes {
             std::mem::take(&mut self.pictures)
         } else {
             Vec::new()
         };
-        let stood = self.said_so_far();
+        let (stood, of) = (self.said_so_far(), self.own_id());
         self.deliver(words, pictures, how, cx);
         // Whoever read further up looks for what comes of their words at the end.
         if self.said_so_far() > stood {
             self.history.place.go_to_end();
         }
-        if let Some(left) = left {
-            self.give_back(left, cx);
+        let Some(left) = left else { return };
+        // Where the command led to another session, what was begun for the one it was written in stays there.
+        match of.filter(|of| self.sides.apart() && self.own_id().as_ref() != Some(of)) {
+            Some(of) if self.live_of(&of).is_some() => self.sides.adds_draft(&of, "", left),
+            _ => self.give_back(left, cx),
         }
     }
 
@@ -289,10 +299,10 @@ impl GlutWindow {
         }
     }
 
-    /// Stops the owner's own command `id`.
-    pub(crate) fn stop_own(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Stops the owner's own command `id` in the session `of`.
+    pub(crate) fn stop_own(&mut self, of: &str, id: &str, cx: &mut Context<Self>) {
         self.stop_check(id, cx);
-        if let Some(live) = self.live() {
+        if let Some(live) = self.live_of(of) {
             live.stop_own(id);
             cx.notify();
         }
@@ -334,7 +344,11 @@ impl GlutWindow {
                 cx.background_executor().timer(CLOCK).await;
                 let runs = this.update(cx, |view, cx| {
                     cx.notify();
-                    view.occupied()
+                    let runs = view.occupied() || view.works_beside();
+                    if !runs {
+                        view.clock = None;
+                    }
+                    runs
                 });
                 if !runs.unwrap_or_default() {
                     return;
@@ -427,6 +441,8 @@ impl GlutWindow {
             "theme" => self.theme(rest, cx),
             "language" => self.language(rest, cx),
             "thinking" => self.think(rest),
+            "vim" => self.vim_word(rest, cx),
+            "editor" => self.own_editor(rest, cx),
             "cache" => self.cache(rest, cx),
             "ide" => self.editor_command(rest),
             "folder" if matches!(rest, "" | "add") => {
@@ -475,6 +491,8 @@ impl GlutWindow {
             "loop" => self.loop_command(rest, cx),
             "schedule" => self.schedule_command(rest, cx),
             "show" => self.show_running(rest, cx),
+            "split" => self.split(rest, cx),
+            "swap" => self.swap_sides(rest, cx),
             "close" => {
                 self.close_running(rest, cx);
                 Ok(())
@@ -498,8 +516,13 @@ impl GlutWindow {
         let Some(live) = self.live() else {
             return Ok(());
         };
-        let list = commands::help(about, &live.parts.skills)
+        let mut list = commands::help(about, &live.parts.skills)
             .ok_or_else(|| tr!(help_unknown, name = text::clean(about)).to_string())?;
+        if about.is_empty() {
+            let keys = fill(t().help_keys, &[("keys", &SHEET_KEYS)]);
+            let foot = list.foot.into_iter().chain([keys]);
+            list.foot = Some(foot.collect::<Vec<_>>().join("\n\n"));
+        }
         live.talk.offer(list);
         Ok(())
     }
@@ -1092,13 +1115,19 @@ impl GlutWindow {
         };
         prefs::set_thinking(&self.home, thinking)?;
         self.thinking = thinking;
-        let said = match thinking {
+        self.says_thinking();
+        Ok(())
+    }
+
+    /// How the model's thinking stands from now on.
+    pub(super) fn says_thinking(&mut self) {
+        let texts = t();
+        let said = match self.thinking {
             Thinking::Off => texts.thinking_off,
             Thinking::Folded => texts.thinking_folded,
             Thinking::Open => texts.thinking_open,
         };
         self.say(format!("{}: {said}", texts.thinking_title), Tone::Fine);
-        Ok(())
     }
 
     /// `/folder`: the folders beside the working one, each to be taken away, and the way to another; `/folder add`
@@ -1267,6 +1296,10 @@ impl GlutWindow {
             theme.map(|(word, _)| format!("theme {word}")),
             Some(format!("language {}", glut::lang::current().code())),
             Some(format!("thinking {thinking}")),
+            self.settings
+                .read(cx)
+                .editor()
+                .map(|editor| format!("editor {editor}")),
             self.notify.map(|word| format!("notify {word}")),
         ]
         .into_iter()
@@ -1300,8 +1333,15 @@ impl GlutWindow {
         .detach();
     }
 
-    /// The owner picked an entry of a list.
-    pub(crate) fn pick(&mut self, does: Does, cx: &mut Context<Self>) {
+    /// The owner picked an entry of a list in the session `of`: what it does is meant for that one, so the window goes
+    /// there first.
+    pub(crate) fn pick(&mut self, of: Option<&str>, does: Does, cx: &mut Context<Self>) {
+        if let Some(of) = of.filter(|of| self.shown_session().is_none_or(|kept| kept.id != *of)) {
+            self.go_there(of, cx);
+            if self.shown_session().is_none_or(|kept| kept.id != of) {
+                return;
+            }
+        }
         match does {
             Does::Runs(line) | Does::Lifts(line) => {
                 self.deliver(format!("/{line}"), Vec::new(), How::Now, cx);
@@ -1332,9 +1372,7 @@ impl GlutWindow {
 
     /// `words` stand in the field again, before what is written there meanwhile.
     pub(super) fn give_back(&mut self, words: String, cx: &mut Context<Self>) {
-        self.in_window(cx, move |view, window, cx| {
-            view.put(&words, "\n", window, cx);
-        });
+        self.changes_field(Due::Gives(words), cx);
     }
 
     /// Writes the beginning of a command into the field: in place of one that stands there, before a message.
@@ -1346,11 +1384,18 @@ impl GlutWindow {
                     .update(cx, |field, cx| field.set_value("", window, cx));
             }
             view.put(&words, "", window, cx);
+            view.vim_writes_on();
         });
     }
 
     /// Puts `words` before what stands in the field, `joint` between them, the cursor after them.
-    fn put(&mut self, words: &str, joint: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn put(
+        &mut self,
+        words: &str,
+        joint: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.input.update(cx, |field, cx| {
             let joint = if field.value().trim().is_empty() {
                 ""
@@ -1454,8 +1499,9 @@ impl GlutWindow {
     /// What the field suggests now, and for what it was found.
     pub(super) fn suggestions(&self, cx: &App) -> (Option<ChatAsk>, Vec<ChatSuggestion>) {
         match (&self.ask, &self.stage) {
-            // What the arrows brought back is not being written: they go on, not through a list.
-            _ if self.brought_back(cx) => (None, Vec::new()),
+            // What the arrows brought back is not being written: they go on, not through a list. Nor is anything while
+            // letters are commands.
+            _ if self.brought_back(cx) || self.vim_commands() => (None, Vec::new()),
             (Some(ask), Stage::Talking(live)) if ask.sign == '/' => (
                 Some(ask.clone()),
                 commands::suggestions(&ask.word, &live.parts.skills),
@@ -1474,6 +1520,10 @@ impl GlutWindow {
     /// What is written in the field changed: what it still expects is worked out anew.
     pub(super) fn typed(&mut self, cx: &mut Context<Self>) {
         let written = self.input.read(cx).value();
+        if self.list_left.as_ref().is_some_and(|left| *left != written) {
+            // The list over the field is another one now: Escape closes that first too.
+            self.list_left = None;
+        }
         let hint = match &self.stage {
             Stage::Talking(live) => {
                 let roles = live.parts.config.agents.list().iter();

@@ -50,6 +50,8 @@ pub struct GateAsk {
     pub request: AskRequest,
     /// The gate's reason in one bounded line (`glut_app::ask::why`).
     pub why: Option<String>,
+    /// What the call would do, where the target alone does not say it (`glut_app::calls::asked`).
+    pub call: Option<String>,
     pub reply: oneshot::Sender<Answer>,
     /// What the Details slab shows beside it.
     pub details: Option<Details>,
@@ -58,6 +60,11 @@ pub struct GateAsk {
 }
 
 impl GateAsk {
+    /// All the card shows as asked about.
+    pub fn about(&self) -> String {
+        glut_app::calls::shown(&self.request, self.call.as_deref())
+    }
+
     pub fn is_plan(&self) -> bool {
         self.request.tool == glut::planning::EXIT_PLAN
     }

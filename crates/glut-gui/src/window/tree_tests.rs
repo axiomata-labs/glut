@@ -347,7 +347,7 @@ fn a_new_session_nobody_wrote_in_takes_its_worktree_with_it(cx: &mut TestAppCont
 fn a_new_session_gets_a_worktree_and_leaves_none_behind_unmade(cx: &mut TestAppContext) {
     let mut place = Place::of("new", cx);
     let project = place.project.clone();
-    place.view(|view, cx| view.new_in_tree(Some(project), cx));
+    place.view(|view, cx| view.new_in_tree(Some(project), String::new(), None, cx));
     let trees = place
         .home
         .canonicalize()

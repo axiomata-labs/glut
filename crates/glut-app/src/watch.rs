@@ -207,19 +207,71 @@ pub fn shown_reason(reason: &str) -> String {
     {
         return tr!(gate_mode, mode = session::mode_label_of(name));
     }
-    if let Some(rule) = reason.strip_prefix("rule ") {
-        return tr!(gate_rule, rule = rule);
-    }
     let Some(asked) = reason.strip_prefix(ALLOWED_ASKED) else {
         return match reason.strip_prefix(REFUSED_ASKED) {
             Some(_) => String::new(),
-            None => reason.to_owned(),
+            None => crate::reasons::told(reason),
         };
     };
-    match asked.strip_prefix(", from now on: ") {
-        Some(what) => tr!(gate_since, what = what),
-        None if asked.is_empty() || asked == ", this once" => tr!(gate_once).to_owned(),
-        None => asked.trim_start_matches(", ").to_owned(),
+    let asked = asked.trim_start_matches(", ");
+    if let Some(what) = asked.strip_prefix("from now on: ") {
+        return tr!(gate_since, what = what);
+    }
+    if let Some(what) = asked.strip_prefix("from now on for the plugin ") {
+        return tr!(gate_since, what = format!("⬡ {what}"));
+    }
+    match asked.strip_prefix("this once") {
+        // Why it could not be kept stands behind it.
+        Some(why) => format!("{}{why}", tr!(gate_once)),
+        None if asked.is_empty() => tr!(gate_once).to_owned(),
+        None => asked.to_owned(),
+    }
+}
+
+/// What a judgement under the call of `row` is about where it is not the call itself — that one goes on whatever is
+/// said here: the host a command wanted to reach, or the language server Glut wanted to start after an edit.
+pub fn beside_the_call(row: &str, tool: &str, target: &str) -> Option<Aside> {
+    let word = || crate::calls::line(target);
+    match tool {
+        NETWORK_TOOL => Some(Aside::Host(word())),
+        "bash" if row != "bash" => {
+            let word = word();
+            let program = word.rsplit('/').next().unwrap_or_default();
+            let name = program.split(' ').next().unwrap_or_default();
+            Some(Aside::Server(name.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// Something judged under a call that is not the call itself, by its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aside {
+    Host(String),
+    Server(String),
+}
+
+impl Aside {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Host(name) | Self::Server(name) => name,
+        }
+    }
+}
+
+/// The gate's word beside a step, in the owner's language: that they allowed it and how far, that they refused it, or
+/// what else refused it — `None` where a rule or the mode let it through, which is not worth a word there.
+pub fn beside(allowed: bool, reason: &str) -> Option<String> {
+    match Verdict::of(allowed, reason) {
+        Verdict::Allowed => reason
+            .starts_with(glut::permissions::JUDGED_READING)
+            .then(|| crate::reasons::told(reason)),
+        Verdict::AskedAllowed => match reason.strip_prefix(ALLOWED_ASKED) {
+            Some("" | ", this once") => Some(tr!(you_allowed).to_owned()),
+            _ => Some(shown_reason(reason)),
+        },
+        Verdict::AskedRefused => Some(tr!(you_refused).to_owned()),
+        Verdict::Refused => Some(shown_reason(reason)),
     }
 }
 
@@ -336,5 +388,17 @@ mod tests {
         });
         assert_eq!((watch.refused, watch.most_repeated()), (0, 0));
         assert_eq!(watch.seen.len(), 5, "the judgements stay for the session");
+    }
+
+    #[test]
+    fn what_a_call_brings_along_is_not_the_call() {
+        let aside = |row, tool, target| beside_the_call(row, tool, target);
+        let host = Aside::Host("example.com:443".into());
+        assert_eq!(aside("bash", NETWORK_TOOL, "example.com:443"), Some(host));
+        let server = Aside::Server("pyright-langserver".into());
+        let line = "/opt/bin/pyright-langserver --stdio";
+        assert_eq!(aside("edit_file", "bash", line), Some(server));
+        assert_eq!(aside("bash", "bash", "rm -r build"), None);
+        assert_eq!(aside("edit_file", "edit_file", "src/a.rs"), None);
     }
 }

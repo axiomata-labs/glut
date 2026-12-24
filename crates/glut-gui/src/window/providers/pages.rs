@@ -615,7 +615,7 @@ impl GlutWindow {
                 _ if signs => row(
                     format!("lacks-{id}"),
                     name,
-                    texts.way_sign_in.to_owned(),
+                    glut_app::texts::t().way_sign_in.to_owned(),
                     (texts.sign_in, true),
                     Box::new(move |view, cx| view.sign_in(to.clone(), cx)),
                     cx,
@@ -625,7 +625,7 @@ impl GlutWindow {
                     name,
                     entry
                         .and_then(|entry| catalog::known(&entry.kind))
-                        .map_or(texts.way_key, way_said)
+                        .map_or(glut_app::texts::t().way_key, way_said)
                         .to_owned(),
                     (texts.key_give, true),
                     Box::new(move |view, cx| {

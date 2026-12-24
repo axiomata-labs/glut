@@ -36,6 +36,8 @@ pub struct Pill {
     pub editor: Option<String>,
     /// The sessions behind the window that work, wait or are done.
     pub behind: Option<Rest>,
+    /// Which of the vi modes the message's field is in, where the owner writes with them (`/vim`).
+    pub vim: Option<glut_app::vi::Mode>,
 }
 
 /// Of the sessions behind the window: how many there are, how the one stands that wants the owner most, and a line on

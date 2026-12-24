@@ -430,7 +430,7 @@ mod tests {
         let text: Vec<String> = shown.iter().map(|line| line.to_string()).collect();
         assert!(text.iter().any(|row| row.contains("step 40")));
         assert!(text.iter().any(|row| row.contains("auto (no sandbox!)")));
-        assert!(text.last().unwrap().contains("build mode"));
+        assert!(text.last().unwrap().contains("builds it in mode"));
         // On a narrow screen every choice stays whole and no row passes the width.
         let modes = ["build".to_owned(), "auto".to_owned(), "ask".to_owned()];
         let shown = lines(&plan, &[], &mut dialog, &modes, true, 50, 14);

@@ -116,6 +116,7 @@ fn gate(
     What::Gate(Box::new(GateAsk {
         request,
         why: why.map(str::to_owned),
+        call: None,
         reply,
         details,
         bare_auto: false,

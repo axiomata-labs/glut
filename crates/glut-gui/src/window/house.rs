@@ -481,7 +481,7 @@ impl GlutWindow {
             .update(cx, |settings, cx| settings.know_itself(looks, newer, cx));
     }
 
-    pub(super) fn show_about(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_about(&mut self, cx: &mut Context<Self>) {
         self.settings
             .update(cx, |settings, cx| settings.show_about(cx));
         self.turn_to(PageKind::Settings, cx);

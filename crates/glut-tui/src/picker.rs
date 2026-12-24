@@ -80,6 +80,8 @@ pub enum Pick {
     SendSecrets(bool),
     /// What a pane asks of the screen, picked (T36a): where a new pane works, how a worktree's pane ends.
     Pane(crate::panes::Request),
+    /// A command run as if typed, without its `/`: a setting's word from its list.
+    Command(String),
     /// A command put into the input for the owner to change before Enter (a new worktree's branch name).
     Input(String),
     /// `/role` (T36c): the role this pane plays from now on; `None` an all-rounder.
@@ -361,6 +363,11 @@ impl Picker {
         self.selected = current
             .and_then(|current| self.shown().iter().position(|item| &item.pick == current))
             .unwrap_or(0);
+    }
+
+    /// Every entry, whatever was typed.
+    pub fn all(&self) -> &[Item] {
+        &self.items
     }
 
     /// The entries whose label or detail holds every word typed, in any case — the usable ones first, in the

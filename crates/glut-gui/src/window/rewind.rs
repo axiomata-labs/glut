@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use glut_app::held::{By, Held};
 use glut_app::text::Tone;
 use glut_app::{rewind, text, tr};
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::*;
 use schimmer::parts::{Dialog, Key, Radio, Radios, grown};
 use schimmer::shell::Palette;
@@ -80,6 +80,54 @@ impl Rewinding {
 }
 
 impl GlutWindow {
+    /// Whether Glut works on the session shown and nothing lies over it: then Escape stops it.
+    fn works_in_sight(&self, cx: &App) -> bool {
+        let runs = matches!(&self.stage, Stage::Talking(live) if live.cancel.is_some() && live.asks.is_empty());
+        runs && self.page == PageKind::Conversation && !self.behind_dialog(cx)
+    }
+
+    /// Escape that nothing which has the keys wanted — a row of the conversation, a key somewhere —: it stops Glut as
+    /// one in the field does. A field of another kind keeps its own. Says whether it did.
+    pub(super) fn stop_left(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let stops = self.is_escape(key)
+            && !self.escape.held
+            && self.works_in_sight(cx)
+            && !window.has_focused_input(cx);
+        if stops {
+            self.stop_here();
+        }
+        stops
+    }
+
+    fn stop_here(&mut self) {
+        (self.list_left, self.escaped) = (None, None);
+        self.stop();
+    }
+
+    /// Escape while Glut works on the session shown stops it, as in the terminal; and whether it did. A list open over
+    /// the field goes first, the next one stops.
+    pub(super) fn stops(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let writes = [&self.input, &self.resting]
+            .into_iter()
+            .any(|field| field.focus_handle(cx).is_focused(window));
+        if !self.works_in_sight(cx) || !(writes || self.focus.is_focused(window)) {
+            return false;
+        }
+        let written = self.input.read(cx).value();
+        if writes && !self.suggestions(cx).1.is_empty() && self.list_left.as_ref() != Some(&written)
+        {
+            self.list_left = Some(written);
+            return false;
+        }
+        self.stop_here();
+        true
+    }
+
     /// Escape with nothing to stop and nothing written: the second in a moment asks how far to go back.
     pub(super) fn escaped(&mut self, cx: &mut Context<Self>) -> bool {
         let Stage::Talking(live) = &self.stage else {

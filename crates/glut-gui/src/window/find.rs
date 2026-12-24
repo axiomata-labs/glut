@@ -105,6 +105,7 @@ impl GlutWindow {
         }
         self.turn_to(PageKind::Conversation, cx);
         self.in_window(cx, move |view, window, cx| {
+            view.reader = None;
             let Some(session) = view.shown_session().map(|kept| kept.id.clone()) else {
                 return;
             };

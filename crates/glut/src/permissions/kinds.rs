@@ -690,6 +690,13 @@ fn publishes(name: &str, args: &[String]) -> bool {
             .is_some_and(|sub| ["run", "test", "bench"].contains(&sub.as_str()));
     !own && args.iter().any(|arg| arg == word)
         || name == "maturin" && args.iter().any(|arg| arg == "upload")
+        // `docker build --push`, and the same as a word of its `--output`.
+        || ["docker", "podman"].contains(&name)
+            && args.iter().any(|arg| {
+                arg.starts_with("--push") && !arg.ends_with("=false")
+                    || arg.contains("push=true")
+                    || arg.contains("type=registry")
+            })
 }
 
 pub(super) fn heavy_words(words: &[String]) -> Option<&'static str> {
@@ -1007,6 +1014,10 @@ mod tests {
             "git restore src/a.rs",
             "find . -delete",
             "cargo publish",
+            "docker buildx build --push -t me/image .",
+            "docker buildx build --push=true -t me/image .",
+            "docker buildx build -o type=image,push=true .",
+            "docker buildx build --output=type=registry .",
             "xargs rm -r",
             "bash -c \"rm -rf x\"",
             "killall Finder",

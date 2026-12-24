@@ -35,6 +35,11 @@ impl Branch {
         self.name.as_deref()
     }
 
+    /// The branch's name as it was last read.
+    pub fn known(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// The working tree's top the branch was last read for (#142): the folder holding the nearest `.git`, a folder or
     /// a worktree's file — two agents with the same one change the same files.
     pub fn tree(&self) -> Option<&Path> {

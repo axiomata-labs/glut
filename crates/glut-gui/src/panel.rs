@@ -34,29 +34,30 @@ use schimmer::parts::{
     ContextMenu, Dialog, Key, MenuItem, Notice, NoticeTone, ScrollArea, SearchField, TextField,
     Toast, show_toast, tip,
 };
-use schimmer::shell::{Palette, Slab, text_scale};
+use schimmer::shell::{Palette, Slab};
 
 use crate::find;
 use crate::folds::Folds;
 use crate::live::{ENDING_LOOK, ENDING_WAIT};
+use crate::row::picked;
+use crate::shelf;
 use crate::texts::{Texts, fill, t};
+use crate::window::Where;
 
 /// The room between the panel's parts, px; around them the slab leaves its own.
 const GAP: f32 = 10.;
-/// The panel's narrowest, and its width until the owner pulls it, px.
-const MIN: f32 = 200.;
-const WIDTH: f32 = 260.;
 /// A row, px: as Lohe's lists draw theirs.
 const ROW_PAD_X: f32 = 10.;
 const ROW_PAD_Y: f32 = 6.;
 const ROW_ROUND: f32 = 8.;
 const ROW_GAP: f32 = 2.;
-/// The ring round the open session while the arrows are on it, px.
-const LIT_RING: f32 = 1.5;
+/// How far the key that deletes a session stands in from its row's corner, px.
+const BIN_IN: f32 = 5.;
 /// How far a project's sessions stand in from its row, px.
 const INDENT: f32 = 12.;
-/// The room over a part's name, px.
+/// The room over a part's name, px, and under one that is folded: what comes next does not hang on it.
 const PART_TOP: f32 = 10.;
+const PART_FOOT: f32 = 6.;
 /// How often a deletion looks whether its hint, which offers to undo, still stands.
 const HINT_LOOK: Duration = Duration::from_secs(1);
 
@@ -69,6 +70,12 @@ pub enum Asked {
         id: String,
         project: PathBuf,
         find: Option<String>,
+    },
+    /// The session of this id, of this project, opened in sight of the window's own.
+    There {
+        id: String,
+        project: PathBuf,
+        way: Where,
     },
     /// A new session in this project.
     NewIn(PathBuf),
@@ -101,6 +108,8 @@ enum Act {
     Stop,
     /// While the window holds it: nobody else can go on with it until then.
     Close,
+    /// Beside or under the window's own.
+    There(Where),
     Rename,
     Pin,
     /// In a worktree of Glut's: another session there, its work taken over, the worktree removed.
@@ -110,7 +119,9 @@ enum Act {
     Delete,
 }
 
-const ACTS: [Act; 8] = [
+const ACTS: [Act; 10] = [
+    Act::There(Where::Beside),
+    Act::There(Where::Under),
     Act::Stop,
     Act::Close,
     Act::Rename,
@@ -605,25 +616,26 @@ impl SessionsPanel {
         on_fold: impl Fn(bool, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> Slab {
-        // Larger names want more room.
-        let scale = text_scale(cx);
-        Slab::new("sessions", panel.clone())
-            .min(MIN * scale)
-            .grow(0.)
-            .width(Some(WIDTH * scale))
-            .folds(t().page_sessions)
-            .folded(folded)
-            .on_fold(on_fold)
+        let name = t().page_sessions;
+        shelf::slab("sessions", name, panel.clone(), folded, on_fold, cx)
     }
 
-    /// The panel's head: the key for a new project.
-    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex().child(
-            Key::new("project-new", t().project_new)
-                .quiet()
-                .icon(IconName::FolderPlus)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::NewProject))),
-        )
+    /// The panel's head: the keys for a new project and for a new session in the open one.
+    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let texts = t();
+        let project = Key::icon_only("project-new", IconName::FolderPlus, texts.project_new)
+            .small()
+            .quiet()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::NewProject)));
+        let mut keys = vec![project.into_any_element()];
+        if let Some(open) = self.project.clone() {
+            let session = Key::icon_only("session-new", IconName::Plus, texts.session_new)
+                .small()
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Asked::NewIn(open.clone()))));
+            keys.push(session.into_any_element());
+        }
+        let name = SharedString::from(texts.page_sessions);
+        shelf::head(&name, keys, &Palette::of(cx))
     }
 
     /// The sessions of `project` in their parts, each part's head with its fold — or all of them open, where a search
@@ -715,6 +727,7 @@ impl SessionsPanel {
             .gap(px(4.))
             .px(px(ROW_PAD_X))
             .pt(px(PART_TOP))
+            .when(!open, |head| head.pb(px(PART_FOOT)))
             .text_xs()
             .text_color(p.quiet)
             .when(!searched, |head| {
@@ -737,7 +750,7 @@ impl SessionsPanel {
             )
             .child(name.clone())
             .child(format!("· {}", entries.len()))
-            .children(folded.and_then(|state| state.sign(p, false)));
+            .children(folded.and_then(|state| state.sign(p)));
         let ids = self.deletable(entries);
         if ids.is_empty() {
             return head.into_any_element();
@@ -794,6 +807,7 @@ impl SessionsPanel {
         let texts = t();
         let shown = self.runs.shown.as_ref();
         let chosen = shown.is_some_and(|shown| shown.id == entry.id);
+        let seen = self.runs.beside.contains(&entry.id);
         let state = self.runs.state_of(&entry.id);
         let (stops, closes) = (self.runs.stops(&entry.id), self.runs.closes(&entry.id));
         let other = entry
@@ -814,14 +828,19 @@ impl SessionsPanel {
             .chain(snippet.as_deref())
             .collect::<Vec<_>>()
             .join(", ");
-        let ink = if chosen { p.chosen_ink } else { p.ink };
+        let ink = if chosen { p.card_ink } else { p.ink };
         let id = entry.id.clone();
         let group = SharedString::from(format!("session-row-{id}"));
         // Neither a pinned one nor one open elsewhere shows the bin (P4): those stay.
         let bin = (!entry.pinned && other.is_none()).then(|| {
             let id = id.clone();
+            // Over the end of the name, which has the whole row until then.
             div()
-                .flex_none()
+                .absolute()
+                .top(px(BIN_IN))
+                .right(px(BIN_IN))
+                .rounded_full()
+                .bg(p.card)
                 .opacity(0.)
                 .group_hover(group.clone(), |bin| bin.opacity(1.))
                 .child(
@@ -854,20 +873,14 @@ impl SessionsPanel {
             .py(px(ROW_PAD_Y))
             .rounded(px(ROW_ROUND))
             .cursor_pointer()
-            .when(chosen, |row| row.bg(p.chosen))
+            .border_1()
+            .border_color(transparent_black())
+            .when(chosen, |row| picked(row, p))
             .when(!chosen, |row| row.hover(|row| row.bg(p.well)))
-            .when(lit && !chosen, |row| row.bg(p.well))
-            // The open one has its ground already: a ring says that the arrows are on it.
-            .when(lit && chosen, |row| {
-                row.shadow(vec![BoxShadow {
-                    color: p.quiet,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(LIT_RING),
-                    inset: false,
-                }])
-            })
-            .focus_visible(|row| row.bg(p.well))
+            .when((lit || seen) && !chosen, |row| row.bg(p.well))
+            // The open one has its ground already: its edge says that the arrows are on it.
+            .when(lit && chosen, |row| row.border_color(p.quiet))
+            .focus_visible(|row| row.border_color(p.ink))
             .tooltip(tip(about(&entry, &title)))
             .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                 cx.emit(if event.click_count() == 2 {
@@ -881,25 +894,21 @@ impl SessionsPanel {
                 });
             }))
             .child(
-                h_flex()
-                    .gap(px(6.))
-                    .children(state.sign(p, chosen))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(ink)
-                            .when(chosen, |name| name.font_weight(FontWeight::SEMIBOLD))
-                            .child(title),
-                    )
-                    .children(bin),
+                h_flex().gap(px(6.)).children(state.sign(p)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(ink)
+                        .when(chosen, |name| name.font_weight(FontWeight::MEDIUM))
+                        .child(title),
+                ),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(if chosen { p.chosen_ink } else { p.quiet })
+                    .text_color(if chosen { p.card_quiet } else { p.quiet })
                     .child(
                         h_flex()
                             .gap(px(8.))
@@ -924,6 +933,7 @@ impl SessionsPanel {
             .filter(|act| match act {
                 Act::Stop => stops,
                 Act::Close => closes,
+                Act::There(_) => !chosen && !seen,
                 Act::NewHere | Act::TakeTree | Act::DropTree => tree,
                 _ => true,
             })
@@ -931,6 +941,12 @@ impl SessionsPanel {
         let items = acts.clone().into_iter().map(|act| match act {
             Act::Stop => MenuItem::new(texts.session_stop).icon(IconName::CircleStop),
             Act::Close => MenuItem::new(texts.close_yes).icon(IconName::Close),
+            Act::There(Where::Beside) => {
+                MenuItem::new(texts.session_beside).icon(IconName::PanelRight)
+            }
+            Act::There(Where::Under) => {
+                MenuItem::new(texts.session_under).icon(IconName::PanelBottom)
+            }
             Act::Rename => MenuItem::new(texts.session_rename).icon(IconName::Pencil),
             Act::Pin if entry.pinned => MenuItem::new(texts.session_unpin).icon(IconName::PinOff),
             Act::Pin => MenuItem::new(texts.session_pin).icon(IconName::Pin),
@@ -944,13 +960,10 @@ impl SessionsPanel {
                 .grave()
                 .divided(),
         });
-        let row = if lit {
-            row.relative().child(self.jump())
-        } else {
-            row
-        };
+        let row = row.relative().children(bin);
+        let row = if lit { row.child(self.jump()) } else { row };
         let panel = cx.entity().downgrade();
-        let (id, pinned) = (entry.id, entry.pinned);
+        let (id, pinned, of) = (entry.id, entry.pinned, project.to_owned());
         ContextMenu::new(SharedString::from(format!("session-menu-{id}")), row, items)
             .on_take(move |item, _, cx| {
                 let Some(act) = acts.get(item) else {
@@ -960,6 +973,11 @@ impl SessionsPanel {
                     .update(cx, |panel, cx| match act {
                         Act::Stop => cx.emit(Asked::Stop(id.clone())),
                         Act::Close => cx.emit(Asked::Close(id.clone())),
+                        Act::There(way) => cx.emit(Asked::There {
+                            id: id.clone(),
+                            project: of.clone(),
+                            way: *way,
+                        }),
                         Act::Rename => cx.emit(Asked::Rename(id.clone())),
                         Act::Pin => panel.pin(&id, !pinned, cx),
                         Act::NewHere => cx.emit(Asked::NewHere(cwd.clone())),
@@ -1103,7 +1121,7 @@ impl Render for SessionsPanel {
             .gap(px(GAP))
             .child(self.head(cx))
             .child(SearchField::new(&self.search, t().sessions_search))
-            .child(div().flex_1().min_h_0().child(list))
+            .child(shelf::outset(list))
     }
 }
 

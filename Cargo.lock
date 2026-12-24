@@ -2797,7 +2797,6 @@ dependencies = [
 name = "glut-tui"
 version = "0.2.1"
 dependencies = [
- "axiomata-files",
  "chrono",
  "clap",
  "crossterm",
@@ -2806,7 +2805,6 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "rustix",
- "serde",
  "serde_json",
  "tokio",
  "tree-sitter",
@@ -7642,13 +7640,14 @@ dependencies = [
 
 [[package]]
 name = "schimmer"
-version = "0.4.6"
+version = "0.4.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2273cf42e04baca09ac2e1a51b9c81cc359051c732ed3d993ed9953a593f4f06"
+checksum = "e91d8e98ddb9f027bdfc87d75e671f176cc2c04d5415f1821815894c1aedae9c"
 dependencies = [
  "anyhow",
  "chrono",
  "gpui-kit",
+ "icu_normalizer",
  "markdown",
  "objc2 0.6.5",
  "objc2-core-foundation",

@@ -15,8 +15,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
 use schimmer::parts::{
-    Chip, Choice, Disclosure, DropdownKey, Form, FormField, Key, MenuItem, Notice, NoticeTone,
-    NumberField, Picker, SectionHeading, TextArea, TextField, TimeField, grown,
+    Card, Chip, Choice, Disclosure, DropdownKey, Form, FormField, Key, MenuItem, Notice,
+    NoticeTone, NumberField, Picker, SectionHeading, TextArea, TextField, TimeField, grown,
 };
 
 use crate::panel;
@@ -273,8 +273,8 @@ impl GlutWindow {
             .w_full()
             .gap(px(GAP))
             .child(SectionHeading::new("plan-form-title", title))
-            .child(Form::new("plan-form").fields(fields).labels_beside(None))
-            .child(more)
+            .child(Card::new().child(Form::new("plan-form").fields(fields).labels_beside(None)))
+            .child(Card::new().child(more))
             .children(wrong)
             // A menu open over the form hears Escape itself, and it ends there.
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {

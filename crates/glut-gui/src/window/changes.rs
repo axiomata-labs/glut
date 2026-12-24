@@ -16,22 +16,21 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::parts::{
-    Change, Check, DiffRow, DiffView, DiffWords, HunkAction, Key, Notice, NoticeTone, ScrollArea,
-    Tabs, TabsLook, TextField, grown,
+    Change, Check, DiffRow, DiffView, DiffWords, HunkAction, Key, Notice, NoticeTone, Tabs,
+    TabsLook, TextField, grown,
 };
-use schimmer::shell::{Palette, Slab, text_scale};
+use schimmer::shell::{Palette, Slab};
 
 use super::commands::{How, Question};
-use super::{GAP, GlutWindow, PAD, PILL_ROOM, PageKind, Stage, centred, mono_of};
+use super::{GAP, GlutWindow, PAD, PageKind, Stage, foot_room, mono_of};
+use crate::blank::{blank, waits};
 use crate::changes::{self, Among, Changes, File, Of, State, Writing};
 use crate::live::{Back, Live, Putting, Undo, Work};
-use crate::row::{ROW_GAP, ROW_PAD_X, Row};
+use crate::row::{ROW_GAP, ROW_PAD_X, Row, emblem};
+use crate::shelf::Shelf;
 use crate::texts::{fill, t};
 use crate::{diffs, look};
 
-/// The files' slab: its narrowest and its usual width, px.
-const SIDE_MIN: f32 = 200.;
-const SIDE_WIDTH: f32 = 280.;
 /// The room of the sign before a file's name, px.
 const SIGN: f32 = 14.;
 /// The most cells of the owner's message a line names a change by.
@@ -148,11 +147,11 @@ impl GlutWindow {
         cx.notify();
     }
 
-    /// The files' slab beside the page.
+    /// The files' shelf beside the page.
     pub(super) fn changes_side(&self, cx: &mut Context<Self>) -> Slab {
         let (texts, palette) = (t(), Palette::of(cx));
         let view = cx.entity().downgrade();
-        let changes = &self.changes;
+        let (changes, line) = (&self.changes, self.changes.list.line());
         let (picking, folding) = (view.clone(), view.clone());
         let chosen = match changes.of {
             Of::Turn => 0,
@@ -178,6 +177,7 @@ impl GlutWindow {
                     .text_xs()
                     .text_color(palette.quiet)
                     .child(fill(texts.changes_more, &[("n", &count)]))
+                    .into_any_element()
             })
         };
         let all = changes.files().len();
@@ -189,13 +189,14 @@ impl GlutWindow {
             .map(|(file, at)| {
                 let (name, about) = parted(&file.diff.path);
                 let counts = file.diff.added_removed();
-                let state = if file.diff.created {
-                    Some(texts.changes_new)
+                let (state, icon) = if file.diff.created {
+                    (Some(texts.changes_new), IconName::FilePlus)
                 } else if file.diff.deleted {
-                    Some(texts.changes_gone)
+                    (Some(texts.changes_gone), IconName::Trash)
                 } else {
-                    None
+                    (None, IconName::FileText)
                 };
+                let shown = changes.chosen().is_some_and(|(chosen, _)| chosen == at);
                 let seen = changes.is_seen(file);
                 let spoken = [
                     Some(text::clean(&file.diff.path)),
@@ -217,19 +218,21 @@ impl GlutWindow {
                         cx.notify();
                     },
                 )
+                .sign(emblem(icon, shown, &palette))
                 .about(about)
                 .spoken(spoken.into_iter().flatten().collect::<Vec<_>>().join(", "))
                 .seen(seen)
-                .chosen(changes.chosen().is_some_and(|(chosen, _)| chosen == at))
+                .chosen(shown)
+                .within(&line)
                 .child(counted(counts, &palette))
                 .children(seen.then(|| {
                     svg()
                         .flex_none()
                         .size(grown(SIGN))
-                        .mt(grown(2.))
                         .path(IconName::Check.path())
                         .text_color(palette.quiet)
                 }))
+                .into_any_element()
             });
         let chosen_step = changes.steps.iter().position(|step| match &changes.of {
             Of::Step(of) => of == step,
@@ -248,70 +251,47 @@ impl GlutWindow {
                 &view,
                 move |view, cx| view.show_changes(of.clone(), cx),
             )
+            .sign(emblem(IconName::Footprints, chosen, &palette))
             .spoken(format!("{name}, {about}"))
             .about(about)
             .chosen(chosen)
+            .within(&line)
+            .into_any_element()
         });
-        let heading = |words: &'static str| {
-            div()
-                .px(grown(ROW_PAD_X))
-                .pt(grown(ROW_GAP))
-                .text_xs()
-                .text_color(palette.quiet)
-                .child(words)
+        let named = |name: &str, count: usize| format!("{name} · {count}");
+        let on_fold = move |folded, _: &mut Window, cx: &mut App| {
+            folding
+                .update(cx, |view, cx| {
+                    view.changes.folded = Some(folded);
+                    cx.notify();
+                })
+                .ok();
         };
-        let list = v_flex()
-            .w_full()
-            .gap(grown(2.))
-            .when(!changes.files().is_empty(), |list| {
-                list.child(heading(texts.changes_files))
-            })
-            .children(over)
-            .children(files)
-            .children(under)
-            .when(!changes.steps.is_empty(), |list| {
-                list.child(heading(texts.changes_steps))
-            })
-            .children(newer)
-            .children(steps)
-            .children(older);
-        let content = v_flex()
-            .size_full()
-            .gap(px(GAP))
-            .py(px(PAD))
-            .child(scope)
-            .child(div().flex_1().min_h_0().child(ScrollArea::new(
-                "changes-list",
-                texts.changes_files,
-                list,
-            )));
-        let scale = text_scale(cx);
-        Slab::new("changes-side", content)
-            .min(SIDE_MIN * scale)
-            .grow(0.)
-            .width(Some(SIDE_WIDTH * scale))
-            .folds(texts.changes_files)
-            .folded(changes.folded.unwrap_or(self.narrow))
-            .on_fold(move |folded, _, cx| {
-                folding
-                    .update(cx, |view, cx| {
-                        view.changes.folded = Some(folded);
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        Shelf::new("changes-side", texts.page_changes, &changes.list)
+            .tools(scope)
+            .group(
+                named(texts.changes_files, all),
+                over.into_iter().chain(files).chain(under),
+                &palette,
+            )
+            .group(
+                named(texts.changes_steps, changes.steps.len()),
+                newer.into_iter().chain(steps).chain(older),
+                &palette,
+            )
+            .slab(changes.folded.unwrap_or(self.narrow), on_fold, cx)
     }
 
     /// The page: the chosen file's change.
     pub(super) fn changes_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let texts = t();
         if self.changes_of().is_none() {
-            return centred(texts.changes_no_session);
+            return blank(IconName::FileDiff, texts.changes_no_session);
         }
         let rows = self.changes.lay_out();
         let shown = match &self.changes.state {
-            State::Reading => centred(texts.changes_reading),
-            State::Nothing(why) => centred(why.clone()),
+            State::Reading => waits("changes-reading", texts.changes_reading, cx),
+            State::Nothing(why) => blank(IconName::FileDiff, why.clone()),
             State::Found(_) => match self.changes.chosen() {
                 Some((at, file)) => v_flex()
                     .size_full()
@@ -326,14 +306,16 @@ impl GlutWindow {
                             .child(self.file_change(at, file, rows, cx)),
                     )
                     .into_any_element(),
-                None => centred(texts.changes_same),
+                None => blank(IconName::FileDiff, texts.changes_same),
             },
         };
+        let foot = self.changes_foot(cx);
+        let room = foot_room(!foot.is_empty()).max(GAP);
         // The slab has its own edge, and the pill lies on it: a low window has no more to give away.
         let (pad, room) = if self.low {
-            (0., PILL_ROOM / 2.)
+            (0., room / 2.)
         } else {
-            (PAD, PILL_ROOM)
+            (PAD, room)
         };
         let page = v_flex()
             .size_full()
@@ -342,7 +324,7 @@ impl GlutWindow {
             .pb(px(room))
             .gap(px(GAP))
             .child(div().flex_1().min_h_0().child(shown))
-            .children(self.changes_foot(cx));
+            .children(foot);
         look::reading(page, cx).into_any_element()
     }
 
@@ -557,7 +539,7 @@ impl GlutWindow {
             .as_ref()
             .filter(|_| file.diff.hunks.is_empty())
         {
-            return centred(text::clean(why));
+            return blank(IconName::FileText, text::clean(why));
         }
         let changes = &self.changes;
         let view = cx.entity().downgrade();
@@ -862,6 +844,7 @@ impl GlutWindow {
     pub(super) fn go_file(&mut self, forward: bool, cx: &mut Context<Self>) {
         if let Some(to) = self.changes.beside(forward) {
             self.changes.choose(to);
+            self.changes.list.follow();
             cx.notify();
         }
     }

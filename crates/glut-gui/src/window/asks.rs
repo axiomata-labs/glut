@@ -189,6 +189,11 @@ impl GlutWindow {
         }
     }
 
+    /// Whether something stands before the owner that waits for an answer.
+    pub(super) fn asks_now(&self) -> bool {
+        self.asked_now().is_some()
+    }
+
     /// A press of the mouse began on the card: whether it `counts`, the window being in front already.
     pub(crate) fn press_began(&mut self, counts: bool) {
         self.pressed = counts.then(Instant::now);
@@ -553,7 +558,7 @@ impl GlutWindow {
 
     /// A key came that answers nothing: too early, held, or one of a message typed on without looking. The card's time
     /// starts anew, so an answer always follows a moment without typing.
-    fn typed_on(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn typed_on(&mut self, cx: &mut Context<Self>) {
         match &mut self.stage {
             Stage::Trusting { settle, .. } => settle.restart(),
             Stage::Talking(live) => live.asks.restart(),
@@ -732,6 +737,7 @@ impl GlutWindow {
             };
             self.reading.wants(wanted);
         }
+        let reads = self.reads_blocks(window);
         let standing = match &mut self.stage {
             Stage::Trusting { settle, .. } => Some(settle),
             Stage::Talking(live) if self.page == PageKind::Conversation => {
@@ -750,8 +756,9 @@ impl GlutWindow {
                 }
             });
         }
-        // What had the keys went with the card before, or never was in this window.
-        let lost = !self.focus.contains_focused(window, cx);
+        // What had the keys went with the card before, or never was in this window. Whoever reads the conversation with
+        // them keeps them: the next `j` there would be a yes here. ⎋ goes on to the card.
+        let lost = !self.focus.contains_focused(window, cx) && !reads;
         if let Some(settle) = standing {
             settle.shown();
             if covered == Covered::Keys {

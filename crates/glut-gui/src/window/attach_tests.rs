@@ -28,7 +28,7 @@ impl Opened<'_> {
         self.visual.run_until_parked();
     }
 
-    fn drops(&mut self, paths: &[PathBuf]) {
+    pub(super) fn drops(&mut self, paths: &[PathBuf]) {
         let field = self.visual.debug_bounds("field").expect("the field");
         let position = field.center() - point(px(0.), px(80.));
         self.visual.simulate_event(FileDropEvent::Entered {

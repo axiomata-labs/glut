@@ -195,6 +195,17 @@ pub fn way(known: &catalog::Known) -> Way {
     }
 }
 
+/// The way to `known` in the owner's language, for a list to pick from.
+pub fn way_said(known: &catalog::Known) -> &'static str {
+    match way(known) {
+        Way::Key(_) if known.plan != Plan::None => tr!(way_plan_key),
+        Way::Key(true) => tr!(way_key_or_sign_in),
+        Way::Key(false) => tr!(way_key),
+        Way::SignIn => tr!(way_sign_in),
+        Way::Here => tr!(way_here),
+    }
+}
+
 /// The models provider `id` offers, asked of it now and kept; where it does not answer, the list kept before.
 ///
 /// # Errors

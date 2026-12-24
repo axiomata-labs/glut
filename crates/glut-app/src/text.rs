@@ -340,7 +340,10 @@ pub fn glut_note(event: &Event) -> Option<(String, Tone)> {
             Tone::Quiet,
         ),
         Event::Error { message } => (message.clone(), Tone::Fault),
-        Event::ModeChanged { mode, .. } => (tr!(mode_now, mode = mode).to_string(), Tone::Fine),
+        Event::ModeChanged { mode, .. } => (
+            tr!(mode_now, mode = crate::session::mode_label_of(mode)).to_string(),
+            Tone::Fine,
+        ),
         _ => return None,
     })
 }

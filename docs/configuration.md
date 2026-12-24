@@ -561,15 +561,16 @@ cleans now; `--dry-run` only counts; `--json` writes the report for a program.
 
 ## prefs.json
 
-`~/.glut/prefs.json` holds the terminal UI's preferences. Every key is written by a slash command; keys Glut does not
-know are kept as they are.
+`~/.glut/prefs.json` holds the preferences of the terminal UI and of Glut's window. Every key is written by a slash
+command or in the window's settings; keys Glut does not know are kept as they are.
 
 | Key | Type | Default | Meaning | Command |
 |---|---|---|---|---|
-| `editor` | string | none | How a file opens at a line: `nvim +{line} {file}` | `/editor` |
+| `editor` | string | none | How a file, or the message, opens: `nvim +{line} {file}` | `/editor`; the window's settings |
+| `terminal` | string | the first found | The terminal the window opens an editor without one in | the window's settings |
 | `thinking` | string | `folded` | `off`, `folded` or `open` | `/thinking`, Ctrl+T |
 | `panel` | boolean | — | Side panel shown | `/panel`, Ctrl+B |
-| `vi` | boolean | `false` | Edit the input the vi way | `/vim` |
+| `vi` | boolean | `false` | Edit the input the vi way, in the terminal and the window | `/vim`; the window's settings |
 | `footer` | string | guessed | `powerline` or `plain` | `/footer` |
 | `cache` | string | `ping` | `ping`, `1h` (Anthropic's hour) or `off` | `/cache` |
 | `images` | string | `inline` | `inline`, `blocks` or `off` | `/images` |
@@ -859,7 +860,7 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 | `sessions.d/` | Sockets through which Glut windows talk to each other |
 | `ide/` | `<port>.json` files left by editor plugins |
 | `locks/` | Locks for renewing a subscription's sign-in |
-| `tmp/` | Temporary files, such as a message edited in your editor |
+| `tmp/` | Messages written in your editor: gone once it closes, one left behind after a week |
 | `agent-host-id` | A random id of this machine towards OpenAI, for the ChatGPT sign-in |
 | `cleaned`, `clean.lock` | When the last clean ended; one clean at a time |
 

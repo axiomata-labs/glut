@@ -9,7 +9,7 @@ use glut::Message;
 use glut::images::Image;
 use glut::snapshot::Snapshots;
 use glut_app::store::{Mark, Session};
-use gpui_kit::{Focusable as _, Modifiers, TestAppContext};
+use gpui_kit::{Focusable as _, Modifiers, TestAppContext, px};
 
 use super::card_tests::{Opened, settle};
 use super::commands::Question;
@@ -196,6 +196,66 @@ impl Opened<'_> {
             .simulate_click(key.center(), Modifiers::default());
         self.visual.run_until_parked();
     }
+}
+
+/// ↑ and ↓ in a list longer than the window, and the keys that go to the next file, take the list along.
+#[gpui_kit::test]
+fn a_long_list_goes_along_with_the_keys(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    opened.sized(1100., 420.);
+    opened.view.update(opened.visual, |view, cx| {
+        view.page = PageKind::Settings;
+        cx.notify();
+    });
+    opened.visual.run_until_parked();
+    let in_sight = |opened: &mut Opened, row: &'static str| {
+        let at = opened.visual.debug_bounds(row).expect(row);
+        at.top() >= px(0.) && at.bottom() <= px(420.)
+    };
+    assert!(!in_sight(&mut opened, "settings-about"), "a low window");
+    opened.clicks("settings-providers");
+    for _ in 0..7 {
+        opened.strikes("down");
+    }
+    assert!(in_sight(&mut opened, "settings-about"));
+    for _ in 0..7 {
+        opened.strikes("up");
+    }
+    assert!(in_sight(&mut opened, "settings-providers"));
+
+    let of = |name: usize| {
+        let name = format!("{name:02}.rs");
+        format!(
+            "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-one\n+two\n"
+        )
+    };
+    let diffs = glut_app::review::parse(&(0..30).map(of).collect::<String>());
+    let files = diffs.into_iter().map(|diff| crate::changes::File {
+        shown: glut_app::review::pieces(&diff, None),
+        diff,
+    });
+    let found = crate::changes::Found {
+        since: "fix it".into(),
+        files: files.collect(),
+        cut: false,
+    };
+    opened.view.update(opened.visual, |view, cx| {
+        view.turn_to(PageKind::Changes, cx)
+    });
+    opened.visual.run_until_parked();
+    opened.view.update(opened.visual, |view, cx| {
+        view.changes.state = crate::changes::State::Found(found);
+        cx.notify();
+    });
+    opened.visual.run_until_parked();
+    assert!(!in_sight(&mut opened, "changed-file-20"));
+    for _ in 0..20 {
+        opened
+            .view
+            .update(opened.visual, |view, cx| view.go_file(true, cx));
+        opened.visual.run_until_parked();
+    }
+    assert!(in_sight(&mut opened, "changed-file-20"));
 }
 
 #[gpui_kit::test]
@@ -390,8 +450,8 @@ fn the_files_go_back_to_before_a_step_only_after_a_yes(cx: &mut TestAppContext) 
 fn escape_twice_goes_back_and_what_is_cut_off_stays(cx: &mut TestAppContext) {
     let (mut opened, folder) = changed(cx);
     opened.writes("");
-    opened.visual.simulate_keystrokes("escape escape");
-    opened.visual.run_until_parked();
+    opened.strikes("escape");
+    opened.strikes("escape");
     assert_eq!(opened.told(), "list Rewind to before which message?");
     opened.presses_the_key("entry");
     assert!(opened.asks_to_go_back());
