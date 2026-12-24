@@ -576,7 +576,10 @@ fn a_folder_beside_is_added_by_the_dialog_and_taken_away_from_the_list(cx: &mut 
     std::fs::create_dir_all(&beside).expect("a folder");
     let mut opened = Opened::talking(cx);
     let id = opened.view.update(opened.visual, |view, cx| {
-        let live = super::team_tests::live_in(glut::Mode::Default);
+        let mut live = super::team_tests::live_in(glut::Mode::Default);
+        // Not the temporary folder itself: the one beside it lies in there on Linux.
+        let parts = Arc::get_mut(&mut live.parts).expect("its own");
+        parts.config.cwd = scratch("works-here");
         let id = live.kept.id.clone();
         view.stage = Stage::Talking(Box::new(live));
         cx.notify();

@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use glut_app::text::text_width;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use schimmer::parts::{Kbd, Key, grown, words};
@@ -258,31 +259,31 @@ impl GlutWindow {
                 .children(keys.iter().map(|key| Kbd::new(*key)))
                 .children(word(said))
         });
-        let close = Key::new("blocks-end", texts.blocks_end)
+        let close = match fits {
+            true => Key::new("blocks-end", texts.blocks_end),
+            false => Key::icon_only("blocks-end", IconName::Close, texts.blocks_end),
+        };
+        let close = close
             .quiet()
             .small()
             .on_click(cx.listener(|view, _, _, cx| view.read_blocks(cx)));
+        let gap = if fits { KEYS_GAP } else { KEYS_GAP / 2. };
         let bar = h_flex()
             .debug_selector(|| "reader".into())
             .track_focus(&reader.focus)
             .w_full()
             .max_w(grown(READING_WIDTH))
-            .gap(grown(KEYS_GAP))
+            .gap(grown(gap))
             .text_sm()
             .text_color(quiet)
-            .child(div().flex_none().child(words("blocks-at", count)))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap(grown(KEYS_GAP))
-                    .children(keys),
-            )
+            // Narrower still, how far one is gives way: the keys stand whole.
+            .child(div().min_w_0().truncate().child(words("blocks-at", count)))
+            .child(h_flex().flex_none().gap(grown(gap)).children(keys))
             .child(
                 h_flex()
                     .debug_selector(|| "reader-end".into())
                     .flex_none()
+                    .ml_auto()
                     .gap(grown(WORD_GAP))
                     .child(Kbd::new("escape"))
                     .child(close),

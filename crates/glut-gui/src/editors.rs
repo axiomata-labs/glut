@@ -306,7 +306,7 @@ fn quoted(word: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -319,12 +319,25 @@ mod tests {
         home
     }
 
+    /// A program at `path` that does `does`. A process of its own writes it: one this process had open would stay so in
+    /// whatever another test starts meanwhile, and Linux runs no file that is open to be written.
+    pub fn runnable(path: &Path, does: &str) {
+        let wrote = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\n%s\n' \"$2\" > \"$1\" && chmod 700 \"$1\"",
+                "sh",
+            ])
+            .arg(path)
+            .arg(does)
+            .status();
+        assert!(wrote.expect("a shell").success(), "{}", path.display());
+    }
+
     /// An editor that runs `does` on the file, called `name`, with a blank and a quote in its path.
     fn editor(home: &Path, name: &str, does: &str) -> String {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = home.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{does}\n")).expect("written");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("runs");
+        runnable(&path, does);
         path.display().to_string()
     }
 

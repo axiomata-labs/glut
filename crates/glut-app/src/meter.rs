@@ -34,7 +34,7 @@ impl Turn {
     /// Tokens a second the model wrote at this turn; `None` where nothing streamed.
     pub fn rate(&self) -> Option<f64> {
         let seconds = self.writing.as_secs_f64();
-        (self.written > 0 && seconds > 0.05).then(|| self.written as f64 / seconds)
+        (self.written > 0 && seconds > 0.05).then_some(self.written as f64 / seconds)
     }
 }
 
@@ -73,7 +73,7 @@ impl Meter {
     pub fn live_rate(&self) -> Option<f64> {
         let (since, chars) = self.streaming?;
         let seconds = since.elapsed().as_secs_f64();
-        (seconds > 0.3 && chars > 0).then(|| chars as f64 / CHARS_PER_TOKEN / seconds)
+        (seconds > 0.3 && chars > 0).then_some(chars as f64 / CHARS_PER_TOKEN / seconds)
     }
 
     /// The speed of the last turn that streamed.

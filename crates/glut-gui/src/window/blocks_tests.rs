@@ -9,7 +9,7 @@ use gpui_kit::{TestAppContext, point, px};
 
 use super::card_tests::{Opened, scratch, settle};
 use super::team_tests::live_in;
-use super::{PageKind, Stage};
+use super::{LEAST, PageKind, Stage};
 use crate::look;
 use crate::overview::Tab;
 
@@ -187,10 +187,15 @@ fn after_a_click_into_the_conversation_the_keys_do_what_they_did(cx: &mut TestAp
     opened.visual.simulate_input("ello");
     assert_eq!(opened.typed().to_lowercase(), "hello");
 
-    // So does a sign that takes ⌥ on the owner's keyboard.
+    // So does a sign that takes ⌥ on the owner's keyboard; elsewhere Alt writes nothing.
     opened.clicks_at(talk);
     opened.strikes("alt-l->@");
-    assert_eq!(opened.typed().to_lowercase(), "hello@");
+    let after = if cfg!(target_os = "macos") {
+        "hello@"
+    } else {
+        "hello"
+    };
+    assert_eq!(opened.typed().to_lowercase(), after);
     opened.writes("hello");
 
     // The space bar goes on with the words begun, and begins none.
@@ -266,13 +271,14 @@ fn the_thinking_is_told_where_none_is_in_sight(cx: &mut TestAppContext) {
 fn the_bar_of_the_reading_leaves_out_its_words_before_its_keys(cx: &mut TestAppContext) {
     let mut opened = Opened::talking(cx);
     opened.talks_of_all();
-    for (width, words) in [(1600., true), (700., false)] {
+    for (width, words) in [(1600., true), (700., false), (LEAST.0, false)] {
         opened.sized(width, 760.);
         opened.strikes_with("r");
         let bar = opened.visual.debug_bounds("reader").expect("the bar");
         let copy = opened.visual.debug_bounds("reader-c").expect("the key");
         let end = opened.visual.debug_bounds("reader-end").expect("the end");
         assert!(bar.left() < copy.left() && copy.right() <= end.left());
+        assert!(end.right() <= bar.right(), "{width}");
         assert_eq!(copy.size.width > px(40.), words, "{width}");
         opened.strikes("escape");
     }

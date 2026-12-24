@@ -1,7 +1,6 @@
 //! The message in the owner's own editor, in a real window of GPUI's: the editors here are little scripts, so nothing
 //! of the owner's opens.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
 use glut_app::prefs;
@@ -10,6 +9,7 @@ use gpui_kit::{Focusable as _, TestAppContext, point, px};
 use super::PageKind;
 use super::card_tests::Opened;
 use super::writing::LOOK;
+use crate::editors::tests::runnable;
 use crate::panel::Asked;
 use crate::settings::AskedWriting;
 
@@ -34,8 +34,7 @@ impl Opened<'_> {
         let go = home.join("go");
         let path = home.join("code");
         let waits = waits_for(&go);
-        std::fs::write(&path, format!("#!/bin/sh\n{waits}\n{does}\n")).expect("written");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("runs");
+        runnable(&path, &format!("{waits}\n{does}"));
         prefs::set_editor(&home, &path.display().to_string()).expect("kept");
     }
 
@@ -59,8 +58,7 @@ impl Opened<'_> {
         let (path, saved, go) = (home.join("code"), home.join("saved"), home.join("go"));
         let waits = waits_for(&go);
         let saves = format!("echo '{text}' > \"$2\"; touch '{}'", saved.display());
-        std::fs::write(&path, format!("#!/bin/sh\n{saves}\n{waits}\n")).expect("written");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("runs");
+        runnable(&path, &format!("{saves}\n{waits}"));
         prefs::set_editor(&home, &path.display().to_string()).expect("kept");
         self.writes(given);
         self.strikes(WRITE);

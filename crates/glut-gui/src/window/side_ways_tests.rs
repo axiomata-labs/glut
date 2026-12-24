@@ -428,6 +428,9 @@ fn a_new_one_in_the_same_folder_plays_the_role_it_was_asked_in(cx: &mut TestAppC
     home.opened.view.update(home.opened.visual, |view, cx| {
         let mut first = live_in(Mode::AcceptEdits);
         first.wrote = true;
+        // Its own too: the window's is the shown session's after going there and back.
+        first.kept.cwd.clone_from(&project);
+        first.kept.project = Some(project.clone());
         view.leave(Stage::Talking(Box::new(first)), cx);
         view.project = Some(project);
     });
