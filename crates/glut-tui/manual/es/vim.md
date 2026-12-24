@@ -1,4 +1,4 @@
-Edita el mensaje al estilo de vi, en la terminal y en la ventana de Glut.
+Edita el mensaje al estilo de vi.
 
 /vim on — las teclas de Vim: ⎋ pasa al modo Normal
 /vim off — las teclas de edición habituales

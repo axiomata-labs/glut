@@ -561,16 +561,15 @@ cleans now; `--dry-run` only counts; `--json` writes the report for a program.
 
 ## prefs.json
 
-`~/.glut/prefs.json` holds the preferences of the terminal UI and of Glut's window. Every key is written by a slash
-command or in the window's settings; keys Glut does not know are kept as they are.
+`~/.glut/prefs.json` holds the terminal UI's preferences. Every key is written by a slash command; keys Glut does not
+know are kept as they are.
 
 | Key | Type | Default | Meaning | Command |
 |---|---|---|---|---|
-| `editor` | string | none | How a file, or the message, opens: `nvim +{line} {file}` | `/editor`; the window's settings |
-| `terminal` | string | the first found | The terminal the window opens an editor without one in | the window's settings |
+| `editor` | string | none | How a file, or the message, opens: `nvim +{line} {file}` | `/editor` |
 | `thinking` | string | `folded` | `off`, `folded` or `open` | `/thinking`, Ctrl+T |
 | `panel` | boolean | — | Side panel shown | `/panel`, Ctrl+B |
-| `vi` | boolean | `false` | Edit the input the vi way, in the terminal and the window | `/vim`; the window's settings |
+| `vi` | boolean | `false` | Edit the input the vi way | `/vim` |
 | `footer` | string | guessed | `powerline` or `plain` | `/footer` |
 | `cache` | string | `ping` | `ping`, `1h` (Anthropic's hour) or `off` | `/cache` |
 | `images` | string | `inline` | `inline`, `blocks` or `off` | `/images` |
@@ -839,7 +838,7 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 
 | Path in `~/.glut/` | What it is |
 |---|---|
-| `sessions/` | Kept sessions of the terminal UI and the window (`<id>.json`); `glut search`, `-r`, `--session` |
+| `sessions/` | Kept sessions of the terminal UI (`<id>.json`); `glut search`, `-r`, `--session` |
 | `session-marks.json` | Names you gave kept sessions, and the ones you pinned (never cleaned) |
 | `sessions.open/` | Which kept session is open, and where |
 | `results/` | Long tool results of each session, by session id |

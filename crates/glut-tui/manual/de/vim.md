@@ -1,4 +1,4 @@
-Die Nachricht wie in vi bearbeiten, im Terminal und in Gluts Fenster.
+Die Nachricht wie in vi bearbeiten.
 
 /vim on — die Tasten von Vim: ⎋ wechselt in den Normal-Modus
 /vim off — die üblichen Bearbeitungstasten

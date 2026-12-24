@@ -7,6 +7,8 @@ Voir les serveurs MCP et l’état de chacun, se connecter à un serveur héberg
 /mcp add <name> <url> — ajoute un serveur hébergé à `~/.glut/mcp.json` et le connecte
 /mcp add <name> -- <command> [args] — ajoute un serveur que Glut lance lui-même
 /mcp remove <name> — le retire de `~/.glut/mcp.json` et de la session
+/mcp restart <name> — le relance, sans nouvelle session
+/mcp allow <name> — autorise le serveur d’un projet, une fois sa commande entière montrée
 
 Un serveur qui n’offre aucune connexion que Glut sache utiliser demande un token, saisi masqué. Les serveurs propres à un projet sont au projet de les changer : /mcp remove ne retire que les tiens. `glut mcp` fait de même hors d’une session.
 

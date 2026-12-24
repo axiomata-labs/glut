@@ -7,6 +7,8 @@ MCP サーバーとそれぞれの状態を見て、ホスト型にサインイ�
 /mcp add <name> <url> — ホスト型サーバーを `~/.glut/mcp.json` に追加して接続します
 /mcp add <name> -- <command> [args] — Glut 自身が起動するサーバーを追加します
 /mcp remove <name> — `~/.glut/mcp.json` とセッションから外します
+/mcp restart <name> — 新しいセッションにせずに起動し直します
+/mcp allow <name> — プロジェクトのサーバーを、コマンド全体を見せたうえで許可します
 
 Glut が使えるサインインを提供しないサーバーでは、Token を（非表示で入力して）尋ねます。プロジェクト自身のサーバーを変えられるのはプロジェクトだけです: /mcp remove が外せるのはあなたのものだけです。セッションの外では `glut mcp` が同じことをします。
 

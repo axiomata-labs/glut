@@ -4,6 +4,7 @@ Planes que se ejecutan con Glut cerrado: una tarea a una hora del día o cada ci
 /schedule list — los planes en el flujo
 /schedule add <name> [flags] <task> — crea un plan, o cambia el de ese nombre
 /schedule run <name> — lo ejecuta ahora, junto a Glut
+/schedule stop <name> — termina su ejecución en curso
 /schedule pause <name> — lo retiene hasta resume
 /schedule resume <name> — vuelve a ejecutarse a sus horas
 /schedule remove <name> — el plan y su registro se van; sus sesiones se quedan
@@ -19,6 +20,6 @@ Los flags son los de `glut schedule add`:
 - `--replace` las reglas y carpetas dadas ocupan el lugar de las del plan en lugar de sumarse a ellas
 - `--cwd <path>`, `--provider <id>`, `--model <id>` su carpeta (esta si no), su proveedor y su modelo, fijados al crearlo
 
-La tarea es un mensaje, o /skill <name> [what for]. launchd inicia cada ejecución, solo mientras tienes la sesión abierta; una hora perdida durmiendo se recupera una vez al despertar. No hay nadie para responder: toda pregunta se rechaza y se anota, así que permite lo que necesite. Una ejecución es una sesión guardada propia, avisada con una notificación de macOS. En la pestaña Ejecuciones: ⏎ abre un plan o la sesión de una ejecución, r lo ejecuta ahora, p lo pausa o lo reanuda, d lo elimina.
+La tarea es un mensaje, o /skill <name> [what for]. launchd inicia cada ejecución, solo mientras tienes la sesión abierta; una hora perdida durmiendo se recupera una vez al despertar. No hay nadie para responder: toda pregunta se rechaza y se anota, así que permite lo que necesite. Una ejecución es una sesión guardada propia, avisada con una notificación de macOS. En la pestaña Ejecuciones: ⏎ abre un plan o la sesión de una ejecución, r lo ejecuta ahora, p lo pausa o lo reanuda, d lo elimina. s termina una ejecución en curso.
 
 /schedule add tests --at 07:00 --days mo-fr --allow "Bash(cargo test:*)" ejecuta los tests e informa de lo que falle

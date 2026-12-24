@@ -1,4 +1,4 @@
-Edit the message the vi way, in the terminal and in Glut's window.
+Edit the message the vi way.
 
 /vim on — Vim's keys: ⎋ goes to Normal mode
 /vim off — the usual editing keys

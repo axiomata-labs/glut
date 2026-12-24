@@ -1,4 +1,4 @@
-以 vi 的方式编辑消息，在终端和 Glut 的窗口中都可以。
+以 vi 的方式编辑消息。
 
 /vim on — Vim 的按键：⎋ 进入 Normal 模式
 /vim off — 通常的编辑键

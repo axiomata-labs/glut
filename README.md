@@ -41,7 +41,7 @@ Ollama or LM Studio, and two dozen more. It reads and edits your project, runs y
 every step in a terminal UI made for long sessions: several agents side by side, an arena that pits models against
 each other, plans that run while you sleep, and your editor at hand.
 
-> **Status: 0.2.2, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
+> **Status: 0.3.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
 > containers. Expect rough edges, and please [report them](https://github.com/axiomata-labs/glut/issues).
 
 ## Why Glut
@@ -51,8 +51,8 @@ each other, plans that run while you sleep, and your editor at hand.
   `.cargo/config.toml`, `.vscode/tasks.json` and the like stay untouched at any depth; the network goes through a
   proxy that asks before a new host. See [the security model](docs/security.md).
 - **A gate you can read.** Reading is free, writing asks — or not, in the mode you choose. A command that only reads
-  (`ls`, `grep`, `git status` …) runs at once; `rm -rf`, `git push` and `sudo` always ask. "Always allow" means the
-  scope *you* pick: this exact command, `git status *`, or `git *`.
+  (`ls`, `grep`, `git status` …) runs at once; `git push`, `sudo` and a command that would delete something for
+  good always ask. "Always allow" means the scope *you* pick: this exact command, `git status *`, or `git *`.
 - **Any model, honestly priced.** Two dozen providers out of the box, keys in the macOS Keychain and bound to their
   host. The footer shows tokens, cache hits and cost as they happen; budgets stop a run before it overspends.
 - **Several agents at once.** Up to seven panes, agents in the background, agents that message each other — within one

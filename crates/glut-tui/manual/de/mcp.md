@@ -7,6 +7,8 @@ Die MCP-Server sehen und wie jeder steht, bei einem gehosteten anmelden, einen h
 /mcp add <name> <url> — fügt einen gehosteten Server zu `~/.glut/mcp.json` hinzu und verbindet ihn
 /mcp add <name> -- <command> [args] — fügt einen Server hinzu, den Glut selbst startet
 /mcp remove <name> — nimmt ihn aus `~/.glut/mcp.json` und aus der Session
+/mcp restart <name> — startet ihn neu, ohne neue Session
+/mcp allow <name> — erlaubt den Server eines Projekts, nachdem sein ganzer Befehl gezeigt wurde
 
 Ein Server, der keine Anmeldung anbietet, die Glut nutzen kann, fragt nach einem Token, verdeckt getippt. Die eigenen Server eines Projekts ändert das Projekt: /mcp remove nimmt nur deine. `glut mcp` tut dasselbe außerhalb einer Session.
 

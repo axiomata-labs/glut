@@ -4,6 +4,7 @@ Pläne, die laufen, während Glut geschlossen ist: eine Aufgabe zu einer Uhrzeit
 /schedule list — die Pläne im Stream
 /schedule add <name> [flags] <task> — macht einen Plan, oder ändert den dieses Namens
 /schedule run <name> — führt ihn jetzt aus, neben Glut
+/schedule stop <name> — beendet seinen laufenden Lauf
 /schedule pause <name> — hält ihn an, bis resume
 /schedule resume <name> — er läuft wieder zu seinen Zeiten
 /schedule remove <name> — der Plan und sein Protokoll gehen; seine Sessions bleiben
@@ -19,6 +20,6 @@ Die Flags sind die von `glut schedule add`:
 - `--replace` die genannten Regeln und Ordner ersetzen die des Plans, statt zu ihnen hinzuzukommen
 - `--cwd <path>`, `--provider <id>`, `--model <id>` sein Ordner (sonst dieser), Provider und Modell, festgelegt, wenn er gemacht wird
 
-Die Aufgabe ist eine Nachricht, oder /skill <name> [wofür]. launchd startet jeden Lauf, nur solange du angemeldet bist; eine im Ruhezustand verpasste Zeit wird beim Aufwachen einmal nachgeholt. Niemand ist da, um zu antworten: Jede Frage wird abgelehnt und vermerkt, also erlaube, was er braucht. Ein Lauf ist eine eigene gespeicherte Session, gemeldet durch eine macOS-Benachrichtigung. Im Reiter Läufe: ⏎ öffnet einen Plan oder die Session eines Laufs, r führt ihn jetzt aus, p hält an oder setzt fort, d löscht ihn.
+Die Aufgabe ist eine Nachricht, oder /skill <name> [wofür]. launchd startet jeden Lauf, nur solange du angemeldet bist; eine im Ruhezustand verpasste Zeit wird beim Aufwachen einmal nachgeholt. Niemand ist da, um zu antworten: Jede Frage wird abgelehnt und vermerkt, also erlaube, was er braucht. Ein Lauf ist eine eigene gespeicherte Session, gemeldet durch eine macOS-Benachrichtigung. Im Reiter Läufe: ⏎ öffnet einen Plan oder die Session eines Laufs, r führt ihn jetzt aus, p hält an oder setzt fort, d löscht ihn. s beendet einen laufenden Lauf.
 
 /schedule add tests --at 07:00 --days mo-fr --allow "Bash(cargo test:*)" führe die Tests aus und melde, was fehlschlägt

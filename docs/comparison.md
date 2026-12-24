@@ -167,8 +167,9 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 ### Asking and allowing
 
-- **Glut**: modes plan, ask, build and auto; reading is free, a command that only reads runs at once, `rm -rf`,
-  `git push` and `sudo` always ask; "always" means the scope you pick (this command, `git status *`, `git *`).
+- **Glut**: modes plan, ask, build and auto; reading is free, a command that only reads runs at once, `git push`,
+  `sudo` and a command that would delete something for good always ask; "always" means the scope you pick (this
+  command, `git status *`, `git *`).
   ([security model](security.md))
 - **Claude Code**: Manual, acceptEdits, Plan, Auto (a classifier; the default since 2.1.283), dontAsk,
   bypassPermissions; "don't ask again" saves a prefix rule. ([permissions](https://code.claude.com/docs/en/permissions))

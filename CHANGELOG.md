@@ -104,14 +104,6 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   goes on behind the window — and `/split off` leaves only the one with the keys. One that only starts goes on starting
   while you write in its neighbour, and a file let go over one is given to that one. What stood together when you closed
   the window is offered at the next start, and comes back to where it stood.
-- **vi's keys, far more of them, and in the window too** (`/vim`, in the window also Settings → *Writing*): text objects
-  (`ciw`, `di"`, `ya(`, `dap`), `f F t T` with `;` and `,`, `%`, `gg G`, `W B E ge`, counts, `.` to do it again,
-  `x r R ~ J D C Y s S`, `gu gU > <`, Visual mode by character and by line (`v V gv`), and undo and redo step by step —
-  each checked against Neovim's own answer. What it has not, `:w`, `/word` or a macro, writes nothing into the message:
-  Glut says that there is no command line. What is marked shows, and the mode stands in the terminal's footer and the
-  window's pill. In the window the mouse, ⌘A and a double click mark as well, signs that take ⌥ or a dead key (`{`, `^`,
-  `~` on many keyboards) are commands like the others, and `u` takes a paste, a dropped file or ⌘⌫ back too. In the
-  terminal a paste, ⌥⌫ and a new line in Normal mode can be undone now, and ⇥ writes no space there.
 - **The window by its keys**: ⌘R reads the conversation block by block — ↑ and ↓ go on, ⏎ folds a step, a thought or a
   list, `c` copies the block, `/` searches, ⎋ is back at the message —, ⌘U folds or unfolds every step and ⌘T every
   thought at once, ⇧⇥ takes the next mode, Page Up and Page Down scroll while you write, ⌥⌘1 to ⌥⌘5 open a tab of the
@@ -162,12 +154,6 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   page is drawn with the window's controls, inside a frame that says whose words these are. `/plugins`, `/plugins add
   <owner/repo>`.
 - **The language in the window's settings**, as `/language` has it, for the open window at once.
-- **`/mcp restart` and `/mcp allow`** in the terminal: a server started anew without a new session, and a project's
-  server allowed from the prompt once its whole command was shown. `/mcp add` and `glut mcp add` take variables before
-  the command (`KEY=value npx …`) and headers.
-- **`/plugins add <owner/repo>`** in the terminal fetches a plugin and shows its offer; the Plugins tab lists the tools
-  each plugin offers the model.
-- **`glut schedule stop`**, `/schedule stop` and `s` in the Runs tab end a plan's run under way.
 - **A link in an answer opens after you saw where it leads**: the window shows the host and the whole address first, and
   opens web pages alone.
 - **Your providers in the window**: the first time, it asks which model Glut should work with — your ChatGPT plan, a
@@ -209,11 +195,38 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **The window has a menu bar and keys**: ⌘1 and ⌘2 for the pages, ⌘, for the settings, ⌘N for a new session, ⌘W, ⌘M,
   ⌘H and ⌘Q as everywhere (Ctrl for the window's own on Linux). The pill leaves out the less important on a narrow page,
   and a cut name stands whole in its tip.
+- **The conversation in the window keeps your place**: what you read stays where it is while Glut writes on, a key
+  brings you to the end, and a message you send goes there by itself. Changes are shown with line numbers, the words
+  that changed marked, unchanged lines folded; a change on a card is as tall as it is, up to what the window holds, and
+  says what it leaves out.
+- **What you agree to is read to its end first**: where a dialog shows more than fits — a plan's new rules, a server's
+  command, a plugin's rights — its *Yes* reads *Read on* until the last line was in sight. On a card a jump by the wheel
+  or the scrollbar over a piece leaves that piece unread; ↓ goes on where the reading stopped.
+
+### Fixed
+
+- **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
+
+## [0.3.0] — 2026-12-24
+
+### Added
+
+- **vi's keys, far more of them** (`/vim`): text objects (`ciw`, `di"`, `ya(`, `dap`), `f F t T` with `;` and `,`, `%`,
+  `gg G`, `W B E ge`, counts, `.` to do it again, `x r R ~ J D C Y s S`, `gu gU > <`, Visual mode by character and by
+  line (`v V gv`), and undo and redo step by step — each checked against Neovim's own answer. What it has not, `:w`,
+  `/word` or a macro, writes nothing into the message: Glut says that there is no command line. What is marked shows,
+  and the mode stands in the footer. A paste, ⌥⌫ and a new line in Normal mode can be undone now, and ⇥ writes no space
+  there.
+- **`/mcp restart` and `/mcp allow`** in the terminal: a server started anew without a new session, and a project's
+  server allowed from the prompt once its whole command was shown. `/mcp add` and `glut mcp add` take variables before
+  the command (`KEY=value npx …`) and headers.
+- **`/plugins add <owner/repo>`** in the terminal fetches a plugin and shows its offer; the Plugins tab lists the tools
+  each plugin offers the model.
+- **`glut schedule stop`**, `/schedule stop` and `s` in the Runs tab end a plan's run under way.
 
 ### Changed
 
-- **`/vim` alone** offers on and off in the terminal and takes the other of the two in the window. It used to switch on
-  only.
+- **`/vim` alone** offers on and off; it used to switch on only.
 - **`auto` asks only what is worth a question.** It asked before every `rm -rf`, `git restore` or `git reset --hard`;
   now it looks at what would really go. What the snapshot taken just before holds, what a build makes again (`target/`,
   `node_modules/`, an ignored `dist/`) and what the session itself put into a temporary folder goes unasked. What no
@@ -233,16 +246,16 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   to do instead, since a yes could never have made them work in the sandbox. `git push`, publishing, GitHub, `sudo`,
   leaving the sandbox and the Keychain are asked as before. An allow rule of yours now covers its part of a chain
   (`cargo test && git tag -d v1`), and a question an "always" settled while it waited is not asked again.
-- **A card says why Glut asks in your language**, in the terminal, the window and an editor, and so does the reason a
-  folder is refused; before, both were English.
+- **A card says why Glut asks in your language**, in the terminal and in an editor, and so does the reason a folder is
+  refused; before, both were English.
 - **The terminal says what a step is about**: a row names the file, the search or the order in words, never as raw
   JSON, and under an edit stand its changed lines in colour. A card for a call without a target of its own — a task for
   a subagent, a tool of an MCP server or a plugin — shows what it would be given.
 - **`⌃X` shows what may follow it** in the terminal, on a card over the input: every tab of the panel by its letter —
   now also the plan (L), the gate (G), the meter (M), the to-dos (D) and the keys (K) — and the keys for panes. The
   panel's tabs stand there with their whole names, on as many lines as that takes.
-- **The terminal's panel opens in a narrow window too**: below 100 columns a tab lies over the conversation for as long
-  as it has the keys. Before, Glut only said that the window was too narrow.
+- **The terminal's panel opens in a narrow terminal too**: below 100 columns a tab lies over the conversation for as
+  long as it has the keys. Before, Glut only said that there was too little room.
 - **A sign-in's address opens only while you can read it** in the terminal: under a list, the help or a view `⏎` belongs
   to those, and the question waits until they are gone.
 - **Commands that set something open a list** in the terminal when they are given without a word, the way it is now
@@ -254,16 +267,19 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   stood there. Its first start speaks your language to the last line.
 - **Running text ends at 120 columns** in a very wide terminal; code and tables have the whole width.
 - **`/resume` opens at once** with many long sessions: it reads the head of each file, and whole only those it lists.
-- **The question before a language server starts says what it is for**, in the terminal and the window.
+- **The question before a language server starts says what it is for**.
 - A step that failed has a mark of its own in the terminal (`✗`), and one at work a ring (`○`) that fills when it is
   done; before, only the colour told them apart.
-- **The terminal's first start tries the key before it keeps it**, as the window does, and says why a provider did not
-  take it; a slip in the provider's name is asked about again instead of ending the program.
+- **The terminal's first start tries the key before it keeps it**, and says why a provider did not take it; a slip in
+  the provider's name is asked about again instead of ending the program.
 - An editor opened after Glut is found as you come back to the terminal, not only as Glut starts.
-- `u` in the terminal's review takes the last rejection back, as “Undo” does in the window.
+- What you save while your message is in your own editor (`⌃X E`) counts, however the editor ends; before, only a
+  clean end did. What you typed there and did not save stays where Vim or Neovim laid it, and Glut says how to have it
+  back. An editor that returns at once instead of waiting is said to be one, and its file stays for a week.
+- `u` in the terminal's review takes the last rejection back.
 - `/arena end` stops the models at work and closes the arena by itself once they rest; it had to be called twice.
 - **A session deleted in the terminal takes its worktree along** where nothing lies in it and no other session works
-  there, as in the window; one that holds work stays, and Glut says where.
+  there; one that holds work stays, and Glut says where.
 - **Where the sandbox keeps a folder in place, the model hears what holds it**: `web` cannot be moved while `web/.env`
   lies in it, and what to do instead. The system's own words were only `Operation not permitted`.
 - **The terminal's plan stands as the model wrote it while Glut asks about it**, every character of it — a rendered one
@@ -279,22 +295,15 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   else: the texts Glut's tools were called with rather than their names and fields, no task lists, no summaries, no
   notes of Glut's to the model; an MCP server's tools are still found by name. `finder::CONTENT_FROM` is private now:
   ask `finder::enough`.
-- In the terminal a rewind leaves the messages that wait, and its list names only those it can go back to; `/bg`
-  starts its agent in the mode and the role of the pane it was asked in and takes its task at once (`/bg review the
-  last commit as reviewer`, as in the window); a pane whose role is gone only plans when it comes back, instead of doing more;
-  `/quit` asks once more while the pane's own turn runs; another effort no longer empties the context's gauge.
+- In the terminal a rewind leaves the messages that wait, and its list names only those it can go back to; `/bg` starts
+  its agent in the mode and the role of the pane it was asked in and takes its task at once (`/bg review the last commit
+  as reviewer`); a pane whose role is gone only plans when it comes back, instead of doing more; `/quit` asks once more
+  while the pane's own turn runs; another effort no longer empties the context's gauge.
 - **A rewind cuts nothing it could not keep**: where the conversation as it was cannot be written down first, it stays
   whole and Glut says why; before, the rest was lost.
 - **A kept session shows who said what**: another pane's or window's message stands as that one's, a command of yours as
-  the command, what Glut told the model of your review as a note — in the terminal, the window and an editor alike. For
-  library users: `glut::compact::is_summary` is new, as are `glut_app::{spoken, review, rewind, pasted, source}`.
-- **The conversation in the window keeps your place**: what you read stays where it is while Glut writes on, a key
-  brings you to the end, and a message you send goes there by itself. Changes are shown with line numbers, the words
-  that changed marked, unchanged lines folded; a change on a card is as tall as it is, up to what the window holds, and
-  says what it leaves out.
-- **What you agree to is read to its end first**: where a dialog shows more than fits — a plan's new rules, a server's
-  command, a plugin's rights — its *Yes* reads *Read on* until the last line was in sight. On a card a jump by the wheel
-  or the scrollbar over a piece leaves that piece unread; ↓ goes on where the reading stopped.
+  the command, what Glut told the model of your review as a note — in the terminal and an editor alike. For library
+  users: `glut::compact::is_summary` is new, as are `glut_app::{spoken, review, rewind, pasted, source}`.
 - **`/btw <name>`** with a session's name alone asks nothing any more but says what is missing.
 - **Cleaning up leaves a session alone that has a worktree**, whatever its age, and a picture an open draft still needs.
 - **`glut mcp add` takes a whole copied line** — `claude mcp add` and `add-json`, `codex mcp add … --url`, `gemini mcp
@@ -311,12 +320,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   the project it was made in, also once its worktree or folder is gone; a helper's in a copy is its lead's project's.
   For library users: `glut_app::projects::Project` has the field `gone`, and `projects::listed` lists the projects
   whose folder is gone with the rest.
-- **A session is open in one place at a time**: the terminal, the window and an editor's session mark the one they have
-  open, as two would write over each other's turns. Opened in a second terminal it goes on there as a copy, and an
-  editor is told to close it there first; one that is open is neither deleted nor cleaned away. A session renamed or
-  pinned keeps that in `~/.glut/session-marks.json`; a pinned one is never cleaned away. For library users:
-  `glut_app::{held, marks, roster}` are new, and `glut_app::store`'s `Session` and `Head` have the fields `project` and
-  `branch` (`Head` its `cost` too).
+- **A session is open in one place at a time**: the terminal and an editor's session mark the one they have open, as two
+  would write over each other's turns. Opened in a second terminal it goes on there as a copy, and an editor is told to
+  close it there first; one that is open is neither deleted nor cleaned away. A session renamed or pinned keeps that in
+  `~/.glut/session-marks.json`; a pinned one is never cleaned away. For library users: `glut_app::{held, marks, roster}`
+  are new, and `glut_app::store`'s `Session` and `Head` have the fields `project` and `branch` (`Head` its `cost` too).
 - **A crate of its own for what every surface shares**: `glut-app` holds what the terminal UI, an editor's session and
   the coming window have in common — a session's turns and questions, the store, the text commands, the messages between
   agents and windows, the catalog of words. Glut does nothing differently. For library users: `glut_tui::host` and
@@ -341,19 +349,19 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `glut_app` the modules `arena`, `bench`, `btw`, `clean`, `guides`, `key`, `login`, `mail`, `mcp`, `news`, `plan`,
   `plugins`, `requests`, `roles`, `schedule`, `scheduled`, `team`, `todos`, `version`, `watch` and `worktree`, most of
   them from the terminal UI, and the field `Launch::granted`. The arena runs through `glut_app::arena::run` and an
-  editor is spoken to through `glut_app::ide::Link`, in the terminal and the window alike. `glut_app::reasons` says the
+  editor is spoken to through `glut_app::ide::Link`, in every surface alike. `glut_app::reasons` says the
   gate's reasons in the owner's language. `glut::snapshot::restore_all` names in its second value what was set aside and
   did not come back, beside the folders.
 - **A long command in an editor's question shows its tail too** (`glut acp`): head and tail, as the terminal's card cuts
   it, so nothing hides behind the cut. What a question shows and which press answers it is shared now: `glut_app::ask`
   (with `SETTLE`, the 400 ms), `glut_app::diff`, a line diff, and `glut_app::notify` are new, and so is
-  `glut::planning::asked_as`. A permission too long for its key is cut in its middle now, in the terminal too: its end
+  `glut::planning::asked_as`. A permission too long for its key is cut in its middle now: its end
   says how far it goes.
 
 ### Fixed
 
 - **An edit whose language server you refused no longer reads as refused**: it was made, and its step says so now, with
-  the server beside it. The same for a command that was kept from one host, in the terminal too.
+  the server beside it. The same for a command that was kept from one host.
 - "Always" on a command that names a protected path (`cp x .cargo/config.toml`) was kept and then asked again each
   time; inside the sandbox, which writes no such path, it now holds.
 - From a run's second step on, a snapshot recorded files over 2 MB and nested repositories it had rightly left out at
@@ -370,18 +378,15 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   has its "always" too, but did not show it among what you allowed.
 - **A worktree's branch of your own stays** when Glut removes the worktree, and one with files git ignores is not
   removed as unused. Taking work over names the files in conflict.
-- **A session that ends lets go of what it started**: its background commands and MCP servers, in the terminal too.
-- **A plan's schedule no longer offers to allow what its rules cannot reach**: a file outside the plan's folders stays
-  refused whatever is allowed, and the page says so.
+- **A session that ends lets go of what it started**: its background commands and MCP servers.
 - **A plan's name keeps its umlauts readable** (`Prüfe Löhne` → `pruefe-loehne`).
 - **A read-only `TODO.md` is not replaced** by a tick, and the terminal shows a kept session's plan once it is opened
   again.
 - **A copy a helper left behind** — Glut ended all at once — no longer keeps the next one of its name from starting.
 - **A message typed on while a question comes up answers nothing**: a key pressed before the question stood for 400 ms,
-  held down, or saying nothing to it starts that time anew, so a letter in the middle of a word allows no command — in
-  the terminal and the window. Whoever reads the conversation block by block keeps the keys as well, where `j` goes on
-  and would be a yes on the card: ⎋ ends the reading and leads to it.
-- **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
+  held down, or saying nothing to it starts that time anew, so a letter in the middle of a word allows no command.
+  Whoever reads the conversation block by block keeps the keys as well, where `j` goes on and would be a yes on the
+  card: ⎋ ends the reading and leads to it.
 - **The footer reads in a light terminal**: its fields were tinted from the theme's dark background while their text
   is the terminal's own colour, dark in a light terminal — dark on dark. They, and the reading mode's underlay, are now
   mixed into the background the terminal reports (OSC 11, asked once at the start, as Glimm's glow already is); a
@@ -620,6 +625,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.3.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.3.0
 [0.2.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.2
 [0.2.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.1
 [0.2.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.0

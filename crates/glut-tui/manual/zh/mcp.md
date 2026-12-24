@@ -7,6 +7,8 @@
 /mcp add <name> <url> — 把托管的服务器添加到 `~/.glut/mcp.json` 并连接它
 /mcp add <name> -- <command> [args] — 添加由 Glut 自己启动的服务器
 /mcp remove <name> — 把它从 `~/.glut/mcp.json` 和会话中移除
+/mcp restart <name> — 重新启动它，无需新会话
+/mcp allow <name> — 在显示完整命令之后，允许项目的服务器
 
 如果服务器提供的登录方式 Glut 无法使用，则会要求输入 Token（隐藏输入）。项目自带的服务器由项目自己更改：/mcp remove 只移除你的。`glut mcp` 在会话之外执行同样的操作。
 
