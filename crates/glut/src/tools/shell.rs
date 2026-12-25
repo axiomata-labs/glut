@@ -233,10 +233,15 @@ fn hook_script(family: Family) -> String {
     )
 }
 
-/// Whether a command runs in the sandbox, and then with the gate its proxy asks about hosts and whether it was given
-/// the Keychain (T74: a listed program the gate let through).
+/// Whether a command runs in the sandbox, and then with the gate its proxy asks about hosts.
 enum Sandboxing {
-    On(Option<Arc<Gate>>, bool),
+    On {
+        gate: Option<Arc<Gate>>,
+        /// It was given the Keychain (T74: a listed program the gate let through).
+        keychain: bool,
+        /// It only reads in the folders: a subagent's beside the turn (#135). Never a hook's, the owner's own program.
+        reads: bool,
+    },
     /// The escape (`dangerously_disable_sandbox`), already asked for by the gate.
     Off,
 }
@@ -516,14 +521,20 @@ impl Session {
         let mut proxy_env = Vec::new();
         // T36c: a pane's role without a `Network` rule keeps its commands offline, as a subagent's narrowing does.
         let role_online = match &sandbox {
-            Sandboxing::On(gate, _) => gate.as_ref().is_none_or(|gate| gate.role_reaches_network()),
+            Sandboxing::On { gate, .. } => {
+                gate.as_ref().is_none_or(|gate| gate.role_reaches_network())
+            }
             Sandboxing::Off => true,
         };
         let mut keychain_open = false;
         let (mut watch, mut held) = (None, None);
-        let (sandbox, given_keychain) = match sandbox {
-            Sandboxing::On(gate, keychain) => (self.sandbox(gate).await, keychain),
-            Sandboxing::Off => (None, false),
+        let (sandbox, given_keychain, reads) = match sandbox {
+            Sandboxing::On {
+                gate,
+                keychain,
+                reads,
+            } => (self.sandbox(gate).await, keychain, reads),
+            Sandboxing::Off => (None, false, false),
         };
         // The owner's word (T94): without a sandbox, no command — the escape past it neither.
         // A home not to be found counts as the switch on: the switch fails closed.
@@ -569,6 +580,9 @@ impl Session {
                     }
                     policy = policy.confined(&confined);
                 }
+                if reads {
+                    policy = policy.reading();
+                }
                 policy.read_denied.extend(self.confinement.hidden());
                 if !online {
                     policy.proxy_port = None;
@@ -594,13 +608,10 @@ impl Session {
                             .map_err(|err| format!("no note for the command's folder: {err}"))?;
                     }
                     // It walks the folders: off the async threads.
-                    let (root, beside, git) = (
-                        policy.root.clone(),
-                        policy.beside.clone(),
-                        policy.git_dirs.clone(),
-                    );
+                    let looked = policy.clone();
                     tokio::task::spawn_blocking(move || {
-                        crate::sandbox::scan::search(&root, &beside, &git)
+                        looked.make_ready();
+                        crate::sandbox::scan::search(&looked.root, &looked.beside, &looked.git_dirs)
                     })
                     .await
                     .map_err(|err| format!("the search before the command failed: {err}"))?
@@ -950,7 +961,11 @@ impl Session {
                 None,
                 // A hook gets the Keychain only through the owner's switch, never for a listed program: nobody
                 // was asked for it.
-                Sandboxing::On(gate, false),
+                Sandboxing::On {
+                    gate,
+                    keychain: false,
+                    reads: false,
+                },
                 &hook_script(self.family),
             )
             .await
@@ -1543,7 +1558,8 @@ impl Tool for Bash {
     }
 
     fn access(&self, arguments: &Value) -> Access {
-        let (cwd, _) = self.0.start_dir();
+        // Only looked at: that the folder is gone is said with the command's output (`Session::start_dir`).
+        let cwd = self.here().unwrap_or_else(|| self.0.root.clone());
         let folder = cwd
             .strip_prefix(&self.0.root)
             .map(|rel| rel.to_string_lossy().into_owned())
@@ -1587,6 +1603,13 @@ impl Tool for Bash {
         })
     }
 
+    fn keeps_from_readers(&self, path: &Path) -> bool {
+        self.0.policy.as_ref().is_some_and(|policy| {
+            let policy = policy.with_beside(&self.0.beside.list());
+            policy.keeps_from_readers(path)
+        })
+    }
+
     fn back_to_top(&self) {
         self.0.standing(|cwd| *cwd = self.0.root.clone());
     }
@@ -1610,12 +1633,17 @@ impl Tool for Bash {
                 .is_none()
                 .then(|| self.0.keychain.listed_in(&args.command))
                 .flatten();
+            let reads = crate::background::apart().is_some();
             let sandbox = if args.dangerously_disable_sandbox {
                 Sandboxing::Off
             } else {
-                Sandboxing::On(context.gate, keychain.is_some())
+                Sandboxing::On {
+                    gate: context.gate,
+                    keychain: keychain.is_some(),
+                    reads,
+                }
             };
-            let sandboxed = matches!(sandbox, Sandboxing::On(..)) && self.0.policy.is_some();
+            let sandboxed = matches!(sandbox, Sandboxing::On { .. }) && self.0.policy.is_some();
             if args.run_in_background {
                 let id = self.0.start_job(&args.command, sandbox).await?;
                 return Ok(format!(
@@ -1626,7 +1654,9 @@ impl Tool for Bash {
                 .timeout_secs
                 .map_or(DEFAULT_TIMEOUT, Duration::from_secs)
                 .clamp(Duration::from_secs(1), MAX_TIMEOUT);
-            if let Sandboxing::On(gate, _) = &sandbox
+            // Such a program runs outside the sandbox, which alone holds one that only reads.
+            if let Sandboxing::On { gate, .. } = &sandbox
+                && !reads
                 && let Some((program, words)) = self.0.direct_call(&args.command, gate.as_deref())
             {
                 return self.0.run_direct(program, &words, limit, &stop).await;
@@ -1763,6 +1793,15 @@ mod tests {
     /// A fresh folder with the shell tools of `shell` on it, without a profile, in an environment of `extra` plus
     /// the test process's `PATH` and `HOME`.
     fn setup(shell: &str, extra: &[(&str, &str)]) -> (PathBuf, Toolbox) {
+        setup_in(None, shell, extra)
+    }
+
+    /// [`setup`] with `sandbox` around its commands.
+    fn setup_in(
+        sandbox: Option<crate::permissions::settings::SandboxSettings>,
+        shell: &str,
+        extra: &[(&str, &str)],
+    ) -> (PathBuf, Toolbox) {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-test-{}-{}",
             std::process::id(),
@@ -1781,7 +1820,7 @@ mod tests {
             shell: PathBuf::from(shell),
             profile: false,
             ambient,
-            sandbox: None,
+            sandbox,
             direct: Vec::new(),
             beside: Default::default(),
             keychain: Default::default(),
@@ -2097,18 +2136,71 @@ mod tests {
     /// #135: a subagent beside the turn walks through the folders on its own.
     #[tokio::test]
     async fn a_subagent_beside_the_turn_stands_in_a_folder_of_its_own() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        if !crate::sandbox::available() {
+            return;
+        }
+        let (dir, tools) = setup_in(Some(Default::default()), "/bin/bash", &[]);
+        std::fs::create_dir_all(dir.join("own")).unwrap();
         let as_it = async |command: &str, apart: &Arc<Apart>| {
             crate::background::as_apart(Arc::clone(apart), bash(&tools, command)).await
         };
         let apart = Apart::known_by("t#1", true);
         let other = Apart::known_by("t#2", true);
         assert!(bash(&tools, "cd sub").await.0);
-        let (_, first) = as_it("pwd; mkdir own; cd own", &apart).await;
+        let (_, first) = as_it("pwd; cd own", &apart).await;
         assert!(!first.contains("sub"), "it begins at the top: {first}");
         assert!(as_it("pwd", &apart).await.1.trim_end().ends_with("/own"));
         assert!(!as_it("pwd", &other).await.1.contains("own"));
         assert!(bash(&tools, "pwd").await.1.trim_end().ends_with("/sub"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// It only reads in the folder: its commands and their jobs write what a build fills, nothing of the project, and
+    /// none leaves the sandbox — not by a toolbox without a gate either.
+    #[tokio::test]
+    async fn a_subagent_beside_the_turn_changes_nothing_in_the_folder() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("glut-shell-reads-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "a").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "").unwrap();
+        let options = ShellOptions {
+            shell: PathBuf::from("/bin/bash"),
+            ..ShellOptions::from_environment()
+        };
+        let mut tools = Toolbox::new();
+        tools.extend(shell_tools(&dir, options).unwrap());
+        assert!(tools.sandboxes_commands());
+        let apart = Apart::known_by("t#1", true);
+        let as_it = async |arguments: serde_json::Value| {
+            let arguments = arguments.to_string();
+            let call = tools.call("bash", &arguments);
+            crate::background::as_apart(Arc::clone(&apart), call).await
+        };
+        for command in [
+            "echo x > src/a.rs",
+            "rm src/a.rs",
+            "echo x > src/b.rs",
+            "mv src other",
+        ] {
+            let (_, text) = as_it(json!({ "command": command })).await;
+            assert!(text.contains("you only read"), "{command}: {text}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "a");
+        assert_eq!(std::fs::read_dir(dir.join("src")).unwrap().count(), 1);
+        let built = as_it(json!({ "command": "mkdir -p target/debug && echo x > target/debug/x" }));
+        assert!(built.await.0 && dir.join("target/debug/x").is_file());
+        let job = json!({ "command": "echo x > src/a.rs", "run_in_background": true });
+        as_it(job).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "a");
+        let outside =
+            json!({ "command": "echo x > src/a.rs", "dangerously_disable_sandbox": true });
+        let (ok, text) = as_it(outside).await;
+        assert!(!ok && text.contains("in the sandbox alone"), "{text}");
+        assert!(bash(&tools, "echo b > src/a.rs").await.0, "the run's own");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2481,11 +2573,15 @@ mod tests {
         let (dir, tools) = setup("/bin/bash", &[]);
         bash(&tools, "cd sub").await;
         std::fs::remove_dir(dir.join("sub")).unwrap();
+        // A gate looks where the command would start before it does: the word on it is not lost.
+        let access = tools.access_of("bash", r#"{"command": "pwd -P"}"#);
+        assert!(matches!(access, Some(Access::Bash { folder, .. }) if folder.is_empty()));
         let (ok, text) = bash(&tools, "pwd -P").await;
         assert!(ok, "{text}");
         assert!(
             text.contains("is gone")
-                && text.ends_with(&format!("{}\n", dir.canonicalize().unwrap().display()))
+                && text.ends_with(&format!("{}\n", dir.canonicalize().unwrap().display())),
+            "{text}"
         );
     }
 

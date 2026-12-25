@@ -7,15 +7,16 @@
 //! subagent runs on. An answer no call waited for joins the conversation before the run's next model call, or the
 //! next run's.
 //!
-//! What was safe only because a subagent ended with its turn is kept apart for one that does not: the folder its
-//! commands stand in, its connections, its judgements, and what it may delete or write over without a question. What
-//! is not kept apart yet is the working folder: a host hands out a [`Background`] only once a subagent beside the turn
-//! merely reads there, or two would write in it at once.
+//! Such a subagent only reads in the folders, or two would write in them at once: no tool that changes a file, and its
+//! commands in a sandbox that holds the project as it is but for what a build fills ([`refusal`],
+//! [`crate::sandbox::Policy::reading`]). One that has to change files (`edits`) runs within the turn, which waits for
+//! it, as does every one where commands run in no sandbox. What else was safe only because a subagent ended with its
+//! turn is kept apart: the folder its commands stand in, its connections, its judgements.
 //!
 //! Who runs is the host's to know, never read out of the conversation: any text in it may be a model's.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -25,6 +26,7 @@ use tokio::sync::{Semaphore, oneshot};
 use crate::config::Prices;
 use crate::event::{EventSink, FinishReason};
 use crate::model::{ChatModel, Usage};
+use crate::permissions::Access;
 use crate::planning;
 use crate::run::{Cancel, Group, Order, RunOutcome, Tally, run_apart};
 use crate::tools::Toolbox;
@@ -554,8 +556,8 @@ pub(crate) struct Waiting {
 pub(crate) enum Settled {
     /// The subagent ended while the call waited; the receipt is for whoever puts the answer into the conversation.
     Done(Answer, Option<Receipt>),
-    /// It runs on; `let_go`: the call waited until now.
-    Runs { text: String, let_go: bool },
+    /// It runs on.
+    Runs { text: String },
     /// It was stopped with the turn and has not ended yet.
     Stopped { text: String },
 }
@@ -607,7 +609,7 @@ impl Waiting {
             return Settled::Stopped { text };
         }
         let text = runs_on(&self.apart.started, let_go.then_some(why));
-        Settled::Runs { text, let_go }
+        Settled::Runs { text }
     }
 }
 
@@ -783,8 +785,6 @@ pub(crate) struct Apart {
     folder: Mutex<Option<PathBuf>>,
     /// What it spent so far.
     spent: Mutex<Tally>,
-    /// The files it wrote while nobody waited for it ([`Self::wrote`]).
-    written: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Apart {
@@ -797,7 +797,6 @@ impl Apart {
             ended: AtomicBool::new(false),
             folder: Mutex::default(),
             spent: Mutex::default(),
-            written: Mutex::default(),
         }
     }
 
@@ -811,23 +810,12 @@ impl Apart {
         spent.add(usage, prices);
     }
 
-    /// It may write `file` (as it really lies there): what was in it is its own from now on, no loss to ask about.
-    pub(crate) fn wrote(&self, file: PathBuf) {
-        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        written.insert(file);
-    }
-
-    pub(crate) fn has_written(&self, file: &Path) -> bool {
-        let written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        written.contains(file)
-    }
-
     fn let_go(&self) {
         self.loose.store(true, Ordering::SeqCst);
     }
 
-    /// Whether the run goes on beside it: what the run holds for the step at hand is then not held for it.
-    pub(crate) fn is_loose(&self) -> bool {
+    /// Whether no call waits for it: its answer is the conversation's to take.
+    fn is_loose(&self) -> bool {
         self.loose.load(Ordering::SeqCst)
     }
 
@@ -850,6 +838,37 @@ tokio::task_local! {
 /// The subagent beside the turn the current future runs as; `None` for the run itself and for one within it.
 pub(crate) fn apart() -> Option<Arc<Apart>> {
     APART.try_with(Arc::clone).ok()
+}
+
+/// Whether a tool judged as `access` only ever changes files: a subagent beside the turn is not offered it.
+pub(crate) fn withholds(access: &Access) -> bool {
+    apart().is_some() && changes(access)
+}
+
+fn changes(access: &Access) -> bool {
+    matches!(
+        access,
+        Access::Edit { .. } | Access::Memory { .. } | Access::GlutFile { .. }
+    )
+}
+
+/// Why the current future may not do `access`, in the words its model gets: a subagent beside the turn only reads, and
+/// what holds its commands to that is the sandbox.
+pub(crate) fn refusal(access: &Access) -> Option<&'static str> {
+    apart()?;
+    match access {
+        access if changes(access) => Some(
+            "this subagent works beside the agent that sent it and only reads. Leave the file as it is and say in \
+             your answer what has to change: file, place and the new text",
+        ),
+        Access::Bash {
+            sandboxed: false, ..
+        } => Some(
+            "this subagent works beside the agent that sent it and only reads: its commands run in the sandbox alone. \
+             Say in your answer which command has to run outside it",
+        ),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

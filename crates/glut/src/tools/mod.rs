@@ -144,6 +144,11 @@ pub trait Tool: Send + Sync {
     fn here(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Whether no command of one that only reads (#135) can take away what lies at the real path `path` (the shell's,
+    /// by its sandbox).
+    fn keeps_from_readers(&self, _path: &std::path::Path) -> bool {
+        false
+    }
     /// How many background jobs of the tool's run now (the shell's).
     fn jobs(&self) -> usize {
         0
@@ -327,6 +332,7 @@ impl Toolbox {
 
     fn offers(&self, tool: &dyn Tool) -> bool {
         tool.offered_now()
+            && !crate::background::withholds(&tool.offered_as())
             && self
                 .gate
                 .as_ref()
@@ -340,6 +346,20 @@ impl Toolbox {
         arguments_of(tool.as_ref(), arguments)
             .ok()
             .map(|parsed| tool.access(&parsed))
+    }
+
+    /// Whether every command a tool of the box's would run stays in the sandbox — one that asks to leave it aside.
+    pub(crate) fn sandboxes_commands(&self) -> bool {
+        let command = serde_json::json!({ "command": "true" });
+        self.tools.iter().all(|tool| {
+            !matches!(
+                tool.access(&command),
+                Access::Bash {
+                    sandboxed: false,
+                    ..
+                }
+            )
+        })
     }
 
     /// Whether a call of `name` with these arguments may run again after an interruption ([`Tool::replay_safe`]); an
@@ -379,6 +399,9 @@ impl Toolbox {
         };
         // A tool the run does not offer stays refused when the model guesses its name.
         if !self.offers(tool.as_ref()) {
+            if let Some(why) = crate::background::refusal(&tool.offered_as()) {
+                return refused(format!("error: not permitted: {why}"));
+            }
             // In plan mode a change waits for the owner's yes: the model is told the way there, not only the no.
             let in_plan = self
                 .gate
@@ -399,6 +422,12 @@ impl Toolbox {
             Ok(parsed) => parsed,
             Err(text) => return refused(text),
         };
+        // The gate says it too, and notes it down; without one it holds all the same.
+        if self.gate.is_none()
+            && let Some(why) = crate::background::refusal(&tool.access(&parsed))
+        {
+            return refused(format!("error: not permitted: {why}"));
+        }
         // The gate judges the arguments as the tool will read them: after `unquoted`, never before.
         if let Some(gate) = &self.gate
             && let Err(refusal) = gate

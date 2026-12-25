@@ -247,6 +247,8 @@ pub struct Ground {
     pub cover: Cover,
     /// When the session began: what appeared in a temporary folder since is the session's own.
     pub since: SystemTime,
+    /// For a subagent beside the turn (#135) the shell whose sandbox keeps the project from it.
+    pub reader: Option<std::sync::Arc<dyn crate::tools::Tool>>,
 }
 
 /// What the commands of a text would take that no snapshot holds.
@@ -295,11 +297,6 @@ pub fn first_edited(paths: &[PathBuf], cover: Cover) -> Option<String> {
         }
     }
     kept(taken, &cover)
-}
-
-/// `path` as the file it is, its links followed and its case folded: to know one again, never to open it.
-pub fn same_file(path: &Path) -> Option<PathBuf> {
-    settled(path)
 }
 
 /// Sets aside what is `taken`; what is lost all the same.
@@ -1064,6 +1061,10 @@ impl Looking<'_> {
             return Err(UNCLEAR.into());
         }
         if way == Way::Files && meta.is_dir() {
+            return Ok(Vec::new());
+        }
+        let kept = |shell: &std::sync::Arc<dyn crate::tools::Tool>| shell.keeps_from_readers(&real);
+        if self.ground.reader.as_ref().is_some_and(kept) {
             return Ok(Vec::new());
         }
         let Some(store) = self.ground.cover.store_for(&real) else {
@@ -2534,6 +2535,7 @@ mod tests {
                     here: work,
                     cover: Cover::default(),
                     since: SystemTime::now(),
+                    reader: None,
                 },
             };
             project.snapshot();

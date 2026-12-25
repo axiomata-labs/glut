@@ -451,107 +451,66 @@ async fn a_question_an_always_settled_meanwhile_is_not_asked() {
     assert_eq!(asker.asked.load(Ordering::Relaxed), 1);
 }
 
-/// #135: a subagent the run goes on beside deletes unasked what the last snapshot holds, but nothing is set aside for it
-/// — the run's step would let go of that — and nothing made since is taken for its own.
+/// #135: a subagent beside the turn only reads, whatever the mode and the rules let the run do: no edit, nothing outside
+/// the sandbox, and no question about it either.
 #[tokio::test]
-async fn beside_the_turn_only_what_a_snapshot_holds_goes_unasked() {
-    let auto = Auto::new("beside", &[]);
-    let judge = async |command: &str, loose: bool| {
-        let apart = crate::background::Apart::known_by("t#1", loose);
-        crate::background::speaking_for(apart, auto.judge(command)).await
+async fn beside_the_turn_nothing_is_changed_whatever_the_mode_and_the_rules_say() {
+    let auto = Auto::new("beside", &["Edit(**)", "Bash(cargo *)"]);
+    let outside = Access::Bash {
+        command: "cargo test".into(),
+        folder: String::new(),
+        unsandboxed: true,
+        sandboxed: false,
     };
-    for loose in [false, true] {
-        assert_eq!(judge("rm src/a.rs", loose).await, Ok(()), "{loose}");
-        assert_eq!(judge("rm -rf target", loose).await, Ok(()), "{loose}");
+    let changes = [
+        (
+            "write_file",
+            Access::Edit {
+                path: "src/a.rs".into(),
+            },
+        ),
+        ("bash", outside),
+    ];
+    for mode in [Mode::Auto, Mode::AcceptEdits, Mode::Default] {
+        auto.gate.set_mode(mode);
+        let apart = crate::background::Apart::known_by("t#1", true);
+        let beside = async {
+            for (tool, change) in &changes {
+                let said = auto.gate.judge(tool, change).await.unwrap_err();
+                assert!(said.contains("only reads"), "{mode:?}: {said}");
+            }
+            let both = [changes[0].1.clone(), changes[0].1.clone()];
+            assert!(auto.gate.judge_all("lsp", &both, "a to b").await.is_err());
+        };
+        crate::background::speaking_for(apart, beside).await;
+        assert_eq!(auto.asked(), None, "{mode:?}");
+        let (tool, edit) = &changes[0];
+        assert!(auto.gate.judge(tool, edit).await.is_ok(), "the run's own");
     }
-    let work = auto.dir.join("work");
-    std::fs::write(work.join("new.rs"), "the owner's").unwrap();
-    for command in ["rm data/results.csv", "rm new.rs"] {
-        assert!(judge(command, true).await.is_err(), "{command}");
-        assert!(auto.asked().is_some(), "{command}");
-        assert_eq!(judge(command, false).await, Ok(()), "waited for: {command}");
-    }
-    // While the run takes its next snapshot the last one still holds.
-    auto.gate.set_cover(None);
-    assert!(judge("rm data/results.csv", true).await.is_err());
-    assert_eq!(judge("rm -r src", true).await, Ok(()));
-    // Where there was none it knows of nothing that comes back — nor, as a run without snapshots does, that what was
-    // made since is its own.
-    let asker = Arc::new(Refuses::default());
-    let bare = Arc::new(Gate::new(RuleSet::default(), Mode::Auto, asker.clone()));
-    let _ = asker.gate.set(Arc::downgrade(&bare));
-    let apart = crate::background::Apart::known_by("t#1", true);
-    let deletes = async { bare.judge("bash", &bash("rm -r src")).await };
-    assert!(
-        crate::background::speaking_for(apart, deletes)
-            .await
-            .is_err()
-    );
-    assert!(Cover::default().is_none() && !Cover::default().only_looked_at().is_none());
 }
 
-/// #135: whatever let its edit through — `auto`, a mode that edits free, a rule —, a subagent the run goes on beside
-/// writes over nothing unasked that only setting aside would bring back; a run's own edits are as ever.
+/// #135: what no snapshot holds is asked about beside the turn, as nothing is set aside there — where the sandbox does
+/// not keep the file from the command anyway.
 #[tokio::test]
-async fn beside_the_turn_an_edit_of_what_no_snapshot_holds_is_asked() {
-    let edit = |path: &str| Access::Edit { path: path.into() };
-    let auto = Auto::new("edits", &[]);
-    let ruled = Auto::new("edits-ruled", &["Edit(data/**)"]);
-    let modes = [
-        (&auto, Mode::Auto),
-        (&auto, Mode::AcceptEdits),
-        (&ruled, Mode::Default),
-        (&ruled, Mode::DontAsk),
-    ];
-    for (at, mode) in modes {
-        at.gate.set_mode(mode);
+async fn beside_the_turn_a_loss_is_asked_about_unless_the_sandbox_holds_the_file() {
+    let auto = Auto::new("beside-loss", &[]);
+    let beside = async |command: &str| {
         let apart = crate::background::Apart::known_by("t#1", true);
-        let judge = async |path: &str| {
-            let judged = at.gate.judge("write_file", &edit(path)).await;
-            (judged.is_ok(), at.asked())
-        };
-        let beside = async |path: &str| {
-            crate::background::speaking_for(Arc::clone(&apart), judge(path)).await
-        };
-        // The run's own, and those of one its call waits for: let through, the file set aside.
-        assert_eq!(judge("data/results.csv").await, (true, None), "{mode:?}");
-        let waited = crate::background::Apart::known_by("t#2", false);
-        let judged = crate::background::speaking_for(waited, judge("data/results.csv")).await;
-        assert_eq!(judged, (true, None), "{mode:?}");
-
-        let (allowed, asked) = beside("data/results.csv").await;
-        assert!(!allowed, "{mode:?}");
-        match mode {
-            Mode::DontAsk => assert_eq!(asked, None, "refused: that mode asks nothing"),
-            _ => assert!(asked.unwrap().contains("it writes over files"), "{mode:?}"),
-        }
-        // While the run takes its next snapshot too.
-        at.gate.set_cover(None);
-        assert!(!beside("data/results.csv").await.0, "{mode:?}");
-        // A file it makes there is its own from then on; one the snapshot holds comes back.
-        assert_eq!(beside("data/made.csv").await, (true, None), "{mode:?}");
-        std::fs::write(at.dir.join("work/data/made.csv"), "its own").unwrap();
-        assert_eq!(beside("data/made.csv").await, (true, None), "{mode:?}");
-        std::fs::remove_file(at.dir.join("work/data/made.csv")).unwrap();
-        if std::ptr::eq(at, &auto) {
-            assert_eq!(beside("src/a.rs").await, (true, None), "{mode:?}");
-        }
-        // Several files as one change: one question, or none.
-        let both = [edit("data/made.csv"), edit("data/results.csv")];
-        let all = async {
-            let judged = at.gate.judge_all("lsp", &both, "a to b").await;
-            (
-                judged.is_ok(),
-                at.asker.asked.lock().unwrap().drain(..).count(),
-            )
-        };
-        let judged = crate::background::speaking_for(Arc::clone(&apart), all).await;
-        assert_eq!(
-            judged,
-            (false, usize::from(mode != Mode::DontAsk)),
-            "{mode:?}"
-        );
-        let last = at.gate.last_cover.lock().unwrap().clone();
-        at.gate.set_cover(last);
+        crate::background::speaking_for(apart, auto.judge(command)).await
+    };
+    assert_eq!(beside("rm src/a.rs").await, Ok(()), "a snapshot holds it");
+    assert!(beside("rm data/results.csv").await.is_err());
+    assert!(auto.asked().is_some());
+    // While the run takes its next snapshot the last one still holds.
+    auto.gate.set_cover(None);
+    assert_eq!(beside("rm -r src").await, Ok(()));
+    if !crate::sandbox::available() {
+        return;
     }
+    let options = crate::tools::shell::ShellOptions::from_environment();
+    let mut tools = crate::tools::shell::shell_tools(&auto.dir.join("work"), options).unwrap();
+    let bash: Arc<dyn crate::tools::Tool> = Arc::from(tools.remove(0));
+    auto.gate.set_here(Arc::downgrade(&bash));
+    assert_eq!(beside("rm data/results.csv").await, Ok(()), "never reached");
+    assert_eq!(auto.asked(), None);
 }

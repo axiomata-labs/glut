@@ -141,6 +141,15 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `task`, rules then mode; headless an unanswered ask refuses it). A declaration alone never allows, the
   subagent gets the parent's toolbox minus `task` (one level only), and its events arrive wrapped as
   `Event::Sub { depth, event }` — sinks must recurse (`Notes`, `Readable`) or they drop them.
+- **A subagent beside the turn only reads** (#135, `background.rs` `apart`, `refusal`, `withholds`): two would else
+  write in one folder at once, and no snapshot tells their changes apart. Held four times, keep all: the tools that
+  change files are not offered (`Toolbox::offers`), the gate refuses them before any rule (`weigh`), a toolbox without
+  a gate too (`call_reporting`, `rename`), and its commands run under `Policy::reading` (`Sandboxing::On { reads }`),
+  never outside the sandbox nor as a direct program. What a build fills is `sandbox/built.rs`, never where a held name
+  leads. Where commands run in no sandbox (`Toolbox::sandboxes_commands`) none works beside the turn, and one with
+  `edits` runs within it. Its loss check sees the last snapshot, sets nothing aside, and asks nothing about a file its
+  sandbox keeps from it (`Tool::keeps_from_readers`). MCP servers are the owner's programs and are judged as ever: what
+  one writes no sandbox holds.
 - **A provider's key is bound to its host and never comes from `GLUT_API_KEY`** (`crates/glut/src/providers/`): providers live in `~/.glut/providers.json` (a file of their own — Glut rewrites it,
   never the owner's `settings.json`), keys in the Keychain or `~/.glut/credentials.json` (0600 from the first byte,
   `write_replacing`) under the account `<id>@<host>`, so a root changed in the file finds no key instead of sending

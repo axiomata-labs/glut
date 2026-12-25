@@ -24,27 +24,48 @@ pub(crate) fn spec(agents: &crate::agents::Catalog) -> ToolSpec {
 /// says `wait`.
 pub(crate) fn spec_beside(agents: &crate::agents::Catalog) -> ToolSpec {
     let description = "Start a subagent for a self-contained piece of work. It runs in its own context — yours \
-                       stays clean — with the same tools, permissions and folder; give it everything it needs in \
-                       `prompt`, it sees nothing else. It works beside you: the call returns at once, and the \
-                       subagent's final answer comes to you by itself, in a message of Glut's, when it is done. \
-                       Until then go on with work that does not need it, or end your turn: never guess or announce \
-                       what it will find, never poll or sleep for it. Independent parts go as several `task` calls in \
-                       one reply: they run at once.";
+                       stays clean — in the same folder; give it everything it needs in `prompt`, it sees nothing \
+                       else. It works beside you and only reads: it searches, reads files and runs commands, tests \
+                       and builds, but changes no file of the project. The call returns at once, and the subagent's \
+                       final answer comes to you by itself, in a message of Glut's, when it is done. Until then go \
+                       on with work that does not need it, or end your turn: never guess or announce what it will \
+                       find, never poll or sleep for it. One that has to change files gets `edits`: you wait for it. \
+                       Independent parts go as several `task` calls in one reply: they run at once.";
     let mut parameters = plain_parameters();
     parameters["properties"]["wait"] = json!({
         "type": "boolean",
         "description": "Only when nothing is left to do without the answer: the call then returns with it. \
                         Default false."
     });
+    parameters["properties"]["edits"] = json!({
+        "type": "boolean",
+        "description": "The subagent has to change files: the call then returns with its answer once it is done. \
+                        Default false: it only reads."
+    });
     described(description, parameters, agents)
 }
 
-/// Whether a `task` call waits for its subagent's answer; a model may send the word as text.
+/// Whether a `task` call waits for its subagent's answer.
 pub(crate) fn waits(arguments: &Value) -> bool {
-    match arguments.get("wait") {
-        Some(Value::Bool(wait)) => *wait,
-        Some(Value::String(wait)) => wait.trim().eq_ignore_ascii_case("true"),
-        _ => false,
+    says_yes(arguments, "wait").unwrap_or(false)
+}
+
+/// Whether a `task` call's subagent changes files, `agent` being the one it names: its word, else what the agent's own
+/// file lets it do.
+pub(crate) fn edits(arguments: &Value, agent: Option<&crate::agents::Agent>) -> bool {
+    says_yes(arguments, "edits").unwrap_or_else(|| {
+        agent
+            .and_then(|agent| agent.tools.as_ref())
+            .is_some_and(|rules| rules.iter().any(crate::permissions::Rule::lets_edit))
+    })
+}
+
+/// A yes or no among a call's arguments; a model may send the word as text.
+fn says_yes(arguments: &Value, key: &str) -> Option<bool> {
+    match arguments.get(key)? {
+        Value::Bool(yes) => Some(*yes),
+        Value::String(yes) => Some(yes.trim().eq_ignore_ascii_case("true")),
+        _ => None,
     }
 }
 
@@ -207,7 +228,10 @@ mod tests {
 
         let beside = spec_beside(&agents);
         assert_eq!(beside.name, NAME);
-        assert_eq!(beside.parameters["properties"]["wait"]["type"], "boolean");
+        for word in ["wait", "edits"] {
+            assert_eq!(beside.parameters["properties"][word]["type"], "boolean");
+        }
+        assert!(beside.description.contains("only reads"));
         assert_eq!(beside.parameters["required"], within.parameters["required"]);
         assert!(beside.description.contains("comes to you by itself"));
 
@@ -221,6 +245,19 @@ mod tests {
             assert_eq!(waits(&json!({"wait": wait})), waited);
         }
         assert!(!waits(&json!({})));
+
+        // Who writes: the call's word, else the agent's own file.
+        let agent = |tools: &str| {
+            let text = format!("---\nname: a\ndescription: A.\n{tools}---\nDo it.");
+            crate::agents::Agent::parse("a", &text).unwrap()
+        };
+        let writer = agent("tools: [Read, Edit]\n");
+        assert!(edits(&json!({"edits": true}), None) && !edits(&json!({}), None));
+        assert!(
+            edits(&json!({}), Some(&writer)) && !edits(&json!({"edits": false}), Some(&writer))
+        );
+        assert!(!edits(&json!({}), Some(&agent("tools: [Read, Bash]\n"))));
+        assert!(!edits(&json!({}), Some(&agent(""))), "one with every tool");
     }
 
     #[test]

@@ -21,7 +21,14 @@ const MOST_LINES: usize = 50;
 pub(crate) struct Held {
     root: PathBuf,
     things: Vec<PathBuf>,
+    /// The command only read ([`Policy::reading`]): the whole project stayed as it is.
+    reads: bool,
 }
+
+/// Said to one that only reads: what to do instead, not how to get round it.
+const ONLY_READS: &str = "[the sandbox: you only read in this project, so its files stay as they are; builds and tests \
+                          write in their own folders (`target`, `node_modules/.cache` …). Say in your answer what \
+                          has to change]\n";
 
 impl Held {
     /// What `policy` holds over folders in which `found` was found.
@@ -29,6 +36,7 @@ impl Held {
         let secrets = found.env_files.iter().filter(|file| is_secret_env(file));
         Held {
             root: policy.root.clone(),
+            reads: policy.reads,
             things: secrets
                 .chain(policy.linked_secrets(found))
                 .chain(found.guarded.keys())
@@ -40,14 +48,19 @@ impl Held {
     /// The note for a command that ran from `cwd` and wrote `output`: the first refusal whose path is one the sandbox
     /// holds. `None` where another cause is as likely.
     pub(crate) fn note(&self, output: &str, cwd: &Path) -> Option<String> {
-        output
-            .lines()
-            .filter(|line| {
-                let line = line.to_lowercase();
-                REFUSED.iter().any(|said| line.contains(said))
-            })
-            .take(MOST_LINES)
-            .find_map(|line| named_in(line).find_map(|word| self.why(word, cwd)))
+        let refused = |line: &&str| {
+            let line = line.to_lowercase();
+            REFUSED.iter().any(|said| line.contains(said))
+        };
+        let mut lines = output.lines().filter(refused).take(MOST_LINES);
+        let named = lines.find_map(|line| named_in(line).find_map(|word| self.why(word, cwd)));
+        // A program may name the file on another line than the refusal (cargo: `failed to open: …`, `Caused by: …`).
+        let elsewhere = || {
+            let of_ours = output.contains(&*self.root.to_string_lossy());
+            (self.reads && of_ours && output.lines().any(|line| refused(&line)))
+                .then(|| ONLY_READS.to_owned())
+        };
+        named.or_else(elsewhere)
     }
 
     fn why(&self, word: &str, cwd: &Path) -> Option<String> {
@@ -57,6 +70,9 @@ impl Held {
             let below = path.strip_prefix(&self.root).ok()?;
             if below.as_os_str().is_empty() {
                 return None;
+            }
+            if self.reads && !scan::is_env(&name_of(path)) {
+                return Some(ONLY_READS.to_owned());
             }
             let shown = shown(below);
             let escape = "run it again with `dangerously_disable_sandbox`, which asks the user";
@@ -150,6 +166,7 @@ mod tests {
         let held = Held {
             root: root.clone(),
             things: things.iter().map(|path| root.join(path)).collect(),
+            reads: false,
         };
         let note = |line: &str| held.note(line, &root).unwrap_or_default();
         for line in [

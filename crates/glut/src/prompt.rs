@@ -99,6 +99,12 @@ pub fn subagent_prompt(cwd: &Path, date: &str) -> String {
     )
 }
 
+/// What a subagent beside the turn is told behind [`subagent_prompt`] (#135).
+pub(crate) const BESIDE: &str = "\
+You work beside the agent that sent you, which goes on meanwhile, so you only read: search, read files, run commands, \
+tests and builds as you need them. The project's files stay as they are; only the folders a build fills can be written. \
+What has to change belongs in your answer: file, place and the new text.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

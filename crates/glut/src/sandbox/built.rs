@@ -52,6 +52,16 @@ pub(super) fn is_built(dir: &Path, name: &str) -> bool {
     })
 }
 
+/// Whether `path` is a folder a build fills, or lies in one.
+pub(super) fn lies_in_one(path: &Path) -> bool {
+    path.ancestors().any(|part| {
+        let name = part.file_name().map(|name| name.to_string_lossy());
+        name.is_some_and(|name| {
+            IN_PACKAGES.contains(&&*name) || part.parent().is_some_and(|dir| is_built(dir, &name))
+        })
+    })
+}
+
 /// Makes the build folders `top`'s tools would, where they are missing: a command that only reads makes none beside
 /// the sources, and Linux binds only what is there. Empty ones, which git does not see.
 pub fn make_ready(top: &Path) {

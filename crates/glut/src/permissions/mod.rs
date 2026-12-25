@@ -149,6 +149,11 @@ impl fmt::Debug for Rule {
 }
 
 impl Rule {
+    /// Whether it lets files be changed.
+    pub(crate) fn lets_edit(&self) -> bool {
+        self.kind == RuleKind::Edit
+    }
+
     /// Reads a rule.
     ///
     /// # Errors
@@ -1008,11 +1013,6 @@ pub fn plugin() -> Option<String> {
     PLUGIN.try_with(Clone::clone).ok()
 }
 
-/// The subagent the current call is made for, where the run goes on beside it (#135).
-fn loose_subagent() -> Option<Arc<crate::background::Apart>> {
-    crate::background::apart().filter(|apart| apart.is_loose())
-}
-
 /// Runs `future` as the subagent of the `task` call `id`, labelled `label`: its judgements are its own
 /// ([`Gate::take_log`]) and its asks name it ([`AskRequest::from`]).
 pub async fn as_subagent<F: Future>(id: String, label: String, future: F) -> F::Output {
@@ -1514,8 +1514,8 @@ impl Gate {
         }
     }
 
-    /// What the run's snapshots hold ([`Self::set_cover`]). A subagent the run goes on beside (#135) only looks at
-    /// them, at the last ones while the run takes the next: what it set aside would go with the run's step.
+    /// What the run's snapshots hold ([`Self::set_cover`]). A subagent beside the turn (#135) only looks at them, at
+    /// the last ones while the run takes the next: what it set aside would go with the run's step.
     pub(crate) fn cover(&self) -> Option<Cover> {
         let of = |cover: &Mutex<Option<Cover>>| {
             cover
@@ -1523,7 +1523,7 @@ impl Gate {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone()
         };
-        if loose_subagent().is_some() {
+        if crate::background::apart().is_some() {
             return Some(of(&self.last_cover).unwrap_or_default().only_looked_at());
         }
         of(&self.cover)
@@ -1754,12 +1754,16 @@ impl Gate {
 
     /// The folder the shell's next command runs in, where a shell is tied to the gate.
     fn stands_in(&self) -> Option<std::path::PathBuf> {
+        self.shell().and_then(|shell| shell.here())
+    }
+
+    /// The shell tied to the gate, if one is.
+    fn shell(&self) -> Option<Arc<dyn crate::tools::Tool>> {
         self.here
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
-            .and_then(|tool| tool.here())
     }
 
     /// Whether an allow rule of the session covers this one command of a chain in `auto`: its words stand there
@@ -1814,6 +1818,7 @@ impl Gate {
             here,
             cover: self.cover().unwrap_or_default(),
             since: self.began,
+            reader: crate::background::apart().and_then(|_| self.shell()),
         };
         tokio::task::spawn_blocking(move || loss::first_loss(&seen, &spared, &ground))
             .await
@@ -1822,48 +1827,19 @@ impl Gate {
     }
 
     /// Sets aside what an edit of `paths` is about to write over and no snapshot holds, an ignored file or a large
-    /// one: an undo brings that back too. What cannot be, for the card — beside the turn (#135) all of it, but what the
-    /// subagent wrote itself.
+    /// one: an undo brings that back too. What cannot be, for the card.
     async fn lost_by_edits(&self, paths: &[&str]) -> Option<String> {
-        let (cover, mut paths) = self.edited(paths)?;
-        let loose = loose_subagent();
-        tokio::task::spawn_blocking(move || {
-            if let Some(apart) = loose {
-                paths.retain(|path| {
-                    !loss::same_file(path).is_some_and(|file| apart.has_written(&file))
-                });
-            }
-            loss::first_edited(&paths, cover)
-        })
-        .await
-        .unwrap_or_default()
-    }
-
-    /// The full `paths` of an edit and what the snapshots hold; `None` where the run keeps none.
-    fn edited(&self, paths: &[&str]) -> Option<(Cover, Vec<std::path::PathBuf>)> {
         let cover = self.cover()?;
         // The first is the working folder's.
         let top = cover.stores().first()?.work_tree().to_path_buf();
         let beside = self.beside();
-        let paths = paths
+        let paths: Vec<_> = paths
             .iter()
             .map(|path| beside.full_path(path).unwrap_or_else(|| top.join(path)))
             .collect();
-        Some((cover, paths))
-    }
-
-    /// Edits of `paths` were let through: what a subagent beside the turn (#135) writes there is its own from then on.
-    async fn let_write(&self, paths: &[&str]) {
-        let (Some(apart), Some((_, paths))) = (loose_subagent(), self.edited(paths)) else {
-            return;
-        };
-        let noted = tokio::task::spawn_blocking(move || {
-            for file in paths.iter().filter_map(|path| loss::same_file(path)) {
-                apart.wrote(file);
-            }
-        });
-        // Not noted, it is only asked about once more.
-        let _ = noted.await;
+        tokio::task::spawn_blocking(move || loss::first_edited(&paths, cover))
+            .await
+            .unwrap_or_default()
     }
 
     /// The folders beside the working one.
@@ -2318,17 +2294,16 @@ impl Gate {
             _ => None,
         };
         let mut looked = false;
-        // Beside the turn (#135) nothing is set aside, whatever let the edit through: what would be lost is asked.
-        let loose = loose_subagent().is_some();
         if verdict == Verdict::Allow
-            && (loose || self.mode() == Mode::Auto)
+            && self.mode() == Mode::Auto
             && let Some(path) = edits
         {
             looked = true;
             if let Some(lost) = self.lost_by_edits(&[path]).await
-                && (loose || reason == BY_AUTO)
+                && reason == BY_AUTO
             {
-                (verdict, reason) = self.asked_for_loss(&lost);
+                verdict = Verdict::Ask;
+                reason = format!("{}; {lost}{ASKED_IN_AUTO}", loss::WRITES_OVER);
             }
         }
         // T61: an arena's model reaches the package registries alone — a fair comparison fetches no page, and its code
@@ -2513,12 +2488,11 @@ impl Gate {
             allowed,
             reason: reason.clone(),
         });
-        if allowed && let Some(path) = edits {
-            if loose {
-                self.let_write(&[path]).await;
-            } else if !looked {
-                self.lost_by_edits(&[path]).await;
-            }
+        if allowed
+            && !looked
+            && let Some(path) = edits
+        {
+            self.lost_by_edits(&[path]).await;
         }
         // An arena's model is never given the Keychain, whatever rule of the owner's let its command run.
         if let (true, Some(program), Access::Bash { command, .. }, false) =
@@ -2536,19 +2510,19 @@ impl Gate {
         }
     }
 
-    /// The word on an edit that would lose what `lost` says: the owner's, where the mode asks at all.
-    fn asked_for_loss(&self, lost: &str) -> (Verdict, String) {
-        let why = format!("{}; {lost}", loss::WRITES_OVER);
-        match self.mode() {
-            Mode::Auto => (Verdict::Ask, format!("{why}{ASKED_IN_AUTO}")),
-            Mode::DontAsk => (Verdict::Deny, format!("{why}; mode dont_ask asks nothing")),
-            _ => (Verdict::Ask, why),
-        }
-    }
-
     /// What the rules, the narrowings and the mode say of `access` before anyone is asked: a refusal by a narrowing is
     /// recorded and returned as `Err`; every other word, a refusal too, comes back to be settled.
     fn weigh(&self, tool: &str, access: &Access, target: &str) -> Result<Weighed, String> {
+        // #135: a subagent beside the turn only reads, whatever the rules and the mode let the run do.
+        if let Some(why) = crate::background::refusal(access) {
+            self.record(Judgement {
+                tool: tool.to_owned(),
+                target: target.to_owned(),
+                allowed: false,
+                reason: why.to_owned(),
+            });
+            return Err(format!("not permitted: {why}"));
+        }
         // C3: an `allowed-tools` list only narrows. What one of them does not name is refused here, before any
         // rule or mode is even asked; what all of them name goes on to the normal judgement below, where such a
         // rule never allows anything by itself.
@@ -2726,25 +2700,6 @@ impl Gate {
             let said = self.weigh(tool, access, &target)?;
             weighed.push((target, said));
         }
-        let edited: Vec<&str> = accesses
-            .iter()
-            .filter_map(|access| match access {
-                Access::Edit { path } => Some(path.as_str()),
-                _ => None,
-            })
-            .collect();
-        // As for one edit: beside the turn (#135) what would be lost is asked, whatever let the changes through.
-        let loose = loose_subagent().is_some();
-        if loose
-            && weighed
-                .iter()
-                .all(|(_, said)| said.verdict == Verdict::Allow)
-            && let Some(lost) = self.lost_by_edits(&edited).await
-        {
-            for (_, said) in &mut weighed {
-                (said.verdict, said.reason) = self.asked_for_loss(&lost);
-            }
-        }
         if let Some((target, said)) = weighed
             .iter()
             .find(|(_, said)| said.verdict == Verdict::Deny)
@@ -2788,11 +2743,14 @@ impl Gate {
         if let Some((false, reason)) = asked {
             return Err(format!("not permitted: {reason}"));
         }
-        if loose {
-            self.let_write(&edited).await;
-        } else {
-            self.lost_by_edits(&edited).await;
-        }
+        let edited: Vec<&str> = accesses
+            .iter()
+            .filter_map(|access| match access {
+                Access::Edit { path } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.lost_by_edits(&edited).await;
         Ok(())
     }
 

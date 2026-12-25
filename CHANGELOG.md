@@ -219,7 +219,12 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   (`Background::outstanding`, a `background::Spent`), and keeps `Background::kept` (`background::{Kept, Started}`) with
   the conversation, so that `Background::reopened` goes on with it. New beside them: `background::RETURNED` and
   `Inbox::arrived`. Without it — `glut run`, plans, loops, local models — nothing changes; no program of Glut's uses it
-  yet, and none should before such a subagent only reads in the folder.
+  yet. Such a subagent only reads in the folder: it is offered no tool that changes a file, and its commands run in a
+  sandbox that keeps the project as it is but for what a build fills (`target`, `node_modules/.cache` …), so tests and
+  builds work. One that has to change files gets `edits` and runs within the turn, as does every one where commands run
+  in no sandbox. `Tool::keeps_from_readers` is new, with an answer of its own for every tool there is.
+- **The word that a folder is gone reaches the model again**: a command whose folder was deleted runs in the project's,
+  and the note on it was lost wherever a gate judged the command first.
 
 ### Fixed
 

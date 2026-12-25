@@ -20,7 +20,7 @@ use crate::journal::{self, Journal, Line, Recorded};
 use crate::model::{ChatModel, Message, Role, ToolCall, ToolSpec, Usage};
 use crate::permissions::{Access, Answer, Gate, Mode};
 use crate::planning;
-use crate::prompt::{subagent_prompt, system_prompt};
+use crate::prompt::{BESIDE, subagent_prompt, system_prompt};
 use crate::refusals::{Ledger, Refusal};
 use crate::results::{self, ResultStore};
 use crate::snapshot::{self, Snapshots};
@@ -455,7 +455,9 @@ async fn run_inner<M: ChatModel>(
     // answer is this run's to take.
     let background = config.background.as_ref().filter(|_| depth == 0);
     // A model that answers one call at a time would hold the run up while a subagent of its own thinks.
-    let hands_over = background.is_some() && offer_task && !model.one_at_a_time();
+    // And one beside the turn only reads, which the sandbox alone holds its commands to.
+    let hands_over =
+        background.is_some() && offer_task && !model.one_at_a_time() && tools.sandboxes_commands();
     let offer = Offer::of(config, tools, depth, glut).beside(hands_over, config);
     // Beside subagents that run on, the run is one of those that spend and write at once.
     let sibling = sibling.or_else(|| {
@@ -782,7 +784,10 @@ fn opening_messages(
         )
     } else {
         // A named agent's own text follows the subagent's frame (T37a); a plain subagent has none (D5).
-        let frame = subagent_prompt(&config.cwd, &today);
+        let mut frame = subagent_prompt(&config.cwd, &today);
+        if background::apart().is_some() {
+            frame = format!("{frame}\n\n{BESIDE}");
+        }
         match config
             .instructions
             .as_deref()
@@ -3822,6 +3827,13 @@ impl<'a, M: ChatModel> Loop<'a, M> {
     ) -> (bool, String) {
         /// Files whose errors follow a rename: each waits for its server.
         const CHECKED_AFTER: usize = 5;
+        // The gate says it too; without one it holds all the same.
+        let change = Access::Edit {
+            path: String::new(),
+        };
+        if let Some(why) = background::refusal(&change) {
+            return (false, format!("error: not permitted: {why}"));
+        }
         let edits = match crate::lsp::workspace_edits(answer) {
             Ok(edits) if edits.is_empty() => {
                 return (
@@ -4336,26 +4348,48 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         (answer.ok, answer.text)
     }
 
-    /// Runs `orders` and returns what each call answers, in their order: within the turn, or beside it (#135).
+    /// Runs `orders` and returns what each call answers, in their order: beside the turn (#135) those that only read,
+    /// the others within it. Those beside it start first, so all work at once.
     async fn carry_out(&mut self, orders: Vec<Order>, sink: &mut dyn EventSink) -> Vec<TaskAnswer> {
-        if let Some(background) = self.background.filter(|_| self.hands_over) {
-            return self.hand_over(background, orders).await;
-        }
-        let outcomes = self.run_subagents(&orders, sink).await;
-        outcomes
+        let beside = self.background.filter(|_| self.hands_over);
+        let places: Vec<bool> = orders
+            .iter()
+            .map(|order| beside.is_some() && !order.edits)
+            .collect();
+        let (reading, within): (Vec<_>, Vec<_>) = orders
             .into_iter()
-            .zip(orders)
-            .map(|(outcome, order)| self.task_answer(order.refused, outcome))
+            .zip(&places)
+            .partition(|(_, beside)| **beside);
+        let handed = match beside {
+            Some(background) => {
+                self.hand_over(background, reading.into_iter().map(|(order, _)| order))
+            }
+            None => Vec::new(),
+        };
+        let within: Vec<Order> = within.into_iter().map(|(order, _)| order).collect();
+        let mut done = Vec::with_capacity(within.len());
+        if !within.is_empty() {
+            let outcomes = self.run_subagents(&within, sink).await;
+            for (outcome, order) in outcomes.into_iter().zip(within) {
+                done.push(self.task_answer(order.refused, outcome));
+            }
+        }
+        let mut told = self.answers_of(handed).await.into_iter();
+        let mut done = done.into_iter();
+        places
+            .into_iter()
+            .filter_map(|beside| if beside { told.next() } else { done.next() })
             .collect()
     }
 
-    /// Hands `orders` to the host, which runs them beside the turn (#135), and returns what each call answers: that
-    /// its subagent runs, or — where its model set `wait` — the outcome. A waiting call lets go once a message of the
-    /// owner's waits, so the model answers them, or once the turn's time is up; stopping the turn stops the subagents
-    /// its calls still wait for, and no other. A turn stopped before — while the gate asked about a later one — starts
-    /// none of them.
-    async fn hand_over(&mut self, background: &Background, orders: Vec<Order>) -> Vec<TaskAnswer> {
-        let mut handed = Vec::with_capacity(orders.len());
+    /// Hands `orders` to the host, which runs them beside the turn (#135). A turn stopped before — while the gate asked
+    /// about a later one — starts none of them.
+    fn hand_over(
+        &self,
+        background: &Background,
+        orders: impl Iterator<Item = Order>,
+    ) -> Vec<Handed> {
+        let mut handed = Vec::new();
         for mut order in orders {
             let (id, wait) = (order.id.clone(), order.wait);
             let refused = std::mem::take(&mut order.refused);
@@ -4371,6 +4405,13 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             }
             handed.push((id, refused, started));
         }
+        handed
+    }
+
+    /// What each call of `handed` answers: that its subagent runs, or — where its model set `wait` — the outcome. A
+    /// waiting call lets go once a message of the owner's waits, so the model answers them, or once the turn's time is
+    /// up; stopping the turn stops the subagents its calls still wait for, and no other.
+    async fn answers_of(&mut self, mut handed: Vec<Handed>) -> Vec<TaskAnswer> {
         let mut why = LetGo::TimeUp;
         tokio::select! {
             biased;
@@ -4397,27 +4438,18 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                     };
                     self.task_answer(refused, outcome)
                 }
-                Ok(Settled::Runs { text, let_go }) => {
-                    if let_go {
-                        // What it had set aside for this step it may still be about to delete: kept, as a job's is.
-                        self.job_in = Some(self.turns);
-                    }
-                    TaskAnswer {
-                        ok: true,
-                        text,
-                        refused,
-                        from_subagent: 0,
-                    }
-                }
-                Ok(Settled::Stopped { text }) => {
-                    self.job_in = Some(self.turns);
-                    TaskAnswer {
-                        ok: false,
-                        text,
-                        refused,
-                        from_subagent: 0,
-                    }
-                }
+                Ok(Settled::Runs { text }) => TaskAnswer {
+                    ok: true,
+                    text,
+                    refused,
+                    from_subagent: 0,
+                },
+                Ok(Settled::Stopped { text }) => TaskAnswer {
+                    ok: false,
+                    text,
+                    refused,
+                    from_subagent: 0,
+                },
                 Err(why) => TaskAnswer {
                     ok: false,
                     text: format!("error: the subagent was not started: {why}"),
@@ -4560,6 +4592,9 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             }
             _ => None,
         };
+        let edits = parsed
+            .as_ref()
+            .is_ok_and(|arguments| crate::task::edits(arguments, agent.as_ref()));
         let mut sub = config.clone();
         // D5: the caller's instructions are the parent's contract; the subagent gets its own prompt and
         // whatever the parent's model put into `prompt` — a named agent its file's text (T37a).
@@ -4602,6 +4637,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             agent,
             model: picked.map(|picked| picked.model),
             wait: parsed.as_ref().is_ok_and(crate::task::waits),
+            edits,
             since,
         })
     }
@@ -4697,8 +4733,11 @@ struct TaskAnswer {
     from_subagent: u32,
 }
 
+/// A `task` call handed to the host (#135): its id, what the gate refused while judging it, and its subagent.
+type Handed = (String, Vec<Refusal>, Result<Waiting, String>);
+
 /// Until every subagent a call waits for ended; at once where none does.
-async fn all_answered(handed: &mut [(String, Vec<Refusal>, Result<Waiting, String>)]) {
+async fn all_answered(handed: &mut [Handed]) {
     for (.., started) in handed {
         if let Ok(waiting) = started {
             waiting.answered().await;
@@ -4730,6 +4769,8 @@ pub(crate) struct Order {
     model: Option<Arc<crate::model::Model>>,
     /// Its model waits for the answer (#135); a run without [`RunConfig::background`] always does.
     wait: bool,
+    /// It changes files, so it runs within the turn (#135).
+    edits: bool,
     /// What was spent when its budget was made of the rest (#135).
     since: Tally,
 }
@@ -8240,6 +8281,34 @@ mod tests {
         }
     }
 
+    /// Reaches the host it is given: nothing a subagent beside the turn is kept from.
+    struct Reach;
+
+    impl Tool for Reach {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "reach".into(),
+                description: "r".into(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+
+        fn access(&self, arguments: &Value) -> crate::permissions::Access {
+            crate::permissions::Access::Network {
+                host: arguments["host"].as_str().unwrap_or_default().to_owned(),
+            }
+        }
+
+        fn call(&self, _arguments: Value, _context: crate::tools::CallContext) -> ToolFuture<'_> {
+            Box::pin(async { Ok("reached".to_owned()) })
+        }
+    }
+
+    fn reach(id: &str, host: &str) -> Reply {
+        let arguments = json!({ "host": host }).to_string();
+        calls(&[(id, "reach", arguments.as_str())])
+    }
+
     /// The toolbox with `put` behind a headless gate in the default mode, `allow` rules on top.
     fn refusing_tools(allow: &[&str]) -> Toolbox {
         use crate::permissions::{Gate, Mode, Nobody, Rule, RuleSet};
@@ -10884,6 +10953,53 @@ mod tests {
         assert_eq!(talk.beside().outstanding(None), spent);
     }
 
+    /// One that changes files runs within the turn, which waits for it while the others work beside it.
+    #[tokio::test]
+    async fn a_task_that_edits_runs_within_the_turn_and_the_others_beside_it() {
+        let both = calls(&[
+            ("r", "task", r#"{"description":"reads","prompt":"A"}"#),
+            (
+                "w",
+                "task",
+                r#"{"description":"writes","prompt":"B","edits":true}"#,
+            ),
+        ]);
+        let mut talk = Talk::new(vec![
+            ("go", vec![(0, both), (0, text("Started."))]),
+            ("A", vec![(60, text("answer A"))]),
+            ("B", vec![(0, text("answer B"))]),
+        ]);
+        let first = talk.turn("go").await;
+        assert_eq!(first.answer.as_deref(), Some("Started."));
+        let answers = talk.host.model.task_answers();
+        assert!(answers[0].contains("runs"), "{answers:?}");
+        assert_eq!(answers[1], "answer B", "in the calls' order");
+        talk.quiet().await;
+        assert_eq!(talk.host.ended.lock().unwrap().len(), 1, "B is the turn's");
+        assert_eq!(talk.beside().waiting(), 1);
+    }
+
+    /// Where commands run in no sandbox nothing holds a subagent to reading: every one runs within the turn.
+    #[tokio::test]
+    async fn without_a_sandbox_no_subagent_works_beside_the_turn() {
+        use crate::tools::shell::{ShellOptions, shell_tools};
+        let options = ShellOptions {
+            sandbox: None,
+            ..ShellOptions::from_environment()
+        };
+        let mut tools = Toolbox::new();
+        tools.extend(shell_tools(&std::env::temp_dir(), options).unwrap());
+        assert!(!tools.sandboxes_commands());
+        let model = Paced::new(vec![
+            ("go", vec![(0, tasks(&["A"])), (0, text("Done."))]),
+            ("A", vec![(0, text("answer A"))]),
+        ]);
+        let mut talk = Talk::with(model, tools, |_| {});
+        talk.turn("go").await;
+        assert_eq!(talk.host.model.task_answers(), ["answer A"]);
+        assert!(talk.host.ended.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn a_run_that_offers_no_subagents_beside_it_still_takes_what_they_answer() {
         for local in [true, false] {
@@ -11284,13 +11400,15 @@ mod tests {
                 (
                     "A",
                     vec![
-                        (60, put("s1", "x")),
-                        (0, put("s2", "y")),
+                        (60, reach("s1", "x.example")),
+                        (0, reach("s2", "y.example")),
                         (0, text("could not write")),
                     ],
                 ),
             ]);
-            let mut talk = Talk::with(model, refusing_tools(&["task"]), |_| {});
+            let mut tools = refusing_tools(&["task"]);
+            tools.extend([Box::new(Reach) as Box<dyn Tool>]);
+            let mut talk = Talk::with(model, tools, |_| {});
             talk.config.refusals = crate::config::RefusalLimits {
                 repeat: 3,
                 total: 3,
@@ -11332,12 +11450,18 @@ mod tests {
             ("go", vec![(0, all), (0, text("never asked"))]),
             (
                 "A",
-                vec![(0, put("s1", "x")), (0, put("s2", "y")), (0, text("no"))],
+                vec![
+                    (0, reach("s1", "x.example")),
+                    (0, reach("s2", "y.example")),
+                    (0, text("no")),
+                ],
             ),
             ("B", vec![(150, text("answer B"))]),
             ("C", vec![(0, text("answer C"))]),
         ]);
-        let mut talk = Talk::with(model, refusing_tools(&["task"]), |_| {});
+        let mut tools = refusing_tools(&["task"]);
+        tools.extend([Box::new(Reach) as Box<dyn Tool>]);
+        let mut talk = Talk::with(model, tools, |_| {});
         talk.config.refusals = crate::config::RefusalLimits {
             repeat: 3,
             total: 2,

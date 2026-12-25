@@ -621,6 +621,24 @@ impl Policy {
         self
     }
 
+    /// Before a command that only reads: the folders a build of the project would make are made ([`built::make_ready`]).
+    pub(crate) fn make_ready(&self) {
+        if self.reads {
+            self.roots().for_each(|top| built::make_ready(top));
+        }
+    }
+
+    /// Whether no command that only reads can take away what lies at the real path `path`: it is the project's, no
+    /// build's folder, and nothing of it is a place the owner opened.
+    pub(crate) fn keeps_from_readers(&self, path: &Path) -> bool {
+        let mut own = self.roots().chain(&self.git_dirs);
+        own.any(|dir| path.starts_with(dir))
+            && !built::lies_in_one(path)
+            && !self
+                .opened()
+                .any(|place| place.starts_with(path) || path.starts_with(place))
+    }
+
     /// This policy with the owner's choices as they stand now ([`choices::Choices`], read before every command): a
     /// switch turned in another window holds from the next command on.
     pub fn with_choices_now(mut self) -> Policy {
@@ -725,11 +743,15 @@ impl Policy {
     /// What a command that only reads ([`Policy::reading`]) may write in the folders it reads: what a build fills, and
     /// what the owner opened there.
     fn open_inside<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
-        let opened = self.writable.iter().filter(|place| {
+        self.opened().chain(&found.built)
+    }
+
+    /// The places inside its folders the owner lets commands write (`sandbox.allowWrite`).
+    fn opened(&self) -> impl Iterator<Item = &PathBuf> {
+        self.writable.iter().filter(|place| {
             let mut own = self.roots().chain(&self.git_dirs);
             own.any(|dir| *place != dir && place.starts_with(dir))
-        });
-        opened.chain(&found.built)
+        })
     }
 
     /// What no command moves, removes or replaces, `found` in the folders before it: a path rule holds a file by where
