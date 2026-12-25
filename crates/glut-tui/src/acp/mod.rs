@@ -1489,6 +1489,7 @@ async fn replay(peer: &Peer, live: &Live) {
                     .await;
                 }
                 for call in &message.tool_calls {
+                    let call = glut::inside::call(call.clone(), cwd);
                     let mut update =
                         tool_call(cwd, &call.id, &call.function.name, &call.function.arguments);
                     update["status"] = json!("completed");

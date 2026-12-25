@@ -1442,7 +1442,7 @@ impl Live {
             plan.state = plan::State::Dropped;
         }
         self.talk.ended();
-        self.talk.fill(&conversation);
+        self.talk.fill(&conversation, &self.parts.config.cwd);
         self.talk.show_pictures(&conversation);
         // A turn that broke off before its message joined the conversation leaves no place to rewind to.
         if self

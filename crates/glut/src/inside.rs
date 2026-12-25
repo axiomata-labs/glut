@@ -13,6 +13,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::model::ToolCall;
+use crate::tools::files::SKILL_PREFIX;
 
 /// The field of a tool's arguments that names a place in the working folder; `None` for a tool without one.
 fn field(tool: &str) -> Option<&'static str> {
@@ -26,6 +27,7 @@ fn field(tool: &str) -> Option<&'static str> {
 
 /// `path` relative to `folder`, where it is a full path into it; `None` for every other. Read by its parts alone, and
 /// one that steps up (`..`) is left as it is, for the guard to refuse: what it means depends on the links on its way.
+/// So is one into a folder really named `~` or `skill:…`: made relative it would name a folder beside the run or a skill's.
 fn below(path: &str, folder: &Path) -> Option<String> {
     let path = path.trim_start();
     if !path.starts_with('/') || path.split('/').any(|part| part == "..") {
@@ -35,12 +37,15 @@ fn below(path: &str, folder: &Path) -> Option<String> {
         .strip_prefix(folder.to_str()?.trim_end_matches('/'))
         .filter(|rest| rest.is_empty() || rest.starts_with('/'))?
         .trim_start_matches('/');
+    if rest.trim_start().starts_with(['~', '/']) || rest.trim_start().starts_with(SKILL_PREFIX) {
+        return None;
+    }
     Some(if rest.is_empty() { "." } else { rest }.to_owned())
 }
 
 /// `arguments` of a call to `tool` with a full path into `cwd` made relative to it — also by the folder's real name,
 /// which `pwd` tells a model where the run was started through a link.
-pub(crate) fn arguments<'a>(tool: &str, arguments: &'a str, cwd: &Path) -> Cow<'a, str> {
+pub fn arguments<'a>(tool: &str, arguments: &'a str, cwd: &Path) -> Cow<'a, str> {
     let as_it_is = Cow::Borrowed(arguments);
     let Some(field) = field(tool) else {
         return as_it_is;
@@ -62,8 +67,8 @@ pub(crate) fn arguments<'a>(tool: &str, arguments: &'a str, cwd: &Path) -> Cow<'
     Cow::Owned(parsed.to_string())
 }
 
-/// `call` with its [`arguments`].
-pub(crate) fn call(mut call: ToolCall, cwd: &Path) -> ToolCall {
+/// `call` with its [`arguments`] — how a surface that shows a kept conversation again says what ran.
+pub fn call(mut call: ToolCall, cwd: &Path) -> ToolCall {
     if let Cow::Owned(inside) = arguments(&call.function.name, &call.function.arguments, cwd) {
         call.function.arguments = inside;
     }
@@ -94,6 +99,10 @@ mod tests {
             "/w/app/src/../a.rs",
             "~/a.rs",
             "/etc/passwd",
+            "/w/app/~/Vault/a.md",
+            "/w/app// ~/Vault/a.md",
+            "/w/app/ /etc/passwd",
+            "/w/app/skill:demo/a.md",
             "",
         ] {
             assert_eq!(below(other, cwd), None, "{other}");

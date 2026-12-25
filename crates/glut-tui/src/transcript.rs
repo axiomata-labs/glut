@@ -373,11 +373,12 @@ impl Transcript {
                         });
                     }
                     for call in &message.tool_calls {
+                        let call = glut::inside::call(call.clone(), &session.cwd);
                         self.take(&glut::Event::ToolCall {
                             turn: 0,
-                            id: call.id.clone(),
-                            name: call.function.name.clone(),
-                            arguments: call.function.arguments.clone(),
+                            id: call.id,
+                            name: call.function.name,
+                            arguments: call.function.arguments,
                         });
                     }
                 }

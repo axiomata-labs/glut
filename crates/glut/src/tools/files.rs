@@ -316,7 +316,7 @@ impl Places {
 }
 
 /// How a run names a skill's folder: `skill:<name>/<rel>`, read-only (HS6, K4).
-const SKILL_PREFIX: &str = "skill:";
+pub(crate) const SKILL_PREFIX: &str = "skill:";
 
 /// The skill folders a run may read beside the working folder (HS6, K4): each skill's own folder is a root of its
 /// own, reached as `skill:<name>/<rel>` — a skill's scripts and references are another tool's files, never the
