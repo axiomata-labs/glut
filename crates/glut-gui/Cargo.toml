@@ -28,7 +28,7 @@ shots = ["schimmer/shots", "glut-app/testing"]
 glut = { version = "0.2.2", path = "../glut" }
 glut-app = { version = "0.2.2", path = "../glut-app" }
 # Schimmer, the look and the parts (a library of the Axiomata family on GPUI); gpui-kit pinned exactly as it pins it.
-schimmer = "0.4.9"
+schimmer = "0.4.10"
 gpui-kit = "=0.13.0"
 # The harness runs on tokio; the window's own work on GPUI's executor. The session's reports cross over a channel.
 tokio.workspace = true

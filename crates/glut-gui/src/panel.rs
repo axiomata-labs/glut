@@ -1367,9 +1367,10 @@ mod tests {
             });
             cx.run_until_parked();
         };
-        let goes = |cx: &mut VisualTestContext, key: &str| {
+        let goes = |cx: &mut VisualTestContext, key: &'static str| {
+            let key = gpui_kit::Keystroke::parse(key).expect("a key");
             panel.update_in(cx, |panel, window, cx| {
-                panel.key_of_search(key, window, cx);
+                panel.key_of_search(&key, window, cx);
             });
             cx.run_until_parked();
             panel.read_with(cx, |panel, _| panel.lit().cloned())

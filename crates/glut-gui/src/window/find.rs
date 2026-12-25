@@ -320,7 +320,7 @@ impl GlutWindow {
         }
         let took = self
             .panel
-            .update(cx, |panel, cx| panel.key_of_search(&key.key, window, cx));
+            .update(cx, |panel, cx| panel.key_of_search(key, window, cx));
         if !took && key.key == "escape" {
             self.panel_done(cx);
             self.keys_to_message(cx);
