@@ -210,9 +210,9 @@ a word of it. That goes by where the file lies: a project you let commands write
 elsewhere by one, and its `.env` read there. A folder you add with `/folder` is held like the working one.
 Where such a name is a link, what it leads to is held as well: the keys behind a linked `.env` (in the project or your
 home folder, not a system file), the folder behind a linked `.claude`. No command changes or removes such a link: macOS
-refuses it, on Linux Glut puts the link back once the command has ended. A new `.env` link a command makes to a file
-with an ordinary name goes to `~/.glut/quarantine`, since it would close that file to every later command; make such a
-link yourself.
+refuses it, on Linux Glut puts the link back once the command has ended. A new `.env` link that appears while a command
+runs goes to `~/.glut/quarantine`, since it would close what it leads to for every later command. One that leads to
+another project's secret `.env`, where no command writes, stays. Make any other such link while no command runs.
 You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
 covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 
@@ -477,8 +477,8 @@ mounted as they were: a change from outside (your own `git config`) is left alon
 **macOS: what a path rule cannot see.** Seatbelt judges each write by the path it names; it has no mounts and no
 watch while a command runs. So on macOS Glut also searches the working folder before every command and checks it
 after: a protected name or a `.git` that appeared — say, a folder prepared in `/tmp` with `.cargo/config.toml` in it
-and moved into the project in one rename — goes to `~/.glut/quarantine`, as does a folder the command made
-unlistable. That check is best effort, not a wall:
+and moved into the project in one rename — goes to `~/.glut/quarantine`. A folder the command closed to you (`chmod`)
+is opened again and looked into. That check is best effort, not a wall:
 
 - **Between commands.** It sees what one command changed. A process that outlives its command (one that left the
   process group, a background job still running) can bring something in afterwards, and the next command takes it as

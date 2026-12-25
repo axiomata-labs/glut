@@ -251,6 +251,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   another protected name leads to.
 - **Linux: commands start again in a project with such a link**, and on systems where `crontab` is one (Alpine). bubblewrap
   mounts over no link, so Glut's sandbox started nothing there.
+- **A folder a command closed (`chmod`) is opened again and looked into**, where Glut moved it away whole before. And on
+  Linux a project with thousands of `.env` files says so instead of failing on every command.
 - **Linux: `auto` knows Glut's own temporary files** and deletes them unasked, as on macOS: the released program could not
   tell when a file was made, and asked.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).

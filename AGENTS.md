@@ -78,7 +78,7 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   counts as on) keeps every git folder read-only on both systems and closes it for them — on Linux the ones the
   search found (not inside a build folder it skips). What was there at the start was mounted as it was, so a change to
   it came from outside (the owner's `git config` renames a new `config` in): neither the watch nor the check after
-  moves it — only a link, which no mount holds, is judged again. On macOS too the search runs before every command and the check after it (a folder moved in whole passes
+  moves it. On macOS too the search runs before every command and the check after it (a folder moved in whole passes
   Seatbelt's path rules; it skips git folders' own parts, which only an outside tool changes there). A protected
   name (`sandbox::PROTECTED_IN_ROOT`) is
   refused at any depth of the working folder on both systems, in any case and through APFS's Unicode folds (`ſ`, `K`, `ﬁ` …: `sandbox::folded`, the one way
@@ -98,9 +98,19 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   whole (`look_for_repositories`). A link among the held names is held where it leads, with every
   link on the way (`sandbox/links.rs`, `Policy::linked_names`, `linked_secrets`): path rules judge the real path, and
   bubblewrap mounts over no link — it starts nothing at all. Seatbelt keeps each link in its place; on Linux a changed
-  one is put back after the command (`links::put_back`), and what it led to holds for a command started meanwhile
-  (`UnderWay`). A `.env` link a command made goes to the quarantine unless its target is closed by its own name (it
-  would close a source to every later command); a git folder's link is written as one.
+  one is put back after the command (`links::put_back`; every folder on the way to it and to where it leads is bound,
+  so none can be moved), and what it led to holds for a command started meanwhile (`UnderWay`). A link known before,
+  or to a command under way, is the owner's by its name and what it names (`links::hops`) — never by its inode, which
+  putting it back changes. Where they differ, the earliest command under way is right: what a later one's search saw may
+  be what the first made of the link (security audit 2026-12-25). `links::Book` keeps what the commands beside each other
+  did: a link of a command's own is none of the owner's to one that found it there (`Found::doubted`: none is put back,
+  its maker answers for it), nor is one Glut moved away (`takes`, before it moves), and one Glut put back is
+  (`Book::stands`). A new `.env` link goes to the quarantine wherever it leads (it would close a source, or the owner's
+  `~/.gitconfig`, to every later command) but to another secret `.env` that lies there, where no command writes, nor on
+  the way to it: that one stays, told of. Nothing is moved away for a link where the command could not write, and none
+  is put back that was gone before the command began. A git folder's link is written as one. A folder a command closed
+  (`chmod 600`) gets its owner's rights back and is searched. More to cover than bubblewrap takes arguments
+  (`bwrap::MOST_ARGUMENTS`) runs no command, said so.
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.

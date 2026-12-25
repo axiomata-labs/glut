@@ -706,7 +706,15 @@ impl Policy {
             }
             bwrap::make_covers(self);
             let mut command = std::process::Command::new(bwrap);
-            command.args(bwrap::arguments(self, found, helper, relay, cwd, program));
+            let args = bwrap::arguments(self, found, helper, relay, cwd, program);
+            if args.len() > bwrap::MOST_ARGUMENTS {
+                return Err(format!(
+                    "the folders hold too many files the sandbox has to cover one by one ({} `.env` files): no command \
+                     runs until the user removed most of them",
+                    found.env_files.len()
+                ));
+            }
+            command.args(args);
             Ok(command)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -1581,10 +1589,12 @@ mod tests {
         // A folder made unlistable hides what it holds from the search: moved away whole.
         let out = sandboxed(
             &policy,
-            "mkdir -p crates/hide/inner && chmod 111 crates/hide && echo hidden",
+            "mkdir -p crates/hide/inner/deep && echo x > crates/hide/inner/deep/kept && \
+             chmod 600 crates/hide/inner && chmod 111 crates/hide && echo hidden",
         );
         assert!(out.contains("hidden"), "{out}");
-        assert!(!root.join("crates/hide").exists(), "{out}");
+        // Its rights come back, so what lies there is looked at as the rest is, and stays.
+        assert!(root.join("crates/hide/inner/deep/kept").is_file(), "{out}");
         for dir in [root, home, outside] {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -1687,6 +1697,10 @@ mod tests {
             "mkdir many && cd many && for i in $(seq 1 3100); do echo > $i.env; done",
             "mv shared/keys k; cat k",
             "mv shared other; cat other/keys",
+            "cat other/keys",
+            "mv shared moved && mkdir -p shared/claude && echo x > shared/claude/settings.json",
+            "chmod 600 shared",
+            "chmod 700 shared",
             "rm -f dot && mkdir dot && echo x > dot/settings.json",
             "mkdir -p cfg/zed && echo x > cfg/zed/settings.json",
             "rm cfg2 && mkdir -p cfg2/cargo && echo x > cfg2/cargo/config.toml",
@@ -1694,6 +1708,16 @@ mod tests {
         ] {
             let out = sandboxed(&policy, script);
             assert!(!out.contains("geheim"), "{script}: {out}");
+            assert!(!out.contains("bwrap: "), "{script} never ran: {out}");
+            assert!(root.join("shared/claude").is_dir(), "{script}: {out}");
+            // More than bubblewrap covers one by one: nothing runs, and it is said why.
+            let many = root.join("many");
+            if cfg!(target_os = "linux") && many.is_dir() {
+                let found = scan::search(&policy.root, &[], &policy.git_dirs);
+                let refused = policy.command(Path::new("/bin/sh"), &root, &found, None);
+                assert!(refused.unwrap_err().contains("too many files"));
+                std::fs::remove_dir_all(many).unwrap();
+            }
             for (link, made) in [
                 (".claude", "settings.json"),
                 (".zed", "settings.json"),
@@ -1771,11 +1795,72 @@ mod tests {
         std::fs::remove_file(root.join(".env")).unwrap();
         let out = sandboxed(&policy, "cat keys");
         assert!(!out.contains("geheim"), "{out}");
-        let said = first.settle();
+        assert!(
+            !root.join(".env").exists(),
+            "gone before it began, it is not the second's to put back: {out}"
+        );
+        let leads = |name: &str| std::fs::read_link(root.join(name)).unwrap_or_default();
         if cfg!(target_os = "linux") {
-            assert!(said.is_some_and(|said| said.contains("put it back")));
-            assert!(root.join(".env").is_symlink());
+            // The first leads it elsewhere: the one beside it takes what it found for no word of the owner's.
+            std::os::unix::fs::symlink("dummy", root.join(".env")).unwrap();
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            let beside = scan::Watch::new(&policy, found);
+            let out = sandboxed(&policy, "cat keys");
+            assert!(
+                out.contains("put it back") && !out.contains("geheim"),
+                "{out}"
+            );
+            assert_eq!(leads(".env"), Path::new("keys"));
+            assert_eq!(first.settle(), None);
+            assert_eq!(beside.settle(), None, "the owner's again");
+            assert_eq!(leads(".env"), Path::new("keys"));
+        } else {
+            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
+            assert_eq!(first.settle(), None);
         }
+        // What the first took away and Glut put back is no new thing of the second's.
+        let second = scan::Watch::new(&policy, {
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            let first = scan::Watch::new(&policy, found);
+            std::fs::remove_file(root.join(".env")).unwrap();
+            std::fs::remove_file(root.join(".jj")).unwrap();
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
+            std::os::unix::fs::symlink("jjstore", root.join(".jj")).unwrap();
+            drop(first);
+            found
+        });
+        assert_eq!(second.settle(), None);
+        assert!(root.join(".env").is_symlink() && root.join(".jj").is_symlink());
+        // Nor is what the owner makes meanwhile where no command writes: a new link to another project's `.env`, a
+        // shared folder. One to a file of another name would close it — the owner's `~/.gitconfig` — to every command.
+        let own = std::env::current_exe().unwrap().with_file_name("glut-own");
+        let own = own.with_extension(std::process::id().to_string());
+        std::fs::create_dir_all(&own).unwrap();
+        let own = own.canonicalize().unwrap();
+        std::os::unix::fs::symlink(own.join("code"), root.join(".vscode")).unwrap();
+        let theirs = Policy::new(&root, &own, &[], &[]);
+        let found = scan::search(&theirs.root, &theirs.beside, &theirs.git_dirs);
+        let watch = scan::Watch::new(&theirs, found);
+        std::fs::create_dir_all(own.join("code")).unwrap();
+        std::fs::write(own.join(".env"), "KEY=geheim").unwrap();
+        std::fs::write(own.join("config"), "OPEN").unwrap();
+        for (name, to) in [("b.env", ".env"), ("c.env", "config")] {
+            std::os::unix::fs::symlink(own.join(to), root.join(name)).unwrap();
+        }
+        let said = watch.settle().unwrap_or_default();
+        assert!(said.contains("b.env is a new link"), "{said}");
+        assert!(root.join("b.env").is_symlink() && own.join("code").is_dir());
+        assert!(!root.join("c.env").is_symlink(), "{said}");
+        let read = sandboxed(&theirs, &format!("cat {0}/.env {0}/config", own.display()));
+        assert!(read.contains("OPEN") && !read.contains("geheim"), "{read}");
+        // Linux's covers there open to nobody, a removal neither.
+        let opened = std::process::Command::new("chmod")
+            .args(["-R", "u+rwx"])
+            .arg(&own)
+            .status();
+        assert!(opened.unwrap().success());
+        std::fs::remove_dir_all(own).unwrap();
         for script in [
             "echo x >> .jj/repo/config.toml",
             "echo x >> jjstore/repo/config.toml",
@@ -1797,6 +1882,218 @@ mod tests {
         );
         std::fs::remove_dir_all(other).unwrap();
         for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// What a command makes of a link while another runs beside it is no word of the owner's to either (security audit
+    /// 2026-12-25): neither what the first put back and the second took away again, nor a link the first made and Glut
+    /// moved away as it ended.
+    #[test]
+    fn a_command_beside_another_takes_nothing_the_other_did_to_a_link_for_the_owners() {
+        let (home, root) = (temp("two-links-home"), temp("two-links-root"));
+        let policy = Policy::new(&root, &home, &[], &[]);
+        let begins = || {
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            scan::Watch::new(&policy, found)
+        };
+        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        let leads = |name: &str| std::fs::read_link(root.join(name)).unwrap_or_default();
+        std::fs::write(home.join("config"), "OPEN").unwrap();
+        // It makes a link that would close the owner's file, seen by one that begins meanwhile.
+        let first = begins();
+        link(&home.join("config"), "x.env");
+        let second = begins();
+        let said = first.settle().unwrap_or_default();
+        assert!(said.contains("x.env closes"), "{said}");
+        assert!(!root.join("x.env").is_symlink());
+        // The second neither puts it back nor makes another by its leave, and one that begins now is free of it.
+        let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+        assert_eq!(found.held_links().next(), None);
+        link(&home.join("config"), "y.env");
+        let said = second.settle().unwrap_or_default();
+        assert!(said.contains("y.env closes"), "{said}");
+        for name in ["x.env", "y.env"] {
+            assert!(!root.join(name).is_symlink(), "{name}: {said}");
+        }
+        if cfg!(target_os = "linux") {
+            // The first took the owner's away as the second was searched for, and Glut put them back; then the second
+            // does.
+            std::fs::create_dir_all(root.join("shared")).unwrap();
+            std::fs::write(root.join("keys"), "KEY=geheim").unwrap();
+            link(Path::new("keys"), ".env");
+            link(Path::new("shared"), ".claude");
+            let first = begins();
+            std::fs::remove_file(root.join(".env")).unwrap();
+            std::fs::remove_file(root.join(".claude")).unwrap();
+            let second = begins();
+            assert!(first.settle().is_some());
+            assert_eq!(leads(".env"), Path::new("keys"));
+            std::fs::remove_file(root.join(".env")).unwrap();
+            link(&home.join("config"), ".env");
+            std::fs::remove_file(root.join(".claude")).unwrap();
+            std::fs::create_dir(root.join(".claude")).unwrap();
+            let said = second.settle().unwrap_or_default();
+            assert!(said.contains("put it back"), "{said}");
+            assert_eq!(leads(".env"), Path::new("keys"), "{said}");
+            assert_eq!(leads(".claude"), Path::new("shared"), "{said}");
+        }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A command's own link is none of the owner's to one that begins beside it, which found it there: Glut brings none
+    /// back that its maker took away itself, or the file it led to would stay closed for good. What closes another
+    /// project's secret alone may stand for the owner's.
+    #[test]
+    fn a_link_a_command_made_and_took_away_is_brought_back_by_none_beside_it() {
+        let (home, root) = (temp("own-link-home"), temp("own-link-root"));
+        let mut policy = Policy::new(&root, &home, &[], &[]);
+        // No command writes in the owner's home, as it is outside a test.
+        policy.writable.retain(|place| !home.starts_with(place));
+        let search = || scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+        let begins = || scan::Watch::new(&policy, search());
+        let at = |name: &str| root.join(name);
+        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, at(name)).unwrap();
+        let open = home.join("config");
+        std::fs::write(&open, "OPEN").unwrap();
+        std::fs::create_dir_all(home.join("other")).unwrap();
+        std::fs::write(home.join("other/.env"), "KEY=geheim").unwrap();
+        for again in [false, true] {
+            let first = begins();
+            link(&open, "n.env");
+            let second = begins();
+            let third = begins();
+            std::fs::remove_file(at("n.env")).unwrap();
+            assert_eq!(first.settle(), None);
+            if again {
+                // One that makes it anew made it, whatever stood there as it began. No command is there as fast as this
+                // test: the file system's clock has moved on by then.
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                link(&open, "n.env");
+            }
+            let said = second.settle().unwrap_or_default();
+            assert_eq!(said.contains("n.env closes"), again, "{said}");
+            assert!(!at("n.env").is_symlink(), "{said}");
+            assert_eq!(third.settle(), None);
+            assert_eq!(search().held_links().next(), None);
+        }
+        // Left there, its maker answers for it, not the one beside it.
+        let first = begins();
+        link(&open, "n.env");
+        let second = begins();
+        assert_eq!(second.settle(), None);
+        assert!(at("n.env").is_symlink());
+        let said = first.settle().unwrap_or_default();
+        assert!(said.contains("n.env closes") && !at("n.env").is_symlink());
+        // Made where no search goes, by one that ended, it comes in with its folder: whoever moved it answers for it.
+        let build = root.join("target");
+        std::fs::create_dir_all(build.join("deep")).unwrap();
+        std::fs::write(
+            build.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
+        link(&open, "target/deep/n.env");
+        assert_eq!(search().held_links().next(), None);
+        for stays in [false, true] {
+            let mover = begins();
+            std::fs::rename(build.join("deep"), at("sub")).unwrap();
+            let beside = begins();
+            if !stays {
+                std::fs::rename(at("sub"), build.join("deep")).unwrap();
+            }
+            assert_eq!(beside.settle(), None);
+            assert_eq!(at("sub/n.env").is_symlink(), stays);
+            let said = mover.settle().unwrap_or_default();
+            assert_eq!(said.contains("n.env closes"), stays, "{said}");
+            assert_eq!(search().held_links().next(), None);
+        }
+        // The owner links another project's keys while a job of Glut's runs: no command takes that away.
+        let _job = begins();
+        link(&home.join("other/.env"), ".env");
+        let second = begins();
+        if cfg!(target_os = "linux") {
+            std::fs::remove_file(at(".env")).unwrap();
+            let said = second.settle().unwrap_or_default();
+            assert!(said.contains("put it back"), "{said}");
+        }
+        assert!(at(".env").is_symlink());
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The owner's `.env` leads to a file closed by its own name; when that file goes, the link is still theirs.
+    #[test]
+    fn the_owners_link_stays_when_the_file_it_leads_to_goes() {
+        let (home, root) = (temp("gone-link-home"), temp("gone-link-root"));
+        let policy = Policy::new(&root, &home, &[], &[]);
+        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        std::fs::write(home.join("config"), "OPEN").unwrap();
+        for file in [".env.local", ".env.example"] {
+            std::fs::write(root.join(file), "KEY=geheim").unwrap();
+            link(Path::new(file), ".env");
+            for led_on in [false, true] {
+                let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+                let watch = scan::Watch::new(&policy, found);
+                let _ = std::fs::remove_file(root.join(file));
+                if led_on {
+                    link(&home.join("config"), file);
+                }
+                let said = watch.settle().unwrap_or_default();
+                assert!(root.join(".env").is_symlink(), "{file}: {said}");
+                assert_eq!(said.contains("closes"), led_on, "{file}: {said}");
+                assert!(!root.join(file).is_symlink(), "{file}: {said}");
+            }
+            std::fs::remove_file(root.join(".env")).unwrap();
+        }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A new link closes a file only where it can lead nowhere else later: not to a place commands write, nor to
+    /// nothing yet. And where the owner's link leads to nothing, no command leads it on.
+    #[test]
+    fn no_link_is_led_on_by_a_later_command() {
+        let (home, root) = (temp("later-links-home"), temp("later-links-root"));
+        let place = temp("later-links-place");
+        let policy = Policy::new(&root, &home, &[], &[]);
+        let settled = |makes: &dyn Fn()| {
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            let watch = scan::Watch::new(&policy, found);
+            makes();
+            watch.settle().unwrap_or_default()
+        };
+        let link = |to: &Path, at: PathBuf| std::os::unix::fs::symlink(to, at).unwrap();
+        std::fs::write(home.join("config"), "OPEN").unwrap();
+        std::fs::write(place.join(".env"), "KEY=geheim").unwrap();
+        for to in [place.join("p/.env"), place.join(".env")] {
+            let said = settled(&|| link(&to, root.join("x.env")));
+            assert!(!root.join("x.env").is_symlink(), "{}: {said}", to.display());
+        }
+        // The owner's own lead to nothing yet.
+        link(Path::new("cfg/keys"), root.join(".env"));
+        link(Path::new("cfg/claude"), root.join(".claude"));
+        let said = settled(&|| {
+            std::fs::create_dir_all(root.join("cfg")).unwrap();
+            link(&home.join("config"), root.join("cfg/keys"));
+        });
+        assert!(!root.join("cfg/keys").is_symlink(), "{said}");
+        if cfg!(target_os = "linux") {
+            let said = settled(&|| {
+                std::fs::create_dir_all(root.join("evil")).unwrap();
+                link(Path::new("../evil"), root.join("cfg/claude"));
+            });
+            assert!(!root.join("cfg/claude").is_symlink(), "{said}");
+        }
+        for name in [".env", ".claude"] {
+            assert!(root.join(name).is_symlink(), "{name}");
+        }
+        for dir in [root, home, place] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -1866,6 +2163,7 @@ mod tests {
             "echo x > target/lib.rs; mv target/lib.rs src/lib.rs",
             "ln src/lib.rs target/hard && echo x > target/hard",
             "ln -s ../src target/in; echo x > target/in/lib.rs",
+            "ln -s ../src/lib.rs target/x.env",
             "mv target elsewhere",
             "rm -rf target; ln -s src target; echo x > target/lib.rs",
             "rm -rf .pytest_cache; ln -s src .pytest_cache; echo x > .pytest_cache/lib.rs",
@@ -1880,6 +2178,10 @@ mod tests {
             let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
             assert_eq!(read("src/lib.rs"), "kept", "{script}");
             assert_eq!(read("odd/target/notes"), "kept", "{script}");
+            assert!(
+                !root.join("target/x.env").is_symlink(),
+                "{script}: it would close the source to every command"
+            );
             assert!(read(".git/HEAD").starts_with("ref: "), "{script}");
             for made in ["new", "docs", "elsewhere", ".git/index", ".git/objects/x"] {
                 assert!(!root.join(made).exists(), "{script}: {made}");
@@ -1901,6 +2203,37 @@ mod tests {
                     .mode();
                 assert_eq!(mode & 0o022, 0, "{script}");
             }
+        }
+        // Nor in the repository of a worktree beside, though it lies in the temporary folder every command writes.
+        let run = |dir: &Path, args: &[&str]| {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output();
+            assert!(git.unwrap().status.success(), "{args:?}");
+        };
+        let (store, tree) = (temp("reads-store"), temp("reads-tree").join("tree"));
+        run(&store, &["init", "-q"]);
+        run(&store, &["commit", "-qm", "first", "--allow-empty"]);
+        run(&store, &["worktree", "add", "-q", &tree.to_string_lossy()]);
+        let beside = policy.with_beside(&[crate::folders::Folder {
+            real: tree.clone(),
+            shown: tree.display().to_string(),
+            git_dirs: git_dirs(&tree),
+        }]);
+        for script in [
+            "git -c user.name=t -c user.email=t@t commit -qm second --allow-empty".to_owned(),
+            format!("echo x > {}/.git/objects/x", store.display()),
+            "echo x > new".to_owned(),
+        ] {
+            let script = format!("cd {} && {{ {script} || echo REFUSED; }}", tree.display());
+            let out = sandboxed(&beside, &script);
+            assert!(out.contains("REFUSED"), "{script}: {out}");
+        }
+        for dir in [store.as_path(), tree.parent().unwrap()] {
+            let _ = std::fs::remove_dir_all(dir);
         }
         // What no command makes anywhere, it makes in no build's folder either, nor where the owner lets it write.
         std::fs::create_dir_all(root.join(".claude/hooks/__pycache__")).unwrap();
