@@ -750,6 +750,7 @@ pub const TEXTS: Texts = Texts {
     no_plan: "Ainda não há plano. Para um trabalho de vários passos, o Glut escreve a lista de tarefas aqui e vai \
               marcando.",
     done_of: "{done} de {all} feitas",
+    list_stale: "sem atualização há {n} passos",
     keys_tabs: "←→ abas",
     keys_agents: "↑↓ escolher · ⏎ ou um clique abre · x para · ⎋ volta à entrada · ⌃X A esconde",
     keys_todos: "↑↓ escolher · Espaço marca · a adiciona · o editor · ⎋ volta à entrada · ⌃Y esconde",

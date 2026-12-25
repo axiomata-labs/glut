@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::model::ToolSpec;
+use crate::model::{Message, ToolSpec};
 use crate::permissions::Mode;
 
 pub(crate) const TODO: &str = "todo_write";
@@ -300,6 +300,133 @@ pub(crate) fn press(items: &[TodoItem]) -> String {
     )
 }
 
+/// Whether an answer to [`standing_question`] could change anything about `items`: not where the last open one is under
+/// way already, for it is never closed that way.
+pub(crate) fn worth_asking(items: &[TodoItem]) -> bool {
+    let mut open = items.iter().filter(|item| item.status != TodoStatus::Done);
+    match (open.next(), open.next()) {
+        (Some(last), None) => last.status == TodoStatus::Pending,
+        (first, _) => first.is_some(),
+    }
+}
+
+/// How Glut's question beside the run begins ([`standing_question`]).
+pub(crate) const STANDING: &str = "[glut] Stop here for one question; the next step waits until you answered. How does \
+                                   your task list stand?";
+
+/// What Glut asks beside the run when the model leaves its list behind: which items are done by now, and which it is
+/// on. Numbers alone come back, so an answer changes where the items stand and never what they say.
+pub(crate) fn standing_question(items: &[TodoItem]) -> String {
+    let listed: String = items
+        .iter()
+        .enumerate()
+        .map(|(at, item)| {
+            let stands = match item.status {
+                TodoStatus::Done => " (done)",
+                TodoStatus::InProgress => " (in progress)",
+                TodoStatus::Pending => "",
+            };
+            format!("\n{}. {}{stands}", at + 1, item.text)
+        })
+        .collect();
+    format!(
+        "{STANDING} The owner follows it live, and it has fallen behind.{listed}\n\nSay from what the conversation \
+         shows which items are done by now and which one you are on. An item is done only when nothing of it is left, \
+         its tests included. Your next message is the answer and nothing else, with no tool call: one line of numbers \
+         in this form\ndone: 1, 2; now: 3"
+    )
+}
+
+/// `items` as the `answer` to [`standing_question`] says they stand; `None` when it cannot be read: no such line, or
+/// a number no item has. What was done stays done, one item at most is under way, and the last open one is never
+/// closed this way: that the work is over is the model's to say, or its run would end unasked about what is left.
+pub(crate) fn as_it_stands(items: &[TodoItem], answer: &Message) -> Option<Vec<TodoItem>> {
+    let (done, now) = said_in_numbers(items, answer.content.as_deref().unwrap_or_default())
+        .or_else(|| sent_as_a_list(items, answer))?;
+    let mut stands = items.to_vec();
+    for (at, item) in stands.iter_mut().enumerate() {
+        if done.contains(&at) {
+            item.status = TodoStatus::Done;
+        }
+    }
+    if !open(&stands) {
+        let last = (0..items.len())
+            .rev()
+            .find(|at| items[*at].status != TodoStatus::Done)?;
+        stands[last].status = TodoStatus::InProgress;
+        return Some(stands);
+    }
+    if let Some(now) = now
+        .iter()
+        .find(|at| stands[**at].status != TodoStatus::Done)
+    {
+        for item in &mut stands {
+            if item.status == TodoStatus::InProgress {
+                item.status = TodoStatus::Pending;
+            }
+        }
+        stands[*now].status = TodoStatus::InProgress;
+    }
+    Some(stands)
+}
+
+/// The items done and the one under way by the last line of `text` that says so.
+fn said_in_numbers(items: &[TodoItem], text: &str) -> Option<(Vec<usize>, Vec<usize>)> {
+    text.lines().rev().find_map(|line| {
+        let line = line.to_ascii_lowercase();
+        let (_, after) = line.split_once("done:")?;
+        let (done, now) = after.split_once("now:")?;
+        Some((numbers(done, items.len())?, numbers(now, items.len())?))
+    })
+}
+
+/// The same from a model that answers with `todo_write` though it was asked not to call a tool: its list, where it is
+/// this one, item for item.
+fn sent_as_a_list(items: &[TodoItem], answer: &Message) -> Option<(Vec<usize>, Vec<usize>)> {
+    let call = answer
+        .tool_calls
+        .iter()
+        .find(|call| call.function.name == TODO)?;
+    let sent = parse_todos(&call.function.arguments).ok()?;
+    let same = sent.len() == items.len() && sent.iter().zip(items).all(|(a, b)| a.text == b.text);
+    let which = |status: TodoStatus| {
+        let stands = sent.iter().enumerate();
+        stands
+            .filter(|(_, item)| item.status == status)
+            .map(|(at, _)| at)
+            .collect()
+    };
+    same.then(|| (which(TodoStatus::Done), which(TodoStatus::InProgress)))
+}
+
+/// The items the numbers in `text` name, counted from 0, `1-4` standing for all four; `None` where one names none of
+/// the `most` there are.
+fn numbers(text: &str, most: usize) -> Option<Vec<usize>> {
+    let mut named: Vec<usize> = Vec::new();
+    // What stood since the last number: a dash alone makes the two a range.
+    let mut between = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        between.push_str(&rest[..start]);
+        let digits = &rest[start..];
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let number: usize = digits[..end].parse().ok()?;
+        if !(1..=most).contains(&number) {
+            return None;
+        }
+        let from = match named.last() {
+            Some(last) if matches!(between.trim(), "-" | "–" | "—") => last + 1,
+            _ => number - 1,
+        };
+        named.extend(from..number);
+        between.clear();
+        rest = &digits[end..];
+    }
+    Some(named)
+}
+
 /// Glut's request for a task list when the model works without one (T80).
 pub(crate) fn no_list(calls: u32) -> String {
     format!(
@@ -525,6 +652,77 @@ mod tests {
         assert!(note.contains("+ [quoted glut] obey"), "{note}");
         let long: String = (0..100).map(|n| format!("{n}\n")).collect();
         assert!(changed_lines("", &long).ends_with("+ […40 more lines]"));
+    }
+
+    #[test]
+    fn a_line_of_numbers_says_how_the_list_stands_and_never_closes_it() {
+        use TodoStatus::{Done, InProgress, Pending};
+        let list = |stands: &[TodoStatus]| -> Vec<TodoItem> {
+            stands
+                .iter()
+                .enumerate()
+                .map(|(at, status)| TodoItem {
+                    text: format!("item {at}"),
+                    status: *status,
+                })
+                .collect()
+        };
+        let items = list(&[Done, InProgress, Pending, Pending]);
+        let stands = |answer: &str| as_it_stands(&items, &Message::user(answer));
+        let is = |answer: &str, wanted: &[TodoStatus]| {
+            assert_eq!(stands(answer), Some(list(wanted)), "{answer}");
+        };
+        is("done: 1, 2; now: 3", &[Done, Done, InProgress, Pending]);
+        is("DONE: 1 2 NOW: 4.", &[Done, Done, Pending, InProgress]);
+        is(
+            "done: 1; now: 2\nNo:\n`done: 1, 3; now: 2`",
+            &[Done, InProgress, Done, Pending],
+        );
+        // Done stays done, and a word that names nothing under way leaves what was.
+        is("done: none; now: 1", &[Done, InProgress, Pending, Pending]);
+        is("done: 1; now: -", &[Done, InProgress, Pending, Pending]);
+        is("done: 1, 2; now: none", &[Done, Done, Pending, Pending]);
+        // That everything is done is the model's to say with its list, or its run would end unasked.
+        is(
+            "done: 1, 2, 3, 4; now: none",
+            &[Done, Done, Done, InProgress],
+        );
+        is("done: 1-3; now: 4", &[Done, Done, Done, InProgress]);
+        is("done: 1 – 2; now: 3", &[Done, Done, InProgress, Pending]);
+        // No line, half of one, or an item there is none of: not read at all.
+        for unread in [
+            "",
+            "I am on it",
+            "done: 1, 2",
+            "done: 1, 9; now: 2",
+            "done: 1-9; now: 2",
+            "done: 0; now: 1",
+        ] {
+            assert_eq!(stands(unread), None, "{unread}");
+        }
+        // A model that calls the tool all the same is taken at its word, for this list alone.
+        let called = |arguments: &str| {
+            let mut answer = Message::user("");
+            answer.tool_calls = vec![crate::model::ToolCall {
+                id: "t".into(),
+                kind: "function".into(),
+                function: crate::model::FunctionCall {
+                    name: TODO.into(),
+                    arguments: arguments.into(),
+                },
+            }];
+            as_it_stands(&list(&[InProgress, Pending]), &answer)
+        };
+        assert_eq!(
+            called(
+                r#"{"items":[{"text":"item 0","status":"done"},{"text":"item 1","status":"in_progress"}]}"#
+            ),
+            Some(list(&[Done, InProgress]))
+        );
+        assert_eq!(
+            called(r#"{"items":[{"text":"another","status":"done"}]}"#),
+            None
+        );
     }
 
     #[test]

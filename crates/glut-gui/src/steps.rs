@@ -1269,8 +1269,9 @@ impl Drawing<'_> {
     }
 
     /// The task list as it stands, over the field; `None` where there is none, or all of it is done and nothing runs.
-    /// While a question stands under it, it is one line: the question comes first.
-    pub fn tasks(&self, items: &[TodoItem]) -> Option<AnyElement> {
+    /// While a question stands under it, it is one line: the question comes first. `stale` is for how many steps it was
+    /// not told, where that is worth a word.
+    pub fn tasks(&self, items: &[TodoItem], stale: Option<u32>) -> Option<AnyElement> {
         let done = items
             .iter()
             .filter(|item| item.status == TodoStatus::Done)
@@ -1288,7 +1289,7 @@ impl Drawing<'_> {
         let turned = self.turned.contains(&id);
         let open = !self.asking && turned == self.low;
         let turns = (!self.asking).then_some(open);
-        let title = tasks_title(items, self.texts);
+        let title = tasks_title(items, stale, self.texts);
         let list = v_flex()
             .px(grown(ROW_PAD))
             .pb(grown(ROW_GAP))
@@ -1645,7 +1646,7 @@ impl RenderOnce for PickRow {
 }
 
 /// How far the task list `items` came, in words.
-pub fn tasks_title(items: &[TodoItem], texts: &'static Texts) -> String {
+pub fn tasks_title(items: &[TodoItem], stale: Option<u32>, texts: &'static Texts) -> String {
     let done = items
         .iter()
         .filter(|item| item.status == TodoStatus::Done)
@@ -1654,10 +1655,14 @@ pub fn tasks_title(items: &[TodoItem], texts: &'static Texts) -> String {
         ("done", &done.to_string()),
         ("all", &items.len().to_string()),
     ];
-    fill(
+    let title = fill(
         texts.tasks,
         &counted.map(|(name, n)| (name, n as &dyn std::fmt::Display)),
-    )
+    );
+    match stale {
+        Some(steps) => format!("{title} · {}", tr!(list_stale, n = steps)),
+        None => title,
+    }
 }
 
 /// What the step `call` took: its time, and an agent's model — where it is not `speaks`, the one that sent it —, steps
@@ -1780,7 +1785,7 @@ mod tests {
     use glut_app::tr;
 
     // Not all of the module: its `gpui_kit::*` brings a `test` of its own.
-    use super::{asked, doing, ends_turn, kind, verb};
+    use super::{TodoItem, TodoStatus, asked, doing, ends_turn, kind, tasks_title, verb};
     use crate::talk::{Said, Talk};
     use crate::texts::t;
 
@@ -1801,6 +1806,20 @@ mod tests {
             turn: 1,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_list_not_told_for_long_says_so_beside_its_count() {
+        let texts = t();
+        let items = [TodoStatus::Done, TodoStatus::Pending].map(|status| TodoItem {
+            text: "a task".into(),
+            status,
+        });
+        assert_eq!(tasks_title(&items, None, texts), "Tasks: 1 of 2");
+        assert_eq!(
+            tasks_title(&items, Some(18), texts),
+            "Tasks: 1 of 2 · not updated for 18 steps"
+        );
     }
 
     #[test]

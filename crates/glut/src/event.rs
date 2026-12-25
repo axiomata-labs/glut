@@ -186,7 +186,8 @@ pub enum Event {
     Error {
         message: String,
     },
-    /// The run's task list as `todo_write` just sent it (Glut 2, D).
+    /// The run's task list as `todo_write` just sent it (Glut 2, D), or as the model said it stands when Glut asked it
+    /// beside its work; `turn` is the step it tells of.
     Todo {
         turn: u32,
         items: Vec<crate::planning::TodoItem>,

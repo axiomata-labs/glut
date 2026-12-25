@@ -773,6 +773,7 @@ pub const TEXTS: Texts = Texts {
     no_plan: "Ancora nessun piano. Per un lavoro in più passi Glut scrive qui il suo elenco di attività e lo spunta \
               man mano.",
     done_of: "{done} di {all} fatte",
+    list_stale: "non aggiornata da {n} passi",
     keys_tabs: "←→ schede",
     keys_agents: "↑↓ scegli · ⏎ o un clic apre · x lo ferma · ⎋ torna all’inserimento · ⌃X A nasconde",
     keys_todos: "↑↓ scegli · Spazio spunta · a aggiunge · o editor · ⎋ torna all’inserimento · ⌃Y nasconde",

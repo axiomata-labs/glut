@@ -450,6 +450,12 @@ pub trait ChatModel: Send + Sync {
     /// The model's name, for the events.
     fn name(&self) -> &str;
 
+    /// Whether the model answers one call at a time, as one on the owner's own machine does: a call beside the run
+    /// would hold the run up, so Glut makes none it can do without. By default not.
+    fn one_at_a_time(&self) -> bool {
+        false
+    }
+
     /// How many tokens the model's context holds, as its provider's model list says (#111, K2); `None` when it says
     /// nothing or cannot be asked. Asked once per run, and only once the conversation is long enough to matter.
     fn context_window(&self) -> impl Future<Output = Option<u32>> + Send {
@@ -662,6 +668,11 @@ impl ChatModel for OpenAiCompat {
 
     fn name(&self) -> &str {
         &self.endpoint.model
+    }
+
+    fn one_at_a_time(&self) -> bool {
+        // Plain HTTP reaches this machine or the network it stands in: a server of the owner's, not a provider's.
+        !self.endpoint.base_url.starts_with("https://")
     }
 
     async fn context_window(&self) -> Option<u32> {
@@ -879,6 +890,14 @@ impl ChatModel for Model {
             Model::OpenAi(model) => model.name(),
             Model::Anthropic(model) => model.name(),
             Model::Responses(model) => model.name(),
+        }
+    }
+
+    fn one_at_a_time(&self) -> bool {
+        match self {
+            Model::OpenAi(model) => model.one_at_a_time(),
+            Model::Anthropic(model) => model.one_at_a_time(),
+            Model::Responses(model) => model.one_at_a_time(),
         }
     }
 
@@ -2357,6 +2376,15 @@ mod tests {
             "{err:?}"
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_server_of_the_owners_answers_one_call_at_a_time_and_a_provider_many() {
+        let model = |root: &str| OpenAiCompat::new(endpoint(root, None)).unwrap();
+        for root in ["http://localhost:11434", "http://192.168.1.20:11434/v1"] {
+            assert!(model(root).one_at_a_time(), "{root}");
+        }
+        assert!(!model("https://openrouter.ai/api").one_at_a_time());
     }
 
     #[test]

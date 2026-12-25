@@ -613,6 +613,7 @@ pub const TEXTS: Texts = Texts {
     todos_none: "还没有 {name}。/todo <text>（或在此按 a）记下一个想法并创建它：跨会话保留的待办，你的和 Glut 的。",
     no_plan: "还没有计划。对于多步骤的工作，Glut 会在这里写下任务列表，并边做边勾选。",
     done_of: "已完成 {done}/{all}",
+    list_stale: "已有 {n} 步未更新",
     keys_tabs: "←→ 标签页",
     keys_agents: "↑↓ 选择 · ⏎ 或点击打开 · x 停止 · ⎋ 返回输入 · ⌃X A 隐藏",
     keys_todos: "↑↓ 选择 · 空格 勾选 · a 添加 · o 编辑器 · ⎋ 返回输入 · ⌃Y 隐藏",

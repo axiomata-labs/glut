@@ -109,6 +109,10 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   latest user message and whole steps (a call never parted from its result); what it replaces goes into the result
   store, never away. Its limits and window are Glut's own (`~/.glut/settings.json` `refusals`, `compact`,
   `contextWindow`); Axiomata only passes its catalog's window below them.
+- **Glut keeps a task list its model leaves behind** (`run.rs` `follow_the_list`, `planning.rs` `standing_question`,
+  `as_it_stands`): beside the run it asks the same conversation how the list stands — neither the question nor the
+  answer ever enters the conversation, and the run waits for neither. The answer never closes the last open item (the
+  question at a run's end hangs on it) and is dropped where the model wrote its list since (`todo_step`).
 - **Glut never cuts a tool result** (Glut lean): the toolbox hands back the whole text, the loop bounds it once as it
   enters the conversation (`results::bounded`: head + tail, the whole in the run's `ResultStore`) — never cap inside a
   tool. A compact-output filter (`tools/output.rs`) rewrites only the *output* of a simple command, keeps Glut's own

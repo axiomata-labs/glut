@@ -764,6 +764,7 @@ pub const TEXTS: Texts = Texts {
     no_plan: "Noch kein Plan. Für Arbeit in mehreren Schritten schreibt Glut seine Aufgabenliste hierher und hakt \
               sie unterwegs ab.",
     done_of: "{done} von {all} erledigt",
+    list_stale: "seit {n} Schritten nicht aktualisiert",
     keys_tabs: "←→ Reiter",
     keys_agents: "↑↓ wählen · ⏎ oder Klick öffnet · x hält ihn an · ⎋ zurück zur Eingabe · ⌃X A blendet aus",
     keys_todos: "↑↓ wählen · Leertaste hakt ab · a fügt hinzu · o Editor · ⎋ zurück zur Eingabe · ⌃Y blendet aus",

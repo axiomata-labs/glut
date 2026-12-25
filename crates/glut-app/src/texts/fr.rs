@@ -780,6 +780,7 @@ pub const TEXTS: Texts = Texts {
     no_plan: "Pas encore de plan. Pour un travail en plusieurs étapes, Glut écrit ici sa liste de tâches et la \
               coche au fur et à mesure.",
     done_of: "{done} sur {all} faites",
+    list_stale: "pas mise à jour depuis {n} étapes",
     keys_tabs: "←→ onglets",
     keys_agents: "↑↓ choisir · ⏎ ou un clic ouvre · x l’arrête · ⎋ retour à la saisie · ⌃X A masque",
     keys_todos: "↑↓ choisir · Espace coche · a ajoute · o éditeur · ⎋ retour à la saisie · ⌃Y masque",

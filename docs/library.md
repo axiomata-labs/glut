@@ -424,7 +424,9 @@ These are the kinds of events, with their fields:
 - `hook` (`turn?`, `hook_event`, `command`, `blocked`, `context_chars`, `note`): a hook ran.
 - `sub` (`depth`, `task?`, `inner`): one event of a subagent. `inner` is a whole event.
 - `error` (`message`): what went wrong. It comes before a `finished` that is not `answered`.
-- `todo` (`turn`, `items`): the task list as `todo_write` sent it.
+- `todo` (`turn`, `items`): the task list as `todo_write` sent it, or as the model said it stands when Glut asked it
+  beside its work (a list left unchanged for twelve steps, then every six; `RunConfig::remind`,
+  `ChatModel::one_at_a_time`). `turn` is the step it tells of, which may lie behind the run's.
 - `snapshot` (`turn`, `run`, `commit`): the folder as it was before a changing step. `glut undo --run … --step …`
   restores it.
 - `mode_changed` (`turn`, `mode`): the run left plan mode.

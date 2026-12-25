@@ -212,6 +212,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Changed
 
+- **The task list keeps up with the work.** A model deep in its work often ticked nothing off, whatever Glut reminded it
+  of, and the plan beside the conversation stood still. Now Glut asks it beside the run how the list stands — the same
+  conversation with one question at its end, so a provider that caches charges little — and ticks it off itself, twelve
+  steps after the last change and then every six, until the model writes its list again. The work goes on undisturbed,
+  and neither the question nor the answer enters the conversation. A model on your own machine answers one call at a
+  time and would be held up, so there Glut asks once in a message, as before. What cannot be kept up says so: "not
+  updated for 18 steps". `/nudge off` leaves the list to the model alone. (`ChatModel` has a new method with a default,
+  `one_at_a_time`.)
 - **`/vim` alone** offers on and off in the terminal and takes the other of the two in the window. It used to switch on
   only.
 - **`auto` asks only what is worth a question.** It asked before every `rm -rf`, `git restore` or `git reset --hard`;
