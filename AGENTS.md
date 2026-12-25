@@ -97,8 +97,10 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   folder whatever its name (`scan::is_git_folder`); in a folder a tool fills only two levels are searched, a new one
   whole (`look_for_repositories`). A link among the held names is held where it leads, with every
   link on the way (`sandbox/links.rs`, `Policy::linked_names`, `linked_secrets`): path rules judge the real path, and
-  bubblewrap mounts over no link — it starts nothing at all. A `.env` link a command made holds nothing (it would close
-  a source to every later command), a git folder's is written as one, and what a removed one led to stays closed.
+  bubblewrap mounts over no link — it starts nothing at all. Seatbelt keeps each link in its place; on Linux a changed
+  one is put back after the command (`links::put_back`), and what it led to holds for a command started meanwhile
+  (`UnderWay`). A `.env` link a command made goes to the quarantine unless its target is closed by its own name (it
+  would close a source to every later command); a git folder's link is written as one.
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
