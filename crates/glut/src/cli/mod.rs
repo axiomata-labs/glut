@@ -204,6 +204,12 @@ pub struct RunArgs {
     /// ask is refused: name what the run may do with --allow, or pick a mode.
     #[arg(long)]
     permission_mode: Option<String>,
+    /// Take the throwaway container Glut runs in for the fence: commands run without Glut's sandbox, and what would be
+    /// asked about a command or a changed file runs unasked. Deny and ask rules still refuse. Only in a Linux
+    /// container, never on the machine itself.
+    #[arg(long)]
+    #[serde(default)]
+    container: bool,
     /// A rule the run allows, in Claude Code's format (`Bash(cargo test:*)`, `Edit(src/**)`); repeatable.
     #[arg(long)]
     allow: Vec<String>,
@@ -572,7 +578,7 @@ async fn resume_command(run: Option<String>, list: bool, discard: bool) -> ExitC
     };
     // What the run goes on with, said before it does: the flags come from the journal, not from this command line.
     let flags = format!(
-        "{} --model {} --effort {} --cwd {} --permission-mode {} --allow {:?} --deny {:?}",
+        "{} --model {} --effort {} --cwd {} --permission-mode {}{} --allow {:?} --deny {:?}",
         match (&args.base_url, &args.provider) {
             (Some(base_url), _) => format!("--base-url {base_url}"),
             (None, Some(provider)) => format!("--provider {provider}"),
@@ -586,6 +592,7 @@ async fn resume_command(run: Option<String>, list: bool, discard: bool) -> ExitC
         args.permission_mode
             .as_deref()
             .unwrap_or(say!(resume_from_settings)),
+        if args.container { " --container" } else { "" },
         args.allow,
         args.deny
     );
@@ -594,6 +601,22 @@ async fn resume_command(run: Option<String>, list: bool, discard: bool) -> ExitC
         say!(resume_with, run = entry.run, flags = flags)
     );
     execute(args, Some(entry.run.clone())).await
+}
+
+/// Whether `--container` holds here: there is a container, and nothing of the owner's says the opposite.
+fn container_is_the_fence(home: Option<&std::path::Path>) -> Result<(), String> {
+    crate::sandbox::container::check().map_err(|why| format!("--container: {why}"))?;
+    no_sandbox_required(home)
+}
+
+/// `/sandbox required` and `--container` say the opposite: the one that refuses more holds. No home is said later.
+fn no_sandbox_required(home: Option<&std::path::Path>) -> Result<(), String> {
+    match home {
+        Some(home) if crate::sandbox::choices::Choices::in_force(home).required => Err(
+            "--container: /sandbox required is on here, no command runs without a sandbox".into(),
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// One run of `glut run` — or of `glut resume`, then `resumed` names the run whose journal it goes on from.
@@ -616,6 +639,7 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         max_tokens,
         max_usd,
         permission_mode,
+        container,
         allow,
         ask,
         deny,
@@ -634,6 +658,13 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
     };
     if prompt.is_none() && skill.is_none() {
         return fail("name a prompt, or run a skill with --skill <name>".into());
+    }
+    // Before anything else is done: on a desk the flag must start nothing at all.
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    if container && let Err(why) = container_is_the_fence(home.as_deref()) {
+        return fail(why);
     }
     // A relative `--folder` is below where glut was started, as `--cwd` is; kept so, a resume finds the same folder.
     let folder: Vec<String> = folder
@@ -736,10 +767,7 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         Some((text, None)) => return fail(format!("unknown permission mode {text:?}")),
     };
     // Without a home there is no owner's settings file: a relative `.glut/` would be the project's, read as the owner's.
-    let Some(home) = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-    else {
+    let Some(home) = home else {
         return fail("HOME is not set to an absolute folder".into());
     };
     // T52: the flag's judge, else the owner's file's.
@@ -817,10 +845,15 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         trusted,
     };
     // Headless: nobody to ask (P6).
-    let built = match build_gate(&home, &cwd, options, Arc::new(Nobody)) {
+    let mut built = match build_gate(&home, &cwd, options, Arc::new(Nobody)) {
         Ok(built) => built,
         Err(err) => return fail(err.to_string()),
     };
+    if container {
+        // Off even where one could be made: what a run may do must not hang on the image it starts from.
+        built.sandbox.enabled = false;
+        built.gate.set_in_container();
+    }
     for note in built.notes() {
         eprintln!("glut: {note}");
     }
@@ -1152,6 +1185,48 @@ mod tests {
                 .unwrap();
         assert!(!one_off.versioned);
         assert!(provider.is_none());
+    }
+
+    #[test]
+    fn the_container_is_the_fence_only_where_the_flag_says_so() {
+        #[derive(clap::Parser)]
+        struct Line {
+            #[command(flatten)]
+            args: RunArgs,
+        }
+        let read = |line: &[&str]| <Line as clap::Parser>::parse_from(line).args;
+        assert!(!read(&["run", "hi"]).container);
+        let args = read(&["run", "--container", "hi"]);
+        assert!(args.container);
+        // A resumed run goes on as it began; one journaled before the flag existed had none.
+        let mut kept = serde_json::to_value(&args).unwrap();
+        assert!(
+            serde_json::from_value::<RunArgs>(kept.clone())
+                .unwrap()
+                .container
+        );
+        kept.as_object_mut().unwrap().remove("container");
+        assert!(!serde_json::from_value::<RunArgs>(kept).unwrap().container);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn on_the_machine_itself_the_container_flag_is_refused() {
+        let refused = container_is_the_fence(None).unwrap_err();
+        assert!(refused.starts_with("--container: only in a Linux container"));
+    }
+
+    #[test]
+    fn the_container_flag_does_not_overrule_a_required_sandbox() {
+        let home = std::env::temp_dir().join(format!("glut-required-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".glut")).unwrap();
+        assert_eq!(no_sandbox_required(Some(&home)), Ok(()));
+        let file = home.join(".glut").join("sandbox.json");
+        for (text, why) in [(r#"{"required": true}"#, "on"), ("{", "unreadable, so on")] {
+            std::fs::write(&file, text).unwrap();
+            assert!(no_sandbox_required(Some(&home)).is_err(), "{why}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     /// A journal written before `--effort` existed still resumes, with no effort of its own.

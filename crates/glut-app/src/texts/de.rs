@@ -1835,6 +1835,14 @@ einen",
             "Ein Plan und die Liste seiner Läufe fort; seine Sessions bleiben",
         ),
         (
+            "Take the throwaway container Glut runs in for the fence: commands run without Glut's sandbox, and what \
+             would be asked about a command or a changed file runs unasked. Deny and ask rules still refuse. Only in a \
+             Linux container, never on the machine itself",
+            "Nimmt den Wegwerf-Container, in dem Glut läuft, als Schutz: Befehle laufen ohne Gluts Sandbox, und was zu \
+             einem Befehl oder einer geänderten Datei gefragt würde, läuft ungefragt. Regeln, die ablehnen oder fragen, \
+             lehnen weiter ab. Nur in einem Linux-Container, nie auf dem Rechner selbst",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "Startet keinen Language Server: keine Fehler nach dem Bearbeiten, kein Werkzeug `lsp` (`\"lsp\": false` \

@@ -18,6 +18,7 @@
 
 pub mod bwrap;
 pub mod choices;
+pub(crate) mod container;
 pub(crate) mod held;
 #[cfg(target_os = "linux")]
 pub mod linux;

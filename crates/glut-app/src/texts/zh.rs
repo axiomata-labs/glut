@@ -1622,6 +1622,13 @@ pub const TEXTS: Texts = Texts {
             "删除计划及其运行记录；其会话保留",
         ),
         (
+            "Take the throwaway container Glut runs in for the fence: commands run without Glut's sandbox, and what \
+             would be asked about a command or a changed file runs unasked. Deny and ask rules still refuse. Only in a \
+             Linux container, never on the machine itself",
+            "把 Glut 所在的一次性容器当作防护：命令不经 Glut 的沙箱运行，原本要就命令或文件改动询问的操作直接执行。\
+             deny 和 ask 规则仍然拒绝。只在 Linux 容器中有效，绝不在机器本身上",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "不启动任何语言服务器：编辑后不报错，没有 `lsp` 工具（~/.glut/settings.json 中的 `\"lsp\": false`）",

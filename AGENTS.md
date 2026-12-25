@@ -99,6 +99,10 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
+- **`glut run --container` takes a container for the fence** (`sandbox/container.rs` `check`, `Gate::set_in_container`):
+  a flag of `glut run` alone, never a setting, a surface's switch or a guess of Glut's; `check` comes before anything
+  else and refuses the machine itself, Toolbx/Distrobox and a reachable engine. Only commands and file changes run
+  unasked by it, and it picks no mode (`auto` would let MCP and the web through) — never widen either.
 - **A command reads no other program's environment** (`Policy::profile`, macOS): three rules only together close it
   (`process-info-pidinfo` denied but for the same sandbox, `kern.procargs` denied) — without the exception programs abort
   asking about themselves. A place that holds a sign-in goes into `HOME_SECRETS`, unless a usual build ends where it

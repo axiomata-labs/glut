@@ -236,6 +236,33 @@ inotify watch moves a newly made protected name (a new `.git`, `.cargo/config.to
 with `sandbox.enabled: false`, commands are judged by the rules and asked in every mode, `auto` too.
 `/sandbox required on` refuses every command and hook in that case, including the escape.
 
+### A container as the fence
+
+A throwaway container (a CI job, a benchmark's task) rarely lets Glut make a sandbox, and nobody sits there to answer.
+`glut run --container` names that container as the fence instead:
+
+- **Commands run without Glut's sandbox, and what would be asked about a command or a change of a file runs unasked** —
+  that and no more. A web page, a server's tool, a subagent, the memory and Glut's own files stay refused as in any
+  headless run; `--permission-mode auto` allows the first three, `plan` and `dont_ask` refuse commands and changes too.
+- It works **only in a Linux container Glut recognises** (Docker, Podman, containerd, Kubernetes), never on the machine
+  itself, and starts nothing in one that is plainly no fence: Toolbx and Distrobox (they work in your home), and one that
+  reaches a container engine by its usual socket or `DOCKER_HOST`. In a container it does not recognise, root says so
+  with `touch /run/.containerenv`.
+- It is a flag of `glut run` alone: no setting turns it on, the terminal and the window do not have it, and with
+  `/sandbox required on` the run does not start.
+
+What it gives up, so that you choose the container for it:
+
+- **All that lies in the container is within the commands' reach, over an open network: the model's key too.** Use a key
+  made for the job, with a spending limit.
+- **A folder you mount is not protected.** A command may write what later runs on your machine: `.git/hooks`, an editor's
+  tasks, a mounted `~/.glut` with its hooks. Work on a copy and look at the changes before you take them over. An
+  editor's dev container holds your real checkout: it is no throwaway.
+- Rules read what a command says. A deny or ask rule refuses the command or the written file it recognises; behind `eval`,
+  a `cd`, a variable or a script it recognises none. `Read(…)` and `Network(…)` rules hold for Glut's own tools, not for what a
+  command opens or connects to, and neither do the `sandbox` paths and `/sandbox git read-only`.
+- Glut checks that a container is there, not what it holds back: do not pass `--privileged`.
+
 ### The network proxy
 
 A sandboxed command's `HTTP_PROXY`/`HTTPS_PROXY` points at a proxy Glut runs per session. For every connection the
@@ -426,6 +453,9 @@ has to read (`~/.yarnrc.yml`, `~/.bundle/config`, composer's and nuget's setting
 unfenced: the reader and heavy-command checks described above apply only to sandboxed commands, so every command is
 asked even in `auto` — but what one of your allow rules covers, which then runs with your full rights. Turn
 `/sandbox required on` on such a machine if you would rather have none run.
+
+**`--container` is your word.** A privileged container, or one with your home mounted, passes Glut's check and protects
+nothing ([what it gives up](#a-container-as-the-fence)).
 
 **The escape is a question, not a defence.** A command run with `dangerously_disable_sandbox` has your full rights.
 You are asked every time; read the command.
