@@ -297,6 +297,11 @@ pub fn first_edited(paths: &[PathBuf], cover: Cover) -> Option<String> {
     kept(taken, &cover)
 }
 
+/// `path` as the file it is, its links followed and its case folded: to know one again, never to open it.
+pub fn same_file(path: &Path) -> Option<PathBuf> {
+    settled(path)
+}
+
 /// Sets aside what is `taken`; what is lost all the same.
 fn kept(taken: Taken, cover: &Cover) -> Option<String> {
     if taken.gone.is_some() {
@@ -1063,7 +1068,7 @@ impl Looking<'_> {
         }
         let Some(store) = self.ground.cover.store_for(&real) else {
             // Where the run keeps no snapshots at all, a file made since the session began is taken for its own.
-            let own = (in_temporary(&real) || self.ground.cover.stores().is_empty())
+            let own = (in_temporary(&real) || self.ground.cover.is_none())
                 && meta.created().is_ok_and(|born| born >= self.ground.since);
             return if own || crate::sandbox::in_caches(&real) || in_git(&real, &meta) {
                 Ok(Vec::new())

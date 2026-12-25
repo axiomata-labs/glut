@@ -13,12 +13,48 @@ pub(crate) const NAME: &str = "task";
 
 /// The spec as the model sees it; with named agents (TUI T37a) it lists them and takes an `agent`.
 pub(crate) fn spec(agents: &crate::agents::Catalog) -> ToolSpec {
-    let mut description = "Start a subagent for a self-contained piece of work. It runs in its own context — yours \
-                           stays clean — with the same tools, permissions and folder, and returns only its final \
-                           answer; give it everything it needs in `prompt`, it sees nothing else. Independent parts \
-                           go as several `task` calls in one reply: they run at once."
-        .to_owned();
+    let description = "Start a subagent for a self-contained piece of work. It runs in its own context — yours \
+                       stays clean — with the same tools, permissions and folder, and returns only its final \
+                       answer; give it everything it needs in `prompt`, it sees nothing else. Independent parts \
+                       go as several `task` calls in one reply: they run at once.";
+    described(description, plain_parameters(), agents)
+}
+
+/// The spec where subagents run beside the turn (#135, [`crate::background`]): the answer comes later, unless the call
+/// says `wait`.
+pub(crate) fn spec_beside(agents: &crate::agents::Catalog) -> ToolSpec {
+    let description = "Start a subagent for a self-contained piece of work. It runs in its own context — yours \
+                       stays clean — with the same tools, permissions and folder; give it everything it needs in \
+                       `prompt`, it sees nothing else. It works beside you: the call returns at once, and the \
+                       subagent's final answer comes to you by itself, in a message of Glut's, when it is done. \
+                       Until then go on with work that does not need it, or end your turn: never guess or announce \
+                       what it will find, never poll or sleep for it. Independent parts go as several `task` calls in \
+                       one reply: they run at once.";
     let mut parameters = plain_parameters();
+    parameters["properties"]["wait"] = json!({
+        "type": "boolean",
+        "description": "Only when nothing is left to do without the answer: the call then returns with it. \
+                        Default false."
+    });
+    described(description, parameters, agents)
+}
+
+/// Whether a `task` call waits for its subagent's answer; a model may send the word as text.
+pub(crate) fn waits(arguments: &Value) -> bool {
+    match arguments.get("wait") {
+        Some(Value::Bool(wait)) => *wait,
+        Some(Value::String(wait)) => wait.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// `task` as `description` and `parameters` have it, with the named `agents` there are.
+fn described(
+    description: &str,
+    mut parameters: Value,
+    agents: &crate::agents::Catalog,
+) -> ToolSpec {
+    let mut description = description.to_owned();
     if !agents.is_empty() {
         description.push_str(
             "\n\nNamed agents — set `agent` to hand the work to one whose description fits, or when the owner \
@@ -153,6 +189,38 @@ mod tests {
             spec.description
                 .contains("same tools, permissions and folder")
         );
+    }
+
+    #[test]
+    fn only_beside_the_turn_a_call_may_wait_and_the_answer_comes_by_itself() {
+        let agents = crate::agents::Catalog::default();
+        let within = spec(&agents);
+        // Word for word: what a run within its turn offers stays as it was.
+        assert_eq!(
+            within.description,
+            "Start a subagent for a self-contained piece of work. It runs in its own context — yours stays clean — \
+             with the same tools, permissions and folder, and returns only its final answer; give it everything it \
+             needs in `prompt`, it sees nothing else. Independent parts go as several `task` calls in one reply: they \
+             run at once."
+        );
+        assert_eq!(within.parameters, plain_parameters());
+
+        let beside = spec_beside(&agents);
+        assert_eq!(beside.name, NAME);
+        assert_eq!(beside.parameters["properties"]["wait"]["type"], "boolean");
+        assert_eq!(beside.parameters["required"], within.parameters["required"]);
+        assert!(beside.description.contains("comes to you by itself"));
+
+        for (wait, waited) in [
+            (json!(true), true),
+            (json!("True"), true),
+            (json!(false), false),
+            (json!("no"), false),
+            (json!(null), false),
+        ] {
+            assert_eq!(waits(&json!({"wait": wait})), waited);
+        }
+        assert!(!waits(&json!({})));
     }
 
     #[test]

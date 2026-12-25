@@ -69,6 +69,8 @@ pub struct Snapshots {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Cover {
     stores: Vec<Store>,
+    /// [`Self::only_looked_at`].
+    only_looked_at: bool,
 }
 
 /// One folder of a [`Cover`]: its shadow store and the run's index in it, as the last snapshot left it.
@@ -80,6 +82,8 @@ pub(crate) struct Store {
     run: String,
     /// The step the snapshot was taken before.
     step: u32,
+    /// [`Cover::only_looked_at`].
+    only_looked_at: bool,
 }
 
 /// Something in a recorded folder the last snapshot does not hold as it is now.
@@ -102,9 +106,29 @@ impl Cover {
                 index: taken.index(),
                 run: taken.record.run.clone(),
                 step: taken.record.steps.last().map_or(0, |step| step.turn),
+                only_looked_at: false,
             })
             .collect();
-        Cover { stores }
+        Cover {
+            stores,
+            only_looked_at: false,
+        }
+    }
+
+    /// The same for one the step at hand is not (#135, a subagent beside the turn): what the snapshots hold can be
+    /// brought back all the same, but nothing is set aside — the step lets go of that once its own command ended —,
+    /// so what needs it counts as lost.
+    pub(crate) fn only_looked_at(mut self) -> Self {
+        self.only_looked_at = true;
+        for store in &mut self.stores {
+            store.only_looked_at = true;
+        }
+        self
+    }
+
+    /// Whether the run keeps no snapshots at all — not merely none for whoever asks.
+    pub(crate) fn is_none(&self) -> bool {
+        self.stores.is_empty() && !self.only_looked_at
     }
 
     /// The recorded folder `path` (resolved) lies in or is.
@@ -156,6 +180,9 @@ impl Store {
         let Some(first) = paths.first() else {
             return Vec::new();
         };
+        if self.only_looked_at {
+            return vec![(first.clone(), aside::Why::Unreadable)];
+        }
         let Ok(_locked) = lock(&self.git_dir) else {
             return vec![(first.clone(), aside::Why::Unreadable)];
         };

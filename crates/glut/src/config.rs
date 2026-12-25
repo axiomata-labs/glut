@@ -236,10 +236,15 @@ impl Budget {
     /// What is left of the budget after `usage`: a subagent's, which counts from nothing, may spend only what its
     /// parent has not.
     pub fn less(&self, usage: &crate::model::Usage) -> Budget {
+        self.less_costing(usage, self.cost_usd(usage))
+    }
+
+    /// [`Self::less`] where `usage` cost `cost`, as [`Self::spent_costing`] has it.
+    pub(crate) fn less_costing(&self, usage: &crate::model::Usage, cost: Option<f64>) -> Budget {
         let tokens = usage.budgeted_tokens();
         Budget {
             max_tokens: self.max_tokens.map(|max| max.saturating_sub(tokens)),
-            max_usd: match (self.max_usd, self.cost_usd(usage)) {
+            max_usd: match (self.max_usd, cost) {
                 (Some(max), Some(cost)) => Some((max - cost).max(0.0)),
                 (max, _) => max,
             },
@@ -435,17 +440,48 @@ pub struct RunConfig {
     /// Glut's own word from the host (#142: another agent changed the file this one just changed): taken with the
     /// inbox before the run's next model call, at depth 0 only, each a `[glut]` line — never the owner's word.
     pub notes: Option<Inbox>,
+    /// Runs the subagents beside the turn (#135): a `task` call is answered once its subagent is started, or waits
+    /// where its model says so. For a session the owner sits at; `None`, a subagent, or a model that answers one call
+    /// at a time ([`crate::ChatModel::one_at_a_time`]): they run within the turn, and it waits for them. A host keeps
+    /// one for a whole conversation and clones it into each turn's config — also into one that offers no subagents or
+    /// has such a model: the answer to an earlier turn's call is its to take.
+    ///
+    /// Leave it `None` until the host sees to it that a subagent beside the turn only reads in the run's folders: its
+    /// edits are judged and asked about, but nothing here keeps it and the run from writing there at once.
+    pub background: Option<crate::background::Background>,
 }
 
 /// Messages for a run under way, from whoever started it (the TUI's Enter while Glut works). Shared: the sender keeps
 /// one end, the run the other.
 #[derive(Debug, Clone, Default)]
-pub struct Inbox(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+pub struct Inbox(std::sync::Arc<Letters>);
+
+/// What an [`Inbox`]'s two ends share.
+#[derive(Debug, Default)]
+struct Letters {
+    waiting: std::sync::Mutex<Vec<String>>,
+    sent: tokio::sync::Notify,
+}
 
 impl Inbox {
     /// A message for the run's next step.
     pub fn send(&self, text: impl Into<String>) {
         self.lock().push(text.into());
+        self.0.sent.notify_waiters();
+    }
+
+    /// Until a message waits, at once when one does.
+    pub async fn arrived(&self) {
+        loop {
+            // Registered before the look, so one sent between the two is not missed.
+            let sent = self.0.sent.notified();
+            tokio::pin!(sent);
+            sent.as_mut().enable();
+            if !self.is_empty() {
+                return;
+            }
+            sent.await;
+        }
     }
 
     /// Every message waiting, in the order sent; the inbox is empty after.
@@ -471,6 +507,7 @@ impl Inbox {
     /// A poisoned lock still holds the messages: a sender that panicked loses nothing of the others'.
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
         self.0
+            .waiting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -523,6 +560,7 @@ impl RunConfig {
             masks: Some(crate::masks::Masks::default()),
             inbox: None,
             notes: None,
+            background: None,
         }
     }
 }
@@ -542,6 +580,22 @@ mod tests {
         assert_eq!(inbox.take_back().as_deref(), Some("c"));
         assert_eq!(inbox.take(), ["a", "b"]);
         assert!(inbox.is_empty() && sender.is_empty(), "one inbox, two ends");
+    }
+
+    #[tokio::test]
+    async fn an_inbox_wakes_who_waits_for_it_and_lets_a_waiting_message_lie() {
+        let inbox = Inbox::default();
+        let sender = inbox.clone();
+        let (woken, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(5), inbox.arrived()),
+            async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                sender.send("a");
+            }
+        );
+        assert!(woken.is_ok());
+        let at_once = tokio::time::timeout(Duration::from_millis(20), inbox.arrived()).await;
+        assert!(at_once.is_ok() && inbox.waiting() == ["a"]);
     }
 
     fn usage(input: u64, cached: u64, output: u64) -> crate::model::Usage {

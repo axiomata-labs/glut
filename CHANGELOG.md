@@ -202,6 +202,16 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **What you agree to is read to its end first**: where a dialog shows more than fits — a plan's new rules, a server's
   command, a plugin's rights — its *Yes* reads *Read on* until the last line was in sight. On a card a jump by the wheel
   or the scrollbar over a piece leaves that piece unread; ↓ goes on where the reading stopped.
+- **For library users: subagents can run beside the turn.** `RunConfig::background` takes a `glut::Background`, made
+  with a `SubagentHost` of the host's: every `task` call the hooks and the gate let through then becomes a `Subagent`
+  the host runs on a task of its own (`Subagent::run`), and the model goes on. Its answer joins the conversation before
+  the next model call, past the owner's hooks and with its secrets masked; with `wait` the call returns with it, but
+  lets go as soon as the owner writes. The host tells when the owner's own turn begins (`Background::owners_turn`: how
+  many may start counts from there), asks what subagents spent that no `background::Ended` told yet
+  (`Background::outstanding`, a `background::Spent`), and keeps `Background::kept` (`background::{Kept, Started}`) with
+  the conversation, so that `Background::reopened` goes on with it. New beside them: `background::RETURNED` and
+  `Inbox::arrived`. Without it — `glut run`, plans, loops, local models — nothing changes; no program of Glut's uses it
+  yet, and none should before such a subagent only reads in the folder.
 
 ### Fixed
 

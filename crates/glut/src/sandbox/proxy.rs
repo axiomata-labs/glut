@@ -64,6 +64,9 @@ impl Proxy {
     async fn start_reaching(gate: Option<Arc<Gate>>, reach: Reach) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
+        // One made for a subagent beside the turn (#135) serves its commands alone: its judgements and its questions
+        // are the subagent's, never the run's that goes on meanwhile.
+        let apart = crate::background::apart();
         let task = tokio::spawn(async move {
             // The connections belong to this task: aborting it (the proxy dropped) drops the set, which aborts them.
             let mut connections = JoinSet::new();
@@ -80,9 +83,13 @@ impl Proxy {
                     }
                 };
                 while connections.try_join_next().is_some() {}
-                let gate = gate.clone();
+                let (gate, apart) = (gate.clone(), apart.clone());
                 connections.spawn(async move {
-                    let _ = serve(client, gate, reach).await;
+                    let served = serve(client, gate, reach);
+                    let _ = match apart {
+                        Some(apart) => crate::background::speaking_for(apart, served).await,
+                        None => served.await,
+                    };
                     drop(slot);
                 });
             }
@@ -629,6 +636,18 @@ mod tests {
             (log[0].tool.as_str(), log[0].target.as_str(), log[0].allowed),
             ("network", "127.0.0.1", false)
         );
+    }
+
+    #[tokio::test]
+    async fn a_proxy_made_for_a_subagent_beside_the_turn_speaks_for_it() {
+        let gate = gate(&[]);
+        let apart = crate::background::Apart::known_by("t1#1", true);
+        let for_it = crate::background::as_apart(apart.clone(), proxy(Some(gate.clone()))).await;
+        let request = "CONNECT its-own.example:443 HTTP/1.1\r\n\r\n";
+        assert!(through(&for_it, request).await.starts_with("HTTP/1.1 403"));
+        assert!(gate.take_log().is_empty(), "no word of the run's");
+        let log = crate::background::speaking_for(apart, async { gate.take_log() }).await;
+        assert_eq!(log[0].target, "its-own.example");
     }
 
     #[tokio::test]

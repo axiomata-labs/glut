@@ -27,6 +27,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::OnceCell;
 
 use super::{CallContext, StopFlag, Tool, ToolFuture};
+use crate::background::Apart;
 use crate::error::HarnessError;
 use crate::model::ToolSpec;
 use crate::permissions::{Access, Gate};
@@ -265,7 +266,9 @@ pub(crate) struct Session {
     /// What the sandbox allows (HS3b); `None` without one.
     policy: Option<crate::sandbox::Policy>,
     /// The proxy and the profile naming its port, made with the first sandboxed command.
-    sandbox: OnceCell<Sandbox>,
+    sandbox: OnceCell<Arc<Sandbox>>,
+    /// The same for each subagent beside the turn (#135): its connections go through a proxy that speaks for it.
+    sandboxes_apart: tokio::sync::Mutex<Vec<(Arc<Apart>, Arc<Sandbox>)>>,
     jobs: Mutex<Vec<Job>>,
     next_job: AtomicU32,
     next_note: AtomicU64,
@@ -285,6 +288,8 @@ struct Ready {
     watch: Option<crate::sandbox::scan::Watch>,
     /// What the sandbox keeps where it is, to say so where the command ran into it.
     held: Option<crate::sandbox::held::Held>,
+    /// The sandbox it runs in: its proxy serves as long as this is held.
+    sandbox: Option<Arc<Sandbox>>,
 }
 
 /// Settles a command's watch ([`crate::sandbox::scan::Watch`]) off the async threads — it walks the folders — and
@@ -395,6 +400,7 @@ impl Session {
             scratch,
             snapshot: OnceCell::new(),
             sandbox: OnceCell::new(),
+            sandboxes_apart: tokio::sync::Mutex::default(),
             cwd: Mutex::new(root.clone()),
             root,
             jobs: Mutex::new(Vec::new()),
@@ -442,31 +448,60 @@ impl Session {
     }
 
     /// The run's proxy and profile, made on first use with the run's gate (one gate per run, so the first caller's
-    /// is everyone's). `None` without a sandbox.
-    async fn sandbox(&self, gate: Option<Arc<Gate>>) -> Option<&Sandbox> {
+    /// is everyone's) — or those of the subagent beside the turn that calls (#135). `None` without a sandbox.
+    async fn sandbox(&self, gate: Option<Arc<Gate>>) -> Option<Arc<Sandbox>> {
         let policy = self.policy.as_ref()?;
-        let socket = self.scratch.join("proxy.sock");
-        let sandbox = self
-            .sandbox
-            .get_or_init(|| async move {
-                // Without a proxy a command still runs, it just reaches no network: the profile then opens no port.
-                let proxy = Proxy::start(gate).await.ok();
-                let mut policy = policy.clone();
-                policy.proxy_port = proxy.as_ref().map(Proxy::port);
-                let bridge = proxy
-                    .as_ref()
-                    .filter(|_| cfg!(target_os = "linux"))
-                    .and_then(|proxy| {
-                        crate::sandbox::proxy::Bridge::start(&socket, proxy.port()).ok()
-                    });
-                Sandbox {
-                    policy,
-                    proxy,
-                    bridge,
-                }
-            })
-            .await;
-        Some(sandbox)
+        let Some(apart) = crate::background::apart() else {
+            let made = || async { Arc::new(self.new_sandbox(policy, gate, "proxy.sock").await) };
+            return Some(Arc::clone(self.sandbox.get_or_init(made).await));
+        };
+        let mut apart_ones = self.sandboxes_apart.lock().await;
+        // One that ended needs none any more; a job it left holds its own.
+        apart_ones.retain(|(who, _)| !who.has_ended());
+        if let Some((_, made)) = apart_ones.iter().find(|(who, _)| Arc::ptr_eq(who, &apart)) {
+            return Some(Arc::clone(made));
+        }
+        let socket = format!(
+            "proxy-{}.sock",
+            self.next_note.fetch_add(1, Ordering::Relaxed)
+        );
+        let made = Arc::new(self.new_sandbox(policy, gate, &socket).await);
+        apart_ones.push((apart, Arc::clone(&made)));
+        Some(made)
+    }
+
+    /// A proxy that asks `gate`, `policy` with its port, and on Linux the way to it at `socket` in the scratch folder.
+    async fn new_sandbox(
+        &self,
+        policy: &crate::sandbox::Policy,
+        gate: Option<Arc<Gate>>,
+        socket: &str,
+    ) -> Sandbox {
+        // Without a proxy a command still runs, it just reaches no network: the profile then opens no port.
+        let proxy = Proxy::start(gate).await.ok();
+        let mut policy = policy.clone();
+        policy.proxy_port = proxy.as_ref().map(Proxy::port);
+        let bridge = proxy
+            .as_ref()
+            .filter(|_| cfg!(target_os = "linux"))
+            .and_then(|proxy| {
+                let socket = self.scratch.join(socket);
+                crate::sandbox::proxy::Bridge::start(&socket, proxy.port()).ok()
+            });
+        Sandbox {
+            policy,
+            proxy,
+            bridge,
+        }
+    }
+
+    /// The folder the shell stands in, for the run — or for the subagent beside the turn that calls (#135), whose
+    /// `cd` moves no command of the run's.
+    fn standing<T>(&self, change: impl FnOnce(&mut PathBuf) -> T) -> T {
+        match crate::background::apart() {
+            Some(apart) => change(apart.folder().get_or_insert_with(|| self.root.clone())),
+            None => change(&mut self.cwd.lock().unwrap_or_else(|poison| poison.into_inner())),
+        }
     }
 
     /// A command ready to spawn: the shell running `script` for `command` in `cwd`.
@@ -514,7 +549,7 @@ impl Session {
         }
         // The owner's profile runs for the snapshot only once a command is going to run.
         let snapshot = self.snapshot().await;
-        let mut process = match sandbox {
+        let mut process = match &sandbox {
             Some(sandbox) => {
                 let online = crate::permissions::agent_reaches_network() && role_online;
                 if online && let Some(proxy) = &sandbox.proxy {
@@ -627,6 +662,7 @@ impl Session {
             process,
             watch,
             held,
+            sandbox,
         })
     }
 
@@ -658,17 +694,18 @@ impl Session {
         if crate::permissions::plugin().is_some() {
             return (self.root.clone(), None);
         }
-        let mut cwd = self.cwd.lock().unwrap_or_else(|poison| poison.into_inner());
-        if cwd.is_dir() {
-            return (cwd.clone(), None);
-        }
-        let gone = std::mem::replace(&mut *cwd, self.root.clone());
-        let note = format!(
-            "[the folder {} is gone; this command runs in {}]\n",
-            gone.display(),
-            self.root.display()
-        );
-        (cwd.clone(), Some(note))
+        self.standing(|cwd| {
+            if cwd.is_dir() {
+                return (cwd.clone(), None);
+            }
+            let gone = std::mem::replace(cwd, self.root.clone());
+            let note = format!(
+                "[the folder {} is gone; this command runs in {}]\n",
+                gone.display(),
+                self.root.display()
+            );
+            (cwd.clone(), Some(note))
+        })
     }
 
     /// Runs `command` to its end or its time limit, and carries over the folder it ended in (S3).
@@ -688,6 +725,7 @@ impl Session {
             mut process,
             watch,
             held,
+            sandbox: _sandbox,
         } = self
             .command(
                 command,
@@ -901,7 +939,8 @@ impl Session {
         stop: &StopFlag,
         gate: Option<Arc<Gate>>,
     ) -> Result<HookOutput, String> {
-        let (cwd, _) = self.start_dir();
+        // A hooks' session never moves: it stands in the run's folder, for a subagent beside the turn too.
+        let cwd = self.root.clone();
         let Ready {
             mut process, watch, ..
         } = self
@@ -998,8 +1037,7 @@ impl Session {
         let ended = PathBuf::from(std::ffi::OsStr::from_bytes(
             ended.strip_suffix(b"\n").unwrap_or(&ended),
         ));
-        let mut cwd = self.cwd.lock().unwrap_or_else(|poison| poison.into_inner());
-        match ended.canonicalize() {
+        self.standing(|cwd| match ended.canonicalize() {
             Ok(path) if path.starts_with(&self.root) => {
                 *cwd = path;
                 None
@@ -1012,7 +1050,7 @@ impl Session {
                     self.root.display()
                 ))
             }
-        }
+        })
     }
 
     /// Starts `command` as a background job (S6) and returns its id.
@@ -1023,7 +1061,10 @@ impl Session {
         }
         let (cwd, _) = self.start_dir();
         let Ready {
-            mut process, watch, ..
+            mut process,
+            watch,
+            sandbox,
+            ..
         } = self
             .command(command, &cwd, None, sandbox, &command_script(self.family))
             .await?;
@@ -1037,6 +1078,8 @@ impl Session {
         let (waiter_group, done) = (group.clone(), Arc::clone(&ended));
         tokio::spawn(async move {
             let status = child.wait().await;
+            // Its way to the network lasts as long as it does, though the subagent that started it ended (#135).
+            drop(sandbox);
             // What the job left behind goes now, and the group id is forgotten once its leader is reaped.
             waiter_group.finish();
             if tokio::time::timeout(DRAIN_GRACE, &mut reader)
@@ -1535,12 +1578,7 @@ impl Tool for Bash {
         if crate::permissions::plugin().is_some() {
             return Some(self.0.root.clone());
         }
-        let cwd = self
-            .0
-            .cwd
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
+        let cwd = self.0.standing(|cwd| cwd.clone());
         // A folder gone meanwhile: the command starts at the top (`Session::start_dir`).
         Some(if cwd.is_dir() {
             cwd
@@ -1550,11 +1588,7 @@ impl Tool for Bash {
     }
 
     fn back_to_top(&self) {
-        *self
-            .0
-            .cwd
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = self.0.root.clone();
+        self.0.standing(|cwd| *cwd = self.0.root.clone());
     }
 
     fn call(&self, arguments: Value, context: CallContext) -> ToolFuture<'_> {
@@ -2058,6 +2092,66 @@ mod tests {
             assert_eq!(quiet.text, "(no output)", "{shell}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// #135: a subagent beside the turn walks through the folders on its own.
+    #[tokio::test]
+    async fn a_subagent_beside_the_turn_stands_in_a_folder_of_its_own() {
+        let (dir, tools) = setup("/bin/bash", &[]);
+        let as_it = async |command: &str, apart: &Arc<Apart>| {
+            crate::background::as_apart(Arc::clone(apart), bash(&tools, command)).await
+        };
+        let apart = Apart::known_by("t#1", true);
+        let other = Apart::known_by("t#2", true);
+        assert!(bash(&tools, "cd sub").await.0);
+        let (_, first) = as_it("pwd; mkdir own; cd own", &apart).await;
+        assert!(!first.contains("sub"), "it begins at the top: {first}");
+        assert!(as_it("pwd", &apart).await.1.trim_end().ends_with("/own"));
+        assert!(!as_it("pwd", &other).await.1.contains("own"));
+        assert!(bash(&tools, "pwd").await.1.trim_end().ends_with("/sub"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Its commands reach the network through a proxy of its own; one that ended keeps none, but for a job it left.
+    #[tokio::test]
+    async fn a_subagent_beside_the_turn_has_a_way_to_the_network_of_its_own() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("glut-shell-apart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = ShellOptions {
+            shell: PathBuf::from("/bin/bash"),
+            profile: false,
+            ambient: std::env::vars_os()
+                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
+                .collect(),
+            sandbox: Some(Default::default()),
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: Default::default(),
+        };
+        let session = Session::new(&dir, options).unwrap();
+        let port = async |apart: Option<&Arc<Apart>>| {
+            let sandbox = match apart {
+                Some(apart) => {
+                    crate::background::as_apart(Arc::clone(apart), session.sandbox(None)).await
+                }
+                None => session.sandbox(None).await,
+            };
+            sandbox.unwrap().policy.proxy_port.unwrap()
+        };
+        let (one, two) = (Apart::known_by("t#1", true), Apart::known_by("t#2", true));
+        let run = port(None).await;
+        let (first, second) = (port(Some(&one)).await, port(Some(&two)).await);
+        assert!(run != first && run != second && first != second);
+        assert_eq!((port(None).await, port(Some(&one)).await), (run, first));
+        one.end();
+        port(Some(&two)).await;
+        assert_eq!(session.sandboxes_apart.lock().await.len(), 1);
+        drop(session);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

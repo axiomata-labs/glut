@@ -965,6 +965,11 @@ pub fn plugin() -> Option<String> {
     PLUGIN.try_with(Clone::clone).ok()
 }
 
+/// The subagent the current call is made for, where the run goes on beside it (#135).
+fn loose_subagent() -> Option<Arc<crate::background::Apart>> {
+    crate::background::apart().filter(|apart| apart.is_loose())
+}
+
 /// Runs `future` as the subagent of the `task` call `id`, labelled `label`: its judgements are its own
 /// ([`Gate::take_log`]) and its asks name it ([`AskRequest::from`]).
 pub async fn as_subagent<F: Future>(id: String, label: String, future: F) -> F::Output {
@@ -1399,6 +1404,8 @@ pub struct Gate {
     /// The run's snapshots taken before the step at hand ([`Gate::set_cover`]): what a deletion in `auto` is held
     /// against ([`loss::first_loss`]). `None`: nothing is known to be recorded.
     cover: Mutex<Option<Cover>>,
+    /// The last ones there were, for a subagent beside the turn (#135), which works on while the run takes the next.
+    last_cover: Mutex<Option<Cover>>,
     /// When this gate was made: what appeared in a temporary folder since is the session's own.
     began: std::time::SystemTime,
     /// The plugin whose call into Glut runs now ([`Gate::running_plugin`]): the network proxy judges on a task of its
@@ -1454,22 +1461,36 @@ impl Gate {
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
             cover: Mutex::new(None),
+            last_cover: Mutex::new(None),
             began: std::time::SystemTime::now(),
             running_plugin: Mutex::new(None),
             plugin_allowances: Mutex::new(None),
         }
     }
 
-    /// What the run's snapshots hold ([`Self::set_cover`]).
+    /// What the run's snapshots hold ([`Self::set_cover`]). A subagent the run goes on beside (#135) only looks at
+    /// them, at the last ones while the run takes the next: what it set aside would go with the run's step.
     pub(crate) fn cover(&self) -> Option<Cover> {
-        self.cover
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
+        let of = |cover: &Mutex<Option<Cover>>| {
+            cover
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        };
+        if loose_subagent().is_some() {
+            return Some(of(&self.last_cover).unwrap_or_default().only_looked_at());
+        }
+        of(&self.cover)
     }
 
     /// Tells the gate what the run's snapshots hold, taken just before the step at hand; `None` where there are none.
     pub(crate) fn set_cover(&self, cover: Option<Cover>) {
+        if let Some(cover) = &cover {
+            *self
+                .last_cover
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = Some(cover.clone());
+        }
         *self
             .cover
             .lock()
@@ -1748,19 +1769,48 @@ impl Gate {
     }
 
     /// Sets aside what an edit of `paths` is about to write over and no snapshot holds, an ignored file or a large
-    /// one: an undo brings that back too. What cannot be, for the card.
+    /// one: an undo brings that back too. What cannot be, for the card — beside the turn (#135) all of it, but what the
+    /// subagent wrote itself.
     async fn lost_by_edits(&self, paths: &[&str]) -> Option<String> {
+        let (cover, mut paths) = self.edited(paths)?;
+        let loose = loose_subagent();
+        tokio::task::spawn_blocking(move || {
+            if let Some(apart) = loose {
+                paths.retain(|path| {
+                    !loss::same_file(path).is_some_and(|file| apart.has_written(&file))
+                });
+            }
+            loss::first_edited(&paths, cover)
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// The full `paths` of an edit and what the snapshots hold; `None` where the run keeps none.
+    fn edited(&self, paths: &[&str]) -> Option<(Cover, Vec<std::path::PathBuf>)> {
         let cover = self.cover()?;
         // The first is the working folder's.
         let top = cover.stores().first()?.work_tree().to_path_buf();
         let beside = self.beside();
-        let paths: Vec<_> = paths
+        let paths = paths
             .iter()
             .map(|path| beside.full_path(path).unwrap_or_else(|| top.join(path)))
             .collect();
-        tokio::task::spawn_blocking(move || loss::first_edited(&paths, cover))
-            .await
-            .unwrap_or_default()
+        Some((cover, paths))
+    }
+
+    /// Edits of `paths` were let through: what a subagent beside the turn (#135) writes there is its own from then on.
+    async fn let_write(&self, paths: &[&str]) {
+        let (Some(apart), Some((_, paths))) = (loose_subagent(), self.edited(paths)) else {
+            return;
+        };
+        let noted = tokio::task::spawn_blocking(move || {
+            for file in paths.iter().filter_map(|path| loss::same_file(path)) {
+                apart.wrote(file);
+            }
+        });
+        // Not noted, it is only asked about once more.
+        let _ = noted.await;
     }
 
     /// The folders beside the working one.
@@ -2190,16 +2240,17 @@ impl Gate {
             _ => None,
         };
         let mut looked = false;
+        // Beside the turn (#135) nothing is set aside, whatever let the edit through: what would be lost is asked.
+        let loose = loose_subagent().is_some();
         if verdict == Verdict::Allow
-            && self.mode() == Mode::Auto
+            && (loose || self.mode() == Mode::Auto)
             && let Some(path) = edits
         {
             looked = true;
             if let Some(lost) = self.lost_by_edits(&[path]).await
-                && reason == BY_AUTO
+                && (loose || reason == BY_AUTO)
             {
-                verdict = Verdict::Ask;
-                reason = format!("{}; {lost}{ASKED_IN_AUTO}", loss::WRITES_OVER);
+                (verdict, reason) = self.asked_for_loss(&lost);
             }
         }
         // T61: an arena's model reaches the package registries alone — a fair comparison fetches no page, and its code
@@ -2380,11 +2431,12 @@ impl Gate {
             allowed,
             reason: reason.clone(),
         });
-        if allowed
-            && !looked
-            && let Some(path) = edits
-        {
-            self.lost_by_edits(&[path]).await;
+        if allowed && let Some(path) = edits {
+            if loose {
+                self.let_write(&[path]).await;
+            } else if !looked {
+                self.lost_by_edits(&[path]).await;
+            }
         }
         // An arena's model is never given the Keychain, whatever rule of the owner's let its command run.
         if let (true, Some(program), Access::Bash { command, .. }, false) =
@@ -2399,6 +2451,16 @@ impl Gate {
             Ok(())
         } else {
             Err(format!("not permitted: {reason}"))
+        }
+    }
+
+    /// The word on an edit that would lose what `lost` says: the owner's, where the mode asks at all.
+    fn asked_for_loss(&self, lost: &str) -> (Verdict, String) {
+        let why = format!("{}; {lost}", loss::WRITES_OVER);
+        match self.mode() {
+            Mode::Auto => (Verdict::Ask, format!("{why}{ASKED_IN_AUTO}")),
+            Mode::DontAsk => (Verdict::Deny, format!("{why}; mode dont_ask asks nothing")),
+            _ => (Verdict::Ask, why),
         }
     }
 
@@ -2578,6 +2640,25 @@ impl Gate {
             let said = self.weigh(tool, access, &target)?;
             weighed.push((target, said));
         }
+        let edited: Vec<&str> = accesses
+            .iter()
+            .filter_map(|access| match access {
+                Access::Edit { path } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        // As for one edit: beside the turn (#135) what would be lost is asked, whatever let the changes through.
+        let loose = loose_subagent().is_some();
+        if loose
+            && weighed
+                .iter()
+                .all(|(_, said)| said.verdict == Verdict::Allow)
+            && let Some(lost) = self.lost_by_edits(&edited).await
+        {
+            for (_, said) in &mut weighed {
+                (said.verdict, said.reason) = self.asked_for_loss(&lost);
+            }
+        }
         if let Some((target, said)) = weighed
             .iter()
             .find(|(_, said)| said.verdict == Verdict::Deny)
@@ -2619,14 +2700,11 @@ impl Gate {
         if let Some((false, reason)) = asked {
             return Err(format!("not permitted: {reason}"));
         }
-        let edited: Vec<&str> = accesses
-            .iter()
-            .filter_map(|access| match access {
-                Access::Edit { path } => Some(path.as_str()),
-                _ => None,
-            })
-            .collect();
-        self.lost_by_edits(&edited).await;
+        if loose {
+            self.let_write(&edited).await;
+        } else {
+            self.lost_by_edits(&edited).await;
+        }
         Ok(())
     }
 
@@ -2767,19 +2845,23 @@ impl Gate {
     /// each takes only what was judged for its calls, the run itself only what was judged outside them. A judgement
     /// made on a task of its own (the sandbox's proxy, for a command's connection) names no subagent; the run waits
     /// for its subagents meanwhile, so such a one is a subagent's, and the first to look takes it — never the run's.
+    /// A subagent beside the turn (#135) has a proxy that names it, and leaves what names none to the run.
     pub fn take_log(&self) -> Vec<Judgement> {
         let mine = subagent().map(|(id, _)| id);
+        let takes_unnamed = mine.is_some() && crate::background::apart().is_none();
         let mut log = self.log.lock().unwrap_or_else(|poison| poison.into_inner());
         let (taken, left) = std::mem::take(&mut *log)
             .into_iter()
-            .partition(|(by, _)| *by == mine || (mine.is_some() && by.is_none()));
+            .partition(|(by, _)| *by == mine || (takes_unnamed && by.is_none()));
         *log = left;
         taken.into_iter().map(|(_, judged)| judged).collect()
     }
 
-    /// One judgement into the log, under the subagent it was made for.
+    /// One judgement into the log, under the subagent it was made for — the run's own for a job of one that ended
+    /// (#135), which nobody else would take.
     fn record(&self, judged: Judgement) {
-        let by = subagent().map(|(id, _)| id);
+        let gone = crate::background::apart().is_some_and(|apart| apart.has_ended());
+        let by = subagent().map(|(id, _)| id).filter(|_| !gone);
         self.log
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -4065,6 +4147,33 @@ mod tests {
             quiet.judge("tell", &told).await.is_err(),
             "dont-ask asks nothing"
         );
+    }
+
+    /// #135: beside the turn neither takes the other's.
+    #[tokio::test]
+    async fn a_subagent_beside_the_turn_takes_only_its_own_judgements_and_leaves_the_runs() {
+        let gate = Gate::new(RuleSet::default(), Mode::Default, Arc::new(Nobody));
+        let host = |name: &str| Access::Network { host: name.into() };
+        // A connection of the run's, judged on a task that names no one.
+        let _ = gate.judge("network", &host("the-run.example")).await;
+        let apart = crate::background::Apart::known_by("t1#1", true);
+        let targets = |log: Vec<Judgement>| -> Vec<String> {
+            log.into_iter().map(|judged| judged.target).collect()
+        };
+        let theirs = crate::background::speaking_for(apart.clone(), async {
+            let _ = gate.judge("network", &host("its-own.example")).await;
+            gate.take_log()
+        })
+        .await;
+        assert_eq!(targets(theirs), ["its-own.example"]);
+        assert_eq!(targets(gate.take_log()), ["the-run.example"]);
+        // What a job it left behind is judged for later is the run's: nobody else would ever take it.
+        apart.end();
+        crate::background::speaking_for(apart, async {
+            let _ = gate.judge("network", &host("its-job.example")).await;
+        })
+        .await;
+        assert_eq!(targets(gate.take_log()), ["its-job.example"]);
     }
 
     #[tokio::test]
