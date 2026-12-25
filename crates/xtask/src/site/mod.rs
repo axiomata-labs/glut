@@ -271,7 +271,7 @@ pub fn build(repo: &Path, out: &Path) -> Result<usize, String> {
                 let lead = text.lines().next().unwrap_or_default();
                 index.push_str(&format!(
                     "<dt><a href=\"{name}.html\"><code>/{name}</code></a></dt><dd>{}</dd>\n",
-                    manual::escape(lead)
+                    manual::linked(lead, "", &[])
                 ));
                 let names: Vec<&str> = commands.iter().map(String::as_str).collect();
                 pages.push(Page {

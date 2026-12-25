@@ -51,9 +51,34 @@ fn flush(html: &mut String, forms: &mut Vec<(String, String)>, name: &str, comma
     html.push_str("</dl>\n");
 }
 
+/// `text` escaped, what stands between backticks as code — a link where it begins with another page's `/command` —,
+/// and the commands named without them linked too. A backtick that closes nowhere stays as it is.
+pub fn linked(text: &str, own: &str, commands: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((words, code, after)) = rest.split_once('`').and_then(|(words, open)| {
+        let (code, after) = open.split_once('`')?;
+        (!code.is_empty()).then_some((words, code, after))
+    }) {
+        out.push_str(&linked_words(words, own, commands));
+        let shown = format!("<code>{}</code>", escape(code));
+        let command = code
+            .strip_prefix('/')
+            .and_then(|code| code.split(' ').next())
+            .filter(|word| *word != own && commands.contains(word));
+        match command {
+            Some(word) => out.push_str(&format!("<a href=\"{word}.html\">{shown}</a>")),
+            None => out.push_str(&shown),
+        }
+        rest = after;
+    }
+    out.push_str(&linked_words(rest, own, commands));
+    out
+}
+
 /// `text` escaped, every `/command` of another page a link to it — only where it stands as a word of its own (after
 /// a space, a bracket or at the start), so a path like `~/.glut/arena` stays text.
-fn linked(text: &str, own: &str, commands: &[&str]) -> String {
+fn linked_words(text: &str, own: &str, commands: &[&str]) -> String {
     let mut out = String::new();
     let mut rest = text;
     let mut before = ' ';
@@ -129,6 +154,21 @@ mod tests {
             html.contains("<pre class=\"example\"><code>/arena sonnet, gpt-5: fix it</code></pre>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn what_stands_between_backticks_is_code_and_links_to_its_commands_page() {
+        let commands = ["resume", "budget"];
+        assert_eq!(
+            linked(
+                "(`$1 / $2`), `/budget <n>` or `/resume`",
+                "budget",
+                &commands
+            ),
+            "(<code>$1 / $2</code>), <code>/budget &lt;n&gt;</code> or \
+             <a href=\"resume.html\"><code>/resume</code></a>"
+        );
+        assert_eq!(linked("a ` alone", "x", &commands), "a ` alone");
     }
 
     #[test]
