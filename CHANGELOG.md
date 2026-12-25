@@ -213,6 +213,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **A command that writes several files is held against your edit rules file by file**: a write Glut could not place
   (`> /tmp/a > src/x`) hid the ones behind it, a full path into the working folder was not compared at all, and in
   `auto` such a command could pass one of your ask rules. Deny and ask rules now hold for each.
+- **A linked `.env` keeps its keys from commands.** Where `.env` is a link to a file of another name, macOS let a command
+  read that file, and so did Linux where it lies outside the project. What such a link leads to is now closed as the
+  `.env` itself, in the project and in your home folder; and no command writes what a linked `.claude`, `.vscode` or
+  another protected name leads to.
+- **Linux: commands start again in a project with such a link**, and on systems where `crontab` is one (Alpine). bubblewrap
+  mounts over no link, so Glut's sandbox started nothing there.
+- **Linux: `auto` knows Glut's own temporary files** and deletes them unasked, as on macOS: the released program could not
+  tell when a file was made, and asked.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 
 ## [0.3.0] — 2026-12-25

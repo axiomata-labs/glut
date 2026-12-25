@@ -1064,7 +1064,7 @@ impl Looking<'_> {
         let Some(store) = self.ground.cover.store_for(&real) else {
             // Where the run keeps no snapshots at all, a file made since the session began is taken for its own.
             let own = (in_temporary(&real) || self.ground.cover.stores().is_empty())
-                && meta.created().is_ok_and(|born| born >= self.ground.since);
+                && born(&real, &meta).is_some_and(|born| born >= self.ground.since);
             return if own || crate::sandbox::in_caches(&real) || in_git(&real, &meta) {
                 Ok(Vec::new())
             } else {
@@ -2325,6 +2325,27 @@ fn matched_and_lost(
             _ => return out.push(path.to_path_buf()),
         }
     }
+}
+
+/// When the file at `path` (no link followed) was made, `meta` its own; `None` where the system does not say.
+pub(super) fn born(path: &std::path::Path, meta: &std::fs::Metadata) -> Option<SystemTime> {
+    let born = meta.created().ok();
+    // The standard library does not ask where Glut is linked against musl, as its Linux releases are.
+    #[cfg(target_os = "linux")]
+    let born = born.or_else(|| {
+        use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+        let seen = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::BTIME).ok()?;
+        let said = StatxFlags::from_bits_retain(seen.stx_mask).contains(StatxFlags::BTIME);
+        let since = std::time::Duration::new(
+            u64::try_from(seen.stx_btime.tv_sec).ok()?,
+            seen.stx_btime.tv_nsec,
+        );
+        said.then(|| SystemTime::UNIX_EPOCH.checked_add(since))
+            .flatten()
+    });
+    #[cfg(not(target_os = "linux"))]
+    let _ = path;
+    born
 }
 
 #[cfg(test)]

@@ -176,12 +176,43 @@ pub fn arguments(
     args
 }
 
+/// Where `path` is mounted: itself, or what it leads to where it is a link, since bubblewrap mounts over none (it
+/// would start no command at all). The link stays what [`super::scan::Watch::settle`] judges after the command.
+/// `None` for a link that must not be followed: to be written (what it names would become writable), or leading to a
+/// folder that holds one a command may write (a `.vscode` linked to `.` would take the working folder along).
+fn place(policy: &Policy, path: &Path, mount: Mount) -> Option<PathBuf> {
+    if !path.is_symlink() {
+        return Some(path.to_path_buf());
+    }
+    (mount != Mount::Write)
+        .then(|| policy.led_to(path))
+        .flatten()
+}
+
+/// Whether `launcher` is a link to a program that is many at once (busybox): covering that would take the shell's own
+/// commands along. A link to a program of its own (`crontab` to `cronie-crontab`) is none.
+fn is_one_of_many(launcher: &Path) -> bool {
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    launcher.is_symlink()
+        && launcher.canonicalize().is_ok_and(|real| {
+            !name(&real)
+                .unwrap_or_default()
+                .contains(&name(launcher).unwrap_or_default())
+        })
+}
+
 /// Every path the policy and the search name, ordered so a folder comes before what lies in it: bubblewrap mounts in
 /// order, and a later mount over a folder would cover what was mounted inside it.
 fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     let mut mounts: BTreeMap<PathBuf, Mount> = BTreeMap::new();
     let mut name = |path: &Path, mount: Mount| {
-        let entry = mounts.entry(path.to_path_buf()).or_insert(mount);
+        let Some(place) = place(policy, path, mount) else {
+            return;
+        };
+        let entry = mounts.entry(place).or_insert(mount);
         *entry = (*entry).max(mount);
     };
     for path in policy
@@ -214,12 +245,15 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     for path in &policy.notes {
         name(path, Mount::Write);
     }
-    for path in policy.read_denied.iter().chain(&found.env_files) {
+    let secrets = policy.read_denied.iter().chain(&found.env_files);
+    for path in secrets.chain(policy.linked_secrets(found)) {
         name(path, Mount::Hide);
     }
     // What hands a job to the system to run later, outside the sandbox: covered, as macOS refuses `launchctl`.
-    for program in LAUNCHERS {
-        name(Path::new(program), Mount::Hide);
+    for program in LAUNCHERS.map(Path::new) {
+        if !is_one_of_many(program) {
+            name(program, Mount::Hide);
+        }
     }
     // A working folder inside a hidden one (a Studio worktree in `~/.axiomata/worktrees`) is read and written again:
     // its own mount comes after the cover, the folder sorting after the one holding it.

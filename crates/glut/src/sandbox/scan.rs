@@ -39,6 +39,8 @@ pub const MAX_ENTRIES: usize = 500_000;
 pub struct Found {
     /// The `.env` files (`.env`, `.env.*`, `*.env`, `.envrc`, `.envrc.*`) no command reads.
     pub env_files: Vec<PathBuf>,
+    /// The files secret `.env` links lead to, wherever they lie: the rules that go by the name miss them.
+    pub linked_secrets: Vec<PathBuf>,
     /// What a command may not move, and only a git folder may write: the protected names in a root, every `.git` and
     /// `.envrc` at any depth, a protected name at any depth in a folder beside the working one, and every git folder's
     /// runnable parts — each with what it is now, so one replaced is told from one kept.
@@ -380,6 +382,25 @@ pub(super) fn is_env(name: &str) -> bool {
         || name.starts_with(".envrc.")
 }
 
+/// Notes the secret `.env` link `path` in the folder `top` with the file it leads to. A folder (`ln -s /usr .env`) is no
+/// secret, and neither is a program outside `top`: a command could close one to every later command that way.
+fn linked_env(top: &Path, path: &Path, found: &mut Found) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(real) = path.canonicalize() else {
+        return;
+    };
+    let Some(meta) = std::fs::metadata(&real).ok().filter(|meta| meta.is_file()) else {
+        return;
+    };
+    let inside = real.starts_with(top);
+    if inside {
+        found.env_files.push(path.to_path_buf());
+    }
+    if inside || meta.permissions().mode() & 0o111 == 0 {
+        found.linked_secrets.push(real);
+    }
+}
+
 /// Searches `top` without following a link. A protected name counts at any depth and in any case — in the working
 /// folder but a package's `.vscode` where packages are unpacked ([`PACKAGED`]), in a folder `beside` it everywhere.
 fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, seen: &mut usize) {
@@ -431,15 +452,12 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, see
             {
                 guard(found, path.clone(), false);
             }
-            // A file, or a link to one in this folder: a link to a folder (`ln -s /usr .env`) or out of it covers
-            // nothing of the project's and would cover what it names.
-            let env_file = kind.is_file()
-                || kind.is_symlink()
-                    && path
-                        .canonicalize()
-                        .is_ok_and(|real| real.starts_with(top) && real.is_file());
-            if is_env(&name) && env_file {
-                found.env_files.push(path.clone());
+            if is_env(&name) {
+                if kind.is_file() {
+                    found.env_files.push(path.clone());
+                } else if kind.is_symlink() && super::is_secret_env(&path) {
+                    linked_env(top, &path, found);
+                }
             }
             if kind.is_dir() && skipped(&name, &path) {
                 if let Ok(meta) = std::fs::symlink_metadata(&path) {

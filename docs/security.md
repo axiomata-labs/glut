@@ -208,6 +208,8 @@ is closed too; on macOS in your whole home folder, so in your other projects as 
 the working folder a command there sees the size and the time of such a file, which git needs for its `status`, never
 a word of it. That goes by where the file lies: a project you let commands write in (`sandbox.allowWrite`) can be moved
 elsewhere by one, and its `.env` read there. A folder you add with `/folder` is held like the working one.
+Where such a name is a link, what it leads to is held as well: the keys behind a linked `.env` (in the project or your
+home folder, not a system file), the folder behind a linked `.claude`.
 You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
 covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 

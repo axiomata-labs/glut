@@ -29,7 +29,11 @@ impl Held {
         let secrets = found.env_files.iter().filter(|file| is_secret_env(file));
         Held {
             root: policy.root.clone(),
-            things: secrets.chain(found.guarded.keys()).cloned().collect(),
+            things: secrets
+                .chain(policy.linked_secrets(found))
+                .chain(found.guarded.keys())
+                .cloned()
+                .collect(),
         }
     }
 

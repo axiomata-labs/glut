@@ -95,7 +95,8 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   change goes through `read_denied`, `write_denied` or the search, never through a path rule of its own, or a moved
   folder leaves it behind. A folder git takes for a repository by its shape (`HEAD`, `objects`, `refs`) counts as a git
   folder whatever its name (`scan::is_git_folder`); in a folder a tool fills only two levels are searched, a new one
-  whole (`look_for_repositories`).
+  whole (`look_for_repositories`). A link among the held names is held where it leads (`Policy::led_to`,
+  `linked_secrets`): path rules judge the real path, and bubblewrap mounts over no link — it starts nothing at all.
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
