@@ -99,7 +99,7 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 ### Licence and how it installs
 
-- **Glut**: MIT or Apache-2.0. One Rust program, about 70 MB with everything inside; no Node, no Python. Install
+- **Glut**: MIT or Apache-2.0. One Rust program, under 60 MB with everything inside; no Node, no Python. Install
   script, Homebrew, `cargo install`. ([install](install.md))
 - **Claude Code**: proprietary ("All rights reserved"); the public repository holds plugins and documentation. A
   native binary; npm only as a way to fetch it.

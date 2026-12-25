@@ -41,7 +41,7 @@ Ollama or LM Studio, and two dozen more. It reads and edits your project, runs y
 every step in a terminal UI made for long sessions: several agents side by side, an arena that pits models against
 each other, plans that run while you sleep, and your editor at hand.
 
-> **Status: 0.3.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
+> **Status: 0.4.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
 > containers. Expect rough edges, and please [report them](https://github.com/axiomata-labs/glut/issues).
 
 ## Why Glut
@@ -57,7 +57,8 @@ each other, plans that run while you sleep, and your editor at hand.
   host. The footer shows tokens, cache hits and cost as they happen; `/budget 2` stops a session before it costs
   more than that.
 - **Several agents at once.** Up to seven panes, agents in the background, agents that message each other — within one
-  window and across Glut windows — without ever lending each other rights.
+  window and across Glut windows — without ever lending each other rights. Subagents work beside your conversation, one
+  that changes files in a copy of the repository of its own.
 - **An arena for models.** The same task on two to four models, blind by default, each in a confined copy of your
   repository; compare time, cost, tokens and diffs, take the winner. A test bench of fixed tasks scores models over
   repeated runs.
@@ -75,7 +76,7 @@ each other, plans that run while you sleep, and your editor at hand.
   [JetBrains IDEs](https://plugins.jetbrains.com/plugin/37327-glut) and
   [Neovim](https://github.com/axiomata-labs/glut.nvim), and the Agent Client Protocol for Zed and others: diffs open
   in your editor, your answer there is Glut's answer.
-- **One program, nothing else.** Written in Rust, a single binary of about 70 MB with everything above inside — no
+- **One program, nothing else.** Written in Rust, a single binary under 60 MB with everything above inside — no
   Node, no Python, no runtime to install.
 - **Eight languages.** English, German, French, Italian, Spanish, Chinese, Japanese and Portuguese — the whole
   interface and the manual.

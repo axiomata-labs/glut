@@ -23,7 +23,7 @@ pub(super) fn pose(view: &mut GlutWindow, page: &str, cx: &mut Context<GlutWindo
     view.settings.update(cx, |settings, cx| match page {
         "about" | "about-newer" => {
             settings.show_about(cx);
-            let newer = (page == "about-newer").then(|| "0.3.0".to_owned());
+            let newer = (page == "about-newer").then(|| "0.5.0".to_owned());
             settings.know_itself(true, newer, cx);
         }
         "storage-unread" => {

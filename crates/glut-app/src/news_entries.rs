@@ -18,6 +18,133 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.4.0",
+        en: &[
+            "Subagents work in the background. Glut hands out the work and goes on with you, and what they find comes \
+             back by itself. One that changes files works in a copy of the repository of its own; Glut takes its work \
+             over, and your rules judge every file. `⌃X A` shows them all.",
+            "A build or a test run left running in the background says so itself when it ends, and Glut goes on with \
+             it. Where Glut ends with a question to you, an answer stands grey in the empty field: `⇥` takes it, \
+             typing replaces it.",
+            "`/spending` shows what the month cost, every session together, and `/spending warn 20` tells you as it \
+             nears that sum. `/cache compact on` sums up a long conversation in a pause, before all of it would be \
+             read again at full price.",
+            "For build servers and benchmarks: `glut run --container` works without asking where a throwaway container \
+             is the fence, and `--trajectory` writes the whole run down. A file named by its full path now works at \
+             once.",
+            "Two gaps in the sandbox are closed, please update. A command could hide a repository deep in `target/` \
+             or `node_modules/` that ran a program of its own at your next `git status`. And a `.env` that is only \
+             a link to another file now keeps its keys from commands as well.",
+        ],
+        de: &[
+            "Subagenten arbeiten im Hintergrund. Glut verteilt die Arbeit und macht mit dir weiter, und was sie \
+             finden, kommt von selbst zurück. Wer Dateien ändert, arbeitet in einer eigenen Kopie des Repositorys; \
+             Glut übernimmt die Arbeit, und deine Regeln prüfen jede Datei. `⌃X A` zeigt alle.",
+            "Ein Build oder Testlauf im Hintergrund meldet sich selbst, wenn er fertig ist, und Glut macht damit \
+             weiter. Endet Glut mit einer Frage an dich, steht eine Antwort grau im leeren Feld: `⇥` übernimmt sie, \
+             Tippen ersetzt sie.",
+            "`/spending` zeigt, was der Monat gekostet hat, alle Sessions zusammen, und `/spending warn 20` meldet \
+             sich, wenn diese Summe näher rückt. `/cache compact on` fasst ein langes Gespräch in einer Pause \
+             zusammen, bevor es ganz und zum vollen Preis neu gelesen würde.",
+            "Für Build-Server und Benchmarks: `glut run --container` arbeitet ohne Rückfragen, wo ein \
+             Wegwerf-Container der Zaun ist, und `--trajectory` schreibt den ganzen Lauf mit. Eine Datei mit vollem \
+             Pfad zu nennen klappt jetzt auf Anhieb.",
+            "Zwei Lücken in der Sandbox sind geschlossen, bitte aktualisieren. Ein Befehl konnte tief in `target/` \
+             oder `node_modules/` ein Repository verstecken, das bei deinem nächsten `git status` ein eigenes \
+             Programm startete. Und auch eine `.env`, die nur ein Link auf eine andere Datei ist, hält ihre \
+             Schlüssel jetzt von Befehlen fern.",
+        ],
+        fr: &[
+            "Les sous-agents travaillent en arrière-plan. Glut répartit le travail et continue avec vous, et ce \
+             qu'ils trouvent revient tout seul. Celui qui modifie des fichiers travaille dans sa propre copie du \
+             dépôt ; Glut reprend son travail, et vos règles jugent chaque fichier. `⌃X A` les montre tous.",
+            "Un build ou des tests laissés en arrière-plan préviennent eux-mêmes quand ils sont finis, et Glut \
+             enchaîne. Quand Glut termine par une question, une réponse apparaît en gris dans le champ vide : `⇥` la \
+             reprend, écrire la remplace.",
+            "`/spending` montre ce que le mois a coûté, toutes sessions confondues, et `/spending warn 20` prévient \
+             quand cette somme approche. `/cache compact on` résume une longue conversation pendant une pause, avant \
+             qu'elle ne soit relue en entier au plein tarif.",
+            "Pour les serveurs de build et les benchmarks : `glut run --container` travaille sans rien demander là où \
+             un conteneur jetable sert de clôture, et `--trajectory` consigne toute l'exécution. Nommer un fichier \
+             par son chemin complet marche désormais du premier coup.",
+            "Deux failles du bac à sable sont fermées, mettez à jour s'il vous plaît. Une commande pouvait cacher \
+             au fond de `target/` ou `node_modules/` un dépôt qui lançait son propre programme à votre prochain \
+             `git status`. Et un `.env` qui n'est qu'un lien vers un autre fichier cache désormais aussi ses clés \
+             aux commandes.",
+        ],
+        it: &[
+            "I subagenti lavorano in background. Glut distribuisce il lavoro e continua con te, e ciò che trovano \
+             torna da solo. Chi modifica file lavora in una propria copia del repository; Glut ne riprende il lavoro \
+             e le tue regole giudicano ogni file. `⌃X A` li mostra tutti.",
+            "Una build o dei test lasciati in background avvisano da soli quando finiscono, e Glut va avanti da lì. \
+             Quando Glut termina con una domanda, una risposta appare in grigio nel campo vuoto: `⇥` la prende, \
+             scrivere la sostituisce.",
+            "`/spending` mostra quanto è costato il mese, tutte le sessioni insieme, e `/spending warn 20` avvisa \
+             quando quella somma si avvicina. `/cache compact on` riassume una lunga conversazione durante una pausa, \
+             prima che venga riletta per intero a prezzo pieno.",
+            "Per server di build e benchmark: `glut run --container` lavora senza chiedere dove un container usa e \
+             getta fa da recinto, e `--trajectory` registra l'intera esecuzione. Indicare un file con il percorso \
+             completo ora funziona al primo colpo.",
+            "Due falle della sandbox sono chiuse, aggiorna per favore. Un comando poteva nascondere in fondo a \
+             `target/` o `node_modules/` un repository che avviava un proprio programma al tuo prossimo `git \
+             status`. E anche un `.env` che è solo un link a un altro file ora tiene le sue chiavi lontane dai \
+             comandi.",
+        ],
+        es: &[
+            "Los subagentes trabajan en segundo plano. Glut reparte el trabajo y sigue contigo, y lo que encuentran \
+             vuelve solo. El que cambia archivos trabaja en su propia copia del repositorio; Glut recoge su trabajo y \
+             tus reglas juzgan cada archivo. `⌃X A` los muestra todos.",
+            "Un build o unas pruebas dejadas en segundo plano avisan solas cuando terminan, y Glut sigue a partir de \
+             ahí. Cuando Glut acaba con una pregunta, aparece una respuesta en gris en el campo vacío: `⇥` la toma, \
+             escribir la sustituye.",
+            "`/spending` muestra lo que ha costado el mes, todas las sesiones juntas, y `/spending warn 20` avisa \
+             cuando esa suma se acerca. `/cache compact on` resume una conversación larga en una pausa, antes de que \
+             se vuelva a leer entera a precio completo.",
+            "Para servidores de build y benchmarks: `glut run --container` trabaja sin preguntar donde un contenedor \
+             desechable hace de valla, y `--trajectory` deja escrita toda la ejecución. Nombrar un archivo por su \
+             ruta completa funciona ahora a la primera.",
+            "Se cerraron dos fallos del sandbox, actualiza por favor. Un comando podía esconder en el fondo de \
+             `target/` o `node_modules/` un repositorio que ejecutaba su propio programa en tu siguiente `git \
+             status`. Y un `.env` que solo es un enlace a otro archivo ahora también guarda sus claves de los \
+             comandos.",
+        ],
+        zh: &[
+            "子代理在后台工作。Glut 分派任务后继续与你对话，它们的结果会自动送回。需要修改文件的子代理在自己的仓库副本中工作；Glut 接收其成果时，你的规则会逐个文件把关。`⌃X A` 可查看全部子代理。",
+            "留在后台的构建或测试结束时会自动告知，Glut 随即接着处理。当 Glut 以提问结尾时，空输入框里会出现灰色的建议回答：按 `⇥` 采用，直接输入则替换。",
+            "`/spending` 显示本月所有会话的总花费，`/spending warn 20` 会在接近该金额时提醒你。`/cache compact on` 会在停顿期间总结较长的对话，避免整段内容按全价重新读取。",
+            "面向构建服务器和基准测试：在以一次性容器作为隔离边界的环境中，`glut run --container` 无需询问即可工作，`--trajectory` 会记录整个运行过程。用完整路径指定文件现在一次就能成功。",
+            "修复了沙箱的两个漏洞，请更新。命令曾可在 `target/` 或 `node_modules/` 深处藏入一个仓库，\
+             在你下次执行 `git status` 时运行它自带的程序。另外，仅是指向其他文件的链接的 `.env`，\
+             现在同样不会向命令泄露密钥。",
+        ],
+        ja: &[
+            "サブエージェントがバックグラウンドで動きます。Glut は作業を任せたままあなたとの作業を続け、結果は自動で戻ってきます。ファイルを変更するものは専用のリポジトリのコピーで作業し、Glut が成果を取り込むときは、あなたのルールが 1 ファイルずつ判定します。`⌃X A` で一覧できます。",
+            "バックグラウンドに残したビルドやテストは、終わると自分で知らせ、Glut がその続きを進めます。Glut が質問で終えたときは、空の入力欄に回答の候補が灰色で表示されます。`⇥` で採用、入力すれば置き換わります。",
+            "`/spending` は全セッションを合わせた今月の費用を表示し、`/spending warn 20` はその金額に近づくと知らせます。`/cache compact on` は、長い会話の全体が通常料金で読み直される前に、休止中に要約しておきます。",
+            "ビルドサーバーとベンチマーク向けに、使い捨てコンテナーを囲いとする `glut run --container` は確認なしで動き、`--trajectory` は実行の全体を記録します。ファイルをフルパスで指定しても、1 回で通るようになりました。",
+            "サンドボックスの 2 つの穴を塞ぎました。更新してください。コマンドが `target/` や `node_modules/` の奥にリポジトリを隠し、\
+             次の `git status` で独自のプログラムを動かすことができました。また、別のファイルへのリンクにすぎない `.env` も、\
+             コマンドから鍵を守るようになりました。",
+        ],
+        pt: &[
+            "Os subagentes trabalham em segundo plano. O Glut distribui o trabalho e continua com você, e o que eles \
+             encontram volta sozinho. Quem altera arquivos trabalha em uma cópia própria do repositório; o Glut \
+             assume o trabalho, e as suas regras julgam cada arquivo. `⌃X A` mostra todos.",
+            "Um build ou testes deixados em segundo plano avisam sozinhos quando terminam, e o Glut continua a partir \
+             daí. Quando o Glut termina com uma pergunta, uma resposta aparece em cinza no campo vazio: `⇥` a aceita, \
+             digitar a substitui.",
+            "`/spending` mostra quanto o mês custou, todas as sessões juntas, e `/spending warn 20` avisa quando essa \
+             soma se aproxima. `/cache compact on` resume uma conversa longa durante uma pausa, antes que ela seja \
+             relida inteira pelo preço cheio.",
+            "Para servidores de build e benchmarks: `glut run --container` trabalha sem perguntar onde um contêiner \
+             descartável é a cerca, e `--trajectory` registra a execução inteira. Indicar um arquivo pelo caminho \
+             completo agora funciona de primeira.",
+            "Duas falhas da sandbox foram fechadas, atualize por favor. Um comando podia esconder no fundo de \
+             `target/` ou `node_modules/` um repositório que executava um programa próprio no seu próximo `git \
+             status`. E um `.env` que é só um link para outro arquivo agora também guarda suas chaves dos comandos.",
+        ],
+    },
+    Entry {
         version: "0.3.0",
         en: &[
             "`auto` asks far less. What the undo brings back or a build makes again just runs. What neither would \

@@ -7,64 +7,6 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Added
 
-- **Subagents work in the background.** Glut gives a subagent its task and goes on with you: you can write, ask or let
-  it work meanwhile. What a subagent finds comes back by itself — into the answer under way, or, where none runs, Glut
-  goes on with it on its own, those that come back together in one go. A quiet line under the input says how many are
-  at work and whether one of them needs you; the Agents tab (⌃X A) shows them, `x` stops one, `X` or `/agents stop`
-  all. ⎋ stops the answer alone. Up to three work at once, more wait their turn; a question of theirs names who asks,
-  and only that one waits for it. Whoever has nothing else to do still waits for the answer, until you write. What they
-  use counts to the session and its `/budget`. A subagent's time stands still while it waits for your answer. Before
-  Glut or a pane closes, or `/clear`, another session or a rewind ends one, Glut says who still works and what nobody
-  read yet, and asks; a session opened again tells its model whom it lost. Such a subagent only reads: it runs tests
-  and builds, but changes no file of yours. In the window the line stands over the field and leads to the overview's
-  Agents tab, which stops one or all; a session you leave meanwhile goes on with what comes back. In an editor (`glut
-  acp`) the answer stays open until they are back and Glut went on with what they found; the step that sent one shows
-  its answer, and a stop ends them, unless your next message follows at once. `glut run`, plans, loops, the arena and
-  models on your own machine wait for their subagents as they did.
-- **Subagents that change files work in the background too**, each in a copy of the repository of its own, so several
-  write at once and none gets in your way. Glut hears which files one changed and takes them over with `take_work`, as
-  it does a helper's: your mode and your rules judge every file, a snapshot is taken before, and a conflict takes
-  nothing. Its commands run in the sandbox alone, in the copy, and never read your repository; it has your mode and your
-  "always" rules, but no MCP servers, no Keychain and no folders beside. The line under the input and the Agents tab say
-  "in its own copy", and afterwards how many files are not taken yet; `/clear`, another session, a rewind and quitting
-  name such work and ask before it goes. Without a git repository or a sandbox, in `glut run`, plans, loops, an editor
-  and with models on your own machine such a subagent works within the turn, as before. What a Glut that ended all at
-  once left behind goes after seven days with `glut clean`.
-- **An answer suggested to the model's question.** Where the model ends its turn with a question, a reply stands grey in
-  the empty field: `⇥` takes it, writing overwrites it, and `⏎` alone never sends it. The session's own model writes it
-  beside the conversation, which holds nothing of it; it counts in the session's cost. Never for a card that asks for
-  your approval. On with a provider; `/suggest off` ends it, `/suggest on` switches it on for a model on your machine.
-- **`/cache compact on`: a long conversation is summarised in a pause.** Once the provider's cache ran out, the next
-  message would read the whole conversation anew at full price. Glut then summarises its older part beforehand, from
-  100,000 tokens or half the point where it compacts itself. The conversation stays whole until your next message. Off
-  by default: it costs a call you may never use, and a summary keeps less than the whole. In the window's settings too.
-- **`/spending`: what the month cost, every session together.** Glut writes down what each answer of a model costs —
-  a turn's, a subagent's, a summary's, `glut run`'s, a plan's at night — and `/spending` shows the month's sum, the
-  models it went to and the month before; `/spending 2026-11` shows another month. `/spending warn 20` tells you at
-  80 % of that sum and once it is reached, whichever window finds it first; it stops nothing, that is `/budget`'s. In
-  the terminal, the window and an editor, in the meter, and in the shell as `glut spending`. What a subscription pays
-  stands there in tokens; models on this machine are not counted. It stays on this machine, in `~/.glut/spending`,
-  and begins with this version.
-- **Glut hears when a background command ends.** A build or a test run it left running (`run_in_background`) says so by
-  itself: a quiet line for you — which command, and how it ended — and Glut goes on with it, before its next step or,
-  where nothing runs, in a turn of its own. Before, it had to ask again and again, or you had to. Not after you stopped
-  it: then it waits for your next message, as it does after ten such turns in a row. In an editor it learns of it with
-  your next message.
-- **Glut's model is told when a subagent is worth it**, where they work in the background: for what takes much reading
-  for a short answer, a search over many files or a long check. Small things it does itself.
-- **A file named by its full path works at once.** Many models write `/home/me/app/src/a.rs` where Glut's file tools take
-  `src/a.rs`; Glut refused, and the call came again, a whole new file sometimes written twice. A full path into the
-  working folder now counts as the relative one. Rules, questions and snapshots see that one, and outside the folder
-  nothing changed.
-- **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
-  viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
-  kept up to date while the run works, so one ended by a time limit still has its steps.
-- **`glut run --container`**: in a throwaway Linux container — a CI job, a benchmark's task — the container is the
-  fence. Commands run without Glut's sandbox, and what would be asked about a command or a changed file runs unasked;
-  web pages, servers' tools and subagents stay refused unless the mode or a rule allows them. Glut starts nothing by it
-  on the machine itself, in Toolbx or Distrobox, or where a container engine can be reached. The model is told that
-  nobody answers there and how to start a service that must outlive the run. What the flag gives up is in
-  [docs/security.md](docs/security.md#a-container-as-the-fence).
 - **The first frame of Glut's window** (`glut-gui`, built from source for now): pick a project, or name a folder
   (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool
   call under its answer with how it ended, and a pill at the window's foot with what the terminal's footer says for a
@@ -260,6 +202,94 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **What you agree to is read to its end first**: where a dialog shows more than fits — a plan's new rules, a server's
   command, a plugin's rights — its *Yes* reads *Read on* until the last line was in sight. On a card a jump by the wheel
   or the scrollbar over a piece leaves that piece unread; ↓ goes on where the reading stopped.
+- **What 0.4.0 brought to the terminal, in the window too**: the line of subagents at work stands over the field and
+  leads to the overview's Agents tab, which stops one or all, and a session you leave meanwhile goes on with what comes
+  back; `/spending`, `/suggest` and `/cache compact on` work there too, the last also as a switch in the settings.
+
+### Fixed
+
+- **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
+
+## [0.4.0] — 2026-12-26
+
+This version closes gaps in the sandbox that every version before it has. Please update.
+
+### Security
+
+- **A command could have your own git run a program of its choice.** A repository made elsewhere and moved deep into
+  `target/`, `node_modules/` or a virtualenv was not found by the check after the command; named in the index as a
+  submodule is, it ran what its `config` says at the next `git status` in your project — yours, your editor's or Glut's
+  own, outside the sandbox. In a helper's or an arena's copy, Glut's own git ran it as soon as it looked at what had
+  changed. These folders are now searched whole, what the index names is looked at however full the folders are, and
+  Glut's git looks into no repository the index names. This is in every version before this one. To see whether one lies
+  in a project: `git ls-files --stage | grep ^160000` names the submodules, and only those you know should stand there.
+- **A linked `.env` keeps its keys from commands.** Where `.env` is a link to a file of another name, macOS let a
+  command read that file, and so did Linux where it lies outside the project. What such a link leads to is now closed as
+  the `.env` itself, in the project and in your home folder; and no command writes what a linked `.claude`, `.vscode` or
+  another protected name leads to.
+- **What works in a copy writes nothing into your repository**, whatever `sandbox.allowWrite` opens: not a helper's
+  commands, and now not your hooks and the language servers either, which run beside them. Your hooks there read your
+  repository, but for its `.env` files and its git folder.
+- **A card says when what it asks about happens in a subagent's own copy**, not in your folder.
+
+### Added
+
+- **Subagents work in the background.** Glut gives a subagent its task and goes on with you: you can write, ask or let
+  it work meanwhile. What a subagent finds comes back by itself — into the answer under way, or, where none runs, Glut
+  goes on with it on its own, those that come back together in one go. A quiet line under the input says how many are at
+  work and whether one of them needs you; the Agents tab (⌃X A) shows them, `x` stops one, `X` or `/agents stop` all. ⎋
+  stops the answer alone. Up to three work at once, more wait their turn; a question of theirs names who asks, and only
+  that one waits for it. Whoever has nothing else to do still waits for the answer, until you write. What they use
+  counts to the session and its `/budget`. A subagent's time stands still while it waits for your answer. Before Glut or
+  a pane closes, or `/clear`, another session or a rewind ends one, Glut says who still works and what nobody read yet,
+  and asks; a session opened again tells its model whom it lost. Such a subagent only reads: it runs tests and builds,
+  but changes no file of yours. In an editor (`glut acp`) the answer stays open until they are back and Glut went on
+  with what they found; the step that sent one shows its answer, and a stop ends them, unless your next message follows
+  at once. `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they did.
+- **Subagents that change files work in the background too**, each in a copy of the repository of its own, so several
+  write at once and none gets in your way. Glut hears which files one changed and takes them over with `take_work`, as
+  it does a helper's: your mode and your rules judge every file, a snapshot is taken before, and a conflict takes
+  nothing. Its commands run in the sandbox alone, in the copy, and never read your repository; it has your mode and your
+  "always" rules, but no MCP servers, no Keychain and no folders beside. The line under the input and the Agents tab say
+  "in its own copy", and afterwards how many files are not taken yet; `/clear`, another session, a rewind and quitting
+  name such work and ask before it goes. Without a git repository or a sandbox, in `glut run`, plans, loops, an editor
+  and with models on your own machine such a subagent works within the turn, as before. What a Glut that ended all at
+  once left behind goes after seven days with `glut clean`.
+- **An answer suggested to the model's question.** Where the model ends its turn with a question, a reply stands grey in
+  the empty field: `⇥` takes it, writing overwrites it, and `⏎` alone never sends it. The session's own model writes it
+  beside the conversation, which holds nothing of it; it counts in the session's cost. Never for a card that asks for
+  your approval. On with a provider; `/suggest off` ends it, `/suggest on` switches it on for a model on your machine.
+- **`/cache compact on`: a long conversation is summarised in a pause.** Once the provider's cache ran out, the next
+  message would read the whole conversation anew at full price. Glut then summarises its older part beforehand, from
+  100,000 tokens or half the point where it compacts itself. The conversation stays whole until your next message. Off
+  by default: it costs a call you may never use, and a summary keeps less than the whole.
+- **`/spending`: what the month cost, every session together.** Glut writes down what each answer of a model costs — a
+  turn's, a subagent's, a summary's, `glut run`'s, a plan's at night — and `/spending` shows the month's sum, the models
+  it went to and the month before; `/spending 2026-11` shows another month. `/spending warn 20` tells you at 80 % of
+  that sum and once it is reached, whichever window finds it first; it stops nothing, that is `/budget`'s. In the
+  terminal and an editor, in the meter, and in the shell as `glut spending`. What a subscription pays stands there in
+  tokens; models on this machine are not counted. It stays on this machine, in `~/.glut/spending`, and begins with this
+  version.
+- **Glut hears when a background command ends.** A build or a test run it left running (`run_in_background`) says so by
+  itself: a quiet line for you — which command, and how it ended — and Glut goes on with it, before its next step or,
+  where nothing runs, in a turn of its own. Before, it had to ask again and again, or you had to. Not after you stopped
+  it: then it waits for your next message, as it does after ten such turns in a row. In an editor it learns of it with
+  your next message.
+- **Glut's model is told when a subagent is worth it**, where they work in the background: for what takes much reading
+  for a short answer, a search over many files or a long check. Small things it does itself.
+- **A file named by its full path works at once.** Many models write `/home/me/app/src/a.rs` where Glut's file tools
+  take `src/a.rs`; Glut refused, and the call came again, a whole new file sometimes written twice. A full path into the
+  working folder now counts as the relative one. Rules, questions and snapshots see that one, and outside the folder
+  nothing changed.
+- **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
+  viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
+  kept up to date while the run works, so one ended by a time limit still has its steps.
+- **`glut run --container`**: in a throwaway Linux container — a CI job, a benchmark's task — the container is the
+  fence. Commands run without Glut's sandbox, and what would be asked about a command or a changed file runs unasked;
+  web pages, servers' tools and subagents stay refused unless the mode or a rule allows them. Glut starts nothing by it
+  on the machine itself, in Toolbx or Distrobox, or where a container engine can be reached. The model is told that
+  nobody answers there and how to start a service that must outlive the run. What the flag gives up is in
+  [docs/security.md](docs/security.md#a-container-as-the-fence).
 - **For library users: `glut::spending`** keeps the books of what models cost by month: a `Model` given its `Books`
   (`Model::set_books`) writes every answer down; without them nothing is written.
 - **For library users: `Toolbox::on_job_end` and `Toolbox::ended_jobs`** tell of background jobs that ended by
@@ -294,16 +324,12 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **A command that writes several files is held against your edit rules file by file**: a write Glut could not place
   (`> /tmp/a > src/x`) hid the ones behind it, a full path into the working folder was not compared at all, and in
   `auto` such a command could pass one of your ask rules. Deny and ask rules now hold for each.
-- **A linked `.env` keeps its keys from commands.** Where `.env` is a link to a file of another name, macOS let a command
-  read that file, and so did Linux where it lies outside the project. What such a link leads to is now closed as the
-  `.env` itself, in the project and in your home folder; and no command writes what a linked `.claude`, `.vscode` or
-  another protected name leads to.
-- **Linux: commands start again in a project with such a link**, and on systems where `crontab` is one (Alpine). bubblewrap
-  mounts over no link, so Glut's sandbox started nothing there.
+- **Linux: commands start again in a project where `.env` or a protected name is a link**, and on systems where
+  `crontab` is one (Alpine). bubblewrap mounts over no link, so Glut's sandbox started nothing there.
 - **A folder a command closed (`chmod`) is opened again and looked into**, where Glut moved it away whole before. And on
   Linux a project with thousands of `.env` files says so instead of failing on every command.
-- **Linux: `auto` knows Glut's own temporary files** and deletes them unasked, as on macOS: the released program could not
-  tell when a file was made, and asked.
+- **Linux: `auto` knows Glut's own temporary files** and deletes them unasked, as on macOS: the released program could
+  not tell when a file was made, and asked.
 - **In an editor, the message after a stop is answered.** Whoever stopped an answer and wrote on got the next one
   stopped as well, before it began.
 - **In an editor, what subagents use counts**: to the session's cost and its budget, as in the terminal.
@@ -312,29 +338,13 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **`glut run --base-url` takes an address that ends with its version** (`https://openrouter.ai/api/v1`), as providers
   write theirs, and one without, as before.
 - **A message that begins with a path is a message**: `/app/data.csv holds …` was refused as an unknown command.
-- **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
-- **The undo brings back the whole folder, wherever Glut was started.** Started further down in it (`glut run --cwd ..`,
-  the window from a terminal there), Glut brought back only what lay below that place.
+- **The undo brings back the whole folder, wherever Glut was started.** Started further down in it (`glut run --cwd ..`),
+  Glut brought back only what lay below that place.
 - **Linux: commands run in a helper's and in an arena model's copy.** None did: bubblewrap refused to cover the
   repository and its git folder both, and Glut showed an empty error. Where the sandbox starts no command, Glut now says
   what it said.
 - **A copy that a command locked (`chflags uchg`) goes with its helper** or its arena on macOS, and `glut clean` no
   longer counts what it could not remove.
-
-### Security
-
-- **A command could have your own git run a program of its choice.** A repository made elsewhere and moved deep into
-  `target/`, `node_modules/` or a virtualenv was not found by the check after the command; named in the index as a
-  submodule is, it ran what its `config` says at the next `git status` in your project — yours, your editor's or Glut's
-  own, outside the sandbox. In a helper's or an arena's copy, Glut's own git ran it as soon as it looked at what had
-  changed. These folders are now searched whole, what the index names is looked at however full the folders are, and
-  Glut's git looks into no repository the index names. This is in every
-  version before this one. To see whether one lies in a project: `git ls-files --stage | grep ^160000` names the
-  submodules, and only those you know should stand there.
-- **What works in a copy writes nothing into your repository**, whatever `sandbox.allowWrite` opens: not a helper's
-  commands, and now not your hooks and the language servers either, which run beside them. Your hooks there read your
-  repository, but for its `.env` files and its git folder.
-- **A card says when what it asks about happens in a subagent's own copy**, not in your folder.
 
 ## [0.3.0] — 2026-12-25
 
@@ -779,6 +789,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.4.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.0
 [0.3.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.3.0
 [0.2.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.2
 [0.2.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.1
