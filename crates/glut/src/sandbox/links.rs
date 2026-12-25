@@ -4,7 +4,7 @@
 //! on the way with it: Seatbelt keeps them where they are; on Linux, where nothing can be mounted over a link, a
 //! changed one is put back once the command ended ([`put_back`]).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 const MOST_HOPS: usize = 40;
 
 /// A link of a held name, as one search saw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Link {
     /// The held name.
     pub name: PathBuf,
@@ -29,7 +29,7 @@ pub struct Link {
 }
 
 /// One link on the way.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Hop {
     /// Where it lies, by its real folder.
     pub path: PathBuf,
@@ -88,20 +88,22 @@ fn parts(path: &Path) -> VecDeque<OsString> {
         .collect()
 }
 
-/// The links `found` holds, each hop's place with what it names; its own word counts before an earlier command's.
+/// The links `found` holds, each hop's place with what it names. The earliest command's word counts: what `found`
+/// itself saw may be what one still under way made of the owner's link.
 pub(super) fn hops(found: &super::scan::Found) -> BTreeMap<&Path, &Path> {
-    let links = found.under_way.iter().chain(&found.links);
-    links
-        .flat_map(|link| &link.hops)
-        .map(|hop| (hop.path.as_path(), hop.target.as_path()))
-        .collect()
+    let mut hops = BTreeMap::new();
+    for hop in found.held_links().flat_map(|link| &link.hops) {
+        hops.entry(hop.path.as_path())
+            .or_insert(hop.target.as_path());
+    }
+    hops
 }
 
 /// What appeared among the links between the two searches that cannot stay, and what to say of what does.
 #[derive(Debug, Default)]
 pub(super) struct New {
-    /// New `.env` links to a file commands write whose own name says nothing: each would close `src/main.rs` to every
-    /// later command.
+    /// New `.env` links to a file whose own name says nothing of a secret: each would close `src/main.rs`, or the
+    /// owner's `~/.gitconfig`, to every later command.
     pub links: Vec<PathBuf>,
     /// What a protected name led to where nothing lay before, made by the command: on Linux, where nothing can be
     /// mounted over a file that is not there.
@@ -110,18 +112,18 @@ pub(super) struct New {
 }
 
 /// Compares the links of the two searches. A name that was there before, or that a command under way was started over,
-/// is the owner's. `written`: whether commands write at a place — what lies elsewhere is the owner's as well, so a link
-/// there may be theirs, made meanwhile, and only is told of where it closes something: in the owner's `home`.
+/// is the owner's. `written`: whether commands write at a place. A new `.env` link that leads to another project's
+/// `.env` closes a secret alone: it stays, told of where it lies in the owner's `home`.
 pub(super) fn new(
     before: &super::scan::Found,
     after: &super::scan::Found,
     written: impl Fn(&Path) -> bool,
     home: &Path,
 ) -> New {
-    let known: BTreeMap<&Path, &Link> = before
-        .held_links()
-        .map(|link| (link.name.as_path(), link))
-        .collect();
+    let mut known: BTreeMap<&Path, &Link> = BTreeMap::new();
+    for link in before.held_links() {
+        known.entry(link.name.as_path()).or_insert(link);
+    }
     let held = |real: &Path| {
         before
             .held_links()
@@ -141,7 +143,10 @@ pub(super) fn new(
         if !link.secret || was_file || held(&link.real) || !written(&link.name) {
             continue;
         }
-        if written(&link.real) {
+        let names_a_secret = link.real.file_name().is_some_and(|name| {
+            super::scan::is_env(&name.to_string_lossy()) && super::is_secret_env(&link.real)
+        });
+        if !names_a_secret {
             new.links.push(link.name.clone());
         } else if link.real.starts_with(home) {
             new.notes.push(format!(
@@ -154,9 +159,10 @@ pub(super) fn new(
     new
 }
 
-/// Puts back each link `before` held that a command changed, in a place it may write (`written`); what lies there
-/// instead goes to `quarantine`. Returns what to say of each. Glut does this outside the sandbox: every folder on the way is opened
-/// without following a link, and nothing is written but the link itself.
+/// Puts back each link the command was started over that names something else now, or is gone, in a place it may write
+/// (`written`); what lies there instead goes to `quarantine`. One that was gone before it started is not its to bring
+/// back: the owner may have removed it. Returns what to say of each. Glut does this outside the sandbox: every folder
+/// on the way is opened without following a link, and nothing is written but the link itself.
 #[cfg(target_os = "linux")]
 pub(super) fn put_back(
     before: &super::scan::Found,
@@ -164,8 +170,15 @@ pub(super) fn put_back(
     quarantine: &Path,
 ) -> Vec<String> {
     let mut notes = Vec::new();
+    let was_there = |path: &Path| {
+        let mut own = before.links.iter().flat_map(|link| &link.hops);
+        own.any(|hop| hop.path == path)
+    };
     for (at, (path, target)) in hops(before).into_iter().enumerate() {
-        if !written(path) || std::fs::read_link(path).is_ok_and(|now| now == target) {
+        if !was_there(path)
+            || !written(path)
+            || std::fs::read_link(path).is_ok_and(|now| now == target)
+        {
             continue;
         }
         let put = || -> std::io::Result<()> {
@@ -223,11 +236,15 @@ impl UnderWay {
         Some(UnderWay(running.last))
     }
 
-    /// Those of every command under way.
+    /// Those of every command under way, each once, the earliest command's first.
     pub(super) fn links() -> Vec<Link> {
         let running = running();
         let all = running.iter().flat_map(|running| running.links.values());
-        all.flatten().cloned().collect()
+        let mut seen = HashSet::new();
+        all.flatten()
+            .filter(|link| seen.insert(*link))
+            .cloned()
+            .collect()
     }
 }
 

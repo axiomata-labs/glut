@@ -83,9 +83,9 @@ pub struct Guard {
 }
 
 impl Found {
-    /// The links that hold for a command started now ([`links`]).
+    /// The links that hold for a command started now ([`links`]), those of the earliest command under way first.
     pub(super) fn held_links(&self) -> impl Iterator<Item = &Link> {
-        self.links.iter().chain(&self.under_way)
+        self.under_way.iter().chain(&self.links)
     }
 }
 
@@ -181,15 +181,14 @@ pub fn appeared(before: &Found, after: &Found) -> Vec<PathBuf> {
     // ([`links::put_back`]) — one that still names something else could not be. What shows behind one is held where it
     // leads.
     let held = links::hops(before);
+    let as_it_was = |at: &Path, now: Option<&Path>| {
+        let named = held.get(at);
+        named.is_some_and(|target| !cfg!(target_os = "linux") || now == Some(*target))
+    };
     let theirs = |path: &Path, now: &Guard| {
-        let as_it_was = |target: &&Path| {
-            !cfg!(target_os = "linux") || now.id.target.as_deref() == Some(*target)
-        };
-        held.get(path).is_some_and(as_it_was)
-            || path
-                .ancestors()
-                .skip(1)
-                .any(|above| held.contains_key(above))
+        let mut above = path.ancestors().skip(1);
+        as_it_was(path, now.id.target.as_deref())
+            || above.any(|above| as_it_was(above, std::fs::read_link(above).ok().as_deref()))
     };
     let mut new: Vec<PathBuf> = after
         .guarded
@@ -220,7 +219,7 @@ pub fn appeared(before: &Found, after: &Found) -> Vec<PathBuf> {
 /// Moves each of `paths` below `quarantine`, keeping its whole path there; returns where each went, or why it could
 /// not. Glut does this outside the sandbox, so every folder on the way is opened without following a link — one a
 /// command put there would lead elsewhere. Where the quarantine lies on another file system, the path is renamed in
-/// place to a name nothing runs (`.glut-refused-<n>-<name>`).
+/// place to a name nothing runs (`.glut-refused-<n>-<name>`, a link's with `.link` behind it).
 pub fn quarantine(paths: &[PathBuf], quarantine: &Path) -> Vec<(PathBuf, Result<PathBuf, String>)> {
     paths
         .iter()
@@ -254,6 +253,12 @@ pub(crate) fn move_away(path: &Path, quarantine: &Path, at: usize) -> std::io::R
         Err(rustix::io::Errno::XDEV) => {
             let mut refused = std::ffi::OsString::from(format!(".glut-refused-{at}-"));
             refused.push(name);
+            let no_link = rustix::fs::AtFlags::SYMLINK_NOFOLLOW;
+            let mode = rustix::fs::statat(&from, name, no_link)?.st_mode;
+            if rustix::fs::FileType::from_raw_mode(mode) == rustix::fs::FileType::Symlink {
+                // Still called an `.env` file, it would close what it leads to from here as well.
+                refused.push(".link");
+            }
             rustix::fs::renameat(&from, name, &from, refused.as_os_str())?;
             Ok(parent.join(refused))
         }
@@ -400,7 +405,7 @@ impl Watch {
         for (path, moved) in quarantine(&new.links, &held) {
             notes.push_str(&match moved {
                 Ok(to) => format!(
-                    "[the sandbox: the new link {} would close the file it leads to for every command; Glut moved it \
+                    "[the sandbox: the new link {} would close what it leads to for every command; Glut moved it \
                      to {}. Only the user may put it back]\n",
                     path.display(),
                     to.display()
@@ -421,30 +426,73 @@ impl Watch {
     }
 }
 
-/// Gives the owner of `dir` back the rights to look into it and into every folder below it a command closed.
+/// Gives the owner of `dir` back the rights to look into it and into every folder below it a command closed. Glut does
+/// this outside the sandbox, and a command left running may put a link where a folder was: each is opened from the one
+/// it lies in, never through a link.
 fn open_up(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::rc::Rc;
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+        return;
+    };
+    let Ok(parent) = open_without_links(parent) else {
+        return;
+    };
     let mut seen = 0usize;
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+    let mut pending = vec![(Rc::new(parent), name.to_owned())];
+    while let Some((above, name)) = pending.pop() {
+        let Ok(folder) = opened(&above, &name).map(Rc::new) else {
             continue;
         };
-        let mode = meta.permissions().mode();
-        if meta.is_dir() && mode & 0o700 != 0o700 {
-            let open = std::fs::Permissions::from_mode(mode | 0o700);
-            let _ = std::fs::set_permissions(&dir, open);
-        }
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let entries = rustix::fs::Dir::read_from(&*folder);
+        for entry in entries.into_iter().flatten().flatten() {
+            let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
+            }
             seen += 1;
             if seen > MAX_ENTRIES {
                 return;
             }
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                pending.push(entry.path());
+            if entry.file_type() == rustix::fs::FileType::Directory {
+                pending.push((Rc::clone(&folder), name.to_owned()));
             }
         }
     }
+}
+
+/// The folder `name` of `above`, no link, opened with its owner's rights to it back.
+fn opened(
+    above: &rustix::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let folder = rustix::fs::openat(above, name, flags | OFlags::PATH, Mode::empty())?;
+        let mode = Mode::from_raw_mode(rustix::fs::fstat(&folder)?.st_mode);
+        if !mode.contains(Mode::RWXU) {
+            // By what is held open: an older Linux changes no mode without following a link of that name.
+            let held = format!("/proc/self/fd/{}", folder.as_raw_fd());
+            rustix::fs::chmod(held, mode | Mode::RWXU)?;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let no_link = rustix::fs::AtFlags::SYMLINK_NOFOLLOW;
+        let mode = Mode::from_raw_mode(rustix::fs::statat(above, name, no_link)?.st_mode);
+        if !mode.contains(Mode::RWXU) {
+            rustix::fs::chmodat(above, name, mode | Mode::RWXU, no_link)?;
+        }
+    }
+    Ok(rustix::fs::openat(
+        above,
+        name,
+        flags | OFlags::RDONLY,
+        Mode::empty(),
+    )?)
 }
 
 /// Whether a command writes at `path`, `only_in` being all it may write in the folders where it only reads.
@@ -912,6 +960,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_closed_folder_is_opened_through_no_link() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (root, elsewhere) = (folder(), folder());
+        let set = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        std::fs::create_dir_all(root.join("shut/below/deep")).unwrap();
+        std::fs::create_dir_all(elsewhere.join("theirs")).unwrap();
+        std::fs::write(root.join("shut/below/file"), "").unwrap();
+        set(&root.join("shut/below/file"), 0o400);
+        set(&elsewhere.join("theirs"), 0o500);
+        std::os::unix::fs::symlink(&elsewhere, root.join("shut/below/link")).unwrap();
+        for closed in ["shut/below/deep", "shut/below", "shut"] {
+            set(&root.join(closed), 0o000);
+        }
+        open_up(&root.join("shut"));
+        assert_eq!(mode(&root.join("shut/below/deep")), 0o700);
+        assert_eq!(mode(&root.join("shut/below/file")), 0o400, "folders alone");
+        assert_eq!(mode(&elsewhere.join("theirs")), 0o500, "not behind a link");
+        std::os::unix::fs::symlink(elsewhere.join("theirs"), root.join("top")).unwrap();
+        open_up(&root.join("top"));
+        open_up(&root.join("top/."));
+        assert_eq!(mode(&elsewhere.join("theirs")), 0o500);
+        set(&elsewhere.join("theirs"), 0o700);
+        for dir in [root, elsewhere] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

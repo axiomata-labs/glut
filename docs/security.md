@@ -211,8 +211,8 @@ elsewhere by one, and its `.env` read there. A folder you add with `/folder` is 
 Where such a name is a link, what it leads to is held as well: the keys behind a linked `.env` (in the project or your
 home folder, not a system file), the folder behind a linked `.claude`. No command changes or removes such a link: macOS
 refuses it, on Linux Glut puts the link back once the command has ended. A new `.env` link that appears while a command
-runs and leads to a project file with an ordinary name goes to `~/.glut/quarantine`, since it would close that file to
-every later command; make such a link while no command runs.
+runs and leads to a file with an ordinary name goes to `~/.glut/quarantine`, since it would close that file to every
+later command; make such a link while no command runs.
 You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
 covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 

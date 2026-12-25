@@ -1773,13 +1773,29 @@ mod tests {
         std::fs::remove_file(root.join(".env")).unwrap();
         let out = sandboxed(&policy, "cat keys");
         assert!(!out.contains("geheim"), "{out}");
+        assert!(
+            !root.join(".env").exists(),
+            "gone before it began, it is not the second's to put back: {out}"
+        );
+        let leads = |name: &str| std::fs::read_link(root.join(name)).unwrap_or_default();
         if cfg!(target_os = "linux") {
-            assert!(out.contains("put it back"), "whichever ends first: {out}");
-            assert!(root.join(".env").is_symlink());
+            // The first leads it elsewhere: the one beside it takes what it found for no word of the owner's.
+            std::os::unix::fs::symlink("dummy", root.join(".env")).unwrap();
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            let beside = scan::Watch::new(&policy, found);
+            let out = sandboxed(&policy, "cat keys");
+            assert!(
+                out.contains("put it back") && !out.contains("geheim"),
+                "{out}"
+            );
+            assert_eq!(leads(".env"), Path::new("keys"));
+            assert_eq!(first.settle(), None);
+            assert_eq!(beside.settle(), None, "the owner's again");
+            assert_eq!(leads(".env"), Path::new("keys"));
         } else {
             std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
+            assert_eq!(first.settle(), None);
         }
-        assert_eq!(first.settle(), None);
         // What the first took away and Glut put back is no new thing of the second's.
         let second = scan::Watch::new(&policy, {
             let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
@@ -1794,7 +1810,8 @@ mod tests {
         });
         assert_eq!(second.settle(), None);
         assert!(root.join(".env").is_symlink() && root.join(".jj").is_symlink());
-        // Nor is what the owner makes meanwhile where no command writes: their keys' new link, a shared folder.
+        // Nor is what the owner makes meanwhile where no command writes: a new link to another project's `.env`, a
+        // shared folder. One to a file of another name would close it — the owner's `~/.gitconfig` — to every command.
         let own = std::env::current_exe().unwrap().with_file_name("glut-own");
         let own = own.with_extension(std::process::id().to_string());
         std::fs::create_dir_all(&own).unwrap();
@@ -1804,16 +1821,17 @@ mod tests {
         let found = scan::search(&theirs.root, &theirs.beside, &theirs.git_dirs);
         let watch = scan::Watch::new(&theirs, found);
         std::fs::create_dir_all(own.join("code")).unwrap();
-        std::fs::write(own.join("keys"), "KEY=geheim").unwrap();
-        std::os::unix::fs::symlink(own.join("keys"), root.join("b.env")).unwrap();
+        std::fs::write(own.join(".env"), "KEY=geheim").unwrap();
+        std::fs::write(own.join("config"), "OPEN").unwrap();
+        for (name, to) in [("b.env", ".env"), ("c.env", "config")] {
+            std::os::unix::fs::symlink(own.join(to), root.join(name)).unwrap();
+        }
         let said = watch.settle().unwrap_or_default();
-        assert!(
-            said.contains("b.env is a new link") && !said.contains("moved"),
-            "{said}"
-        );
+        assert!(said.contains("b.env is a new link"), "{said}");
         assert!(root.join("b.env").is_symlink() && own.join("code").is_dir());
-        let read = sandboxed(&theirs, &format!("cat {}", own.join("keys").display()));
-        assert!(!read.contains("geheim"), "{read}");
+        assert!(!root.join("c.env").is_symlink(), "{said}");
+        let read = sandboxed(&theirs, &format!("cat {0}/.env {0}/config", own.display()));
+        assert!(read.contains("OPEN") && !read.contains("geheim"), "{read}");
         // Linux's covers there open to nobody, a removal neither.
         let opened = std::process::Command::new("chmod")
             .args(["-R", "u+rwx"])
@@ -1911,6 +1929,7 @@ mod tests {
             "echo x > target/lib.rs; mv target/lib.rs src/lib.rs",
             "ln src/lib.rs target/hard && echo x > target/hard",
             "ln -s ../src target/in; echo x > target/in/lib.rs",
+            "ln -s ../src/lib.rs target/x.env",
             "mv target elsewhere",
             "rm -rf target; ln -s src target; echo x > target/lib.rs",
             "rm -rf .pytest_cache; ln -s src .pytest_cache; echo x > .pytest_cache/lib.rs",
@@ -1925,6 +1944,10 @@ mod tests {
             let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
             assert_eq!(read("src/lib.rs"), "kept", "{script}");
             assert_eq!(read("odd/target/notes"), "kept", "{script}");
+            assert!(
+                !root.join("target/x.env").is_symlink(),
+                "{script}: it would close the source to every command"
+            );
             assert!(read(".git/HEAD").starts_with("ref: "), "{script}");
             for made in ["new", "docs", "elsewhere", ".git/index", ".git/objects/x"] {
                 assert!(!root.join(made).exists(), "{script}: {made}");
