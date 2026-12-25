@@ -102,12 +102,15 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   so none can be moved), and what it led to holds for a command started meanwhile (`UnderWay`). A link known before,
   or to a command under way, is the owner's by its name and what it names (`links::hops`) — never by its inode, which
   putting it back changes. Where they differ, the earliest command under way is right: what a later one's search saw may
-  be what the first made of the link (security audit 2026-12-25). A new `.env` link goes to the quarantine wherever it
-  leads (it would close a source, or the owner's `~/.gitconfig`, to every later command) but to another secret `.env`:
-  that one stays, told of. Nothing is moved away for a link where the command could not write, and none is put back that
-  was gone before the command began. A git folder's link is written as one. A
-  folder a command closed (`chmod 600`) gets its owner's rights back and is searched. More to cover than bubblewrap
-  takes arguments (`bwrap::MOST_ARGUMENTS`) runs no command, said so.
+  be what the first made of the link (security audit 2026-12-25). `links::Book` keeps what the commands beside each other
+  did: a link of a command's own is none of the owner's to one that found it there (`Found::doubted`: none is put back,
+  its maker answers for it), nor is one Glut moved away (`takes`, before it moves), and one Glut put back is
+  (`Book::stands`). A new `.env` link goes to the quarantine wherever it leads (it would close a source, or the owner's
+  `~/.gitconfig`, to every later command) but to another secret `.env` that lies there, where no command writes, nor on
+  the way to it: that one stays, told of. Nothing is moved away for a link where the command could not write, and none
+  is put back that was gone before the command began. A git folder's link is written as one. A folder a command closed
+  (`chmod 600`) gets its owner's rights back and is searched. More to cover than bubblewrap takes arguments
+  (`bwrap::MOST_ARGUMENTS`) runs no command, said so.
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.

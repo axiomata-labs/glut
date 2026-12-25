@@ -3,12 +3,12 @@
 //! before every command the roots are searched for what to cover, and right after it for what it made that a pattern
 //! would have refused — moved to a quarantine below `~/.glut`, never deleted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::built::{IN_PACKAGES, is_built};
-use super::links::{self, Link, UnderWay};
+use super::links::{self, Hop, Link, Search, UnderWay};
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 
 /// Folders searched no further where they carry their tool's mark: what a build or a package manager fills, where a
@@ -44,8 +44,15 @@ pub struct Found {
     /// The links among the secret `.env` files and the protected names ([`links`]), but those to a file closed by its
     /// own name.
     pub links: Vec<Link>,
-    /// Those the commands under way in these folders were started over.
+    /// Those the commands under way in these folders while it searched were started over.
     pub under_way: Vec<Link>,
+    /// Every link on the way of those that were left out of [`Self::links`]: the owner's as they are.
+    pub(super) passed: BTreeSet<Hop>,
+    /// The links a command under way while it searched may have made, each as it was then, if it was still there. They
+    /// close what they lead to as the others, but are none of the owner's: Glut puts none back.
+    pub(super) doubted: BTreeMap<Hop, Option<Identity>>,
+    /// When it began ([`Search::began`]).
+    pub(super) began: u64,
     /// What a command may not move, and only a git folder may write: the protected names in a root, every `.git` and
     /// `.envrc` at any depth, a protected name at any depth in a folder beside the working one, and every git folder's
     /// runnable parts — each with what it is now, so one replaced is told from one kept.
@@ -89,9 +96,9 @@ impl Found {
     }
 }
 
-/// A guarded path's file as one search saw it.
+/// A guarded path's file, or a link's, as one search saw it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Identity {
+pub(super) struct Identity {
     device: u64,
     inode: u64,
     /// When its inode last changed (seconds, nanoseconds).
@@ -102,6 +109,12 @@ struct Identity {
 }
 
 impl Identity {
+    /// What lies at `path` now, a link itself.
+    pub(super) fn at(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some(Self::of(path, &meta))
+    }
+
     fn of(path: &Path, meta: &std::fs::Metadata) -> Self {
         // A file system may give a new file the number of one just removed, even within the same tick of its clock:
         // the size and a link's target tell them apart too. Not for a folder, whose time and size move with every
@@ -138,8 +151,11 @@ fn search_since(
     git_dirs: &[PathBuf],
     before: Option<&Found>,
 ) -> Found {
+    // From here on, so no command ends unseen that led a link elsewhere as it was read.
+    let search = Search::begin();
     let mut found = Found {
         complete: true,
+        began: search.began(),
         ..Found::default()
     };
     let mut seen = 0usize;
@@ -157,15 +173,20 @@ fn search_since(
     found.env_files.sort();
     found.env_files.dedup();
     let closed: std::collections::HashSet<&PathBuf> = found.env_files.iter().collect();
-    found
-        .links
-        .retain(|link| !(link.secret && closed.contains(&link.real)));
+    let (passed, links) = std::mem::take(&mut found.links)
+        .into_iter()
+        .partition(|link| link.secret && closed.contains(&link.real));
+    let passed: Vec<Link> = passed;
+    found.links = links;
+    found.passed = passed.into_iter().flat_map(|link| link.hops).collect();
     // Another project's say nothing here.
     let tops = std::iter::once(root).chain(beside.iter().map(PathBuf::as_path));
-    found.under_way = UnderWay::links()
+    found.under_way = search
+        .links()
         .into_iter()
         .filter(|link| tops.clone().any(|top| link.name.starts_with(top)))
         .collect();
+    found.doubted = search.doubts(&found.links, &found.under_way);
     found
 }
 
@@ -233,6 +254,7 @@ pub fn quarantine(paths: &[PathBuf], quarantine: &Path) -> Vec<(PathBuf, Result<
 
 pub(crate) fn move_away(path: &Path, quarantine: &Path, at: usize) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
+    links::takes(path);
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(std::io::Error::other("not a path to move"));
     };
@@ -300,13 +322,14 @@ pub struct Watch {
     only_in: Option<Vec<PathBuf>>,
     /// The folders a command writes in.
     places: Vec<PathBuf>,
-    /// The links it was started over, for those that start beside it.
-    links: Option<UnderWay>,
+    /// What those that start beside it need to know of it.
+    under_way: Option<UnderWay>,
 }
 
 impl Watch {
     /// Watches a command about to run under `policy`, with `before` searched for it.
-    pub fn new(policy: &super::Policy, before: Found) -> Self {
+    pub fn new(policy: &super::Policy, mut before: Found) -> Self {
+        links::forget(&mut before);
         let only_in = policy
             .reads
             .then(|| policy.open_inside(&before).cloned().collect());
@@ -318,8 +341,19 @@ impl Watch {
             folders.retain(|folder| may_write(&only_in, folder));
             super::watcher::Watcher::start(rules, folders, policy.quarantine.join(held_name()))
         };
+        let places: Vec<PathBuf> = policy.roots().chain(&policy.writable).cloned().collect();
+        // Where it is searched for what it made, too: a temporary folder is every command's, and another's project there
+        // none of its own.
+        let writes = {
+            let (places, only_in) = (places.clone(), only_in.clone());
+            move |path: &Path| writes_at(&places, &only_in, path)
+        };
+        let makes = {
+            let (tops, writes) = (policy.roots().cloned().collect::<Vec<_>>(), writes.clone());
+            move |path: &Path| tops.iter().any(|top| path.starts_with(top)) && writes(path)
+        };
         Watch {
-            links: UnderWay::over(before.held_links().cloned().collect()),
+            under_way: Some(UnderWay::over(&before, writes, makes)),
             before: Some(before),
             #[cfg(target_os = "linux")]
             watcher,
@@ -328,7 +362,7 @@ impl Watch {
             git_dirs: policy.git_dirs.clone(),
             home: policy.home.clone(),
             quarantine: policy.quarantine.clone(),
-            places: policy.roots().chain(&policy.writable).cloned().collect(),
+            places,
             only_in,
         }
     }
@@ -339,17 +373,28 @@ impl Watch {
     }
 
     fn settle_now(&mut self) -> Option<String> {
-        let before = self.before.take()?;
+        let mut before = self.before.take()?;
         let mut notes = String::new();
         #[cfg(target_os = "linux")]
         if let Some(watcher) = self.watcher.take() {
             notes.extend(watcher.stop());
         }
         let held = self.quarantine.join(held_name());
+        let linked = before.held_links().next().is_some();
+        // Until what may not stay is gone.
+        let mut weighing = linked.then(links::weighing);
+        links::forget(&mut before);
         #[cfg(target_os = "linux")]
-        notes.extend(links::put_back(&before, |path| self.written(path), &held));
+        {
+            notes.extend(links::put_back(&before, |path| self.written(path), &held));
+            links::forget(&mut before);
+        }
         let look = || search_since(&self.root, &self.beside, &self.git_dirs, Some(&before));
         let mut after = look();
+        if weighing.is_none() && !after.links.is_empty() {
+            weighing = Some(links::weighing());
+            after = look();
+        }
         // A folder the command let nobody into hides what it holds (security audit 2026-11-04): its owner's rights
         // come back, and what lies there is looked at as the rest.
         let closed = |after: &Found| -> Vec<PathBuf> {
@@ -364,7 +409,7 @@ impl Watch {
             after = look();
         }
         // As they are again: whoever starts now finds them by its own search.
-        self.links = None;
+        self.under_way = None;
         let mut made = appeared(&before, &after);
         let new = links::new(&before, &after, |path| self.written(path), &self.home);
         notes.extend(new.notes);
@@ -405,8 +450,8 @@ impl Watch {
         for (path, moved) in quarantine(&new.links, &held) {
             notes.push_str(&match moved {
                 Ok(to) => format!(
-                    "[the sandbox: the new link {} would close what it leads to for every command; Glut moved it \
-                     to {}. Only the user may put it back]\n",
+                    "[the sandbox: the new link {} closes, or could close, a file no secret lies in to every command; \
+                     Glut moved it to {}. Only the user may put it back]\n",
                     path.display(),
                     to.display()
                 ),
@@ -417,13 +462,19 @@ impl Watch {
                 ),
             });
         }
+        drop(weighing);
         (!notes.is_empty()).then_some(notes)
     }
 
     /// Whether the command writes at `path`.
     fn written(&self, path: &Path) -> bool {
-        self.places.iter().any(|place| path.starts_with(place)) && may_write(&self.only_in, path)
+        writes_at(&self.places, &self.only_in, path)
     }
+}
+
+/// Whether a command that writes in `places`, and `only_in` some folders there, writes at `path`.
+fn writes_at(places: &[PathBuf], only_in: &Option<Vec<PathBuf>>, path: &Path) -> bool {
+    places.iter().any(|place| path.starts_with(place)) && may_write(only_in, path)
 }
 
 /// Gives the owner of `dir` back the rights to look into it and into every folder below it a command closed. Glut does
