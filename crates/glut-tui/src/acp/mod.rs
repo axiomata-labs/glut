@@ -377,6 +377,16 @@ impl Live {
             .spend(&usage, engine.prices);
     }
 
+    /// That the session's budget is spent, where it is: no paid call then.
+    fn budget_spent(&self, engine: &Engine) -> Option<String> {
+        let kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        kept.budget_over(engine.priced())
+            .map(|limit| tr!(budget_spent, limit = limit.shown()).to_string())
+    }
+
     /// Keeps the session as it is now, off the runtime's workers.
     async fn save(&self) {
         if self.deleted.load(Ordering::SeqCst) {

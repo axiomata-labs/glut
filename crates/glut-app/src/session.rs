@@ -306,6 +306,11 @@ impl Engine {
         &self.endpoint.model
     }
 
+    /// Whether what it uses has a price, so money counts: not on a subscription.
+    pub fn priced(&self) -> bool {
+        self.plan.is_none() && self.prices.is_some()
+    }
+
     /// The run's settings for a turn on this engine.
     pub fn config(&self, parts: &Parts) -> RunConfig {
         let mut config = parts.config.clone();

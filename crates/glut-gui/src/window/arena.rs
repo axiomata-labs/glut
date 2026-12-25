@@ -131,6 +131,7 @@ impl GlutWindow {
     ) {
         let number = asks::number();
         self.arenas.begins = Some(number);
+        self.arenas.budget = self.live().and_then(|live| live.kept.budget_left());
         self.beside(cx, set_up, move |view, came, cx| {
             if view.arenas.begins == Some(number) {
                 view.arena_set_up(came, sandboxed, cx);
@@ -315,6 +316,7 @@ impl GlutWindow {
         note: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let budget = self.arenas.budget;
         let Some(fight) = self.fight_of(stamp) else {
             if let Ok(made) = made {
                 self.hand_back(made);
@@ -341,6 +343,7 @@ impl GlutWindow {
             reports,
             Arc::clone(&inbox),
         );
+        live.kept.budget = budget;
         live.kept.title = text::cut(&fight.arena.task.replace('\n', " "), 80);
         live.seat.name = Some(name);
         live.passes = true;
@@ -798,6 +801,9 @@ impl GlutWindow {
         let (arena, rows) = (fight.arena.clone(), fight.rows.clone());
         let stamp = arena.stamp.clone();
         let live = self.live().ok_or(t().arena_needs_session)?;
+        if let Some(spent) = live.budget_spent() {
+            return Err(spent);
+        }
         let (masks, pays) = (live.parts.config.masks.clone(), live.seat.id);
         self.beside(
             cx,

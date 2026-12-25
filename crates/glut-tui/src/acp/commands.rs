@@ -283,6 +283,9 @@ async fn route(live: &Live, rest: &str) -> Ran {
 async fn compact(peer: &Peer, live: &Live, cancel: &Cancel) -> Ran {
     use super::Compaction;
     let (engine, conversation) = live.engine_and_conversation();
+    if let Some(spent) = live.budget_spent(&engine) {
+        return Ran::Said(vec![spent]);
+    }
     super::compaction(peer, live, Compaction::Begun).await;
     let (reports, mut came) = mpsc::unbounded_channel();
     session::compact(engine.clone(), conversation, reports);
@@ -339,6 +342,9 @@ async fn handoff(live: &Live, rest: &str, cancel: &Cancel) -> Ran {
     match rest {
         "write" => {
             let (engine, conversation) = live.engine_and_conversation();
+            if let Some(spent) = live.budget_spent(&engine) {
+                return Ran::Said(vec![spent]);
+            }
             let (reports, mut came) = mpsc::unbounded_channel();
             session::write_handoff(
                 Arc::clone(&live.parts),

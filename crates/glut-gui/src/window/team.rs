@@ -450,6 +450,9 @@ impl GlutWindow {
                 return self.helper_failed(&queued, &reason, cx);
             }
         };
+        let lead = building.queued.lead;
+        let lead = self.each_live().find(|live| live.seat.id == lead);
+        let budget = lead.and_then(|lead| lead.kept.budget_left());
         let asked = &building.queued.asked;
         let folder = parts.config.cwd.clone();
         let mut live = Live::new(
@@ -464,6 +467,7 @@ impl GlutWindow {
         live.seat.tree = building.copy.as_ref().map(|copy| copy.tree.clone());
         live.kept.title = titled(&asked.name, &asked.task);
         live.kept.project = Some(building.project.clone());
+        live.kept.budget = budget;
         let (seat, id) = (live.seat.id, live.kept.id.clone());
         let carry = Self::carries(id.clone(), inbox, cx);
         self.put_behind(Box::new(live), Some(carry), None);

@@ -24,6 +24,7 @@ use glut::mcp::elicit;
 use glut::permissions::{Answer, AskRequest};
 use glut::{Ahead, Cancel, Effort, Event, FinishReason, Message, RunOutcome, Usage};
 use glut_app::ask::{self, Renamed};
+use glut_app::budget::Budget;
 use glut_app::held::{By, Held};
 use glut_app::host::Signal;
 use glut_app::ide::{Link, Outcome, Word};
@@ -670,7 +671,8 @@ impl Live {
 
     /// The turn is over and the session rests: its cache is kept as the owner's `/cache` says, until the next turn.
     pub fn keep_warm(&mut self, runtime: &Handle) {
-        let Some(left) = self.left.take().filter(|_| !self.busy()) else {
+        let rests = !self.busy() && self.budget_over().is_none();
+        let Some(left) = self.left.take().filter(|_| rests) else {
             return;
         };
         let _inside = runtime.enter();
@@ -682,6 +684,26 @@ impl Live {
             &self.kept.conversation,
             self.reports(),
         );
+    }
+
+    /// The session's budget, once it is spent: nothing more is paid in it.
+    fn budget_over(&self) -> Option<Budget> {
+        self.kept.budget_over(self.engine.priced())
+    }
+
+    /// That the session's budget is spent, where it is: no paid call is made then.
+    pub fn budget_spent(&self) -> Option<String> {
+        self.budget_over()
+            .map(|limit| tr!(budget_spent, limit = limit.shown()).to_string())
+    }
+
+    fn budget_stops(&mut self) -> bool {
+        let said = self.budget_spent();
+        let stops = said.is_some();
+        if let Some(said) = said {
+            self.talk.say(said, Tone::Heed);
+        }
+        stops
     }
 
     /// The owner's `/cache` says another thing now.
@@ -703,6 +725,9 @@ impl Live {
         match read {
             Ok(usage) => {
                 self.pays(usage, self.engine.prices);
+                if self.budget_over().is_some() {
+                    self.keeper = None;
+                }
                 // One that came back as a turn began: the turn's own reads say what is cached.
                 if usage.cached_input_tokens > 0 && !self.busy() {
                     self.cache_seen = true;
@@ -1033,6 +1058,9 @@ impl Live {
 
     /// `/compact`: the conversation summarised now. Inside the runtime.
     pub fn compact(&mut self) {
+        if self.budget_stops() {
+            return;
+        }
         let cancel = self.work(Work::Compacting);
         let (told, came) = mpsc::unbounded_channel();
         let before = self.kept.conversation.clone();
@@ -1065,6 +1093,9 @@ impl Live {
 
     /// `/handoff write`: what was done and what comes next, for the next session. Inside the runtime.
     pub fn write_handoff(&mut self) {
+        if self.budget_stops() {
+            return;
+        }
         let cancel = self.work(Work::HandingOff);
         let (told, came) = mpsc::unbounded_channel();
         let conversation = self.kept.conversation.clone();
@@ -1708,6 +1739,20 @@ pub(crate) mod tests {
         let turn = live.begin("go", Vec::new()).expect("a turn begins");
         assert_eq!(turn.before.budget, Some(Budget::Tokens(500_000)));
         assert_eq!(turn.before.spent.tokens, 150_000);
+    }
+
+    #[test]
+    fn at_a_spent_budget_nothing_beside_the_turns_is_paid_either() {
+        let mut live = live();
+        live.kept.budget = Some(glut_app::budget::Budget::Tokens(100_000));
+        live.kept.used_tokens = Some(100_000);
+        live.compact();
+        live.write_handoff();
+        assert!(!live.busy(), "neither began");
+        assert!(
+            live.budget_spent()
+                .is_some_and(|said| said.contains("100k"))
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use glut_app::arena::{self, Arena, Contender, Copied, Row, Seat, Spent, State};
 use glut_app::bench::{self, Bench, Standing};
+use glut_app::budget::Budget;
 use glut_app::prefs::Prefs;
 use glut_app::review::{self, FileDiff};
 use glut_app::text::Tone;
@@ -55,6 +56,8 @@ pub struct Arenas {
     /// An arena is being set up, by its number: git reads the repository, or makes a task's. One called off meanwhile
     /// comes to nothing.
     pub begins: Option<u64>,
+    /// What was left of the budget of the session it was begun in: each of its models may spend no more.
+    pub budget: Option<Budget>,
     /// What came of the last thing done, or why it was not.
     pub said: Option<Result<String, String>>,
     pub sets: Option<Rc<Sets>>,

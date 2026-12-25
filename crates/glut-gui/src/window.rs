@@ -923,6 +923,7 @@ impl GlutWindow {
             model,
             effort: None,
             granted,
+            budget: None,
         };
         let making = make(folder, on, reports.clone());
         let built = self.runtime.spawn(async move {
@@ -1361,7 +1362,7 @@ impl GlutWindow {
         let background = cx.background_executor().clone();
         let read = cx.background_spawn(async move {
             if let Some(ReadOnly::Elsewhere(_)) = on {
-                let kept = store::Session::load(&home, &id)?.copy();
+                let kept = store::Session::load(&home, &id)?.copy_in_budget();
                 let held = Held::take(&home, &kept.id, By::Window).ok().flatten();
                 return Ok((Wanted::kept(in_folder(kept, project), held), None));
             }

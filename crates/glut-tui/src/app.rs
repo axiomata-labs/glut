@@ -874,10 +874,7 @@ impl App {
         // A host that keeps its sessions itself has no file another Glut could open.
         let copied = self.parts.keep_sessions && !self.hold_session(&session.id);
         if copied {
-            // The copy costs from nothing, so what is left of the limit is its limit.
-            let left = session.budget.map(|limit| limit.left(session.spent()));
-            session = session.copy();
-            session.budget = left;
+            session = session.copy_in_budget();
             self.hold_session(&session.id);
         }
         self.forget_warm();
@@ -1631,7 +1628,7 @@ impl App {
 
     /// Whether this model's prices are known, so money counts here.
     pub fn budget_priced(&self) -> bool {
-        self.engine.plan.is_none() && self.engine.prices.is_some()
+        self.engine.priced()
     }
 
     /// Whether the session's budget (`/budget`) is reached.
@@ -1639,6 +1636,13 @@ impl App {
         self.session.budget.is_some_and(|limit| {
             glut_app::budget::reached(limit, self.budget_spent_now(), self.budget_priced())
         })
+    }
+
+    /// The cache is kept warm by paid reads: none past the session's budget.
+    fn rest_in_budget(&mut self) {
+        if self.budget_reached() {
+            self.keeper = None;
+        }
     }
 
     /// The budget as the footer shows it: what is spent of the session's limit; `None` without a limit, or for money
@@ -1683,6 +1687,7 @@ impl App {
             }
             Ok(glut_app::budget::Action::Set(limit)) => {
                 self.session.budget = Some(limit);
+                self.rest_in_budget();
                 if !self.working() {
                     self.keep();
                 }
@@ -2530,6 +2535,7 @@ impl App {
                 }
                 self.spent(usage);
                 self.keep_spent();
+                self.rest_in_budget();
             }
             Report::Warmed(Err(reason)) => {
                 self.keeper = None;
@@ -14044,6 +14050,45 @@ pub(crate) mod tests {
             (1, Some(1_000_000))
         );
         let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn cache_keeping_under_way_ends_once_the_budget_is_spent() {
+        let kept_warm = || {
+            let (mut app, reports) = app();
+            app.engine.prices = Some(priced());
+            app.cost = Some(1.0);
+            app.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+            let warm = glut::Warm {
+                length: 1,
+                tools: Vec::new(),
+            };
+            app.on_report(Report::Done(
+                RunOutcome {
+                    reason: FinishReason::Answered,
+                    answer: Some("ok".into()),
+                    turns: 1,
+                    usage: Usage::default(),
+                    refusals: 0,
+                    warm: Some(warm),
+                    prepared: None,
+                },
+                vec![glut::Message::user("hi"), glut::Message::user("ok")],
+            ));
+            assert!(app.keeper.is_some(), "within the budget");
+            (app, reports)
+        };
+        // The read that spends the rest is the last one.
+        let (mut app, _reports) = kept_warm();
+        app.on_report(Report::Warmed(Ok(Usage {
+            output_tokens: 10_000_000,
+            ..Usage::default()
+        })));
+        assert!(app.budget_reached() && app.keeper.is_none());
+        // So does a limit set below what is spent already.
+        let (mut app, _reports) = kept_warm();
+        typed(&mut app, "/budget 0.5");
+        assert!(app.budget_reached() && app.keeper.is_none());
     }
 
     #[tokio::test]

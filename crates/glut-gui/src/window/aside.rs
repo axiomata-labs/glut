@@ -84,6 +84,9 @@ impl GlutWindow {
                 None => return Err(t().aside_usage.to_owned()),
             },
         };
+        if let Some(spent) = self.live().and_then(|live| live.budget_spent()) {
+            return Err(spent);
+        }
         let runtime = self.runtime.clone();
         let _inside = runtime.enter();
         if let Some(live) = self.live() {

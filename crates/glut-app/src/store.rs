@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use glut::Message;
 use serde::{Deserialize, Serialize};
 
-use crate::budget::Spent;
+use crate::budget::{Budget, Spent};
 use crate::held::{By, Held};
 use crate::marks::Marks;
 use crate::projects;
@@ -156,6 +156,25 @@ impl Session {
         if let Some(prices) = prices {
             *self.cost.get_or_insert(0.0) += prices.cost_usd(usage);
         }
+    }
+
+    /// What is left of its budget: the budget of a session it starts or goes on in, which costs from nothing.
+    pub fn budget_left(&self) -> Option<Budget> {
+        self.budget.map(|limit| limit.left(self.spent()))
+    }
+
+    /// Its budget, once what it spent reached it: nothing more is paid in it. `priced`: its model's prices are known,
+    /// so money counts.
+    pub fn budget_over(&self, priced: bool) -> Option<Budget> {
+        self.budget
+            .filter(|limit| crate::budget::reached(*limit, self.spent(), priced))
+    }
+
+    /// A copy to go on with where another Glut has this one open, in what is left of its budget.
+    pub fn copy_in_budget(&self) -> Self {
+        let mut copy = self.copy();
+        copy.budget = self.budget_left();
+        copy
     }
 
     /// A session of its own that goes on from this one, its fork (T14); what this one cost stays its own.

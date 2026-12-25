@@ -7,6 +7,7 @@ use glut::agents::Catalog;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker, Granted, Mode};
 use glut::team::NoteKind;
 use glut::{Event, FinishReason, Gate, Message, RuleSet, RunOutcome, Usage};
+use glut_app::budget::Budget;
 use glut_app::helpers;
 use glut_app::host::Servers;
 use glut_app::mail::Why;
@@ -352,6 +353,8 @@ fn a_helper_stands_behind_the_window_answers_its_lead_and_goes_with_its_work(
         assert!(said.starts_with("starting docs"), "{said}");
         assert!(view.team.needs(seat), "its lead stays");
         let lead = view.live_of(&lead).expect("it runs");
+        lead.kept.budget = Some(Budget::Tokens(500_000));
+        lead.kept.used_tokens = Some(120_000);
         let gate = lead.parts.tools.gate().expect("a gate");
         gate.hand_on(std::slice::from_ref(&granted));
         view.with_team(cx, |team, agents, _| {
@@ -376,6 +379,12 @@ fn a_helper_stands_behind_the_window_answers_its_lead_and_goes_with_its_work(
         .view
         .read_with(opened.visual, |view, _| view.behind[0].live.kept.id.clone());
     assert_eq!(opened.letters(&helper)[0].1, Kind::Request);
+    let budget = opened.of(&helper, |live| live.kept.budget);
+    assert_eq!(
+        budget,
+        Some(Budget::Tokens(380_000)),
+        "what its lead has left"
+    );
     let leads = |live: &mut Live| live.parts.pane_link.may_lead();
     assert!(opened.of(&lead, leads));
     assert!(!opened.of(&helper, leads), "a helper leads no one");

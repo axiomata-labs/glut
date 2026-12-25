@@ -9,6 +9,7 @@ use std::time::Duration;
 use glut::folders::Folder;
 use glut::permissions::{Granted, Mode};
 use glut::{Effort, FinishReason};
+use glut_app::budget::Budget;
 use glut_app::looping::Ended as LoopEnded;
 use glut_app::session::{Engine, Parts, Report};
 use glut_app::team::{BACKGROUND_ASKED, Team, Told, told};
@@ -1292,6 +1293,7 @@ impl GlutWindow {
     ) {
         let (reports, inbox) = mpsc::unbounded_channel();
         let (home, on_reports) = (self.home.clone(), reports.clone());
+        let budget = on.budget;
         let made = self.runtime.spawn(async move {
             let mut beside = 0;
             if let Some((project, named)) = named {
@@ -1324,7 +1326,9 @@ impl GlutWindow {
                 let made = made.map(|(parts, engine, wanted, beside)| {
                     Self::tell_beside(beside, cx);
                     let inbox: Inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-                    Live::new(wanted, parts, engine, reports, inbox)
+                    let mut live = Live::new(wanted, parts, engine, reports, inbox);
+                    live.kept.budget = budget;
+                    live
                 });
                 view.made_behind(number, made, mode, cx);
             })
@@ -1529,6 +1533,8 @@ pub(super) struct On {
     pub(super) effort: Option<Option<Effort>>,
     /// What the owner allowed for good in the session it goes on from.
     pub(super) granted: Vec<Granted>,
+    /// What is left of that session's budget: this one may spend no more.
+    pub(super) budget: Option<Budget>,
 }
 
 impl On {
@@ -1539,6 +1545,7 @@ impl On {
             model: Some(live.engine.model_name().to_owned()),
             effort: Some(live.engine.endpoint.effort),
             granted: tell::granted(&live.parts),
+            budget: live.kept.budget_left(),
         }
     }
 }

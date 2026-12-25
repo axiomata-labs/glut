@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use glut::FinishReason;
 use glut::permissions::{Granted, Mode};
+use glut_app::budget::Budget;
 use glut_app::session::Report;
 use gpui_kit::TestAppContext;
 
@@ -209,7 +210,11 @@ fn a_fresh_round_has_what_the_owner_set_in_the_last(cx: &mut TestAppContext) {
         let gate = live.parts.tools.gate();
         gate.expect("a gate")
             .hand_on(std::slice::from_ref(&granted));
-        assert_eq!(On::of(live).granted, [granted], "it goes on to the next");
+        live.kept.budget = Some(Budget::Tokens(500_000));
+        live.kept.used_tokens = Some(120_000);
+        let on = On::of(live);
+        assert_eq!(on.granted, [granted], "it goes on to the next");
+        assert_eq!(on.budget, Some(Budget::Tokens(380_000)), "in what is left");
     });
     opened.ends_of(&first, FinishReason::Answered);
     opened.due(&first);
