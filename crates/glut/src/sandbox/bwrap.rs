@@ -215,14 +215,23 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
         let entry = mounts.entry(place).or_insert(mount);
         *entry = (*entry).max(mount);
     };
-    for path in policy
-        .roots()
-        .chain(&policy.writable)
-        .chain(&policy.git_dirs)
-        .chain(&policy.writable_files)
-        .chain(&found.git_dirs)
-    {
+    // Where the command only reads, the folders a build fills are bound over the folder holding them.
+    let own = if policy.reads {
+        Mount::Read
+    } else {
+        Mount::Write
+    };
+    let folders = policy.roots().chain(&policy.git_dirs);
+    for path in folders.chain(&found.git_dirs) {
+        name(path, own);
+    }
+    for path in policy.writable.iter().chain(&policy.writable_files) {
         name(path, Mount::Write);
+    }
+    if policy.reads {
+        for path in &found.built {
+            name(path, Mount::Write);
+        }
     }
     for path in &policy.write_denied {
         name(path, Mount::Read);
@@ -230,7 +239,7 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     for (path, guard) in &found.guarded {
         // A git folder and the folders holding others stay writable: only bound, so they cannot be moved — unless
         // the owner keeps every git folder read-only.
-        let write = guard.writable && !policy.git_read_only;
+        let write = guard.writable && !policy.git_read_only && !policy.reads;
         // A `HEAD` is written by renaming another file over it, which none mounted by itself takes.
         if write && path.is_file() {
             continue;
@@ -263,7 +272,7 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
             .iter()
             .any(|hidden| hidden != root && root.starts_with(hidden))
         {
-            mounts.insert(root.clone(), Mount::Write);
+            mounts.insert(root.clone(), own);
         }
     }
     mounts

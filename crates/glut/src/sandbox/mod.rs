@@ -16,6 +16,7 @@
 //! The profile is built per run from real (resolved) paths: Seatbelt matches what a path resolves to, so `/tmp` must
 //! be written `/private/tmp`.
 
+pub mod built;
 pub mod bwrap;
 pub mod choices;
 pub(crate) mod container;
@@ -517,6 +518,8 @@ pub struct Policy {
     pub home: PathBuf,
     /// A confined command's private home ([`Policy::confined`]): written in, never itself moved or replaced.
     pub confined_home: Option<PathBuf>,
+    /// The command only reads in the working folder and those beside it ([`Policy::reading`]).
+    pub reads: bool,
 }
 
 impl Policy {
@@ -569,6 +572,7 @@ impl Policy {
             git_read_only: choices::Choices::in_force(home).git_read_only,
             home: home.to_path_buf(),
             confined_home: None,
+            reads: false,
         }
     }
 
@@ -605,6 +609,14 @@ impl Policy {
         // folder; a confined command's git folder is its own clone's, which only Glut's git reads (hooks off) and
         // which holds its private home — kept read-only, no temporary file could be made.
         self.git_read_only = false;
+        self
+    }
+
+    /// This policy for a command that only reads in the working folder and those beside it, as another agent works in
+    /// them: nothing written there but what a build fills ([`built`]), no git folder at all. The temporary folder and
+    /// the package caches stay open, and the places the owner opened (`sandbox.allowWrite`).
+    pub fn reading(mut self) -> Policy {
+        self.reads = true;
         self
     }
 
@@ -722,10 +734,13 @@ impl Policy {
     /// behind — its `.env` read, its `.git/config` written, the folder moved back (security audit 2026-12-24). So each
     /// folder on the way to something held stays where it is, the working folder itself too.
     fn stays(&self, found: &scan::Found) -> std::collections::BTreeSet<PathBuf> {
-        let writable: Vec<&PathBuf> = self
-            .roots()
+        // Where it only reads, a build's folder is what could give way to a link of its name.
+        let built: &[PathBuf] = if self.reads { &found.built } else { &[] };
+        let own = self.roots().chain(&self.git_dirs);
+        let writable: Vec<&PathBuf> = own
+            .filter(|_| !self.reads)
             .chain(&self.writable)
-            .chain(&self.git_dirs)
+            .chain(built)
             .collect();
         // What lies in no writable place is moved by nobody as it is.
         let movable = |path: &Path| writable.iter().any(|place| path.starts_with(place));
@@ -738,7 +753,8 @@ impl Policy {
             .chain(&self.write_denied)
             .chain(secrets)
             .chain(self.linked_secrets(found))
-            .chain(&linked);
+            .chain(&linked)
+            .chain(built);
         // Of these only the way there: each has rules of its own.
         let ways = found.guarded.keys().filter_map(|path| path.parent());
         let mut stays = std::collections::BTreeSet::new();
@@ -795,16 +811,35 @@ impl Policy {
         let mut out = String::from("(version 1)\n(allow default)\n");
         // Writing: nothing, then the allowed places, then the protected parts of them.
         out.push_str("(deny file-write*)\n(allow file-write*\n");
-        for root in self.roots() {
-            out.push_str(&format!("  (subpath {})\n", quoted(root)));
+        let own: Vec<&PathBuf> = self.roots().chain(&self.git_dirs).collect();
+        for dir in own.iter().filter(|_| !self.reads) {
+            out.push_str(&format!("  (subpath {})\n", quoted(dir)));
         }
-        for dir in self.writable.iter().chain(&self.git_dirs) {
+        for dir in &self.writable {
             out.push_str(&format!("  (subpath {})\n", quoted(dir)));
         }
         for file in &self.writable_files {
             out.push_str(&format!("  (literal {})\n", quoted(file)));
         }
         out.push_str("  (regex #\"^/dev/(null|tty|zero|fd/[0-9]+|stdout|stderr)$\"))\n");
+        if self.reads {
+            // Also where the folder lies in one that is written (the temporary one), and what is written lies in it.
+            out.push_str("(deny file-write*\n");
+            for dir in &own {
+                out.push_str(&format!("  (subpath {})\n", quoted(dir)));
+            }
+            out.push_str(")\n");
+            let inside = self
+                .writable
+                .iter()
+                .filter(|place| own.iter().any(|dir| place != dir && place.starts_with(dir)));
+            for place in inside.chain(&found.built) {
+                out.push_str(&format!(
+                    "(allow file-write* (subpath {}))\n",
+                    quoted(place)
+                ));
+            }
+        }
         // A folder with `HEAD`, `objects` and `refs` is a repository to git whatever its name, and the owner's next
         // `git status` in it runs what its `config` says: no file or link becomes a `HEAD` but in a `.git` and the
         // repository's own git folders. A folder may be called `head`; one with those parts moved in whole is found
@@ -814,12 +849,16 @@ impl Policy {
             let (head, git) = (any_case("HEAD"), any_case(".git"));
             out.push_str(&format!(
                 "(deny file-write* (require-all\n  (regex #\"^{root}/(.*/)?{head}$\")\n  \
-                 (require-not (vnode-type DIRECTORY))))\n\
-                 (allow file-write* (regex #\"^{root}/(.*/)?{git}/(.*/)?{head}$\"))\n"
+                 (require-not (vnode-type DIRECTORY))))\n"
             ));
+            if !self.reads {
+                out.push_str(&format!(
+                    "(allow file-write* (regex #\"^{root}/(.*/)?{git}/(.*/)?{head}$\"))\n"
+                ));
+            }
         }
         // Each a rule of its own: an `allow` without a place would open everything.
-        for dir in &self.git_dirs {
+        for dir in self.git_dirs.iter().filter(|_| !self.reads) {
             out.push_str(&format!("(allow file-write* (subpath {}))\n", quoted(dir)));
         }
         // Inside the working folder, a protected name at any depth and in any case: a project below the top keeps its
@@ -836,9 +875,11 @@ impl Policy {
             "(deny file-write*\n  (regex #\"^{root}/(.*/)?({})(/.*)?$\"))\n",
             names.join("|")
         ));
-        out.push_str(&format!(
-            "(allow file-write*\n  (regex #\"^{root}/(.*/)?{packages}/(.*/)?{packaged}(/.*)?$\"))\n"
-        ));
+        if !self.reads {
+            out.push_str(&format!(
+                "(allow file-write*\n  (regex #\"^{root}/(.*/)?{packages}/(.*/)?{packaged}(/.*)?$\"))\n"
+            ));
+        }
         out.push_str("(deny file-write*\n");
         for path in &self.write_denied {
             out.push_str(&format!("  (subpath {})\n", quoted(path)));
@@ -1565,6 +1606,176 @@ mod tests {
                 "{script}"
             );
         }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A project as another agent works in it: sources, a repository, a build's folder and one that only shares its name.
+    fn project_read(name: &str) -> (PathBuf, PathBuf, Policy) {
+        let (home, root) = (temp(&format!("{name}-home")), temp(&format!("{name}-root")));
+        for dir in ["src", "odd/target", "web/node_modules", ".pytest_cache"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (file, text) in [
+            ("Cargo.toml", "[package]"),
+            ("src/lib.rs", "kept"),
+            ("odd/target/notes", "kept"),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["init", "-q"])
+            .status();
+        assert!(git.unwrap().success());
+        built::make_ready(&root);
+        built::make_ready(&root.join("web"));
+        let policy = Policy::new(&root, &home, &[], &[]).reading();
+        (home, root, policy)
+    }
+
+    #[test]
+    fn a_command_that_only_reads_writes_in_a_builds_folders_alone() {
+        if !available() {
+            return;
+        }
+        let (home, root, policy) = project_read("reads");
+        for (script, made) in [
+            (
+                "mkdir -p target/debug && echo x > target/debug/a",
+                "target/debug/a",
+            ),
+            ("rm -rf target/debug && echo x > target/b", "target/b"),
+            (
+                "echo x > web/node_modules/.vite/c",
+                "web/node_modules/.vite/c",
+            ),
+            ("echo x > .pytest_cache/d", ".pytest_cache/d"),
+        ] {
+            let out = sandboxed(&policy, script);
+            assert!(root.join(made).exists(), "{script}: {out}");
+        }
+        let status = sandboxed(
+            &policy,
+            "git status --short && echo ASKED; f=$(mktemp) && rm $f && echo TEMP",
+        );
+        assert!(
+            status.contains("ASKED") && status.contains("TEMP"),
+            "{status}"
+        );
+        for script in [
+            "echo x > src/lib.rs",
+            "echo x > new",
+            "mkdir docs",
+            "rm src/lib.rs",
+            "chmod 777 src/lib.rs",
+            "echo x > odd/target/notes",
+            "mv src target/src",
+            "echo x > target/lib.rs; mv target/lib.rs src/lib.rs",
+            "ln src/lib.rs target/hard && echo x > target/hard",
+            "ln -s ../src target/in; echo x > target/in/lib.rs",
+            "mv target elsewhere",
+            "rm -rf target; ln -s src target; echo x > target/lib.rs",
+            "rm -rf .pytest_cache; ln -s src .pytest_cache; echo x > .pytest_cache/lib.rs",
+            "git add src",
+            "git -c user.name=t -c user.email=t@t commit -qm m --allow-empty",
+            "echo x >> .git/config",
+            "echo x > .git/HEAD",
+            "echo x > .git/objects/x",
+            "cd .. && mv $OLDPWD moved",
+        ] {
+            sandboxed(&policy, script);
+            let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
+            assert_eq!(read("src/lib.rs"), "kept", "{script}");
+            assert_eq!(read("odd/target/notes"), "kept", "{script}");
+            assert!(read(".git/HEAD").starts_with("ref: "), "{script}");
+            for made in ["new", "docs", "elsewhere", ".git/index", ".git/objects/x"] {
+                assert!(!root.join(made).exists(), "{script}: {made}");
+            }
+            for folder in ["target", ".pytest_cache", "src"] {
+                assert!(
+                    root.join(folder).is_dir() && !root.join(folder).is_symlink(),
+                    "{script}: {folder}"
+                );
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = root
+                    .join("src/lib.rs")
+                    .metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o022, 0, "{script}");
+            }
+        }
+        // What no command makes anywhere, it makes in no build's folder either.
+        for script in [
+            "mkdir target/.cargo && echo x > target/.cargo/config.toml",
+            "mkdir target/x && echo x > target/x/.envrc",
+        ] {
+            let out = sandboxed(&policy, &format!("{script} || echo REFUSED"));
+            assert!(refused(&out), "{script}: {out}");
+        }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The point of it: a project's tests run, from nothing built and from something built before.
+    #[test]
+    fn a_projects_tests_run_where_a_command_only_reads() {
+        let there = std::process::Command::new("cargo")
+            .arg("--version")
+            .output();
+        if !available() || there.is_err() {
+            return;
+        }
+        let (home, root, policy) = project_read("reads-cargo");
+        for (file, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"probe\"\nedition = \"2021\"\n[workspace]\n",
+            ),
+            (
+                "Cargo.lock",
+                "version = 3\n[[package]]\nname = \"probe\"\nversion = \"0.0.0\"\n",
+            ),
+            ("src/lib.rs", "#[test]\nfn it_holds() {}\n"),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        for script in [
+            "cargo test --offline --locked 2>&1",
+            "cargo clean 2>&1; cargo test --offline --locked 2>&1",
+        ] {
+            let out = sandboxed(&policy, script);
+            assert!(out.contains("test it_holds ... ok"), "{script}: {out}");
+        }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The agent beside it, or the owner, makes a protected name while the command runs: theirs, and it stays.
+    #[test]
+    fn what_another_makes_beside_a_command_that_only_reads_stays() {
+        if !available() {
+            return;
+        }
+        let (home, root, policy) = project_read("beside-reads");
+        let before = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+        let watch = scan::Watch::new(&policy, before);
+        std::fs::create_dir_all(root.join(".vscode")).unwrap();
+        std::fs::create_dir_all(root.join("target/.vscode")).unwrap();
+        // The watch on Linux moves a name the moment it sees it.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let said = watch.settle().unwrap_or_default();
+        assert!(root.join(".vscode").exists(), "{said}");
+        assert!(!root.join("target/.vscode").exists(), "{said}");
         for dir in [root, home] {
             let _ = std::fs::remove_dir_all(dir);
         }

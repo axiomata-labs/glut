@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use super::built::{IN_PACKAGES, is_built};
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 
 /// Folders searched no further where they carry their tool's mark: what a build or a package manager fills, where a
@@ -53,6 +54,8 @@ pub struct Found {
     pub inner_git_dirs: Vec<PathBuf>,
     /// Every folder the search went through, the roots too: where a watch during the command looks ([`Rules`]).
     pub folders: Vec<PathBuf>,
+    /// The folders a build fills ([`super::built`]): what a command that only reads may write.
+    pub built: Vec<PathBuf>,
     /// The folders a tool fills that were not searched ([`SKIPPED`]), each by its device and inode.
     pub(super) filled: Filled,
     /// Whether the search saw everything ([`MAX_ENTRIES`]).
@@ -227,16 +230,20 @@ pub struct Watch {
     beside: Vec<PathBuf>,
     git_dirs: Vec<PathBuf>,
     quarantine: PathBuf,
+    /// All a command that only reads writes ([`super::Policy::reading`]): what appears elsewhere is another's.
+    only_in: Option<Vec<PathBuf>>,
 }
 
 impl Watch {
     /// Watches a command about to run under `policy`, with `before` searched for it.
     pub fn new(policy: &super::Policy, before: Found) -> Self {
+        let only_in = policy.reads.then(|| before.built.clone());
         #[cfg(target_os = "linux")]
         let watcher = {
             let rules = Rules::new(&policy.root, &policy.beside, &policy.git_dirs, &before);
             let mut folders = before.folders.clone();
             folders.extend(rules.git_folders());
+            folders.retain(|folder| may_write(&only_in, folder));
             super::watcher::Watcher::start(rules, folders, policy.quarantine.join(held_name()))
         };
         Watch {
@@ -247,6 +254,7 @@ impl Watch {
             beside: policy.beside.clone(),
             git_dirs: policy.git_dirs.clone(),
             quarantine: policy.quarantine.clone(),
+            only_in,
         }
     }
 
@@ -269,7 +277,7 @@ impl Watch {
         for dir in after
             .unreadable
             .iter()
-            .filter(|dir| !before.unreadable.contains(dir))
+            .filter(|dir| !before.unreadable.contains(dir) && may_write(&self.only_in, dir))
         {
             use std::os::unix::fs::PermissionsExt as _;
             if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
@@ -277,6 +285,7 @@ impl Watch {
             }
             made.push(dir.clone());
         }
+        made.retain(|path| may_write(&self.only_in, path));
         // macOS: Seatbelt keeps commands out of every git folder's own parts, so what changes there came from
         // outside — the owner's `git worktree add` in another pane — and stays. A new `.git` itself is still the
         // command's.
@@ -310,6 +319,13 @@ impl Watch {
         }
         (!notes.is_empty()).then_some(notes)
     }
+}
+
+/// Whether a command writes at `path`, `only_in` being all it may write in the folders where it only reads.
+fn may_write(only_in: &Option<Vec<PathBuf>>, path: &Path) -> bool {
+    only_in
+        .as_ref()
+        .is_none_or(|places| places.iter().any(|place| path.starts_with(place)))
 }
 
 /// Whether `path` lies inside a git folder (one named `.git` on the way, or one of `git_dirs`), not being one itself.
@@ -458,6 +474,15 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, see
                 } else if kind.is_symlink() && super::is_secret_env(&path) {
                     linked_env(top, &path, found);
                 }
+            }
+            if kind.is_dir() && is_built(&dir, &name) {
+                found.built.push(path.clone());
+            }
+            if kind.is_dir() && lower == PACKAGES {
+                let caches = IN_PACKAGES.map(|cache| path.join(cache));
+                found.built.extend(caches.into_iter().filter(|cache| {
+                    std::fs::symlink_metadata(cache).is_ok_and(|meta| meta.is_dir())
+                }));
             }
             if kind.is_dir() && skipped(&name, &path) {
                 if let Ok(meta) = std::fs::symlink_metadata(&path) {
