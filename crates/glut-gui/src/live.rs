@@ -213,7 +213,8 @@ pub struct Live {
     /// They asked for the connection: that it is made is said, not only shown.
     pub tells_editor: bool,
     /// What the turn that just ended left in the cache, until [`Self::keep_warm`] keeps it; and what keeps it since.
-    left: Option<glut::Warm>,
+    /// With it, how long the conversation was then: what a command of the owner's printed since is no turn's.
+    left: Option<(glut::Warm, usize)>,
     keeper: Option<warm::Keeper>,
     /// The gate's open questions, the first on the card.
     pub asks: Asks,
@@ -688,7 +689,7 @@ impl Live {
     /// The turn is over and the session rests: its cache is kept as the owner's `/cache` says, until the next turn.
     pub fn keep_warm(&mut self, runtime: &Handle) {
         let rests = !self.busy() && self.budget_over().is_none();
-        let Some(left) = self.left.take().filter(|_| rests) else {
+        let Some((left, length)) = self.left.take().filter(|_| rests) else {
             return;
         };
         let _inside = runtime.enter();
@@ -697,7 +698,7 @@ impl Live {
             &self.parts,
             &self.engine,
             &left,
-            &self.kept.conversation,
+            &self.kept.conversation[..length],
             self.context_used,
             self.reports(),
         );
@@ -756,9 +757,6 @@ impl Live {
         match read {
             Ok(usage) => {
                 self.pays(usage, self.engine.prices);
-                if self.budget_over().is_some() {
-                    self.keeper = None;
-                }
                 // One that came back as a turn began: the turn's own reads say what is cached.
                 if usage.cached_input_tokens > 0 && !self.busy() {
                     self.cache_seen = true;
@@ -1456,6 +1454,7 @@ impl Live {
         {
             self.kept.marks.pop();
         }
+        let length = conversation.len();
         self.kept.conversation = conversation;
         // What a command of the owner's printed belongs to the session even where no message follows it.
         self.kept.conversation.append(&mut self.pending);
@@ -1468,7 +1467,8 @@ impl Live {
         let Some(outcome) = outcome else { return };
         self.ahead.clone_from(&outcome.prepared);
         let answered = outcome.reason == FinishReason::Answered;
-        self.left = outcome.warm.clone().filter(|_| answered);
+        let left = outcome.warm.clone().filter(|_| answered);
+        self.left = left.map(|warm| (warm, length));
         if let Some(warm) = &outcome.warm {
             self.tools_offered = Some(warm.tools.clone());
         }

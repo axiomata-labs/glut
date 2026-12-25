@@ -75,7 +75,7 @@ each other, plans that run while you sleep, and your editor at hand.
   [JetBrains IDEs](https://plugins.jetbrains.com/plugin/37327-glut) and
   [Neovim](https://github.com/axiomata-labs/glut.nvim), and the Agent Client Protocol for Zed and others: diffs open
   in your editor, your answer there is Glut's answer.
-- **One program, nothing else.** Written in Rust, a single binary under 60 MB with everything above inside — no
+- **One program, nothing else.** Written in Rust, a single binary of about 70 MB with everything above inside — no
   Node, no Python, no runtime to install.
 - **Eight languages.** English, German, French, Italian, Spanish, Chinese, Japanese and Portuguese — the whole
   interface and the manual.

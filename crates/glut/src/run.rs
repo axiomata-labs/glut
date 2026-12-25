@@ -577,7 +577,8 @@ async fn run_inner<M: ChatModel>(
     let offered = Offered {
         todos: config.todos,
         code: specs.iter().any(|spec| spec.name == crate::lsp::NAME),
-        subagents: hands_over,
+        // Not where a role or a rule keeps `task` from it.
+        subagents: hands_over && specs.iter().any(|spec| spec.name == crate::task::NAME),
     };
     match opening {
         Opening::Fresh { earlier, prompt } => {
@@ -11015,6 +11016,26 @@ mod tests {
         talk.quiet().await;
         assert_eq!(talk.host.ended.lock().unwrap().len(), 1, "B is the turn's");
         assert_eq!(talk.beside().waiting(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_prompt_speaks_of_subagents_beside_the_turn_only_where_one_can_be_sent() {
+        let script = || Paced::new(vec![("go", vec![(0, text("Done."))])]);
+        for (names, spoken) in [("Read", false), ("task", true)] {
+            let gate = Arc::new(Gate::new(
+                crate::permissions::RuleSet::default(),
+                Mode::Default,
+                Arc::new(crate::permissions::Nobody),
+            ));
+            let rule = crate::permissions::Rule::parse(names).unwrap();
+            gate.set_role(Some(("the role".into(), vec![rule])));
+            let mut tools = Toolbox::new();
+            tools.set_gate(gate);
+            let mut talk = Talk::with(script(), tools, |_| {});
+            talk.turn("go").await;
+            let system = talk.kept[0].content.as_deref().unwrap_or_default();
+            assert_eq!(system.contains("send a subagent"), spoken, "{names}");
+        }
     }
 
     #[tokio::test]

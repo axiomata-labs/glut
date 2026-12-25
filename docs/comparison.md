@@ -20,7 +20,7 @@ Aider 0.86 (last tagged release; its main branch has moved on since), Cursor CLI
 | Network of commands | proxy asks per host | proxy, allow-list | off; optional proxy | partly | none | none | blocked; allow-list | none | name list only | none ⁸ |
 | Files put back | before every change, `/rewind` ³ | per prompt ⁴ | git advised | opt-in ⁴ | per step ⁵ | a git commit per edit | `/rewind` | not documented | not documented | an example extension |
 | Tool output | never cut ⁶ | cut, rest in a file | token budget | cut at 40k chars | cut, rest in a file | asks before adding | not documented | cut, rest in a file | cut, rest in a file | cut, rest in a file |
-| Several agents | panes, background agents, subagents, a lead with helpers — each its own model and provider | subagents; teams (experimental) | subagents | subagents | subagents | one | subagents | subagents | task agents | one (tmux; an example extension) |
+| Several agents | panes, background agents, subagents that work beside the turn, a lead with helpers — each its own model and provider | subagents; teams (experimental) | subagents | subagents | subagents | one | subagents | subagents | task agents | one (tmux; an example extension) |
 | Models side by side | arena, test bench | — | — | — | — | — | best-of-n (IDE) | — | — | — |
 | Recurring work, local | `/loop`, plans (launchd, systemd) | `/loop`, desktop tasks | — (app only) | — | schedules (experimental) | — | — (cloud) | cron recipes | — | — |
 | Editors | Neovim, VS Code, JetBrains, ACP | VS Code, JetBrains | VS Code, JetBrains, Xcode | VS Code, ACP | VS Code, ACP | file watching | ACP | ACP, VS Code (exp.) | — | — |
@@ -51,7 +51,7 @@ nothing of it; [Around the conversation](#around-the-conversation) names the sou
 | Model **and** provider per agent | yes: each pane, background agent and subagent | model only | model only | model only | yes | main and editor model | model only | yes | yes | model (example) |
 | Background agents you address | `/bg`, `/send`, `/peek`, `/show` | agent view, `/bg` | `/agents`, `codex queue` | — | background subagents | — | background subagents | — | the model's tools only | tmux |
 | Panes inside the app | up to seven sessions in one window | tmux or iTerm2 | — | — | session tabs | — | — | — | — | — |
-| Cost of each turn; budgets | every turn and tool; budgets for a session, runs, loops, plans | session cost; budget with `-p` | tokens | tokens; turn limit | session cost; monthly (Zen) | each reply | plan spend | estimate; turn limit | session cost | session cost |
+| Cost of each turn; budgets | every turn and tool; the month's sum, with a warning; budgets for a session, runs, loops, plans | session cost; budget with `-p` | tokens | tokens; turn limit | session cost; monthly (Zen) | each reply | plan spend | estimate; turn limit | session cost | session cost |
 | Images | pasted; drawn in the terminal | pasted | pasted; previews | pasted | pasted | pasted | pasted; previews | — | pasted; picker preview | pasted; drawn inline |
 | Rules for this session | `/rule` | — | — | — | — | `/read` a conventions file | — | a file read every turn | — | — |
 | Hand over to a later session | `/handoff` | — | — | — | — | — | — | — | — | example extension |
@@ -88,7 +88,7 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 ### Licence and how it installs
 
-- **Glut**: MIT or Apache-2.0. One Rust program, under 60 MB with everything inside; no Node, no Python. Install
+- **Glut**: MIT or Apache-2.0. One Rust program, about 70 MB with everything inside; no Node, no Python. Install
   script, Homebrew, `cargo install`. ([install](install.md))
 - **Claude Code**: proprietary ("All rights reserved"); the public repository holds plugins and documentation. A
   native binary; npm only as a way to fetch it.

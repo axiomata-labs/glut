@@ -1278,7 +1278,8 @@ usos e renomeações",
     cache_hour: "cache: a Anthropic o guarda por uma hora (cada escrita custa o dobro); os outros provedores são \
                  lidos para mantê-lo",
     cache_off: "cache: não mantido — uma pausa além dos poucos minutos do provedor começa fria",
-    cache_compact_on: "cache: uma conversa longa é resumida quando o cache expirou, e a tua próxima mensagem lê menos; custa uma chamada por pausa",
+    cache_compact_on: "cache: uma conversa longa é resumida quando o cache expirou, e a tua próxima mensagem lê \
+                       menos; custa uma chamada por pausa",
     cache_compact_off: "cache: uma conversa longa fica inteira numa pausa",
     role_played: "este pane faz o papel de {name} ({about}): as ferramentas a partir de agora, o prompt a partir do \
                   próximo turno",

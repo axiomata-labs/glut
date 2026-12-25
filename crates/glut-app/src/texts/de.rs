@@ -1282,7 +1282,8 @@ einen",
     cache_hour: "Cache: Anthropic hält ihn eine Stunde (jedes Schreiben kostet doppelt); andere Provider werden \
                  gelesen, um ihn zu halten",
     cache_off: "Cache: nicht gehalten — eine Pause über die paar Minuten des Providers hinaus beginnt kalt",
-    cache_compact_on: "Cache: Ein langes Gespräch wird zusammengefasst, sobald der Cache abgelaufen ist; deine nächste Nachricht liest dann weniger. Das kostet einen Aufruf je Pause.",
+    cache_compact_on: "Cache: Ein langes Gespräch wird zusammengefasst, sobald der Cache abgelaufen ist; deine \
+                       nächste Nachricht liest dann weniger. Das kostet einen Aufruf je Pause.",
     cache_compact_off: "Cache: Ein langes Gespräch bleibt in einer Pause, wie es ist",
     role_played: "dieses Pane spielt {name} ({about}): seine Werkzeuge ab jetzt, sein Prompt ab dem nächsten Turn",
     role_none: "dieses Pane ist wieder ein Allrounder",

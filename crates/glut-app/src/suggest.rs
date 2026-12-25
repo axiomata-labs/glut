@@ -3,7 +3,8 @@
 //! overwrites it, and ⏎ alone never sends it: nothing the model wrote becomes the owner's word by itself. Never for a
 //! question of the gate, a server or a plan: those are cards of their own.
 //!
-//! Asked aside like `/btw`: the head the next turn sends too, so the provider's cache answers the most of it. Neither the question nor the reply enters the conversation.
+//! Asked aside like `/btw`: the head the next turn sends too, so the provider's cache answers the most of it. Neither
+//! the question nor the reply enters the conversation.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -148,7 +149,9 @@ fn asks(answer: &str) -> bool {
     let last = &lines[lines.len().saturating_sub(LAST_LINES)..];
     let mark = |c: char| matches!(c, '?' | '？' | '؟');
     // In the last line a word may follow it: "Shall I? (y/n)", "Shall I? I would." An address' `?` ends no word.
+    // In code it asks nobody.
     let holds = |line: &&str| {
+        let line: String = line.split('`').step_by(2).collect();
         line.match_indices(mark)
             .any(|(at, found)| !line[at + found.len()..].starts_with(char::is_alphanumeric))
     };
@@ -197,8 +200,10 @@ fn read(words: &str) -> Option<String> {
     let line = text::clean(line);
     let line = line
         .trim()
-        .trim_matches(['"', '“', '”', '„', '«', '»', '`', '*', '_'])
+        .trim_matches(['"', '“', '”', '„', '«', '»', '`'])
         .trim();
+    let bold = |line| str::strip_suffix(str::strip_prefix(line, "**")?, "**");
+    let line = bold(line).unwrap_or(line).trim();
     let none = line.trim_end_matches('.').eq_ignore_ascii_case(NONE);
     // Sent, a reference would carry a file's lines along.
     let carries = !crate::session::references(line).is_empty();
@@ -233,6 +238,7 @@ mod tests {
             "All tests pass.",
             "I wondered why it fails? No: the path was wrong.\nIt works now.",
             "It is at https://example.com/?q=glut",
+            "It passes errors on with `?` now.",
             "The query is:\n```sql\nselect a where b = ?\n```\nIt works.",
         ] {
             assert!(!asks(told), "{told}");
