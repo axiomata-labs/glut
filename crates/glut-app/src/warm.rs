@@ -115,13 +115,15 @@ struct Pause {
 }
 
 impl Pause {
-    /// Of a conversation whose last call held `used` tokens. `None`: it is too short, compacts itself never, or its
-    /// model runs on this machine, where a pause costs nothing.
+    /// Of a conversation whose last call held `used` tokens. `None`: the owner wants none, it is too short or compacts
+    /// itself never, its model runs on this machine, where a pause costs nothing, or it is an arena's, which is
+    /// compared as it stands.
     fn of(parts: &Parts, engine: &Engine, conversation: &[Message], used: u64) -> Option<Self> {
         let (window, _) = engine.window.filter(|_| parts.config.compaction.auto)?;
         let at = glut::compact_from(window, parts.config.max_output_tokens);
         let long = used >= PAUSE_FROM.min(at / 2) && !engine.model.one_at_a_time();
-        long.then(|| Self {
+        let wanted = long && !parts.pane_link.is_contained() && compacts(&parts.home);
+        wanted.then(|| Self {
             home: parts.home.clone(),
             conversation: conversation.to_vec(),
             keep: glut::compact::KEEP_RECENT_TOKENS.min(at / 2),
@@ -267,12 +269,16 @@ mod tests {
             .map(|n| Message::user(format!("{n} {}", "word ".repeat(400))))
             .collect();
         let of = |engine: &Engine, used| Pause::of(&parts, engine, &conversation, used);
+        engine.window = Some((1_000_000, "test"));
+        assert!(of(&engine, 500_000).is_none(), "off by default");
+        set_compacts(&parts.home, true).unwrap();
         engine.window = None;
         assert!(of(&engine, 500_000).is_none(), "no window known");
         engine.window = Some((1_000_000, "test"));
         assert!(of(&engine, 99_000).is_none() && of(&engine, 100_000).is_some());
         engine.window = Some((100_000, "test"));
         assert!(of(&engine, 30_000).is_none() && of(&engine, 40_000).is_some());
+        set_compacts(&parts.home, false).unwrap();
         let rests = |home: &Path| {
             let pause = Pause {
                 keep: 600,
@@ -291,7 +297,10 @@ mod tests {
         };
         let mut off = rests(&parts.home);
         let ended = tokio::time::timeout(Duration::from_secs(10), &mut off.0).await;
-        assert!(ended.is_ok(), "off by default: it ends without a summary");
+        assert!(
+            ended.is_ok(),
+            "switched off meanwhile: it ends without a summary"
+        );
         set_compacts(&parts.home, true).unwrap();
         let _on = rests(&parts.home);
         let mut reads = 0;

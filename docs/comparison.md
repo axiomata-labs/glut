@@ -1,9 +1,11 @@
 # Glut and other coding agents
 
-How Glut compares with nine other terminal coding agents, **as of 2026-11-05**. Every statement about another tool
-comes from its own documentation, repository or release notes, linked where it is made; "not documented" means we
-looked there and did not find it, not that it cannot be done. These tools change every week — if something here is
-wrong or out of date, please [open an issue](https://github.com/axiomata-labs/glut/issues) and we correct it.
+How Glut compares with nine other terminal coding agents, **as of 2026-11-05**, with what the release notes of Claude
+Code, Codex CLI and opencode have told since about subagents, goals, spending and PDFs added on 2026-12-25. Every
+statement about another tool comes from its own documentation, repository or release notes, linked where it is made;
+"not documented" means we looked there and did not find it, not that it cannot be done. These tools change every week —
+if something here is wrong or out of date, please [open an issue](https://github.com/axiomata-labs/glut/issues) and we
+correct it.
 
 The versions looked at: Claude Code 2.1.318, Codex CLI 0.166.0, Gemini CLI 0.67.0, opencode 2.2.5 (and 1.19.5),
 Aider 0.86 (last tagged release; its main branch has moved on since), Cursor CLI (the `agent` command, changelog of
@@ -20,7 +22,7 @@ Aider 0.86 (last tagged release; its main branch has moved on since), Cursor CLI
 | Network of commands | proxy asks per host | proxy, allow-list | off; optional proxy | partly | none | none | blocked; allow-list | none | name list only | none ⁸ |
 | Files put back | before every change, `/rewind` ³ | per prompt ⁴ | git advised | opt-in ⁴ | per step ⁵ | a git commit per edit | `/rewind` | not documented | not documented | an example extension |
 | Tool output | never cut ⁶ | cut, rest in a file | token budget | cut at 40k chars | cut, rest in a file | asks before adding | not documented | cut, rest in a file | cut, rest in a file | cut, rest in a file |
-| Several agents | panes, background agents, subagents, a lead with helpers — each its own model and provider | subagents; teams (experimental) | subagents | subagents | subagents | one | subagents | subagents | task agents | one (tmux; an example extension) |
+| Several agents | panes, background agents, subagents that work beside the turn, a lead with helpers — each its own model and provider | subagents; teams (experimental) | subagents | subagents | subagents | one | subagents | subagents | task agents | one (tmux; an example extension) |
 | Models side by side | arena, test bench | — | — | — | — | — | best-of-n (IDE) | — | — | — |
 | Recurring work, local | `/loop`, plans (launchd, systemd) | `/loop`, desktop tasks | — (app only) | — | schedules (experimental) | — | — (cloud) | cron recipes | — | — |
 | Editors | Neovim, VS Code, JetBrains, ACP | VS Code, JetBrains | VS Code, JetBrains, Xcode | VS Code, ACP | VS Code, ACP | file watching | ACP | ACP, VS Code (exp.) | — | — |
@@ -51,7 +53,7 @@ nothing of it; [Around the conversation](#around-the-conversation) names the sou
 | Model **and** provider per agent | yes: each pane, background agent and subagent | model only | model only | model only | yes | main and editor model | model only | yes | yes | model (example) |
 | Background agents you address | `/bg`, `/send`, `/peek`, `/show` | agent view, `/bg` | `/agents`, `codex queue` | — | background subagents | — | background subagents | — | the model's tools only | tmux |
 | Panes inside the app | up to seven sessions in one window | tmux or iTerm2 | — | — | session tabs | — | — | — | — | — |
-| Cost of each turn; budgets | every turn and tool; budgets for a session, runs, loops, plans | session cost; budget with `-p` | tokens | tokens; turn limit | session cost; monthly (Zen) | each reply | plan spend | estimate; turn limit | session cost | session cost |
+| Cost of each turn; budgets | every turn and tool; the month's sum, with a warning; budgets for a session, runs, loops, plans | session cost; budget with `-p` | tokens; the month's spend where the provider tells it, warnings at 70 % and 85 % | tokens; turn limit | session cost; monthly (Zen) | each reply | plan spend | estimate; turn limit | session cost | session cost |
 | Images | pasted; drawn in the terminal | pasted | pasted; previews | pasted | pasted | pasted | pasted; previews | — | pasted; picker preview | pasted; drawn inline |
 | Rules for this session | `/rule` | — | — | — | — | `/read` a conventions file | — | a file read every turn | — | — |
 | Hand over to a later session | `/handoff` | — | — | — | — | — | — | — | — | example extension |
@@ -72,6 +74,15 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 - **Cloud and desktop.** Claude Code, Codex, Cursor and opencode run tasks in the cloud or in a desktop app, and
   scheduled runs that need no machine of yours. Glut is a terminal program; its plans run on your machine.
   ([Claude Code](https://code.claude.com/docs/en/scheduled-tasks), [Cursor](https://cursor.com/docs/cli/overview))
+- **A goal worked on until it is met.** `/goal` in Claude Code, Codex CLI and opencode lets the agent go on turn after
+  turn until a condition holds. Glut's `/loop` repeats a task, and ends when the model says it is done.
+  ([Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
+  [Codex](https://github.com/openai/codex/releases/tag/rust-v0.178.0),
+  [opencode](https://github.com/anomalyco/opencode/releases/tag/v2.4.6))
+- **PDFs and the voice.** Claude Code and opencode read an attached PDF, Codex CLI holds a conversation by voice. Glut
+  takes pictures and text. ([Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
+  [opencode](https://github.com/anomalyco/opencode/releases/tag/v2.4.6),
+  [Codex](https://github.com/openai/codex/releases/tag/rust-v0.179.0))
 - **Policies for organisations.** Gemini CLI's policy engine has admin tiers; Claude Code and Cursor have managed
   settings and enterprise allow-lists. Glut has the owner's settings and a project's, nothing an administrator
   enforces. ([Gemini CLI](https://geminicli.com/docs/reference/policy-engine/),
@@ -88,7 +99,7 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 ### Licence and how it installs
 
-- **Glut**: MIT or Apache-2.0. One Rust program, under 60 MB with everything inside; no Node, no Python. Install
+- **Glut**: MIT or Apache-2.0. One Rust program, about 70 MB with everything inside; no Node, no Python. Install
   script, Homebrew, `cargo install`. ([install](install.md))
 - **Claude Code**: proprietary ("All rights reserved"); the public repository holds plugins and documentation. A
   native binary; npm only as a way to fetch it.
@@ -217,13 +228,14 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 ### Several agents, and models against each other
 
 - **Glut**: up to seven panes in a window, each its own session with its own provider, model and mode; agents in the
-  background, addressed by name (`/bg`, `/send`, `/peek`, `/show`); subagents from agent files, each with its own
-  provider and model too. Panes, background agents and other Glut windows write to each other, whatever provider each
-  runs on — a model's message waits for you unless it comes from a pane of the same mode, and never lends a right. The
-  **arena** runs one task on two to four models, blind, each in a confined copy of the repository, and takes the
-  winner; a test bench scores models over fixed tasks. ([agents and roles](configuration.md#agents-and-roles))
-- **Claude Code**: subagents (up to 20 at once, worktrees); agent teams with tmux or iTerm2 panes are experimental and
-  off by default. ([subagents](https://code.claude.com/docs/en/sub-agents),
+  background, addressed by name (`/bg`, `/send`, `/peek`, `/show`); subagents that work beside the turn while you go on,
+  three at once, from agent files with a provider and model of their own. Panes, background agents and other Glut
+  windows write to each other, whatever provider each runs on — a model's message waits for you unless it comes from a
+  pane of the same mode, and never lends a right. The **arena** runs one task on two to four models, blind, each in a
+  confined copy of the repository, and takes the winner; a test bench scores models over fixed tasks. ([agents and
+  roles](configuration.md#agents-and-roles))
+- **Claude Code**: subagents in the background (up to 64 at once, worktrees); agent teams with tmux or iTerm2 panes are
+  experimental and off by default. ([subagents](https://code.claude.com/docs/en/sub-agents),
   [teams](https://code.claude.com/docs/en/agent-teams))
 - **Codex CLI**: subagents on by default, in parallel.
   ([subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents.md))
@@ -292,15 +304,19 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
   (context, tokens and cost of each turn and tool), agents, the project's to-dos, scheduled runs and keys. `/gate`
   lists every "always" and takes one back; `/btw` asks a side question of any pane or agent; `/rule` keeps a rule for
   the session; `/handoff` writes what a later session reads; a run's journal lets `glut resume` take up a lost run.
-  Budgets in money for a session (`/budget`, also in tokens), `glut run`, loops and plans; `/copy` takes the last answer
-  or its code. ([configuration](configuration.md))
+  Budgets in money for a session (`/budget`, also in tokens), `glut run`, loops and plans; `/spending` sums up the month
+  over every session and provider and warns at a sum of yours; `/copy` takes the last answer or its code. A reply to the
+  model's question stands grey in the field (`/suggest`), and a long conversation can be summarised in a pause, once the
+  provider's cache ran out (`/cache compact on`). ([configuration](configuration.md))
 - **Claude Code**: a task list (⌃T), the agent view with peek and reply, `/permissions` lists rules and removes them,
-  `/btw`, plan files, session cost in `/usage`, a budget only with `-p`, pasted images; agent teams message each other.
+  `/btw`, plan files, `/goal`, prompt suggestions, session cost in `/usage`, a budget only with `-p`, pasted images;
+  agent teams message each other.
   ([interactive mode](https://code.claude.com/docs/en/interactive-mode), [agent view](https://code.claude.com/docs/en/agent-view), [permissions](https://code.claude.com/docs/en/permissions),
   [costs](https://code.claude.com/docs/en/costs), [agent teams](https://code.claude.com/docs/en/agent-teams))
-- **Codex CLI**: a status line, `/agents` and `/subagents`, `codex queue`, `/side`, plan mode, `/status` tokens,
-  pasted images with previews; a subagent's file cannot change the provider.
-  ([commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli), [subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents.md))
+- **Codex CLI**: a status line, `/agents` and `/subagents`, `codex queue`, `/side`, plan mode, `/goal`, `/status` with
+  tokens and, where the provider tells it, the month's spend, pasted images with previews; a subagent's file cannot
+  change the provider. ([commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli),
+  [subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents.md))
 - **Gemini CLI**: to-dos above the prompt, plan mode with a plan file, `/policies list` (no removal), `/stats` tokens,
   a turn limit, remote agents over A2A. ([to-dos](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/todos.md), [plan mode](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/plan-mode.md),
   [commands](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/commands.md))

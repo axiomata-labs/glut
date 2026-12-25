@@ -581,7 +581,8 @@ async fn run_inner<M: ChatModel>(
     let offered = Offered {
         todos: config.todos,
         code: specs.iter().any(|spec| spec.name == crate::lsp::NAME),
-        subagents: hands_over,
+        // Not where a role or a rule keeps `task` from it.
+        subagents: hands_over && specs.iter().any(|spec| spec.name == crate::task::NAME),
     };
     match opening {
         Opening::Fresh { earlier, prompt } => {
@@ -1873,7 +1874,11 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             usage: self.usage,
         };
         self.journal_line(&progress, sink);
-        Ok(calls)
+        // The conversation keeps each call as the model wrote it; what runs, and is shown and judged, is this.
+        Ok(calls
+            .into_iter()
+            .map(|call| crate::inside::call(call, &self.config.cwd))
+            .collect())
     }
 
     /// One model call on the conversation as it is, its text streamed out as it comes (CP5); `Err` when the run ended
@@ -2600,6 +2605,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         sink: &mut dyn EventSink,
     ) -> Result<(), FinishReason> {
         for (call, started) in calls {
+            let call = crate::inside::call(call, &self.config.cwd);
             let replay = !started
                 || LOOP_REPLAY_SAFE.contains(&call.function.name.as_str())
                 || self
@@ -2725,7 +2731,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             .take()
             .filter(|chain| chain.call == call.id && chain.text == output)
             .map(|chain| chain.parts);
-        let output = match unchanged_read(&self.messages, &call, &output) {
+        let output = match unchanged_read(&self.messages, &call, &output, &self.config.cwd) {
             Some(pointer) => {
                 self.saved(&call, "unchanged read", &output, &pointer, sink);
                 pointer
@@ -4340,6 +4346,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         arguments: String,
         sink: &mut dyn EventSink,
     ) -> Result<(bool, String), FinishReason> {
+        let arguments = crate::inside::arguments(&name, &arguments, &self.config.cwd).into_owned();
         sink.emit(Event::tool_call(self.turns, &id, &name, &arguments));
         // Another script, a subagent, or the owner's plan question are the model's own steps, not a script's.
         // T36c: nor a message to another pane — each one is the model's own word, judged and seen as such.
@@ -5336,8 +5343,9 @@ fn refusal(outcome: HookOutcome, fallback: &str) -> String {
 
 /// The arguments that make two `read_file` calls the same read: the path (without a leading `./`), the range and
 /// whether it asked for the outline.
-fn read_key(arguments: &str) -> Option<(String, Option<u64>, Option<u64>, bool)> {
-    let args = serde_json::from_str::<Value>(arguments).ok()?;
+fn read_key(arguments: &str, cwd: &Path) -> Option<(String, Option<u64>, Option<u64>, bool)> {
+    let arguments = crate::inside::arguments("read_file", arguments, cwd);
+    let args = serde_json::from_str::<Value>(&arguments).ok()?;
     let path = args.get("path")?.as_str()?;
     let path = path.trim_start_matches("./").to_owned();
     let offset = args
@@ -5352,11 +5360,16 @@ fn read_key(arguments: &str) -> Option<(String, Option<u64>, Option<u64>, bool)>
 /// A short answer for a `read_file` whose result the conversation already holds word for word (Glut lean, N4): the
 /// same file, the same range, unchanged since. `None` when it does not — the file changed, it was never read, or the
 /// earlier result is gone from the conversation (a `/compact`) — and the result is sent as it is.
-fn unchanged_read(messages: &[Message], call: &ToolCall, output: &str) -> Option<String> {
+fn unchanged_read(
+    messages: &[Message],
+    call: &ToolCall,
+    output: &str,
+    cwd: &Path,
+) -> Option<String> {
     if call.function.name != "read_file" || output.starts_with("error:") {
         return None;
     }
-    let key = read_key(&call.function.arguments)?;
+    let key = read_key(&call.function.arguments, cwd)?;
     let earlier = messages.iter().rev().find_map(|message| {
         let id = message.tool_call_id.as_deref()?;
         (message.role == Role::Tool && message.content.as_deref() == Some(output)).then_some(id)
@@ -5365,7 +5378,7 @@ fn unchanged_read(messages: &[Message], call: &ToolCall, output: &str) -> Option
         message.tool_calls.iter().any(|c| {
             c.id == earlier
                 && c.function.name == "read_file"
-                && read_key(&c.function.arguments).as_ref() == Some(&key)
+                && read_key(&c.function.arguments, cwd).as_ref() == Some(&key)
         })
     });
     let pointer = format!(
@@ -6116,39 +6129,45 @@ mod tests {
         });
         messages.push(Message::tool("r1", text));
         let again = read("r2", r#"{"path":"./src/a.rs"}"#);
-        let note = unchanged_read(&messages, &again, text).unwrap();
+        let cwd = Path::new("/w");
+        let note = unchanged_read(&messages, &again, text, cwd).unwrap();
         assert!(
             note.contains("call r1") && note.contains("src/a.rs"),
             "{note}"
         );
         // Changed since, another range, another file, an error: sent as they are.
         assert_eq!(
-            unchanged_read(&messages, &again, &text.replace("a1()", "b1()")),
+            unchanged_read(&messages, &again, &text.replace("a1()", "b1()"), cwd),
             None
         );
         assert_eq!(
             unchanged_read(
                 &messages,
                 &read("r3", r#"{"path":"src/a.rs","offset":5}"#),
-                text
+                text,
+                cwd
             ),
             None
         );
         assert_eq!(
-            unchanged_read(&messages, &read("r4", r#"{"path":"src/b.rs"}"#), text),
+            unchanged_read(&messages, &read("r4", r#"{"path":"src/b.rs"}"#), text, cwd),
             None
         );
         assert_eq!(
-            unchanged_read(&messages, &again, "error: no such file"),
+            unchanged_read(&messages, &again, "error: no such file", cwd),
             None
         );
+        // The same file by its full path, as a model may have named it the first time.
+        let mut by_full_path = messages.clone();
+        by_full_path[1].tool_calls = vec![read("r1", r#"{"path":"/w/src/a.rs"}"#)];
+        assert!(unchanged_read(&by_full_path, &again, text, cwd).is_some());
         // A file shorter than the pointer to it is sent again.
         let tiny = "     1\tx\n";
         let mut with_tiny = messages.clone();
         with_tiny.push(Message::tool("r1", tiny));
-        assert_eq!(unchanged_read(&with_tiny, &again, tiny), None);
+        assert_eq!(unchanged_read(&with_tiny, &again, tiny, cwd), None);
         // After a `/compact` the earlier result is gone: the file is sent again.
-        assert_eq!(unchanged_read(&messages[..1], &again, text), None);
+        assert_eq!(unchanged_read(&messages[..1], &again, text, cwd), None);
     }
 
     #[tokio::test]
@@ -11247,6 +11266,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_prompt_speaks_of_subagents_beside_the_turn_only_where_one_can_be_sent() {
+        let script = || Paced::new(vec![("go", vec![(0, text("Done."))])]);
+        for (names, spoken) in [("Read", false), ("task", true)] {
+            let gate = Arc::new(Gate::new(
+                crate::permissions::RuleSet::default(),
+                Mode::Default,
+                Arc::new(crate::permissions::Nobody),
+            ));
+            let rule = crate::permissions::Rule::parse(names).unwrap();
+            gate.set_role(Some(("the role".into(), vec![rule])));
+            let mut tools = Toolbox::new();
+            tools.set_gate(gate);
+            let mut talk = Talk::with(script(), tools, |_| {});
+            talk.turn("go").await;
+            let system = talk.kept[0].content.as_deref().unwrap_or_default();
+            assert_eq!(system.contains("send a subagent"), spoken, "{names}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_background_job_that_ends_is_told_before_the_next_step() {
         let bash = |command: &str, job: bool| {
             let arguments = json!({"command": command, "run_in_background": job});
@@ -12175,6 +12214,82 @@ mod tests {
         // Nothing of the value reached an event either.
         let printed = serde_json::to_string(&events).unwrap();
         assert!(!printed.contains("abc123def456ghi"), "{printed}");
+    }
+
+    /// Many models name a file by its full path: into the folder it counts as the relative one, everywhere but in the
+    /// conversation, which keeps the call as the model wrote it.
+    #[tokio::test]
+    async fn a_full_path_into_the_folder_is_judged_and_run_as_the_relative_one() {
+        let dir = Scratch::new("glut-full-path");
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("secret.txt"), "hidden words").unwrap();
+        std::fs::write(dir.path().join("beside.txt"), "not its own").unwrap();
+        let by = |name: &str| work.join(name).display().to_string();
+        let write = json!({"path": by("new/a.txt"), "content": "hi"}).to_string();
+        let denied = json!({ "path": by("secret.txt") }).to_string();
+        let up = json!({ "path": by("../beside.txt") }).to_string();
+        let outside = json!({ "path": dir.path().join("beside.txt") }).to_string();
+        let model = Script::new(vec![
+            Ok(calls(&[("w", "write_file", write.as_str())])),
+            Ok(calls(&[
+                ("d", "read_file", denied.as_str()),
+                ("u", "read_file", up.as_str()),
+                ("o", "read_file", outside.as_str()),
+            ])),
+            Ok(text("done")),
+        ]);
+        let rules = crate::permissions::RuleSet {
+            deny: vec![crate::permissions::Rule::parse("Read(secret.txt)").unwrap()],
+            ..Default::default()
+        };
+        let mut tools = Toolbox::new();
+        tools.extend(
+            crate::tools::files::file_tools(
+                &work,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        tools.set_gate(Arc::new(Gate::new(
+            rules,
+            Mode::Auto,
+            Arc::new(crate::permissions::Nobody),
+        )));
+        let config = RunConfig::new(&work);
+        let mut events = Vec::new();
+        let (_, kept) = run_continuing(
+            &config,
+            &model,
+            &tools,
+            Vec::new(),
+            "go",
+            &mut events,
+            &Cancel::new(),
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(work.join("new/a.txt")).unwrap(),
+            "hi"
+        );
+        let answers = tool_answers(&model);
+        for (answer, word) in answers[1..].iter().zip(["denied", "refused", "refused"]) {
+            assert!(
+                answer.starts_with("error: ")
+                    && !answer.contains("hidden words")
+                    && !answer.contains("not its own"),
+                "{word}: {answer}"
+            );
+        }
+        let shown = events.iter().find_map(|event| match event {
+            Event::ToolCall { id, arguments, .. } if id == "w" => Some(arguments.to_string()),
+            _ => None,
+        });
+        assert!(shown.unwrap().contains(r#""path":"new/a.txt""#));
+        let said = kept.iter().flat_map(|message| &message.tool_calls).next();
+        assert_eq!(said.unwrap().function.arguments, write);
     }
 
     #[tokio::test]

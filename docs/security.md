@@ -249,6 +249,8 @@ A throwaway container (a CI job, a benchmark's task) rarely lets Glut make a san
 - **Commands run without Glut's sandbox, and what would be asked about a command or a change of a file runs unasked** —
   that and no more. A web page, a server's tool, a subagent, the memory and Glut's own files stay refused as in any
   headless run; `--permission-mode auto` allows the first three, `plan` and `dont_ask` refuse commands and changes too.
+- **The model is told where it runs**: that nobody answers there, that what it starts in the background ends with the run,
+  and how to start a service that has to go on after it (`setsid nohup … &`, out of the command's process group).
 - It works **only in a Linux container Glut recognises** (Docker, Podman, containerd, Kubernetes), never on the machine
   itself, and starts nothing in one that is plainly no fence: Toolbx and Distrobox (they work in your home), and one that
   reaches a container engine by its usual socket or `DOCKER_HOST`. In a container it does not recognise, root says so

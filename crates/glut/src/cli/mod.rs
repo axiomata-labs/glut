@@ -656,6 +656,21 @@ async fn resume_command(run: Option<String>, list: bool, discard: bool) -> ExitC
     execute(args, Some(entry.run.clone())).await
 }
 
+/// What a run in its container is told: nobody answers there, and a job of Glut's ends with the run, which the model
+/// learns nowhere else — a task that wants a server left running would fail only once it is over.
+const IN_THE_CONTAINER: &str = "\
+You run in a throwaway container, and nobody is there to answer: decide yourself what the task leaves open. Whatever you \
+start in the background ends with this run. A service the task wants running afterwards, start with `setsid nohup \
+<command> > <log file> 2>&1 < /dev/null &` and check that it answers.";
+
+/// `instructions` with [`IN_THE_CONTAINER`] before them: the caller's own have the last word.
+fn in_the_container(instructions: Option<String>) -> String {
+    match instructions {
+        Some(own) => format!("{IN_THE_CONTAINER}\n\n{own}"),
+        None => IN_THE_CONTAINER.to_owned(),
+    }
+}
+
 /// Whether `--container` holds here: there is a container, and nothing of the owner's says the opposite.
 fn container_is_the_fence(home: Option<&std::path::Path>) -> Result<(), String> {
     crate::sandbox::container::check().map_err(|why| format!("--container: {why}"))?;
@@ -868,6 +883,9 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         config.instructions = Some(text);
         found.memory
     });
+    if container {
+        config.instructions = Some(in_the_container(config.instructions.take()));
+    }
     // Skills (HS6, K1/K2): the owner's `~/.glut/skills`, the folders of `--skill-dir` and — in a folder the owner
     // trusted once, the same trust the project's allow rules need — the project's `.glut/skills`. A skill that
     // cannot be used is a note on stderr, never an error (K3).
@@ -1326,6 +1344,14 @@ mod tests {
     fn on_the_machine_itself_the_container_flag_is_refused() {
         let refused = container_is_the_fence(None).unwrap_err();
         assert!(refused.starts_with("--container: only in a Linux container"));
+    }
+
+    #[test]
+    fn a_run_in_its_container_hears_what_ends_with_it_before_the_callers_words() {
+        assert_eq!(in_the_container(None), IN_THE_CONTAINER);
+        let both = in_the_container(Some("Be brief.".into()));
+        assert!(both.starts_with(IN_THE_CONTAINER) && both.ends_with("\n\nBe brief."));
+        assert!(both.contains("ends with this run") && both.contains("setsid nohup"));
     }
 
     #[test]

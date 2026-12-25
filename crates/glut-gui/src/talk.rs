@@ -2,13 +2,14 @@
 //! they stream in, the tool calls under them and Glut's own notes — built from the session's events alone, so it is
 //! tested without a window.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use glut::images::Image;
 use glut::model::Role;
-use glut::{Event, FinishReason, Message, background};
+use glut::{Event, FinishReason, Message, background, inside};
 use glut_app::ask;
 use glut_app::calls::{among_agents, field_of};
 use glut_app::finder;
@@ -388,11 +389,12 @@ impl Talk {
                         talk.words(words);
                     }
                     for call in &message.tool_calls {
+                        let call = inside::call(call.clone(), &session.cwd);
                         talk.event(&Event::ToolCall {
                             turn: 0,
-                            id: call.id.clone(),
-                            name: call.function.name.clone(),
-                            arguments: call.function.arguments.clone(),
+                            id: call.id,
+                            name: call.function.name,
+                            arguments: call.function.arguments,
                         });
                     }
                 }
@@ -604,15 +606,16 @@ impl Talk {
     }
 
     /// The whole of what the turn's events brought cut — a long result, a long call —, from the `conversation` it left:
-    /// its messages hold them. What is not found there stays cut, and says so.
-    pub fn fill(&mut self, conversation: &[Message]) {
+    /// its messages hold them, each call as the model wrote it for the session's folder `cwd`. What is not found there
+    /// stays cut, and says so.
+    pub fn fill(&mut self, conversation: &[Message], cwd: &Path) {
         if !self
             .calls()
             .any(|call| call.cut == Cut::ForNow || call.asked_cut == Cut::ForNow)
         {
             return;
         }
-        let held = held(conversation);
+        let held = held(conversation, cwd);
         let sent: Vec<(String, String)> = self
             .calls()
             .map(|call| (call.id.clone(), call.sent.clone()))
@@ -636,7 +639,7 @@ impl Talk {
             if call.asked_cut == Cut::ForNow {
                 call.asked_cut = Cut::ForGood;
                 if let Some(held) = found {
-                    call.asks(held.arguments, Cut::Whole);
+                    call.asks(&held.arguments, Cut::Whole);
                 }
             }
         }
@@ -1070,17 +1073,18 @@ impl Call {
 /// A call as the conversation holds it, and what it gave back there.
 struct Held<'a> {
     id: &'a str,
-    arguments: &'a str,
+    /// As it ran: what its event said, a full path into the folder made relative ([`inside`]).
+    arguments: Cow<'a, str>,
     result: Option<&'a str>,
 }
 
 /// The calls of `conversation` in their order.
-fn held(conversation: &[Message]) -> Vec<Held<'_>> {
+fn held<'a>(conversation: &'a [Message], cwd: &Path) -> Vec<Held<'a>> {
     let mut held: Vec<Held> = Vec::new();
     for message in conversation {
         held.extend(message.tool_calls.iter().map(|call| Held {
             id: &call.id,
-            arguments: &call.function.arguments,
+            arguments: inside::arguments(&call.function.name, &call.function.arguments, cwd),
             result: None,
         }));
         if message.role == Role::Tool
@@ -1349,7 +1353,7 @@ mod tests {
         // Another step's of the same id is another's.
         let mut conversation = answered("c1", "read_file", r#"{"path":"b"}"#, "something else");
         conversation.extend(answered("c1", "read_file", "{}", &long));
-        talk.fill(&conversation);
+        talk.fill(&conversation, Path::new("/w"));
         let whole = &last_calls(&talk)[0];
         assert!(whole.cut == Cut::Whole && whole.output.ends_with("the end"));
         assert!(whole.output.chars().count() < OUTPUT_CHARS + 200, "bounded");
@@ -1600,7 +1604,7 @@ mod tests {
             &"y".repeat(5_000),
         ));
         talk.ended();
-        talk.fill(&[]);
+        talk.fill(&[], Path::new("/w"));
         assert_eq!(talk.calls().last().map(|call| call.cut), Some(Cut::ForGood));
     }
 
@@ -1621,7 +1625,7 @@ mod tests {
                 {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": arguments}}]
         }))
         .expect("a message");
-        talk.fill(&[message]);
+        talk.fill(&[message], Path::new("/w"));
         let call = &last_calls(&talk)[0];
         assert_eq!(call.asked_cut, Cut::Whole);
         assert!(
@@ -1630,6 +1634,33 @@ mod tests {
                 .is_some_and(|asked| asked.ends_with("rm -rf build"))
         );
         assert!(call.target.starts_with("cat > a.sh"));
+    }
+
+    /// The turn says a full path into the folder as the relative one, the conversation as the model wrote it: still one
+    /// call, live and opened again.
+    #[test]
+    fn a_file_named_by_its_full_path_is_the_same_step_in_the_conversation() {
+        let content = "line\n".repeat(OUTPUT_CHARS);
+        let written = |path: &str| {
+            serde_json::json!({ "path": path, "content": content.as_str() }).to_string()
+        };
+        let conversation = answered("c1", "write_file", &written("/w/src/a.rs"), "written");
+        let mut talk = Talk::default();
+        talk.event(&Event::tool_call(
+            1,
+            "c1",
+            "write_file",
+            &written("src/a.rs"),
+        ));
+        assert_eq!(last_calls(&talk)[0].asked_cut, Cut::ForNow);
+        talk.event(&Event::tool_result(1, "c1", "write_file", true, "written"));
+        talk.ended();
+        talk.fill(&conversation, Path::new("/w"));
+        assert_eq!(last_calls(&talk)[0].asked_cut, Cut::Whole);
+        assert_eq!(last_calls(&talk)[0].target, "src/a.rs");
+        let mut session = Session::new(Path::new("/w"), "p", "m");
+        session.conversation = conversation;
+        assert_eq!(last_calls(&Talk::of(&session))[0].target, "src/a.rs");
     }
 
     #[test]
@@ -1686,7 +1717,7 @@ mod tests {
             talk.event(&Event::tool_result(1, "call_0", "bash", true, &raw));
             assert!(!last_calls(&talk)[0].output.contains(failure), "came cut");
             talk.ended();
-            talk.fill(&answered("call_0", "bash", asked, &kept));
+            talk.fill(&answered("call_0", "bash", asked, &kept), Path::new("/w"));
             let call = &last_calls(&talk)[0];
             assert_eq!(call.cut, Cut::Whole);
             assert!(call.output.contains(failure), "{}", call.output);
@@ -1707,9 +1738,9 @@ mod tests {
         talk.ended();
         // One went with a summary: which is left cannot be told, so neither is claimed whole.
         let mut summed = talk.clone();
-        summed.fill(&conversation[2..]);
+        summed.fill(&conversation[2..], Path::new("/w"));
         assert!(summed.calls().all(|call| call.cut == Cut::ForGood));
-        talk.fill(&conversation);
+        talk.fill(&conversation, Path::new("/w"));
         let ends: Vec<&str> = talk.calls().map(|call| call.output.as_str()).collect();
         assert_eq!(ends, ["[short] first", "[short] second"]);
     }

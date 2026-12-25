@@ -183,6 +183,9 @@ impl Live {
     pub fn pays(&mut self, usage: Usage, prices: Option<Prices>) {
         self.spent_at(usage, prices);
         self.unkept = true;
+        if self.budget_over().is_some() {
+            self.keeper = None;
+        }
     }
 
     /// A piece of a side question's answer, or its end: what it used counts in this session's cost, in no context.

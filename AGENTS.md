@@ -287,6 +287,10 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   each model on the part that speaks its API, told by the model list (models.dev). Every `Model::new` from a resolved
   provider goes through `providers::route` with the list — `Model::new` refuses `Gateway`. Anthropic's betas and
   fallbacks are only sent to Anthropic itself, never through the gateway.
+- **A full path into the working folder is made relative once, before anything judges it** (`crates/glut/src/inside.rs`):
+  as the call leaves the model's reply, a resumed run's journal or a script — so the screen, the hooks, the gate, the
+  masks and the snapshots all see the relative one, and the conversation alone keeps what the model wrote. By the path's
+  parts, never one with `..`. A new tool with a path field gets its line in `field`.
 - **Folders beside the working one are the owner's word alone** (T60c, `crates/glut/src/folders.rs`): only
   `glut run --folder`, `/folder add` and an editor's workspace folders the owner said yes to in its dialog (T64b) add
   one, after `folders::check` — never a model, a skill or a project. One `Folders` per toolbox is shared by the file tools, the gate, the shell's sandbox and the snapshots: a new place that

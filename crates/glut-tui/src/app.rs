@@ -2203,11 +2203,10 @@ impl App {
         {
             return;
         }
-        // The last turn's own, made beside it: no second summary.
-        if let Some((ahead, made)) = self.ahead.take()
-            && made.fits(&self.session.id, &self.conversation)
-        {
-            return self.summary_ahead(ahead.conversation, ahead.base);
+        // One made beside the last turn, or in the pause since, goes in as the next turn begins: no second one.
+        let fits = |made: &Made| made.fits(&self.session.id, &self.conversation);
+        if self.ahead.as_ref().is_some_and(|(_, made)| fits(made)) {
+            return;
         }
         // A paid call, before a message the budget (`/budget`) holds back anyway.
         if self.budget_reached() {
@@ -7034,6 +7033,7 @@ impl App {
         self.usage += usage;
         self.spent(usage);
         self.keep_spent();
+        self.rest_in_budget();
     }
 
     /// The turn is over and nothing follows it by itself: where it ended with a question, an answer is suggested.

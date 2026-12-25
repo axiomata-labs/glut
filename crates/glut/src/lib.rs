@@ -25,6 +25,7 @@ pub mod folders;
 pub mod guide;
 pub mod hooks;
 pub mod images;
+pub mod inside;
 pub mod journal;
 pub mod keychain;
 pub mod lang;
