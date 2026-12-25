@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::built::{IN_PACKAGES, is_built};
-use super::links::{self, Link};
+use super::links::{self, Link, UnderWay};
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 
 /// Folders searched no further where they carry their tool's mark: what a build or a package manager fills, where a
@@ -41,10 +41,11 @@ pub const MAX_ENTRIES: usize = 500_000;
 pub struct Found {
     /// The `.env` files (`.env`, `.env.*`, `*.env`, `.envrc`, `.envrc.*`) no command reads.
     pub env_files: Vec<PathBuf>,
-    /// The links among the secret `.env` files and the protected names ([`links`]), but those a command made.
+    /// The links among the secret `.env` files and the protected names ([`links`]), but those to a file closed by its
+    /// own name.
     pub links: Vec<Link>,
-    /// What secret links led to that a command took away.
-    pub orphaned: Vec<PathBuf>,
+    /// Those the commands under way in these folders were started over.
+    pub under_way: Vec<Link>,
     /// What a command may not move, and only a git folder may write: the protected names in a root, every `.git` and
     /// `.envrc` at any depth, a protected name at any depth in a folder beside the working one, and every git folder's
     /// runnable parts — each with what it is now, so one replaced is told from one kept.
@@ -81,18 +82,23 @@ pub struct Guard {
     pub writable: bool,
 }
 
+impl Found {
+    /// The links that hold for a command started now ([`links`]).
+    pub(super) fn held_links(&self) -> impl Iterator<Item = &Link> {
+        self.links.iter().chain(&self.under_way)
+    }
+}
+
 /// A guarded path's file as one search saw it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub(super) struct Identity {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Identity {
     device: u64,
     inode: u64,
     /// When its inode last changed (seconds, nanoseconds).
     changed: (i64, i64),
     size: u64,
-    /// What a link names, and where that leads in the end: another link on the way, or a folder made where there was
-    /// none, leads it elsewhere.
+    /// What a link names.
     target: Option<PathBuf>,
-    leads: Option<PathBuf>,
 }
 
 impl Identity {
@@ -109,14 +115,12 @@ impl Identity {
                 ..Identity::default()
             };
         }
-        let link = meta.is_symlink();
         Identity {
             device,
             inode,
             changed: (meta.ctime(), meta.ctime_nsec()),
             size: meta.len(),
-            target: std::fs::read_link(path).ok().filter(|_| link),
-            leads: link.then(|| path.canonicalize().ok()).flatten(),
+            target: std::fs::read_link(path).ok(),
         }
     }
 }
@@ -152,7 +156,16 @@ fn search_since(
     }
     found.env_files.sort();
     found.env_files.dedup();
-    found.orphaned = links::orphaned();
+    let closed: std::collections::HashSet<&PathBuf> = found.env_files.iter().collect();
+    found
+        .links
+        .retain(|link| !(link.secret && closed.contains(&link.real)));
+    // Another project's say nothing here.
+    let tops = std::iter::once(root).chain(beside.iter().map(PathBuf::as_path));
+    found.under_way = UnderWay::links()
+        .into_iter()
+        .filter(|link| tops.clone().any(|top| link.name.starts_with(top)))
+        .collect();
     found
 }
 
@@ -264,6 +277,11 @@ pub struct Watch {
     quarantine: PathBuf,
     /// All a command that only reads writes ([`super::Policy::reading`]): what appears elsewhere is another's.
     only_in: Option<Vec<PathBuf>>,
+    /// The folders a command writes in.
+    #[cfg(target_os = "linux")]
+    places: Vec<PathBuf>,
+    /// The links it was started over, for those that start beside it.
+    links: Option<UnderWay>,
 }
 
 impl Watch {
@@ -281,6 +299,7 @@ impl Watch {
             super::watcher::Watcher::start(rules, folders, policy.quarantine.join(held_name()))
         };
         Watch {
+            links: UnderWay::over(&before.links),
             before: Some(before),
             #[cfg(target_os = "linux")]
             watcher,
@@ -288,6 +307,8 @@ impl Watch {
             beside: policy.beside.clone(),
             git_dirs: policy.git_dirs.clone(),
             quarantine: policy.quarantine.clone(),
+            #[cfg(target_os = "linux")]
+            places: policy.roots().chain(&policy.writable).cloned().collect(),
             only_in,
         }
     }
@@ -304,9 +325,21 @@ impl Watch {
         if let Some(watcher) = self.watcher.take() {
             notes.extend(watcher.stop());
         }
+        let held = self.quarantine.join(held_name());
+        #[cfg(target_os = "linux")]
+        notes.extend(links::put_back(
+            &before.links,
+            |path| {
+                let mut places = self.places.iter();
+                places.any(|place| path.starts_with(place)) && may_write(&self.only_in, path)
+            },
+            &held,
+        ));
         let after = search_since(&self.root, &self.beside, &self.git_dirs, Some(&before));
-        links::settle(&before.links, &after.links);
+        // As they are again: whoever starts now finds them by its own search.
+        self.links = None;
         let mut made = appeared(&before, &after);
+        made.extend(links::made(&before, &after));
         // A folder the command made unlistable hides what it holds: moved away whole (security audit 2026-11-04),
         // its owner's rights given back first — a folder without them cannot change its parent.
         for dir in after
@@ -336,7 +369,6 @@ impl Watch {
             ));
         }
         if !made.is_empty() {
-            let held = self.quarantine.join(held_name());
             for (path, moved) in quarantine(&made, &held) {
                 notes.push_str(&match moved {
                     Ok(to) => format!(
@@ -411,7 +443,7 @@ fn guard(found: &mut Found, path: PathBuf, writable: bool) {
         let id = Identity::of(&path, &meta);
         // Where a git folder's link leads is a git folder, held as those are.
         if meta.is_symlink() && !writable {
-            found.links.extend(Link::at(&path, false, id.clone()));
+            found.links.extend(Link::at(&path, false));
         }
         let writable = writable && meta.is_dir();
         found.guarded.insert(path, Guard { id, writable });
@@ -427,22 +459,16 @@ pub(super) fn is_env(name: &str) -> bool {
         || name.starts_with(".envrc.")
 }
 
-/// Notes the secret `.env` link `path` in the folder `top`. One to a folder (`ln -s /usr .env`) is no secret, and
-/// neither is one to a program outside `top`.
+/// Notes the secret `.env` link `path` in the folder `top`, one that leads nowhere yet too. One to a folder
+/// (`ln -s /usr .env`) is no secret, and neither is one to a program outside `top`.
 fn linked_env(top: &Path, path: &Path, found: &mut Found) {
     use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    let id = Identity::of(path, &meta);
-    if links::is_a_commands(&id) {
-        return;
-    }
-    let link = Link::at(path, true, id).filter(|link| {
-        std::fs::metadata(&link.real).is_ok_and(|meta| {
-            let program = meta.permissions().mode() & 0o111 != 0;
-            meta.is_file() && (link.real.starts_with(top) || !program)
-        })
+    let link = Link::at(path, true).filter(|link| {
+        !link.there
+            || std::fs::metadata(&link.real).is_ok_and(|meta| {
+                let program = meta.permissions().mode() & 0o111 != 0;
+                meta.is_file() && (link.real.starts_with(top) || !program)
+            })
     });
     found.links.extend(link);
 }
@@ -488,6 +514,9 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, see
                 guard(found, path.clone(), true);
                 for part in JJ_RUNS {
                     guard(found, path.join(part), false);
+                    if kind.is_symlink() {
+                        found.links.extend(Link::at(&path.join(part), false));
+                    }
                 }
             }
             let protected = PROTECTED_IN_ROOT.contains(&lower.as_str());
@@ -831,9 +860,10 @@ mod tests {
         ] {
             std::fs::write(root.join(file), "").unwrap();
         }
-        // A link to a folder named so closes nothing; one to a file in the project closes that file.
+        // A link to a folder named so closes nothing, one to a file closes that — which `.env` itself is already.
         std::os::unix::fs::symlink("/usr", root.join("a/.env.dir")).unwrap();
         std::os::unix::fs::symlink(root.join(".env"), root.join("a/b/.env")).unwrap();
+        std::os::unix::fs::symlink("environment", root.join("a/keys.env")).unwrap();
         let found = search(&root, &[], &[]);
         assert_eq!(
             found.env_files,
@@ -848,9 +878,12 @@ mod tests {
         let links: Vec<_> = found
             .links
             .iter()
-            .map(|link| (&link.hops, &link.real))
+            .map(|link| (&link.name, &link.real))
             .collect();
-        assert_eq!(links, [(&vec![root.join("a/b/.env")], &root.join(".env"))]);
+        assert_eq!(
+            links,
+            [(&root.join("a/keys.env"), &root.join("a/environment"))]
+        );
         assert!(found.complete);
         std::fs::remove_dir_all(root).unwrap();
     }

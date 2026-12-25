@@ -232,7 +232,7 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
         name(path, Mount::Write);
     }
     if policy.reads {
-        for path in &found.built {
+        for path in policy.built(found) {
             name(path, Mount::Write);
         }
     }
@@ -249,7 +249,8 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
         }
         name(path, if write { Mount::Write } else { Mount::Read });
     }
-    for path in policy.linked_names(found) {
+    // Only what is there: what a command makes where such a name leads is moved away after it.
+    for path in policy.linked_names(found).filter(|path| path.exists()) {
         name(path, Mount::Read);
     }
     if policy.git_read_only {
@@ -279,6 +280,15 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
             .any(|hidden| hidden != root && root.starts_with(hidden))
         {
             mounts.insert(root.clone(), own);
+        }
+    }
+    // A link itself is put back after the command (`links::put_back`): the folder it lies in stays where it is. Only
+    // where the command writes at all, or the mount would open what lies over it.
+    for hop in found.held_links().flat_map(|link| &link.hops) {
+        let folder = hop.path.parent().unwrap_or(&hop.path);
+        let over = folder.ancestors().find_map(|above| mounts.get(above));
+        if over == Some(&Mount::Write) && folder.is_dir() {
+            mounts.insert(folder.to_path_buf(), Mount::Write);
         }
     }
     mounts

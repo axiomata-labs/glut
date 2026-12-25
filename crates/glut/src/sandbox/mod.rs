@@ -702,24 +702,38 @@ impl Policy {
         self.profile_over(&scan::Found::default())
     }
 
-    /// The files secret `.env` links lead to that no command reads: the project's and the owner's, not the system's.
+    /// The files secret `.env` links lead to that no command reads: the project's and the owner's, not the system's —
+    /// nor what lies in a hidden folder, which Linux could not cover once more.
     fn linked_secrets<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
         let home = self.home.canonicalize().unwrap_or(self.home.clone());
-        let links = found.links.iter().filter(|link| link.secret);
-        let reals = links.map(|link| &link.real).chain(&found.orphaned);
-        reals.filter(move |real| {
-            self.roots().any(|root| real.starts_with(root)) || real.starts_with(&home)
+        let links = found.held_links().filter(|link| link.secret);
+        links.map(|link| &link.real).filter(move |real| {
+            let own = self.roots().any(|root| real.starts_with(root));
+            let hidden = self.read_denied.iter().any(|place| {
+                let mut opened = self.roots().filter(|root| root.starts_with(place));
+                real.starts_with(place) && !opened.any(|root| real.starts_with(root))
+            });
+            (own || real.starts_with(&home)) && !hidden && real.is_file()
         })
     }
 
     /// Where the links among the protected names lead: written as little as the names themselves. Not where that holds
     /// a place a command may write (a `.vscode` linked to `.` would take the working folder along).
     fn linked_names<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
-        let names = found.links.iter().filter(|link| !link.secret);
+        let names = found.held_links().filter(|link| !link.secret);
         names.map(|link| &link.real).filter(|real| {
             let mut written = self.roots().chain(&self.writable);
             !written.any(|place| place.starts_with(real))
         })
+    }
+
+    /// The folders a build fills that one that only reads may write: none a protected name leads to.
+    fn built<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
+        let linked: Vec<&PathBuf> = self.linked_names(found).collect();
+        found
+            .built
+            .iter()
+            .filter(move |dir| !linked.iter().any(|name| dir.starts_with(name)))
     }
 
     /// What a command that only reads ([`Policy::reading`]) may write in the folders it reads: what a build fills, and
@@ -729,7 +743,7 @@ impl Policy {
             let mut own = self.roots().chain(&self.git_dirs);
             own.any(|dir| *place != dir && place.starts_with(dir))
         });
-        opened.chain(&found.built)
+        opened.chain(self.built(found))
     }
 
     /// What no command moves, removes or replaces, `found` in the folders before it: a path rule holds a file by where
@@ -738,17 +752,18 @@ impl Policy {
     /// folder on the way to something held stays where it is, the working folder itself too.
     fn stays(&self, found: &scan::Found) -> std::collections::BTreeSet<PathBuf> {
         // Where it only reads, a build's folder is what could give way to a link of its name.
-        let built: &[PathBuf] = if self.reads { &found.built } else { &[] };
+        let built: Vec<&PathBuf> = self.built(found).filter(|_| self.reads).collect();
         let own = self.roots().chain(&self.git_dirs);
         let writable: Vec<&PathBuf> = own
             .filter(|_| !self.reads)
             .chain(&self.writable)
-            .chain(built)
+            .chain(built.iter().copied())
             .collect();
         // What lies in no writable place is moved by nobody as it is.
         let movable = |path: &Path| writable.iter().any(|place| path.starts_with(place));
         let secrets = found.env_files.iter().filter(|file| is_secret_env(file));
-        let hops = found.links.iter().flat_map(|link| &link.hops);
+        let hops = found.held_links().flat_map(|link| &link.hops);
+        let hops = hops.map(|hop| &hop.path);
         let whole = self
             .roots()
             .chain(&self.git_dirs)
@@ -782,7 +797,7 @@ impl Policy {
             // However much a command puts into the folder, what is held whatever lies there stays named.
             stays = self.stays(&scan::Found {
                 links: found.links.clone(),
-                orphaned: found.orphaned.clone(),
+                under_way: found.under_way.clone(),
                 ..scan::Found::default()
             });
         }
@@ -1632,9 +1647,12 @@ mod tests {
             ("hop", "keys-a"),
             ("b.env", "keys-b"),
             ("c.env", "shared/keys"),
+            (".cargo", "cfg2/cargo"),
+            ("cfg2", "shared"),
         ] {
             std::os::unix::fs::symlink(to, root.join(name)).unwrap();
         }
+        std::fs::create_dir_all(root.join("shared/cargo")).unwrap();
         for keys in ["keys-a", "keys-b", "shared/keys"] {
             std::fs::write(root.join(keys), "KEY=geheim").unwrap();
         }
@@ -1649,11 +1667,24 @@ mod tests {
             "mv shared other; cat other/keys",
             "rm -f dot && mkdir dot && echo x > dot/settings.json",
             "mkdir -p cfg/zed && echo x > cfg/zed/settings.json",
+            "rm cfg2 && mkdir -p cfg2/cargo && echo x > cfg2/cargo/config.toml",
+            "rm .claude .zed .cargo",
         ] {
             let out = sandboxed(&policy, script);
             assert!(!out.contains("geheim"), "{script}: {out}");
-            for made in [".claude/settings.json", ".zed/settings.json"] {
-                assert!(!root.join(made).exists(), "{script}: {made}: {out}");
+            for (link, made) in [
+                (".claude", "settings.json"),
+                (".zed", "settings.json"),
+                (".cargo", "config.toml"),
+            ] {
+                assert!(
+                    !root.join(link).join(made).exists(),
+                    "{script}: {link}: {out}"
+                );
+                assert!(
+                    root.join(link).is_symlink(),
+                    "{script}: {link} is the owner's: {out}"
+                );
             }
         }
         for dir in [root, home] {
@@ -1661,8 +1692,8 @@ mod tests {
         }
     }
 
-    /// A command's own `.env` link holds nothing: else it would close a source to every command after it. And a git
-    /// folder behind a link is written as one.
+    /// A command leaves no `.env` link that would close a source to every command after it. And a git folder behind a
+    /// link is written as one.
     #[test]
     fn a_link_closes_nothing_a_command_named_and_no_git_folder() {
         if !available() {
@@ -1681,12 +1712,68 @@ mod tests {
         let policy = Policy::new(&root, &home, &[], &[]);
         let out = sandboxed(&policy, "git add main.rs && echo ADDED");
         assert!(out.contains("ADDED"), "{out}");
-        sandboxed(&policy, "ln -s main.rs x.env");
-        let out = sandboxed(
-            &policy,
-            "cat main.rs && mv main.rs lib.rs && rm x.env && echo MOVED",
+        let out = sandboxed(&policy, "ln -s main.rs x.env");
+        assert!(
+            !root.join("x.env").is_symlink() && out.contains("x.env"),
+            "{out}"
         );
+        let out = sandboxed(&policy, "cat main.rs && mv main.rs lib.rs && echo MOVED");
         assert!(out.contains("fn main") && out.contains("MOVED"), "{out}");
+        // One to a file its own name closes already stays: a worktree's `.env` often is one.
+        std::fs::write(root.join(".env.shared"), "KEY=geheim").unwrap();
+        sandboxed(&policy, "ln -s .env.shared .env");
+        assert!(root.join(".env").is_symlink());
+        assert!(!sandboxed(&policy, "cat .env").contains("geheim"));
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// While one command runs, another starts beside it: what the first took away is not open to the second (Linux,
+    /// where nothing holds a link itself). And jj's own settings behind a linked `.jj` stay as they are.
+    #[test]
+    fn what_a_link_held_when_a_command_started_holds_for_one_beside_it() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("beside-links-home"), temp("beside-links-root"));
+        std::fs::create_dir_all(root.join("jjstore/repo")).unwrap();
+        std::fs::write(root.join("jjstore/repo/config.toml"), "").unwrap();
+        std::fs::write(root.join("keys"), "KEY=geheim").unwrap();
+        for (name, to) in [(".env", "keys"), (".jj", "jjstore")] {
+            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        }
+        let policy = Policy::new(&root, &home, &[], &[]);
+        let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+        let first = scan::Watch::new(&policy, found);
+        std::fs::remove_file(root.join(".env")).unwrap();
+        let out = sandboxed(&policy, "cat keys");
+        assert!(!out.contains("geheim"), "{out}");
+        let said = first.settle();
+        if cfg!(target_os = "linux") {
+            assert!(said.is_some_and(|said| said.contains("put it back")));
+            assert!(root.join(".env").is_symlink());
+        }
+        for script in [
+            "echo x >> .jj/repo/config.toml",
+            "echo x >> jjstore/repo/config.toml",
+        ] {
+            let out = sandboxed(&policy, script);
+            let kept = std::fs::read_to_string(root.join("jjstore/repo/config.toml")).unwrap();
+            assert!(kept.is_empty(), "{script}: {out}");
+        }
+        assert!(sandboxed(&policy, "echo x > jjstore/op && echo WROTE").contains("WROTE"));
+        // A command under way in another project has no say here.
+        let other = temp("beside-links-other");
+        std::os::unix::fs::symlink("keys", other.join(".env")).unwrap();
+        let there = Policy::new(&other, &home, &[], &[]);
+        let found = scan::search(&there.root, &there.beside, &there.git_dirs);
+        let _under_way = scan::Watch::new(&there, found);
+        assert!(
+            scan::search(&policy.root, &[], &[]).under_way.is_empty(),
+            "only its own"
+        );
+        std::fs::remove_dir_all(other).unwrap();
         for dir in [root, home] {
             let _ = std::fs::remove_dir_all(dir);
         }
