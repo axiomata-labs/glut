@@ -510,6 +510,10 @@ fn window_in_list(list: &Value, model: &str) -> Option<u32> {
         .filter(|tokens| *tokens > 0)
 }
 
+/// How the root of a test's model server ends that answers many calls at once, as a provider's does.
+#[cfg(feature = "testing")]
+pub const TESTS_MANY: &str = "/many";
+
 /// A model behind an OpenAI-compatible chat API.
 #[derive(Debug, Clone)]
 pub struct OpenAiCompat {
@@ -671,6 +675,10 @@ impl ChatModel for OpenAiCompat {
     }
 
     fn one_at_a_time(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if self.endpoint.base_url.ends_with(TESTS_MANY) {
+            return false;
+        }
         // Plain HTTP reaches this machine or the network it stands in: a server of the owner's, not a provider's.
         !self.endpoint.base_url.starts_with("https://")
     }

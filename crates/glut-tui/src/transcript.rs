@@ -5,8 +5,8 @@
 //! A subagent (`task`, T18) is a tile in its parent's stream — its task, its live line, its calls and tokens — and
 //! keeps a stream of its own that the owner opens as a view; a subagent's subagents are tiles in that stream.
 
-use glut::Event;
 use glut::model::Role;
+use glut::{Event, background};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -135,6 +135,9 @@ pub struct Agent {
     /// When it started and ended, as this window saw it (T69): a stream read back from a kept session saw neither.
     started: Option<std::time::Instant>,
     ended: Option<std::time::Instant>,
+    /// Its number where it runs beside the turns (#135): its call is answered before it ends, and a turn's end is not
+    /// its own.
+    pub beside: Option<u64>,
 }
 
 impl Agent {
@@ -161,6 +164,19 @@ impl Agent {
     /// It ended: its time stops.
     fn end(&mut self) {
         self.ended.get_or_insert_with(std::time::Instant::now);
+    }
+
+    /// It came back, `answered` or not: what still ran inside it ended with it.
+    fn came_back(&mut self, answered: bool, answer: String) {
+        self.stream.settle();
+        self.live.clear();
+        self.end();
+        self.state = if answered {
+            ToolState::Done
+        } else {
+            ToolState::Failed
+        };
+        self.answer = answer;
     }
 
     /// Takes in one event the subagent reported (unwrapped once: its own events at depth 0, its subagents' still
@@ -335,6 +351,9 @@ impl Transcript {
             match message.role {
                 Role::User => {
                     if let Some(text) = &message.content {
+                        if let Some(told) = background::told_in(text) {
+                            self.came_back(told);
+                        }
                         self.push_spoken(text);
                         // Its images under the words, as they stood when it was sent (T46).
                         for image in &message.images {
@@ -365,6 +384,11 @@ impl Transcript {
                 Role::Tool => {
                     if let Some(id) = &message.tool_call_id {
                         let output = message.content.clone().unwrap_or_default();
+                        // A subagent that ran on: its call's answer says so, a later message what it found.
+                        if let Some(number) = background::runs_on_in(&output) {
+                            self.runs_beside(id, number);
+                            continue;
+                        }
                         self.take(&glut::Event::ToolResult {
                             turn: 0,
                             id: id.clone(),
@@ -383,7 +407,79 @@ impl Transcript {
             }
         }
         // A call whose answer the conversation does not hold was cut off — a subagent's tile too.
-        self.settle();
+        self.settle_all();
+    }
+
+    /// The subagent of the `task` call `id` runs beside the turns, as `number` (#135).
+    pub fn runs_beside(&mut self, id: &str, number: u64) {
+        if let Some(block) = self.tool(id)
+            && let Kind::Agent(agent) = &mut block.kind
+        {
+            agent.beside = Some(number);
+        }
+    }
+
+    /// Whether the subagent of the `task` call `id`, the latest of that id, runs beside the turns, or did.
+    pub fn is_beside(&self, id: &str) -> bool {
+        let mut agents = self
+            .blocks
+            .iter()
+            .rev()
+            .filter_map(|block| match &block.kind {
+                Kind::Agent(agent) => Some(agent),
+                _ => None,
+            });
+        let agent = agents.find(|agent| agent.id == id);
+        agent.is_some_and(|agent| agent.beside.is_some())
+    }
+
+    /// The tile of the subagent that ran beside the turns as `number`.
+    fn beside(&mut self, number: u64) -> Option<&mut Block> {
+        self.blocks
+            .iter_mut()
+            .rev()
+            .find(|block| matches!(&block.kind, Kind::Agent(agent) if agent.beside == Some(number)))
+    }
+
+    /// A step of the subagent that runs beside the turns as `number`.
+    pub fn beside_did(&mut self, number: u64, event: &Event) {
+        if let Some(block) = self.beside(number)
+            && let Kind::Agent(agent) = &mut block.kind
+        {
+            agent.take(event);
+            block.touch();
+        }
+    }
+
+    /// The subagent that ran beside the turns as `number` came to its end, for `reason`.
+    pub fn beside_ended(
+        &mut self,
+        number: u64,
+        reason: glut::FinishReason,
+        answer: Option<String>,
+    ) {
+        let answered = reason == glut::FinishReason::Answered;
+        // As a call that waited for one says it.
+        let answer = answer.unwrap_or_else(|| match answered {
+            true => String::new(),
+            false => format!("error: the subagent stopped without answering: {reason:?}"),
+        });
+        if let Some(block) = self.beside(number)
+            && let Kind::Agent(agent) = &mut block.kind
+        {
+            agent.came_back(answered, answer);
+            block.touch();
+        }
+    }
+
+    /// What a kept conversation tells of a subagent that ran beside its turns, in its tile.
+    fn came_back(&mut self, told: background::Told) {
+        if let Some(block) = self.beside(told.number)
+            && let Kind::Agent(agent) = &mut block.kind
+        {
+            agent.came_back(told.answered, told.text.unwrap_or_default());
+            block.touch();
+        }
     }
 
     /// The images a tool's answer showed (T46), under its call — once, when the turn's conversation is back. Returns
@@ -503,6 +599,7 @@ impl Transcript {
                         named: agent.is_some(),
                         started: Some(std::time::Instant::now()),
                         ended: None,
+                        beside: None,
                     })));
                     return;
                 }
@@ -566,6 +663,8 @@ impl Transcript {
             Event::ToolResult { id, ok, output, .. } => {
                 if let Some(block) = self.tool(id) {
                     let kept = match &mut block.kind {
+                        // One beside the turn is told of by its own end.
+                        Kind::Agent(agent) if agent.beside.is_some() => None,
                         Kind::Tool {
                             state,
                             output: kept,
@@ -624,7 +723,7 @@ impl Transcript {
             .iter_mut()
             .rev()
             .find(|block| match (&block.kind, task) {
-                (Kind::Agent(agent), Some(task)) => agent.id == task,
+                (Kind::Agent(agent), Some(task)) => agent.id == task && agent.beside.is_none(),
                 (Kind::Agent(agent), None) => agent.state == ToolState::Running,
                 _ => false,
             })
@@ -807,8 +906,17 @@ impl Transcript {
         }
     }
 
-    /// The turn ended: whatever still runs or streams is settled.
+    /// The turn ended: whatever still runs or streams is settled, but for the subagents beside it.
     pub fn settle(&mut self) {
+        self.settles(false);
+    }
+
+    /// The session ended, or one is read back: nothing runs any more.
+    pub fn settle_all(&mut self) {
+        self.settles(true);
+    }
+
+    fn settles(&mut self, all: bool) {
         self.close_answer();
         self.close_thinking();
         for block in &mut self.blocks {
@@ -817,7 +925,9 @@ impl Transcript {
                     *state = ToolState::Failed;
                     block.touch();
                 }
-                Kind::Agent(agent) if agent.state == ToolState::Running => {
+                Kind::Agent(agent)
+                    if agent.state == ToolState::Running && (all || agent.beside.is_none()) =>
+                {
                     agent.state = ToolState::Failed;
                     agent.stream.settle();
                     agent.live.clear();

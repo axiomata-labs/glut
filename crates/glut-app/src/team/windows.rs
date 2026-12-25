@@ -227,7 +227,7 @@ impl Team {
                 .iter()
                 .map(|agent| Place {
                     folder: agent.cwd().to_path_buf(),
-                    works: agent.stands().works,
+                    works: super::at_work(&**agent),
                 })
                 .collect(),
         }
@@ -547,7 +547,7 @@ fn seat_of(agent: &mut dyn Agent, address: String) -> Seat {
         model: agent.engine().model_name().to_owned(),
         mode: agent.mode().name().to_owned(),
         role: agent.role().map(str::to_owned),
-        works: agent.stands().works,
+        works: super::at_work(agent),
         branch: branch.as_deref().and_then(sessions::branch_field),
         doing: agent.parts().pane_link.doing(),
         tree: tree.map(|tree| tree.display().to_string()),

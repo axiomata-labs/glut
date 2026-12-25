@@ -7,6 +7,18 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Added
 
+- **Subagents work in the background.** Glut gives a subagent its task and goes on with you: you can write, ask or let
+  it work meanwhile. What a subagent finds comes back by itself — into the answer under way, or, where none runs, Glut
+  goes on with it on its own, those that come back together in one go. A quiet line under the input says how many are
+  at work and whether one of them needs you; the Agents tab (⌃X A) shows them, `x` stops one, `X` or `/agents stop`
+  all. ⎋ stops the answer alone. Up to three work at once, more wait their turn; a question of theirs names who asks,
+  and only that one waits for it. Whoever has nothing else to do still waits for the answer, until you write. What they
+  use counts to the session and its `/budget`. A subagent's time stands still while it waits for your answer. Before
+  Glut or a pane closes, or `/clear`, another session or a rewind ends one, Glut says who still works and what nobody
+  read yet, and asks; a session opened again tells its model whom it lost. Such a subagent only reads: it runs tests
+  and builds, but changes no file of yours; one that is to change files works within the turn, as before. In the
+  terminal for now; `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they
+  did.
 - **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
   viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
   kept up to date while the run works, so one ended by a time limit still has its steps.
@@ -218,11 +230,12 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   many may start counts from there), asks what subagents spent that no `background::Ended` told yet
   (`Background::outstanding`, a `background::Spent`), and keeps `Background::kept` (`background::{Kept, Started}`) with
   the conversation, so that `Background::reopened` goes on with it. New beside them: `background::RETURNED` and
-  `Inbox::arrived`. Without it — `glut run`, plans, loops, local models — nothing changes; no program of Glut's uses it
-  yet. Such a subagent only reads in the folder: it is offered no tool that changes a file, and its commands run in a
-  sandbox that keeps the project as it is but for what a build fills (`target`, `node_modules/.cache` …), so tests and
-  builds work. One that has to change files gets `edits` and runs within the turn, as does every one where commands run
-  in no sandbox. `Tool::keeps_from_readers` is new, with an answer of its own for every tool there is.
+  `Inbox::arrived`; `background::told_in` and `runs_on_in` read a kept conversation back. Without it — `glut run`,
+  plans, loops, local models — nothing changes. Such a subagent only reads in the folder: it is offered no tool that
+  changes a file and none of an MCP server's, and its commands run in a sandbox that keeps the project as it is but for
+  what a build fills (`target`, `node_modules/.cache` …), so tests and builds work. One that has to change files or call
+  an MCP server gets `edits` and runs within the turn, as does every one where commands run in no sandbox.
+  `Tool::keeps_from_readers` is new, with an answer of its own for every tool there is.
 - **The word that a folder is gone reaches the model again**: a command whose folder was deleted runs in the project's,
   and the note on it was lost wherever a gate judged the command first.
 

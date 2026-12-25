@@ -1564,6 +1564,7 @@ impl Live {
             // Set in the terminal, it holds here as well.
             budget: self.kept.budget,
             spent: self.kept.spent(),
+            beside: None,
         };
         self.works_on = Some((prompt.clone(), images.clone()));
         let cancel = Cancel::new();

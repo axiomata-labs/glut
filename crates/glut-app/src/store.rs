@@ -62,6 +62,9 @@ pub struct Session {
     /// The task list as the last turn left it (T81): a session opened again goes on with it, as a next turn does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<glut::planning::TodoItem>,
+    /// The subagents beside its turns whose end its model was not told yet (#135): opened again, it is.
+    #[serde(default, skip_serializing_if = "is_nothing")]
+    pub beside: glut::background::Kept,
     /// The name the owner gave its window among the Glut windows of the machine (T83, `/name`): it comes back with
     /// the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +73,10 @@ pub struct Session {
     /// branch asks once whether its files come back; answered, it is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_files: Option<String>,
+}
+
+fn is_nothing(kept: &glut::background::Kept) -> bool {
+    *kept == glut::background::Kept::default()
 }
 
 /// Where and when a kept session worked, without what it said (T44).
@@ -136,6 +143,7 @@ impl Session {
             marks: Vec::new(),
             parent: None,
             todos: Vec::new(),
+            beside: glut::background::Kept::default(),
             window: None,
             branch_files: None,
         }
@@ -186,6 +194,7 @@ impl Session {
         copy.conversation.clone_from(&self.conversation);
         copy.marks.clone_from(&self.marks);
         copy.todos.clone_from(&self.todos);
+        copy.beside.clone_from(&self.beside);
         copy
     }
 

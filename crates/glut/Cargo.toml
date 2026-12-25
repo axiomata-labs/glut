@@ -15,6 +15,9 @@ categories = ["development-tools", "command-line-utilities"]
 # T87: the secrets file read on macOS too (crates/glut/src/providers/secrets.rs `FILE_ALLOWED`) — the owner's builds
 # while Glut is developed (scripts/install-dev.sh, the bench); a build that goes to others keeps the Keychain alone.
 dev-keys = []
+# For the tests of the crates around this one alone: a model server of a test's counts as a provider's
+# (`model::TESTS_MANY`).
+testing = []
 
 [dependencies]
 # The guarded file service the file tools go through, shared with the other Axiomata apps (Axiomata-Foundation).

@@ -27,6 +27,12 @@ pub enum Unanswered {
     Refused,
     /// The turn before it ended without finishing: what waited behind it waits for the owner now.
     Unfinished,
+    /// The subagents its answer hung on (#135) were stopped, and no turn follows.
+    Stopped,
+    /// The budget there is spent: no turn takes up what they answered.
+    Budget,
+    /// Its turn is over, and the agent took up something else before its subagents were back.
+    Elsewhere,
 }
 
 impl Unanswered {
@@ -36,6 +42,13 @@ impl Unanswered {
             Unanswered::SetAside => "the owner there set the request aside",
             Unanswered::Refused => "the turn it started was refused",
             Unanswered::Unfinished => "its turn before yours ended unfinished",
+            Unanswered::Stopped => "the subagents it was waiting for were stopped",
+            Unanswered::Budget => {
+                "the budget there is spent, and what its subagents found was not taken up"
+            }
+            Unanswered::Elsewhere => {
+                "it was given something else before its subagents were back; ask again if you still need it"
+            }
         }
     }
 
@@ -45,6 +58,9 @@ impl Unanswered {
             Unanswered::SetAside => tr!(silent_aside),
             Unanswered::Refused => tr!(silent_refused),
             Unanswered::Unfinished => tr!(silent_unfinished),
+            Unanswered::Stopped => tr!(silent_stopped),
+            Unanswered::Budget => tr!(silent_budget),
+            Unanswered::Elsewhere => tr!(silent_elsewhere),
         }
     }
 }

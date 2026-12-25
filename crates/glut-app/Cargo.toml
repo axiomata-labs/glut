@@ -16,7 +16,7 @@ categories = ["development-tools"]
 dev-keys = ["glut/dev-keys"]
 # What another crate's tests need of this one's (a session's parts made for a test, the catalogs' checks); never on in
 # a build for others.
-testing = ["dep:sha2"]
+testing = ["dep:sha2", "glut/testing"]
 
 [dependencies]
 glut = { version = "0.3.0", path = "../glut" }
@@ -45,5 +45,5 @@ pulldown-cmark = { workspace = true, features = ["html"] }
 
 [dev-dependencies]
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.
-glut = { path = "../glut", features = ["dev-keys"] }
+glut = { path = "../glut", features = ["dev-keys", "testing"] }
 sha2.workspace = true

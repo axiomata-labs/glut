@@ -26,11 +26,12 @@ pub(crate) fn spec_beside(agents: &crate::agents::Catalog) -> ToolSpec {
     let description = "Start a subagent for a self-contained piece of work. It runs in its own context — yours \
                        stays clean — in the same folder; give it everything it needs in `prompt`, it sees nothing \
                        else. It works beside you and only reads: it searches, reads files and runs commands, tests \
-                       and builds, but changes no file of the project. The call returns at once, and the subagent's \
-                       final answer comes to you by itself, in a message of Glut's, when it is done. Until then go \
-                       on with work that does not need it, or end your turn: never guess or announce what it will \
-                       find, never poll or sleep for it. One that has to change files gets `edits`: you wait for it. \
-                       Independent parts go as several `task` calls in one reply: they run at once.";
+                       and builds, but changes no file of the project and calls no MCP server. The call returns at \
+                       once, and the subagent's final answer comes to you by itself, in a message of Glut's, when it \
+                       is done. Until then go on with work that does not need it, or end your turn: never guess or \
+                       announce what it will find, never poll or sleep for it. One that has to change files or call \
+                       an MCP server gets `edits`: you wait for it. Independent parts go as several `task` calls in \
+                       one reply: they run at once.";
     let mut parameters = plain_parameters();
     parameters["properties"]["wait"] = json!({
         "type": "boolean",
@@ -39,8 +40,8 @@ pub(crate) fn spec_beside(agents: &crate::agents::Catalog) -> ToolSpec {
     });
     parameters["properties"]["edits"] = json!({
         "type": "boolean",
-        "description": "The subagent has to change files: the call then returns with its answer once it is done. \
-                        Default false: it only reads."
+        "description": "The subagent has to change files or call an MCP server: the call then returns with its \
+                        answer once it is done. Default false: it only reads."
     });
     described(description, parameters, agents)
 }
@@ -50,13 +51,13 @@ pub(crate) fn waits(arguments: &Value) -> bool {
     says_yes(arguments, "wait").unwrap_or(false)
 }
 
-/// Whether a `task` call's subagent changes files, `agent` being the one it names: its word, else what the agent's own
+/// Whether a `task` call's subagent changes files or calls what may (an MCP server), `agent` being the one it names: its word, else what the agent's own
 /// file lets it do.
 pub(crate) fn edits(arguments: &Value, agent: Option<&crate::agents::Agent>) -> bool {
     says_yes(arguments, "edits").unwrap_or_else(|| {
         agent
             .and_then(|agent| agent.tools.as_ref())
-            .is_some_and(|rules| rules.iter().any(crate::permissions::Rule::lets_edit))
+            .is_some_and(|rules| rules.iter().any(crate::permissions::Rule::lets_change))
     })
 }
 
@@ -257,6 +258,10 @@ mod tests {
             edits(&json!({}), Some(&writer)) && !edits(&json!({"edits": false}), Some(&writer))
         );
         assert!(!edits(&json!({}), Some(&agent("tools: [Read, Bash]\n"))));
+        assert!(edits(
+            &json!({}),
+            Some(&agent("tools: [Read, mcp__docs]\n"))
+        ));
         assert!(!edits(&json!({}), Some(&agent(""))), "one with every tool");
     }
 

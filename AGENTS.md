@@ -150,8 +150,22 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   never outside the sandbox nor as a direct program. What a build fills is `sandbox/built.rs`, never where a held name
   leads. Where commands run in no sandbox (`Toolbox::sandboxes_commands`) none works beside the turn, and one with
   `edits` runs within it. Its loss check sees the last snapshot, sets nothing aside, and asks nothing about a file its
-  sandbox keeps from it (`Tool::keeps_from_readers`). MCP servers are the owner's programs and are judged as ever: what
-  one writes no sandbox holds.
+  sandbox keeps from it (`Tool::keeps_from_readers`). An MCP server is a program outside the sandbox, so none is called
+  there whatever it says of itself (`readOnlyHint`), and an agent whose file names one runs within the turn. It sees and
+  stops its own background jobs alone (`Job::is_ours`). Left as they are: the owner's hooks, a language server's own
+  files, and a host's own tool judged as `Access::Other`.
+- **A turn on what subagents brought is no word of the owner's** (#135, `crates/glut-app/src/beside.rs`,
+  `TurnInput::Returned`): only a surface whose `Host::beside` says so has a `Beside` per conversation, and it begins
+  that turn where `Beside::due_at` says when and nothing goes before it (`App::beside_due`: a question, a queue, a
+  loop, a spent budget) — after a turn that went wrong not until the owner speaks or another is back, or a failing
+  provider is asked for ever. `Beside::close` ends them; dropping it does not. A question outlives the turn where its
+  reply is still awaited: it may be a subagent's. A request (#142) stays open until the subagents of whoever answers it
+  are done (`team::Agent::goes_on`), and the owner's next word there is no answer to it (`Mail::answered`). Never two
+  books: a surface counts what they use from their `Event::Usage`. A subagent is known by its number, never its call's
+  id, which a provider gives again; what `Report::Beside` tells of a closed conversation (`Beside::talk`) is dropped.
+  Whatever takes the conversation from under them asks first (`App::asks_to_stop_beside`). In the library every limit
+  in time goes through `background::{time_is_up,is_time_up,time_left}`: a subagent's stands still while a card of its
+  own waits.
 - **A provider's key is bound to its host and never comes from `GLUT_API_KEY`** (`crates/glut/src/providers/`): providers live in `~/.glut/providers.json` (a file of their own — Glut rewrites it,
   never the owner's `settings.json`), keys in the Keychain or `~/.glut/credentials.json` (0600 from the first byte,
   `write_replacing`) under the account `<id>@<host>`, so a root changed in the file finds no key instead of sending

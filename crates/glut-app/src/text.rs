@@ -44,6 +44,16 @@ pub fn elapsed(time: Duration) -> String {
     }
 }
 
+/// Words read as a list: "a", "a and b", "a, b and c".
+pub fn listed(words: &[String]) -> String {
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            tr!(list_and, rest = rest.join(tr!(list_comma)), last = last)
+        }
+        _ => words.join(""),
+    }
+}
+
 /// `text` cut to `max` cells, with an ellipsis when it was longer.
 pub fn cut(text: &str, max: usize) -> String {
     if text.width() <= max {

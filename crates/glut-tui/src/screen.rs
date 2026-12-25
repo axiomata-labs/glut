@@ -252,7 +252,7 @@ async fn screen(
     let switching = panes.switch_to.is_some();
     let app = panes.active();
     if !app.welcoming() && !switching {
-        app.transcript.settle();
+        app.transcript.settle_all();
         let width = terminal::size().map_or(80, |(width, _)| width);
         let lines = app.stream_at(width);
         let tail = &lines[lines.len().saturating_sub(EXIT_LINES)..];
@@ -452,13 +452,16 @@ async fn run_loop(
             }
             // How the window stood, for the next `glut -c` (TUI9e).
             panes.keep_layout();
+            let mut subagents = tokio::task::JoinSet::new();
             for pane in &mut panes.list {
                 let app = &mut pane.app;
                 // A turn the host can go on with later is left to its journal when the terminal is gone.
                 if !(app.abandoned && app.parts.keep_lost_turns) {
-                    app.stop_turn();
+                    subagents.spawn(app.ends());
                 }
             }
+            // Theirs run on tasks of their own, which nothing else ends (#135).
+            subagents.join_all().await;
             return Ok(());
         }
         // F2: the mouse to the terminal (its own selection) and back — the screen's, so every pane's.
@@ -562,11 +565,15 @@ async fn run_loop(
             && panes
                 .list
                 .iter()
-                .any(|pane| pane.app.working() || pane.app.toast().is_some());
+                .any(|pane| pane.app.has_work() || pane.app.toast().is_some());
         // A notification gathering what comes in its five seconds goes once they are over (T53).
         let notify_due = panes.notifier.due();
         let notify_at =
             tokio::time::Instant::from_std(notify_due.unwrap_or_else(std::time::Instant::now));
+        // What subagents answered begins a turn a moment after they came back (#135).
+        let beside_due = panes.beside_due();
+        let beside_at =
+            tokio::time::Instant::from_std(beside_due.unwrap_or_else(std::time::Instant::now));
         // A loop's next round starts at its time, whatever else moves (T60a).
         let loop_due = panes.loop_due();
         let loop_at =
@@ -625,6 +632,7 @@ async fn run_loop(
             _ = second.tick(), if counting => {}
             _ = tokio::time::sleep_until(notify_at), if notify_due.is_some() => {}
             _ = tokio::time::sleep_until(loop_at), if loop_due.is_some() => {}
+            _ = tokio::time::sleep_until(beside_at), if beside_due.is_some() => {}
         }
         // What a pane asked for — a split, a close, the other pane — once its key or command is through.
         panes.settle(host);

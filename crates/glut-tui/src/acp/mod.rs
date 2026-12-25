@@ -1489,6 +1489,8 @@ async fn run_prompt(
             // Set in the terminal, it holds here as well.
             budget: kept.budget,
             spent: kept.spent(),
+            // An editor's turn ends with its answer: none begins by itself there, so it waits for its subagents.
+            beside: None,
         };
         let engine = live
             .engine

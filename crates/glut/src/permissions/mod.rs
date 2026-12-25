@@ -149,9 +149,9 @@ impl fmt::Debug for Rule {
 }
 
 impl Rule {
-    /// Whether it lets files be changed.
-    pub(crate) fn lets_edit(&self) -> bool {
-        self.kind == RuleKind::Edit
+    /// Whether it lets files be changed, or a call through that nothing holds to reading (an MCP server's).
+    pub(crate) fn lets_change(&self) -> bool {
+        matches!(self.kind, RuleKind::Edit | RuleKind::Mcp)
     }
 
     /// Reads a rule.
@@ -2154,6 +2154,7 @@ impl Gate {
             unsandboxed: false,
             note: None,
         };
+        let _waits = crate::background::waits_for_owner();
         let _one_at_a_time = self.asking.lock().await;
         let _shown = Shown::set(&self.asked_rename, rename.cloned());
         self.asker.ask(&request).await
@@ -2168,6 +2169,7 @@ impl Gate {
             return Reply::Decline;
         }
         asked.from = subagent().map(|(_, label)| label);
+        let _waits = crate::background::waits_for_owner();
         let _one_at_a_time = self.asking.lock().await;
         tokio::time::timeout(WAIT, self.asker.fill(&asked))
             .await
@@ -2388,6 +2390,7 @@ impl Gate {
                     unsandboxed,
                     note,
                 };
+                let _waits = crate::background::waits_for_owner();
                 let _one_at_a_time = match self.asking.try_lock() {
                     Ok(free) => free,
                     Err(_) => {

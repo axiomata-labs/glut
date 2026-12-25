@@ -1261,6 +1261,7 @@ async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
             lsp: parts.config.diagnostics,
             budget: None,
             spent: crate::budget::Spent::default(),
+            beside: None,
         },
         session::TurnInput::Message(prompt, Vec::new()),
         cancel,

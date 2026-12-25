@@ -12,6 +12,7 @@ pub mod texts;
 pub mod arena;
 pub mod ask;
 pub mod bench;
+pub mod beside;
 pub mod branch;
 pub mod btw;
 pub mod budget;

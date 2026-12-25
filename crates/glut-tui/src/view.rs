@@ -592,7 +592,20 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
     // the keys' row and a few rows of the stream.
     let room = input_height + ask_height + side_height + waiting.len() as u16 + LIVE_ROOM;
     let live = live_line(app, usize::from(area.width)).filter(|_| area.height >= room);
-    let [header, stream, side, ask, queue, live_row, input, keys] = Layout::vertical([
+    // Theirs needs one row more, the live line first.
+    let beside =
+        beside_line(app, usize::from(area.width)).filter(|_| area.height > room.saturating_add(1));
+    let [
+        header,
+        stream,
+        side,
+        ask,
+        queue,
+        live_row,
+        input,
+        beside_row,
+        keys,
+    ] = Layout::vertical([
         Constraint::Length(if chrome.alone() { 1 } else { 0 }),
         Constraint::Min(1),
         Constraint::Length(side_height),
@@ -600,9 +613,13 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
         Constraint::Length(waiting.len() as u16),
         Constraint::Length(u16::from(live.is_some())),
         Constraint::Length(input_height),
+        Constraint::Length(u16::from(beside.is_some())),
         Constraint::Length(1),
     ])
     .areas(area);
+    if let Some(beside) = beside {
+        frame.render_widget(Paragraph::new(beside), beside_row);
+    }
     if !waiting.is_empty() {
         frame.render_widget(Paragraph::new(waiting), queue);
     }
@@ -1081,6 +1098,30 @@ fn waiting_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 /// The rows a pane keeps beside its input, its card, its panel and its queue before the live line shows (T75): the
 /// header, the keys' row, the line itself and three of the stream.
 const LIVE_ROOM: u16 = 6;
+
+/// The subagents at work beside the turns (#135), quietly under the input: how many, whether one of them asks, and
+/// where they are seen. `None` while none works.
+fn beside_line(app: &App, width: usize) -> Option<Line<'static>> {
+    let at_work = app.at_work_beside().len();
+    if at_work == 0 {
+        return None;
+    }
+    let quiet = theme::quiet();
+    let mut spans = vec![Span::styled(
+        format!("  ⬡ {}", crate::texts::t().beside_count.of(at_work as u64)),
+        quiet,
+    )];
+    if app.subagent_asks() {
+        spans.push(Span::styled(" · ", quiet));
+        spans.push(Span::styled(tr!(beside_needs), theme::glow()));
+    }
+    let hint = Span::styled(format!(" · {}", tr!(beside_hint)), quiet);
+    let taken: usize = spans.iter().map(Span::width).sum();
+    if taken + hint.width() <= width {
+        spans.push(hint);
+    }
+    Some(Line::from(spans))
+}
 
 /// The live line of the turn under way (T75): above the input while Glut works, `None` at rest.
 fn live_line(app: &App, width: usize) -> Option<Line<'static>> {

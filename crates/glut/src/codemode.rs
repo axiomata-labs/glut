@@ -21,7 +21,6 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use rquickjs::context::intrinsic;
 use rquickjs::prelude::Async;
@@ -151,12 +150,13 @@ pub(crate) type Kept = Arc<Mutex<HashMap<String, String>>>;
 pub(crate) struct Interrupt {
     pub stop: Arc<AtomicBool>,
     pub cancelled: Box<dyn Fn() -> bool + Send + Sync>,
-    pub deadline: Instant,
+    /// Whether the run's time is up.
+    pub up: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Interrupt {
     fn over(&self) -> bool {
-        self.stop.load(Ordering::SeqCst) || (self.cancelled)() || Instant::now() >= self.deadline
+        self.stop.load(Ordering::SeqCst) || (self.cancelled)() || (self.up)()
     }
 }
 
@@ -761,6 +761,8 @@ pub(crate) fn bounded(text: String, store: &ResultStore) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -789,11 +791,16 @@ mod tests {
         }
     }
 
+    fn up_in(left: std::time::Duration) -> Box<dyn Fn() -> bool + Send + Sync> {
+        let until = Instant::now() + left;
+        Box::new(move || Instant::now() >= until)
+    }
+
     fn interrupt() -> Interrupt {
         Interrupt {
             stop: Arc::default(),
             cancelled: Box::new(|| false),
-            deadline: Instant::now() + std::time::Duration::from_secs(30),
+            up: up_in(std::time::Duration::from_secs(30)),
         }
     }
 
@@ -931,7 +938,7 @@ mod tests {
             Interrupt {
                 stop: Arc::default(),
                 cancelled: Box::new(|| false),
-                deadline: Instant::now() + std::time::Duration::from_millis(200),
+                up: up_in(std::time::Duration::from_millis(200)),
             },
             tx,
         )
@@ -954,7 +961,7 @@ mod tests {
             Interrupt {
                 stop: Arc::default(),
                 cancelled: Box::new(|| false),
-                deadline: Instant::now() + std::time::Duration::from_millis(200),
+                up: up_in(std::time::Duration::from_millis(200)),
             },
             tx,
         )
@@ -977,7 +984,7 @@ mod tests {
             let interrupt = Interrupt {
                 stop: Arc::default(),
                 cancelled: Box::new(|| false),
-                deadline: Instant::now() + std::time::Duration::from_millis(200),
+                up: up_in(std::time::Duration::from_millis(200)),
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

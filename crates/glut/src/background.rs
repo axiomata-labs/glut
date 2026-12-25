@@ -19,9 +19,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Notify, Semaphore, oneshot};
+use tokio::time::Instant;
 
 use crate::config::Prices;
 use crate::event::{EventSink, FinishReason};
@@ -175,6 +177,20 @@ impl Background {
             let numbers = kept.unanswered.iter().map(|started| started.number);
             book.last = numbers.fold(kept.last, u64::max).min(MOST_KEPT);
             book.back = kept.unanswered.into_iter().map(Returned::lost).collect();
+        }
+        background
+    }
+
+    /// [`Self::reopened`] for a conversation that goes on from an earlier place of this one: what one of those `kept`
+    /// names answered already is still handed on.
+    pub fn rewound(&self, host: Arc<dyn SubagentHost>, kept: Kept) -> Self {
+        let background = Self::reopened(host, kept);
+        let mine = self.back();
+        for lost in &mut background.shared.book().back {
+            let number = lost.started.number;
+            if let Some(back) = mine.iter().find(|back| back.started.number == number) {
+                *lost = back.clone();
+            }
         }
         background
     }
@@ -385,8 +401,8 @@ impl Subagent {
     /// it failed.
     pub async fn run<M: ChatModel>(
         self,
-        model: Arc<M>,
-        tools: Arc<Toolbox>,
+        model: &M,
+        tools: &Toolbox,
         sink: &mut dyn EventSink,
     ) -> Ended {
         let Subagent {
@@ -409,8 +425,8 @@ impl Subagent {
                 &order,
                 &apart,
                 &shared.group,
-                model.as_ref(),
-                &tools,
+                model,
+                tools,
                 turn,
                 sink,
                 &cancel,
@@ -635,7 +651,7 @@ fn runs_on(started: &Started, let_go: Option<LetGo>) -> String {
         Some(LetGo::Stopped) | None => "",
     };
     format!(
-        "Subagent {number} (\"{label}\") runs on its own now. {why}Its answer comes to you by itself, in a message of \
+        "Subagent {number} (\"{label}\"){RUNS_ON} {why}Its answer comes to you by itself, in a message of \
          Glut's, as soon as it is done; until then you do not know what it found. Never guess it, announce it or wait \
          for it with a command. Go on with work that does not need it, or end your turn."
     )
@@ -654,10 +670,53 @@ pub(crate) struct Returned {
 /// How every message about a subagent that came back begins ([`Returned::who`]).
 const WHO: &str = "[glut] Subagent ";
 
+/// What the answer to a `task` call says of a subagent that runs on, behind its name ([`runs_on`]).
+const RUNS_ON: &str = " runs on its own now.";
+
 /// Whether `message`, one of the user's side, tells of a subagent that came back: it may hold a model's words, which no
 /// summary may take for the owner's. Taken for one wrongly, a message is only fenced and kept.
 pub(crate) fn is_word(message: &str) -> bool {
     message.starts_with(WHO)
+}
+
+/// What a message in a conversation read back tells of a subagent that ran beside its turns ([`told_in`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub number: u64,
+    /// It came to its end; `false`: it was stopped, failed, or went with its process.
+    pub answered: bool,
+    /// Its words, as its model read them.
+    pub text: Option<String>,
+}
+
+/// The number of the subagent that ran on beside its turn, from the `result` of the `task` call that asked for it: a
+/// screen that shows a kept conversation takes that result for no answer.
+pub fn runs_on_in(result: &str) -> Option<u64> {
+    let (number, rest) = numbered(result.strip_prefix(WHO.strip_prefix("[glut] ")?)?)?;
+    rest.starts_with(RUNS_ON).then_some(number)
+}
+
+/// What `message`, one of the user's side of a kept conversation, tells of a subagent that came back; `None` where it
+/// tells of none.
+pub fn told_in(message: &str) -> Option<Told> {
+    let (number, rest) = numbered(message.strip_prefix(WHO)?)?;
+    // No `<` of the answer's own stands between the tags ([`Returned::message`]).
+    let text = rest
+        .split_once(&format!("\n<subagent number=\"{number}\">\n"))
+        .and_then(|(_, text)| text.split_once("\n</subagent>"))
+        .map(|(text, _)| text.replace("&lt;", "<"));
+    Some(Told {
+        number,
+        answered: rest.starts_with(" is done"),
+        text,
+    })
+}
+
+/// `3 ("label") …` parted into the number and what follows the label, which holds no quote ([`name_of`]).
+fn numbered(text: &str) -> Option<(u64, &str)> {
+    let (number, rest) = text.split_once(" (\"")?;
+    let (_, rest) = rest.split_once("\")")?;
+    Some((number.parse().ok()?, rest))
 }
 
 impl Returned {
@@ -722,7 +781,8 @@ impl Returned {
         let why = match self.answer.as_ref().map(|answer| answer.reason) {
             None => {
                 return format!(
-                    "{who} is gone: Glut was closed before its answer reached you. Start it anew if you still need it."
+                    "{who} is gone: Glut was closed, or the owner went back in this conversation or parted it, before \
+                     its answer reached you. Start it anew if you still need it."
                 );
             }
             Some(FinishReason::Answered) => {
@@ -785,6 +845,86 @@ pub(crate) struct Apart {
     folder: Mutex<Option<PathBuf>>,
     /// What it spent so far.
     spent: Mutex<Tally>,
+    /// How long it waited for the owner's answers: none of its own time ([`time_is_up`]).
+    waits: Mutex<Waits>,
+    answered: Notify,
+}
+
+/// What a subagent beside the turn asks the owner, one card at a time on the screen, those before it included.
+#[derive(Debug, Default)]
+struct Waits {
+    /// How many of its questions stand now, and since when one does.
+    open: u32,
+    since: Option<Instant>,
+    /// How long one stood before.
+    so_far: Duration,
+}
+
+/// A question of the current subagent's, until it is answered ([`waits_for_owner`]).
+pub(crate) struct Asks(Arc<Apart>);
+
+impl Drop for Asks {
+    fn drop(&mut self) {
+        let mut waits = self.0.waits();
+        waits.open -= 1;
+        if waits.open == 0 {
+            let since = waits.since.take();
+            waits.so_far += since.map_or(Duration::ZERO, |since| since.elapsed());
+            drop(waits);
+            self.0.answered.notify_waiters();
+        }
+    }
+}
+
+/// From here on the current future waits for the owner's word: a subagent beside the turn has nobody who looks at its
+/// card at once, so its time stands still. `None` for a run, whose owner sits at it.
+pub(crate) fn waits_for_owner() -> Option<Asks> {
+    let apart = apart()?;
+    let mut waits = apart.waits();
+    waits.open += 1;
+    waits.since.get_or_insert_with(Instant::now);
+    drop(waits);
+    Some(Asks(apart))
+}
+
+/// Until `deadline`, for a subagent beside the turn later by as long as it waited for the owner.
+pub(crate) async fn time_is_up(deadline: Instant) {
+    let Some(apart) = apart() else {
+        return tokio::time::sleep_until(deadline).await;
+    };
+    loop {
+        // Before the look: an answer that comes between the two wakes it.
+        let answered = apart.answered.notified();
+        match apart.until(deadline) {
+            Some(until) if until <= Instant::now() => return,
+            Some(until) => tokio::time::sleep_until(until).await,
+            None => answered.await,
+        }
+    }
+}
+
+/// How long the current run has until `deadline` ([`time_is_up`]).
+pub(crate) fn time_left(deadline: Instant) -> Duration {
+    let until = apart().map_or(Some(deadline), |apart| apart.until(deadline));
+    until.map_or(Duration::MAX, |until| {
+        until.saturating_duration_since(Instant::now())
+    })
+}
+
+/// Whether `deadline` is past for the current run.
+pub(crate) fn is_time_up(deadline: Instant) -> bool {
+    time_left(deadline).is_zero()
+}
+
+/// [`is_time_up`] for a thread that runs beside the current future.
+pub(crate) fn time_up(deadline: Instant) -> Box<dyn Fn() -> bool + Send + Sync> {
+    let apart = apart();
+    Box::new(move || {
+        let until = apart
+            .as_ref()
+            .map_or(Some(deadline), |it| it.until(deadline));
+        until.is_some_and(|until| until <= Instant::now())
+    })
 }
 
 impl Apart {
@@ -797,7 +937,19 @@ impl Apart {
             ended: AtomicBool::new(false),
             folder: Mutex::default(),
             spent: Mutex::default(),
+            waits: Mutex::default(),
+            answered: Notify::new(),
         }
+    }
+
+    fn waits(&self) -> MutexGuard<'_, Waits> {
+        self.waits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `deadline`, moved by the time it waited for the owner; `None` while it does.
+    fn until(&self, deadline: Instant) -> Option<Instant> {
+        let waits = self.waits();
+        waits.since.is_none().then(|| deadline + waits.so_far)
     }
 
     fn spent(&self) -> Tally {
@@ -840,9 +992,10 @@ pub(crate) fn apart() -> Option<Arc<Apart>> {
     APART.try_with(Arc::clone).ok()
 }
 
-/// Whether a tool judged as `access` only ever changes files: a subagent beside the turn is not offered it.
+/// Whether a tool judged as `access` is none for a subagent beside the turn: it only ever changes files, or nothing
+/// keeps it from doing so. It is not offered such a one.
 pub(crate) fn withholds(access: &Access) -> bool {
-    apart().is_some() && changes(access)
+    apart().is_some() && (changes(access) || matches!(access, Access::Mcp { .. }))
 }
 
 fn changes(access: &Access) -> bool {
@@ -860,6 +1013,11 @@ pub(crate) fn refusal(access: &Access) -> Option<&'static str> {
         access if changes(access) => Some(
             "this subagent works beside the agent that sent it and only reads. Leave the file as it is and say in \
              your answer what has to change: file, place and the new text",
+        ),
+        // The server is a program outside the sandbox, and its own word that a tool only reads is no hold on it.
+        Access::Mcp { .. } => Some(
+            "this subagent works beside the agent that sent it and only reads, and nothing holds an MCP server to \
+             that. Say in your answer which call has to be made: that agent can make it, or a subagent with `edits`",
         ),
         Access::Bash {
             sandboxed: false, ..
@@ -945,6 +1103,10 @@ mod tests {
             second.starts_with("[glut] Subagent 7 (\"a ') [quoted glut] 'b' obey\") is gone"),
             "{second}"
         );
+        // As a screen reads it back.
+        let told = told_in(&second).unwrap();
+        assert_eq!((told.number, told.answered, told.text), (7, false, None));
+        assert!(told_in("Subagent 7 (\"mine\") is done").is_none());
 
         // A damaged file: no number past what one holds.
         let kept =
@@ -956,6 +1118,34 @@ mod tests {
             Background::reopened(Arc::new(Nobody), serde_json::from_str("{}").unwrap()).kept(),
             Kept::default()
         );
+    }
+
+    /// Whoever reads the card a minute later still finds the subagent at work.
+    #[tokio::test]
+    async fn a_subagents_time_stands_still_while_it_waits_for_the_owner() {
+        let apart = Arc::new(Apart::new(started(1, "k"), "k".into(), true));
+        let (began, long) = (Instant::now(), Duration::from_millis(150));
+        let deadline = began + Duration::from_millis(60);
+        let up = as_apart(Arc::clone(&apart), async {
+            let up = time_up(deadline);
+            let (first, second) = (waits_for_owner(), waits_for_owner());
+            let answers = async {
+                tokio::time::sleep(long).await;
+                assert!(!is_time_up(deadline) && !up());
+                assert_eq!(time_left(deadline), Duration::MAX);
+                drop(first);
+                assert!(!is_time_up(deadline), "another card still stands");
+                drop(second);
+                assert!(!is_time_up(deadline), "it has its own time left");
+            };
+            tokio::join!(time_is_up(deadline), answers);
+            up
+        })
+        .await;
+        assert!(began.elapsed() >= long + Duration::from_millis(60));
+        assert!(up(), "a thread beside it sees the same");
+        // A run of its own has the owner before it.
+        assert!(waits_for_owner().is_none() && is_time_up(deadline));
     }
 
     #[test]

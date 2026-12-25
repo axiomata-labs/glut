@@ -351,6 +351,11 @@ impl Link {
         state.team_elsewhere.clear();
     }
 
+    /// Whether this pane is kept apart ([`Self::contain`]).
+    pub fn is_contained(&self) -> bool {
+        self.state().contained
+    }
+
     /// Whether the session may lead helpers (#142), as the screen says before each turn.
     pub fn set_lead(&self, lead: bool) {
         self.state

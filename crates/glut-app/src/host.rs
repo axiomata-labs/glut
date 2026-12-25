@@ -299,6 +299,13 @@ pub trait Host: Send + Sync + 'static {
         true
     }
 
+    /// Whether subagents run beside the turns (#135): the session goes on while they work, and a turn begins by itself
+    /// with what they answer. A host that takes a turn's end for the work's end says no — the default —, and a turn
+    /// waits for its own.
+    fn beside(&self) -> bool {
+        false
+    }
+
     /// The conversation after a turn, a compaction, a rewind or `/clear`.
     fn kept(&self, conversation: &[Message]) {
         let _ = conversation;
@@ -310,6 +317,10 @@ pub struct Standalone;
 
 impl Host for Standalone {
     fn may_split(&self) -> bool {
+        true
+    }
+
+    fn beside(&self) -> bool {
         true
     }
 }

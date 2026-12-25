@@ -328,6 +328,8 @@ async fn read_capped(reader: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u
 /// One background job.
 struct Job {
     id: String,
+    /// The subagent beside the turn that started it ([`crate::background::apart`]), by its key.
+    of: Option<String>,
     command: String,
     group: Group,
     output: Arc<Mutex<Capture>>,
@@ -1134,6 +1136,7 @@ impl Session {
         let id = format!("bg{}", self.next_job.fetch_add(1, Ordering::Relaxed));
         jobs.push(Job {
             id: id.clone(),
+            of: crate::background::apart().map(|apart| apart.key.clone()),
             command: command.to_owned(),
             group,
             output,
@@ -1159,7 +1162,7 @@ impl Session {
             .unwrap_or_else(|poison| poison.into_inner());
         let job = jobs
             .iter_mut()
-            .find(|job| job.id == id)
+            .find(|job| job.id == id && job.is_ours())
             .ok_or_else(|| format!("there is no job {id:?}"))?;
         let ended = job
             .ended
@@ -1191,7 +1194,7 @@ impl Session {
             .unwrap_or_else(|poison| poison.into_inner());
         let job = jobs
             .iter()
-            .find(|job| job.id == id)
+            .find(|job| job.id == id && job.is_ours())
             .ok_or_else(|| format!("there is no job {id:?}"))?;
         if !job.is_running() {
             return Ok(format!("{id} had ended already"));
@@ -1202,6 +1205,12 @@ impl Session {
 }
 
 impl Job {
+    /// Whether the current future may look at it and stop it: a subagent beside the turn only its own, or one that only
+    /// reads would end a command of the turn's halfway through a file. The turn may all.
+    fn is_ours(&self) -> bool {
+        crate::background::apart().is_none_or(|apart| self.of.as_ref() == Some(&apart.key))
+    }
+
     fn is_running(&self) -> bool {
         self.ended
             .lock()
@@ -2151,6 +2160,20 @@ mod tests {
         assert!(!first.contains("sub"), "it begins at the top: {first}");
         assert!(as_it("pwd", &apart).await.1.trim_end().ends_with("/own"));
         assert!(!as_it("pwd", &other).await.1.contains("own"));
+        // And with its own jobs alone, while the turn sees every one.
+        let waits = json!({ "command": "sleep 5", "run_in_background": true }).to_string();
+        let started = tools.call("bash", &waits).await.1;
+        assert!(started.contains("bg1"), "{started}");
+        crate::background::as_apart(Arc::clone(&apart), tools.call("bash", &waits)).await;
+        for (id, its_own) in [("bg1", false), ("bg2", true)] {
+            let id = json!({ "id": id }).to_string();
+            for tool in ["bash_output", "kill_shell"] {
+                let call = tools.call(tool, &id);
+                let (done, said) = crate::background::as_apart(Arc::clone(&apart), call).await;
+                assert_eq!(done, its_own, "{tool} {id}: {said}");
+                assert!(tools.call("bash_output", &id).await.0, "{id}");
+            }
+        }
         assert!(bash(&tools, "pwd").await.1.trim_end().ends_with("/sub"));
         let _ = std::fs::remove_dir_all(dir);
     }

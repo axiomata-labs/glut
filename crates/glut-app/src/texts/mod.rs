@@ -1008,6 +1008,24 @@ glut::catalog! {
         subagent_not_alone: &'static str,
         /// `/agents` with no subagent yet.
         no_subagent_yet: &'static str,
+        /// The line under the input while subagents work beside the turns: `{n}` of them.
+        beside_count: Plural,
+        /// Behind it: a card of one of them waits for the owner.
+        beside_needs: &'static str,
+        /// Behind it: the key that shows them.
+        beside_hint: &'static str,
+        /// `/agents stop`: `{n}` are being stopped.
+        beside_stopping: Plural,
+        /// `/agents stop` while none works.
+        beside_none: &'static str,
+        /// Answers of subagents that no turn read yet, in a list of what would be lost.
+        beside_unread: Plural,
+        /// Before a conversation goes that subagents work for: `{who}` lists them. Its yes, and what that means.
+        beside_leave: &'static str,
+        beside_leave_yes: &'static str,
+        beside_leave_detail: &'static str,
+        /// `/close` on a pane whose subagents work: `{who}`.
+        close_beside: &'static str,
         /// `/agents`' title.
         subagents_title: &'static str,
         /// Why a model's message is held: the owner's Enter lets it go, `{pane}` its sender.
@@ -2738,6 +2756,12 @@ glut::catalog! {
         silent_refused: &'static str,
         /// Why: the turn before it did not finish.
         silent_unfinished: &'static str,
+        /// Why: the subagents its answer hung on were stopped.
+        silent_stopped: &'static str,
+        /// Why: its budget is spent.
+        silent_budget: &'static str,
+        /// Why: it took up something else first.
+        silent_elsewhere: &'static str,
         /// Why: its session was closed.
         silent_closed: &'static str,
         /// Why: an hour went by.

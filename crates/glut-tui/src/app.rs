@@ -13,6 +13,7 @@ use glut::{Cancel, Effort, Event, FinishReason, Message, Usage};
 use glut_app::rewind;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::beside::{self, Beside, CLOSING, Worker};
 use crate::held::{self, By};
 use crate::host::Signal;
 use crate::ide::{Found, Link, Look, Word};
@@ -314,6 +315,8 @@ pub struct App {
     busy: Option<Busy>,
     /// The turn under way: its cancel.
     running: Option<Cancel>,
+    /// The conversation's subagents beside its turns (#135); `None` where the host wants a turn to end with its own.
+    beside: Option<Beside>,
     pub ask: Option<OpenAsk>,
     /// A server's question while its tool runs (T67): its card stands where the gate's would.
     pub form: Option<crate::form::OpenForm>,
@@ -579,6 +582,7 @@ impl App {
             crate::theme::set(name);
         }
         crate::texts::apply(prefs.language.as_deref(), parts.language);
+        let beside = Beside::of(&parts, &engine, &reports, Default::default());
         let mut transcript = Transcript {
             thinking: Prefs::load(&parts.home).thinking.unwrap_or_default(),
             ..Transcript::default()
@@ -673,6 +677,7 @@ impl App {
             open_request: None,
             busy: None,
             running: None,
+            beside,
             ask: None,
             form: None,
             usage: Usage::default(),
@@ -820,6 +825,9 @@ impl App {
     pub fn keep(&mut self) {
         self.session.conversation.clone_from(&self.conversation);
         self.session.todos.clone_from(&self.todos);
+        if let Some(beside) = &self.beside {
+            self.session.beside = beside.kept();
+        }
         self.session.provider.clone_from(&self.engine.provider);
         self.engine.model_name().clone_into(&mut self.session.model);
         self.session.cost = self.cost;
@@ -883,9 +891,10 @@ impl App {
         // A side question was about the session that goes (T57).
         self.side = None;
         self.last_side = None;
-        // What waited for the other session is not this one's.
+        // What waited for the other session is not this one's, and its subagents end with it.
         self.queue.clear();
         self.mail.forget();
+        self.talk_anew(session.beside.clone());
         self.pending.clear();
         self.transcript = Transcript {
             thinking: self.transcript.thinking,
@@ -948,6 +957,10 @@ impl App {
             && self.seen_state == Some(State::Works);
         let before = self.seen_state.replace(now);
         if before == Some(now) && !next_turn {
+            // Subagents that were stopped bring nothing any more.
+            if now == State::Rests && !self.goes_on() {
+                self.working_since = None;
+            }
             return;
         }
         match now {
@@ -958,6 +971,8 @@ impl App {
             State::Asks => {}
         }
         match now {
+            // What its subagents bring goes on with the same work.
+            State::Rests if self.goes_on() => {}
             State::Rests => self.working_since = None,
             _ if self.working_since.is_none() => {
                 self.working_since = self.busy_since.or(Some(Instant::now()))
@@ -1494,7 +1509,7 @@ impl App {
         if fresh {
             // The owner's limit is the loop's, not one round's: a new conversation goes on in what is left of it.
             let left = self.budget_left();
-            self.command("clear");
+            self.clear();
             self.session.budget = left;
         }
         match task.strip_prefix('/') {
@@ -1767,6 +1782,263 @@ impl App {
         }
     }
 
+    /// Stops the turn under way and the subagents beside it; the session stays.
+    pub fn stop_all(&mut self) {
+        self.stop_turn();
+        self.beside.as_ref().map(Beside::stop_all);
+    }
+
+    /// The session ends: its turn is stopped, and so are its subagents. The future ends once their commands did, a
+    /// moment later at most.
+    pub fn ends(&mut self) -> impl Future<Output = ()> + Send + use<> {
+        self.keep_beside();
+        self.stop_turn();
+        let subagents = self.beside.as_ref().map(|beside| beside.close(CLOSING));
+        async move {
+            if let Some(subagents) = subagents {
+                subagents.await;
+            }
+        }
+    }
+
+    /// The subagents at work beside the turns (#135), the first started first.
+    pub fn at_work_beside(&self) -> Vec<Worker> {
+        let beside = self.beside.as_ref();
+        beside.map(Beside::at_work).unwrap_or_default()
+    }
+
+    /// Whether the question on the screen is a subagent's.
+    pub fn subagent_asks(&self) -> bool {
+        self.ask
+            .as_ref()
+            .is_some_and(|open| open.request.from.is_some())
+    }
+
+    /// Whether something works in this session: its turn, or subagents beside it.
+    pub fn has_work(&self) -> bool {
+        self.working() || self.beside.as_ref().is_some_and(|it| it.running() > 0)
+    }
+
+    /// What of its subagents would be lost with this session, in the owner's words ([`Beside::named`]).
+    pub fn beside_named(&self) -> Option<String> {
+        self.beside.as_ref()?.named()
+    }
+
+    /// Whether something would be lost with this session: its work, or what its subagents found.
+    pub fn would_lose(&self) -> bool {
+        self.working() || self.beside_named().is_some()
+    }
+
+    /// What subagents spent since the last turn is kept before their conversation goes.
+    fn keep_beside(&mut self) {
+        if self.beside_named().is_some() {
+            self.keep_spent();
+        }
+    }
+
+    /// A new conversation, as `/clear` begins one.
+    fn clear(&mut self) {
+        // A loop that ended belongs to the conversation that goes.
+        self.loop_ended = None;
+        // So does what the model told the other agents it works on, and what it changed and was told of
+        // (#142).
+        self.parts.pane_link.set_doing(None);
+        self.parts.glut_notes.take();
+        self.mail.files = Files::default();
+        self.forget_warm();
+        self.forget_prepared();
+        self.forget_masks();
+        self.side = None;
+        self.last_side = None;
+        self.selection = None;
+        self.search = None;
+        self.pending.clear();
+        self.queue.clear();
+        self.mail.forget();
+        self.talk_anew(Default::default());
+        self.conversation.clear();
+        self.clear_todos();
+        self.forget_views();
+        self.last_turn = None;
+        // A new session counts from nothing.
+        self.cost = None;
+        self.usage = Usage::default();
+        self.tokens_base = 0;
+        self.meter = crate::meter::Meter::default();
+        self.review = crate::review::Review::default();
+        self.session = self.new_session();
+        self.session_lock = None;
+        self.transcript = Transcript {
+            thinking: self.transcript.thinking,
+            ..Transcript::default()
+        };
+        self.context_used = 0;
+        self.scroll = 0;
+    }
+
+    /// Whether the owner is asked first, since `then` takes the conversation from under its subagents: their yes comes
+    /// back as [`Pick::StopBeside`].
+    fn asks_to_stop_beside(&mut self, then: &Pick) -> bool {
+        let leaves = match then {
+            Pick::Command(line) => line == "clear",
+            Pick::Session(id) => *id != self.session.id,
+            Pick::Found { id, cwd, .. } => *id != self.session.id && *cwd == self.parts.config.cwd,
+            Pick::Fork(_)
+            | Pick::Rewind {
+                conversation: true, ..
+            } => true,
+            _ => false,
+        };
+        let Some(who) = self.beside_named().filter(|_| leaves && !self.working()) else {
+            return false;
+        };
+        let items = vec![
+            Item::plain(tr!(switch_no), tr!(switch_no_detail), Pick::Shown),
+            Item::plain(
+                tr!(beside_leave_yes),
+                tr!(beside_leave_detail),
+                Pick::StopBeside(Box::new(then.clone())),
+            ),
+        ];
+        self.picker = Some(Picker::new(tr!(beside_leave, who = who), items, None).guarded());
+        true
+    }
+
+    /// Whether a turn follows by itself: subagents work, or what they answered waits — and the budget lets one begin.
+    pub fn goes_on(&self) -> bool {
+        self.beside.as_ref().is_some_and(Beside::awaits) && !self.budget_reached()
+    }
+
+    /// Whether no turn follows though subagents work, or answered: the budget is spent.
+    pub fn out_of_budget(&self) -> bool {
+        self.beside.as_ref().is_some_and(Beside::awaits) && self.budget_reached()
+    }
+
+    /// When what subagents answered begins a turn here; `None` while something else goes before it: a turn or other
+    /// work, a question, a list, messages of the owner's that wait, a loop, a spent budget.
+    pub fn beside_due(&self) -> Option<Instant> {
+        let due = self.beside.as_ref()?.due_at()?;
+        let free = self.takes_now()
+            && self.preparing.is_none()
+            && !self.waits_for_owner()
+            && !self.asks_to_open()
+            && !self.parts.loop_link.on()
+            && !self.budget_reached();
+        free.then_some(due)
+    }
+
+    /// The turn on what subagents answered (#135): no word of the owner's, so nothing of theirs is closed or named by
+    /// it, and a request that is open stays so.
+    pub fn go_on_with_answers(&mut self) {
+        self.go_on = false;
+        self.keeper = None;
+        self.scroll = 0;
+        self.parts.log.follow(&self.session.id);
+        self.conversation.append(&mut self.pending);
+        self.lend(Some(glut::background::RETURNED.to_owned()));
+        self.mail.goes_on();
+        self.begin_turn(session::TurnInput::Returned);
+    }
+
+    /// The subagents of another conversation from here on: those of the one that goes are stopped, unheard.
+    fn talk_anew(&mut self, kept: glut::background::Kept) {
+        self.sub_prices.clear();
+        if let Some(beside) = self.beside.take() {
+            drop(beside.close(CLOSING));
+        }
+        self.beside = Beside::of(&self.parts, &self.engine, &self.reports, kept);
+    }
+
+    /// Begins a turn on `input`: the conversation is the turn's until it ends.
+    fn begin_turn(&mut self, input: session::TurnInput) {
+        let cancel = Cancel::new();
+        self.running = Some(cancel.clone());
+        self.busy = Some(Busy::Turn);
+        self.turn_budget = self.session.budget;
+        // T75: the live line starts empty — not with the last turn's tokens and tool until this run's `Started`.
+        self.live = crate::live::Live::default();
+        let inbox = glut::Inbox::default();
+        self.steering = Some(inbox.clone());
+        session::turn(
+            Arc::clone(&self.parts),
+            self.engine.clone(),
+            session::Before {
+                session: self.session.id.clone(),
+                conversation: std::mem::take(&mut self.conversation),
+                todos: self.todos.clone(),
+                nudge: self.nudges(),
+                remind: self.nudges(),
+                steps: self.steps_now(),
+                rules: self.rules.clone(),
+                lsp: crate::said::lsp_on(&self.parts),
+                budget: self.session.budget,
+                spent: self.budget_spent_now(),
+                beside: self.beside.clone(),
+            },
+            input,
+            cancel,
+            inbox,
+            self.reports.clone(),
+        );
+    }
+
+    /// What the session is made of, for a test to change: held by nothing else, its subagents neither.
+    #[cfg(test)]
+    pub fn parts_alone(&mut self) -> &mut Parts {
+        self.beside = None;
+        Arc::get_mut(&mut self.parts).expect("nothing else holds them")
+    }
+
+    /// What became of a subagent beside the turns (#135), of the conversation `talk`.
+    fn on_beside(&mut self, talk: u64, step: beside::Step) {
+        // Told before its conversation closed, heard after.
+        if self.beside.as_ref().is_none_or(|it| it.talk() != talk) {
+            return;
+        }
+        match step {
+            beside::Step::Began(worker) => {
+                // The model it began with is the session's now; another chosen later sets no price for it.
+                if let Some(prices) = self.engine.prices {
+                    self.sub_prices.insert(beside::key(worker.number), prices);
+                }
+                self.transcript.runs_beside(&worker.task, worker.number);
+            }
+            beside::Step::Did { number, event } => {
+                self.editor_follows(&event);
+                self.count_subagent(&event);
+                self.watch.take(&event);
+                self.meter.take(&event, self.engine.prices);
+                self.live.take(&event);
+                if let Event::Sub { event, .. } = &event {
+                    self.transcript.beside_did(number, event);
+                }
+            }
+            beside::Step::Ended {
+                worker,
+                reason,
+                answer,
+                awaited,
+            } => {
+                self.transcript.beside_ended(worker.number, reason, answer);
+                // Its tile may stand far up. Whoever stopped it knows, and a call that waited goes on under it.
+                if !awaited && reason != FinishReason::Cancelled {
+                    let state = match reason {
+                        FinishReason::Answered => tr!(agent_done),
+                        _ => tr!(agent_stopped),
+                    };
+                    let task = crate::transcript::clean(&worker.label);
+                    self.transcript
+                        .note(format!("⬡ {task}: {state}"), Tone::Quiet);
+                }
+                self.keep_spent();
+                // Nothing follows any more: what other agents wrote meanwhile waits no longer.
+                if !self.working() && !self.goes_on() && self.mail.waiting() > 0 {
+                    self.after_turn(self.last_turn == Some(true));
+                }
+            }
+        }
+    }
+
     /// Sends `prompt` as the next turn.
     pub fn send(&mut self, prompt: String) {
         self.go_on = false;
@@ -1830,14 +2102,6 @@ impl App {
         self.parts.log.owner(&prompt);
         // A request's turn answers its asker (#142): the screen sends its last reply when it ends.
         self.mail.begins(&prompt);
-        let cancel = Cancel::new();
-        self.running = Some(cancel.clone());
-        self.busy = Some(Busy::Turn);
-        self.turn_budget = self.session.budget;
-        // T75: the live line starts empty — not with the last turn's tokens and tool until this run's `Started`.
-        self.live = crate::live::Live::default();
-        let inbox = glut::Inbox::default();
-        self.steering = Some(inbox.clone());
         // What waits for the model (a `/secrets` change, a review comment) goes before this message, not after it.
         self.conversation.append(&mut self.pending);
         self.lend(Some(prompt.clone()));
@@ -1850,26 +2114,7 @@ impl App {
             prompt: crate::store::title_of(&prompt),
             run: None,
         });
-        session::turn(
-            Arc::clone(&self.parts),
-            self.engine.clone(),
-            session::Before {
-                session: self.session.id.clone(),
-                conversation: std::mem::take(&mut self.conversation),
-                todos: self.todos.clone(),
-                nudge: self.nudges(),
-                remind: self.nudges(),
-                steps: self.steps_now(),
-                rules: self.rules.clone(),
-                lsp: crate::said::lsp_on(&self.parts),
-                budget: self.session.budget,
-                spent: self.budget_spent_now(),
-            },
-            session::TurnInput::Message(prompt, images),
-            cancel,
-            inbox,
-            self.reports.clone(),
-        );
+        self.begin_turn(session::TurnInput::Message(prompt, images));
     }
 
     /// Goes on with the run `run` that was cut off (its journal is the host's); `then` is sent after it — unless the
@@ -1887,34 +2132,7 @@ impl App {
         self.lend(Some(RESUMED_TURN.to_owned()));
         self.after_resume = then;
         self.parts.log.follow(&self.session.id);
-        let cancel = Cancel::new();
-        self.running = Some(cancel.clone());
-        self.busy = Some(Busy::Turn);
-        self.turn_budget = self.session.budget;
-        // T75: the live line starts empty — not with the last turn's tokens and tool until this run's `Started`.
-        self.live = crate::live::Live::default();
-        let inbox = glut::Inbox::default();
-        self.steering = Some(inbox.clone());
-        session::turn(
-            Arc::clone(&self.parts),
-            self.engine.clone(),
-            session::Before {
-                session: self.session.id.clone(),
-                conversation: std::mem::take(&mut self.conversation),
-                todos: self.todos.clone(),
-                nudge: self.nudges(),
-                remind: self.nudges(),
-                steps: self.steps_now(),
-                rules: self.rules.clone(),
-                lsp: crate::said::lsp_on(&self.parts),
-                budget: self.session.budget,
-                spent: self.budget_spent_now(),
-            },
-            session::TurnInput::Resume(run),
-            cancel,
-            inbox,
-            self.reports.clone(),
-        );
+        self.begin_turn(session::TurnInput::Resume(run));
     }
 
     /// A step of the run, a question, or the end of something that ran in the background.
@@ -2069,9 +2287,15 @@ impl App {
             Event::Started { prices, .. } => {
                 if let Some(task) = task {
                     match prices {
-                        Some(own) => self.sub_prices.insert(task, *own),
-                        None => self.sub_prices.remove(&task),
-                    };
+                        Some(own) => {
+                            self.sub_prices.insert(task, *own);
+                        }
+                        // One beside the turns has those it began with.
+                        None if task.starts_with('#') => {}
+                        None => {
+                            self.sub_prices.remove(&task);
+                        }
+                    }
                 }
             }
             Event::Usage {
@@ -2354,12 +2578,7 @@ impl App {
                     late.append(&mut self.queue);
                     self.queue = late;
                 }
-                // A turn that ended (cancelled, timed out) while asking dropped the question: its card goes too.
-                self.ask = None;
-                self.form = None;
-                if self.plan_view.as_ref().is_some_and(|view| view.asking) {
-                    self.plan_view = None;
-                }
+                self.drop_the_turns_question();
                 self.offered_plan = None;
                 if let Some(plan) = &mut self.plan
                     && plan.state == crate::plan::State::Waiting
@@ -2432,6 +2651,7 @@ impl App {
                     self.after_turn(answered);
                 }
             }
+            Report::Beside(talk, step) => self.on_beside(talk, step),
             Report::Prepared(result, base) => self.prepared(result, base),
             Report::Compacted(result, before) => {
                 self.forget_warm();
@@ -2497,8 +2717,7 @@ impl App {
                 self.conversation = conversation;
                 self.running = None;
                 self.busy = None;
-                self.ask = None;
-                self.form = None;
+                self.drop_the_turns_question();
                 if let Some(inbox) = self.steering.take() {
                     let mut late = inbox.take();
                     late.append(&mut self.queue);
@@ -3988,43 +4207,8 @@ impl App {
             },
             "mcp" => self.mcp_command(rest),
             "quit" | "exit" | "q" => self.quit = true,
-            "clear" => {
-                // A loop that ended belongs to the conversation that goes.
-                self.loop_ended = None;
-                // So does what the model told the other agents it works on, and what it changed and was told of
-                // (#142).
-                self.parts.pane_link.set_doing(None);
-                self.parts.glut_notes.take();
-                self.mail.files = Files::default();
-                self.forget_warm();
-                self.forget_prepared();
-                self.forget_masks();
-                self.side = None;
-                self.last_side = None;
-                self.selection = None;
-                self.search = None;
-                self.pending.clear();
-                self.queue.clear();
-                self.mail.forget();
-                self.conversation.clear();
-                self.clear_todos();
-                self.forget_views();
-                self.last_turn = None;
-                // A new session counts from nothing.
-                self.cost = None;
-                self.usage = Usage::default();
-                self.tokens_base = 0;
-                self.meter = crate::meter::Meter::default();
-                self.review = crate::review::Review::default();
-                self.session = self.new_session();
-                self.session_lock = None;
-                self.transcript = Transcript {
-                    thinking: self.transcript.thinking,
-                    ..Transcript::default()
-                };
-                self.context_used = 0;
-                self.scroll = 0;
-            }
+            "clear" if self.asks_to_stop_beside(&Pick::Command(line.to_owned())) => {}
+            "clear" => self.clear(),
             // The models of the provider in use only: another provider is chosen with /provider first.
             "model" if rest.is_empty() => {
                 let provider = self.engine.provider.clone();
@@ -4139,6 +4323,7 @@ impl App {
             "panel" => self.show_tab(Tab::Plan),
             "gate" => self.picker = Some(self.gate_picker()),
             "meter" => self.show_tab(Tab::Meter),
+            "agents" if rest == "stop" => self.stop_beside(),
             "agents" => self.agents_picker(),
             "plan" => match &self.plan {
                 Some(_) => self.plan_view = Some(crate::plan::Dialog::reading()),
@@ -5430,6 +5615,8 @@ impl App {
         self.forget_prepared();
         self.forget_warm();
         (self.side, self.last_side) = (None, None);
+        let kept = &self.conversation[..at];
+        self.beside = self.beside.take().map(|beside| beside.rewound(kept));
         let (message, images) = rewind::written_at(&self.conversation, at);
         self.conversation.truncate(at);
         self.session.marks.truncate(mark);
@@ -5809,15 +5996,25 @@ impl App {
         {
             self.form = None;
         }
-        if self.ask.as_ref().is_some_and(|ask| ask.reply.is_closed()) {
-            self.ask = None;
+        if let Some(ask) = self.ask.take_if(|ask| ask.reply.is_closed()) {
             if self.plan_view.as_ref().is_some_and(|view| view.asking) {
                 self.plan_view = None;
             }
+            // One of a subagent went with it, as far as is known here.
             let called_off = self.running.as_ref().is_none_or(Cancel::is_cancelled);
-            if !called_off {
+            if !called_off && ask.request.from.is_none() {
                 self.say(tr!(answered_elsewhere));
             }
+        }
+    }
+
+    /// A turn that ended (cancelled, timed out) while asking dropped its question: the card goes too. One of a subagent
+    /// beside it is still awaited, and stays.
+    fn drop_the_turns_question(&mut self) {
+        self.ask.take_if(|open| open.reply.is_closed());
+        self.form.take_if(|form| form.abandoned());
+        if self.ask.is_none() && self.plan_view.as_ref().is_some_and(|view| view.asking) {
+            self.plan_view = None;
         }
     }
 
@@ -6460,9 +6657,20 @@ impl App {
             }
             KeyCode::Backspace => picker.backspace(),
             KeyCode::Enter => {
-                let chosen = picker.chosen();
+                let mut chosen = picker.chosen();
                 self.picker = None;
+                if let Some(Pick::StopBeside(then)) = chosen {
+                    chosen = Some(*then);
+                } else if chosen
+                    .as_ref()
+                    .is_some_and(|pick| self.asks_to_stop_beside(pick))
+                {
+                    return;
+                }
                 match chosen {
+                    // Unwrapped above.
+                    Some(Pick::StopBeside(_)) => {}
+                    Some(Pick::Command(line)) if line == "clear" => self.clear(),
                     Some(Pick::OwnModel { provider, model }) => {
                         if let Some(reply) = self.model_pick.take() {
                             let _ = reply.send(Some((provider, model)));
@@ -7043,6 +7251,11 @@ impl App {
             }
             return false;
         }
+        // A capital comes with Shift, or without it.
+        if key.code == KeyCode::Char('X') {
+            self.stop_beside();
+            return true;
+        }
         // Alt and Shift keep their own meanings (Alt+b a word left, Shift+Enter a new line): the input's.
         if !key.modifiers.is_empty() {
             self.agents_list = None;
@@ -7101,10 +7314,11 @@ impl App {
         }
         let (id, task) = (agent.id.clone(), agent.task.clone());
         let stopped = path.len() == 1
-            && self
-                .running
-                .as_ref()
-                .is_some_and(|cancel| cancel.cancel_subagent(&id));
+            && match (agent.beside, &self.beside, &self.running) {
+                (Some(number), Some(all), _) => all.stop(number),
+                (None, _, Some(cancel)) => cancel.cancel_subagent(&id),
+                _ => false,
+            };
         if stopped {
             self.transcript.note(
                 tr!(subagent_stopping, task = crate::transcript::clean(&task)),
@@ -7113,6 +7327,15 @@ impl App {
         } else {
             self.transcript.note(tr!(subagent_not_alone), Tone::Quiet);
         }
+    }
+
+    /// `/agents stop`, X in the Agents tab: every subagent beside the turns stops, the turn goes on.
+    fn stop_beside(&mut self) {
+        let stopped = self.beside.as_ref().map_or(0, Beside::stop_all);
+        self.say(match stopped {
+            0 => tr!(beside_none).to_owned(),
+            n => crate::texts::t().beside_stopping.of(n as u64),
+        });
     }
 
     /// The turn's second subagent opens the Agents tab (T34), unless the owner closed the panel: on a panel never
@@ -7227,7 +7450,8 @@ impl App {
     /// What this session does as a message comes: what the owner has open here goes before it.
     pub fn stands(&self) -> Stands {
         Stands {
-            turn: self.steering.is_some(),
+            // A request its subagents still work for is a turn not over yet (#135).
+            turn: self.steering.is_some() || self.mail.answering.is_some(),
             works: self.working(),
             open: self.picker.is_some() || !self.queue.is_empty(),
         }
@@ -11682,7 +11906,7 @@ pub(crate) mod tests {
             r#"{"mcpServers": {"theirs": {"command": "/nowhere/theirs", "env": {"KEY": "1"}}}}"#,
         )
         .unwrap();
-        Arc::get_mut(&mut app.parts).unwrap().config.cwd = folder;
+        app.parts_alone().config.cwd = folder;
         app.command("mcp restart theirs");
         mcp_until(&mut app, &mut reports, "/mcp allow theirs");
         app.command("mcp allow theirs");
@@ -12611,6 +12835,249 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 
+    /// A session whose model and subagents answer by `script`.
+    async fn on_script(
+        script: Vec<(&'static str, Vec<(u64, serde_json::Value)>)>,
+    ) -> (App, mpsc::UnboundedReceiver<Report>) {
+        let script = script.into_iter().collect();
+        let (parts, engine, send, heard) = crate::beside::testing::session(script).await;
+        (App::new(Arc::new(parts), engine, send), heard)
+    }
+
+    /// Takes in what comes until `done`, for a few seconds at most.
+    async fn until(
+        app: &mut App,
+        reports: &mut mpsc::UnboundedReceiver<Report>,
+        done: impl Fn(&App) -> bool,
+    ) {
+        let began = Instant::now();
+        loop {
+            while let Ok(report) = reports.try_recv() {
+                app.on_report(report);
+            }
+            if done(app) {
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "nothing came");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The subagents' tiles of a stream: how each stands and its answer.
+    fn tiles_of(transcript: &Transcript) -> Vec<(crate::transcript::ToolState, String)> {
+        let blocks = transcript.blocks.iter();
+        blocks
+            .filter_map(|block| match &block.kind {
+                crate::transcript::Kind::Agent(agent) => Some((agent.state, agent.answer.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn what_subagents_bring_after_the_turn_begins_one_by_itself_and_is_no_word_of_the_owners()
+    {
+        use crate::beside::testing::{says, sends};
+        use crate::transcript::ToolState;
+        let (mut app, mut reports) = on_script(vec![
+            (
+                "go",
+                vec![
+                    (0, sends(&["A", "B"])),
+                    (0, says("Started.")),
+                    (0, says("Both are back.")),
+                ],
+            ),
+            ("A", vec![(300, says("answer A"))]),
+            ("B", vec![(400, says("answer B"))]),
+        ])
+        .await;
+        app.send("go".into());
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        assert!(app.goes_on() && app.has_work() && app.beside_due().is_none());
+        assert_eq!(app.at_work_beside().len(), 2);
+        assert!(
+            tiles_of(&app.transcript)
+                .iter()
+                .all(|(state, _)| *state == ToolState::Running),
+            "they outlive the turn"
+        );
+        let screen = wide_screen(&mut app);
+        assert!(screen.contains("2 agents at work"), "{screen}");
+        assert!(!screen.contains("one needs you"));
+        until(&mut app, &mut reports, |app| {
+            app.beside_due().is_some_and(|due| due <= Instant::now())
+        })
+        .await;
+        // What waits for the owner, or for their words, goes before it.
+        let answer = asked(&mut app);
+        assert!(app.beside_due().is_none());
+        drop(answer);
+        app.ask = None;
+        app.queue.push("next".into());
+        assert!(app.beside_due().is_none());
+        app.queue.clear();
+        assert!(app.beside_due().is_some());
+        app.go_on_with_answers();
+        assert!(app.working());
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        assert!(!app.goes_on() && !app.has_work());
+        let tiles = [
+            (ToolState::Done, "answer A".to_owned()),
+            (ToolState::Done, "answer B".to_owned()),
+        ];
+        assert_eq!(tiles_of(&app.transcript), tiles);
+        let screen = wide_screen(&mut app);
+        assert!(screen.contains("Both are back."), "{screen}");
+        assert!(!screen.contains("[glut]") && !screen.contains("at work"));
+        assert_eq!(
+            (app.session.marks.len(), app.session.title.as_str()),
+            (1, "go")
+        );
+
+        // Opened again, it reads the same.
+        let (mut again, _reports) = self::app();
+        again.open(app.session.clone());
+        assert_eq!(tiles_of(&again.transcript), tiles);
+        let screen = wide_screen(&mut again);
+        assert!(screen.contains("Both are back."), "{screen}");
+        assert!(!screen.contains("[glut]"), "{screen}");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn the_owner_stops_one_subagent_or_all_and_esc_none_and_a_cleared_session_ends_them() {
+        use crate::beside::testing::{says, sends};
+        let never = |words| (words, vec![(9_000, says("never"))]);
+        let (mut app, mut reports) = on_script(vec![
+            (
+                "go",
+                vec![(0, sends(&["A", "B", "C"])), (9_000, says("never"))],
+            ),
+            never("A"),
+            never("B"),
+            never("C"),
+        ])
+        .await;
+        app.send("go".into());
+        until(&mut app, &mut reports, |app| {
+            let at_work = app.at_work_beside();
+            at_work.len() == 3 && at_work.iter().all(|worker| worker.works)
+        })
+        .await;
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        assert_eq!(app.at_work_beside().len(), 3, "⎋ stops the answer alone");
+        let _ = wide_screen(&mut app);
+        while app.agents_list.is_none() {
+            agents_key(&mut app);
+        }
+        let _ = wide_screen(&mut app);
+        app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::NONE));
+        until(&mut app, &mut reports, |app| {
+            app.at_work_beside().len() == 2
+        })
+        .await;
+        app.on_terminal(key(KeyCode::Char('X'), KeyModifiers::SHIFT));
+        assert_eq!(app.toast(), Some("stopping 2 agents"));
+        until(&mut app, &mut reports, |app| {
+            app.at_work_beside().is_empty()
+        })
+        .await;
+        assert!(!app.goes_on(), "whoever stopped them knows it");
+        app.command("agents stop");
+        assert_eq!(app.toast(), Some("no agent is at work"));
+
+        let (mut app, mut reports) = on_script(vec![
+            ("go", vec![(0, sends(&["A"])), (0, says("Started."))]),
+            never("A"),
+        ])
+        .await;
+        app.send("go".into());
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        assert!(app.has_work());
+        // Not under the owner's hands: they are named, and staying is the choice that stands there.
+        let id = app.session.id.clone();
+        app.command("clear");
+        let picker = app.picker.as_ref().unwrap();
+        assert!(picker.guarded && picker.title.contains("do A"));
+        assert_eq!(picker.chosen(), Some(Pick::Shown));
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.has_work() && app.session.id == id);
+        app.command("clear");
+        settled(&mut app);
+        app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.picker.is_none() && app.session.id != id);
+        assert!(!app.has_work() && !app.goes_on());
+        assert!(app.transcript.blocks.is_empty());
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// The keys of a guarded list count from here on.
+    fn settled(app: &mut App) {
+        let picker = app.picker.as_mut().unwrap();
+        picker.opened = Instant::now().checked_sub(ASK_SETTLE).unwrap();
+    }
+
+    /// Two turns whose provider gives both `task` calls the id `t0`: each tile tells of its own subagent. What came of
+    /// one before its conversation was cleared tells nothing in the next.
+    #[tokio::test]
+    async fn subagents_whose_calls_share_an_id_are_kept_apart_and_an_old_conversations_told_nowhere()
+     {
+        use crate::beside::testing::{says, sends};
+        use crate::transcript::ToolState;
+        let (mut app, mut reports) = on_script(vec![
+            (
+                "go",
+                vec![
+                    (0, sends(&["A"])),
+                    (0, says("One.")),
+                    (0, sends(&["B"])),
+                    (0, says("Two.")),
+                    (0, says("A is back.")),
+                    (0, says("B is back.")),
+                ],
+            ),
+            ("A", vec![(500, says("answer A"))]),
+            ("B", vec![(9_000, says("never"))]),
+        ])
+        .await;
+        app.send("go".into());
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        app.send("on".into());
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        let at_work = app.at_work_beside();
+        assert!(at_work.len() == 2 && at_work.iter().all(|worker| worker.task == "t0"));
+        until(&mut app, &mut reports, |app| {
+            app.at_work_beside().len() == 1
+        })
+        .await;
+        assert_eq!(
+            tiles_of(&app.transcript),
+            [
+                (ToolState::Done, "answer A".to_owned()),
+                (ToolState::Running, String::new()),
+            ]
+        );
+        // Asked for by its tile, the second one stops.
+        app.command("agents stop");
+        let late = loop {
+            let report = tokio::time::timeout(Duration::from_secs(10), reports.recv()).await;
+            match report.unwrap().unwrap() {
+                report @ Report::Beside(_, beside::Step::Ended { .. }) => break report,
+                report => app.on_report(report),
+            }
+        };
+        app.clear();
+        app.send("on".into());
+        let blocks = app.transcript.blocks.len();
+        app.on_report(late);
+        assert_eq!(app.transcript.blocks.len(), blocks);
+        assert!(tiles_of(&app.transcript).is_empty());
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
     #[test]
     fn the_turns_second_subagent_opens_the_agents_tab_unless_the_panel_was_closed() {
         let (mut app, _reports) = app();
@@ -13293,23 +13760,28 @@ pub(crate) mod tests {
             &mut app,
             serde_json::json!({"message": "m", "requestedSchema": {"type": "object", "properties": {}}}),
         );
-        app.on_report(Report::Done(
-            RunOutcome {
-                reason: FinishReason::Cancelled,
-                answer: None,
-                turns: 1,
-                usage: Usage::default(),
-                refusals: 0,
-                warm: None,
-                prepared: None,
-            },
-            Vec::new(),
-        ));
-        assert!(app.form.is_none());
+        let ended = || {
+            Report::Done(
+                RunOutcome {
+                    reason: FinishReason::Cancelled,
+                    answer: None,
+                    turns: 1,
+                    usage: Usage::default(),
+                    refusals: 0,
+                    warm: None,
+                    prepared: None,
+                },
+                Vec::new(),
+            )
+        };
+        app.on_report(ended());
         assert!(
-            answer.try_recv().is_err(),
-            "dropped: the call hears a cancel"
+            app.form.is_some(),
+            "somebody still waits for it: a subagent beside the turn"
         );
+        answer.close();
+        app.on_report(ended());
+        assert!(app.form.is_none());
     }
 
     /// The owner typed nothing for a moment.
@@ -13361,7 +13833,7 @@ pub(crate) mod tests {
         use crate::glimm::Mood;
         let (mut app, _reports) = app();
         assert_eq!(app.mood(), Mood::Resting);
-        let _answer = asked(&mut app);
+        drop(asked(&mut app));
         assert_eq!(app.mood(), Mood::Waiting);
         let ended = |reason| {
             Report::Done(
@@ -13392,19 +13864,28 @@ pub(crate) mod tests {
     #[test]
     fn a_turn_that_ends_takes_its_open_question_away() {
         let (mut app, _reports) = app();
-        let _answer = asked(&mut app);
-        app.on_report(Report::Done(
-            RunOutcome {
-                reason: FinishReason::Cancelled,
-                answer: None,
-                turns: 1,
-                usage: Usage::default(),
-                refusals: 0,
-                warm: None,
-                prepared: None,
-            },
-            Vec::new(),
-        ));
+        let answer = asked(&mut app);
+        let ended = || {
+            Report::Done(
+                RunOutcome {
+                    reason: FinishReason::Cancelled,
+                    answer: None,
+                    turns: 1,
+                    usage: Usage::default(),
+                    refusals: 0,
+                    warm: None,
+                    prepared: None,
+                },
+                Vec::new(),
+            )
+        };
+        app.on_report(ended());
+        assert!(
+            app.ask.is_some(),
+            "somebody still waits for it: a subagent beside the turn"
+        );
+        drop(answer);
+        app.on_report(ended());
         assert!(app.ask.is_none());
     }
 

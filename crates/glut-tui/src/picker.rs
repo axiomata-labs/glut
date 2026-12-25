@@ -82,6 +82,8 @@ pub enum Pick {
     Pane(crate::panes::Request),
     /// A command run as if typed, without its `/`: a setting's word from its list.
     Command(String),
+    /// The owner's yes to what takes the conversation from under its subagents (#135): they stop, and it happens.
+    StopBeside(Box<Pick>),
     /// A command put into the input for the owner to change before Enter (a new worktree's branch name).
     Input(String),
     /// `/role` (T36c): the role this pane plays from now on; `None` an all-rounder.

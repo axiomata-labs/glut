@@ -455,7 +455,7 @@ async fn a_question_an_always_settled_meanwhile_is_not_asked() {
 /// the sandbox, and no question about it either.
 #[tokio::test]
 async fn beside_the_turn_nothing_is_changed_whatever_the_mode_and_the_rules_say() {
-    let auto = Auto::new("beside", &["Edit(**)", "Bash(cargo *)"]);
+    let auto = Auto::new("beside", &["Edit(**)", "Bash(cargo *)", "mcp__fs"]);
     let outside = Access::Bash {
         command: "cargo test".into(),
         folder: String::new(),
@@ -470,6 +470,13 @@ async fn beside_the_turn_nothing_is_changed_whatever_the_mode_and_the_rules_say(
             },
         ),
         ("bash", outside),
+        (
+            "mcp__fs__read",
+            Access::Mcp {
+                server: "fs".into(),
+                tool: "read".into(),
+            },
+        ),
     ];
     for mode in [Mode::Auto, Mode::AcceptEdits, Mode::Default] {
         auto.gate.set_mode(mode);

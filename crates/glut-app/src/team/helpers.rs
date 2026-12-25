@@ -580,7 +580,7 @@ impl Team {
             .helper(agent.id())
             .filter(|helper| helper.lead == lead)
             .ok_or_else(|| format!("{name} is no helper of yours"))?;
-        if agent.stands().works {
+        if agent.stands().works || agent.goes_on() {
             return Err(format!(
                 "{name} is still working: take its work once it has answered"
             ));
@@ -681,7 +681,9 @@ impl Team {
         }
         match at(agents, id) {
             Some(at) if agents[at].on_screen() => stays("the owner has it on the screen"),
-            Some(at) if agents[at].stands().works => stays("it works again"),
+            Some(at) if agents[at].stands().works || agents[at].goes_on() => {
+                stays("it works again")
+            }
             Some(at) if agents[at].owners_waiting() > 0 || written.contains(&id) => {
                 stays("the owner has words waiting there")
             }

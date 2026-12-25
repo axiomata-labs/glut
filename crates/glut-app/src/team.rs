@@ -23,8 +23,9 @@ pub use begin::{Background, Place, Told, apart, parse_background, told};
 pub use helpers::{Building, Copy, Helper, Look, Making, Queued, Take, Taken};
 pub use send::{Send, To, Unsent, parse_send};
 
+use crate::beside;
 use crate::mail::{Delivered, Mail, Stands, Step, Why};
-use crate::requests::{self, Back, Owed, Requests};
+use crate::requests::{self, Back, Owed, Requests, Unanswered};
 use crate::session::{self, Engine, Parts, Report};
 use crate::sessions::{By, Letter, Link, Seat};
 use crate::tell::{self, Beyond, MOST_BYTES, Mark, Sender, WAIT_FOR_ANSWER};
@@ -73,6 +74,14 @@ pub trait Agent {
     fn mail_mut(&mut self) -> &mut Mail;
     /// What it does as a message comes.
     fn stands(&self) -> Stands;
+    /// A turn follows by itself: subagents beside its turns work, or what they answered waits (#135).
+    fn goes_on(&self) -> bool {
+        false
+    }
+    /// None does, though they work or answered: the session's budget is spent.
+    fn out_of_budget(&self) -> bool {
+        false
+    }
     /// A question of its own waits for the owner.
     fn waits_for_owner(&self) -> bool;
     /// How many messages of the owner's wait in it.
@@ -274,11 +283,17 @@ fn busy_word(state: State) -> &'static str {
 fn state_of(agent: &dyn Agent) -> State {
     if agent.waits_for_owner() {
         State::WaitsForOwner
-    } else if agent.stands().works {
+    } else if at_work(agent) {
         State::Busy
     } else {
         State::Free
     }
+}
+
+/// Whether an agent has work of its own under way: a turn, or a request its subagents still work for.
+fn at_work(agent: &dyn Agent) -> bool {
+    let stands = agent.stands();
+    stands.works || stands.turn
 }
 
 /// One agent as `who` lists it: the line `tell` describes it by, its branch, busy or free, and its own line.
@@ -457,8 +472,12 @@ impl Team {
             }
             Report::Refused { .. } => {
                 if let Some(at) = at(agents, id) {
-                    agents[at].mail_mut().refused();
+                    agents[at].mail_mut().gives_up(Unanswered::Refused);
                 }
+                Some(report)
+            }
+            Report::Beside(_, beside::Step::Ended { .. }) => {
+                self.rests(agents, id);
                 Some(report)
             }
             other => Some(other),
@@ -466,13 +485,21 @@ impl Team {
     }
 
     /// The turn of session `id` ended: whoever asked to hear of it does, and the request it answered gets its last
-    /// reply — before the session goes on to its next message, which may be another request.
+    /// reply — before the session goes on to its next message, which may be another request. Not while subagents of its
+    /// own still work: a turn follows with what they found, and its last reply is the answer.
     fn ended(&mut self, agents: &mut Agents, id: u64, outcome: &RunOutcome) {
-        self.notify_done(agents, id);
         let Some(at) = at(agents, id) else {
             return;
         };
-        let token = agents[at].mail_mut().answering.take();
+        if agents[at].goes_on() {
+            return;
+        }
+        self.notify_done(agents, id);
+        // Its reply was the word before theirs, and that is all there will be.
+        if agents[at].out_of_budget() {
+            agents[at].mail_mut().gives_up(Unanswered::Budget);
+        }
+        let token = agents[at].mail_mut().answered();
         let Some(owed) = token.and_then(|token| self.requests.take(token, id)) else {
             return;
         };
@@ -481,6 +508,23 @@ impl Team {
         let reply = outcome.answer.as_deref();
         let said = requests::answer_text(outcome.reason, reply, &label, MOST_BYTES);
         self.answer(agents, at, owed, &said);
+    }
+
+    /// A subagent of session `id` ended. Where no turn follows (the owner stopped them, or the budget is spent), whoever
+    /// waited for that turn hears so.
+    fn rests(&mut self, agents: &mut Agents, id: u64) {
+        let Some(at) = at(agents, id) else {
+            return;
+        };
+        if agents[at].stands().works || agents[at].goes_on() {
+            return;
+        }
+        self.notify_done(agents, id);
+        let why = match agents[at].out_of_budget() {
+            true => Unanswered::Budget,
+            false => Unanswered::Stopped,
+        };
+        agents[at].mail_mut().gives_up(why);
     }
 
     /// A `tell` of the model of session `id` to another agent of this window: delivered there at once, or held.
@@ -738,7 +782,7 @@ impl Team {
                 shown: agent.shown(),
                 tree: tree.as_ref().map(|tree| tree.display().to_string()),
                 branch: branch.as_deref().and_then(crate::sessions::branch_field),
-                busy: agent.stands().works,
+                busy: at_work(&**agent),
                 changed: agent
                     .mail()
                     .files

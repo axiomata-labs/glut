@@ -104,6 +104,7 @@ pub fn branch(
     branch.conversation = conversation.to_vec();
     branch.marks.clone_from(&of.marks);
     branch.todos = todos.to_vec();
+    branch.beside = crate::beside::within(&of.beside, conversation);
     branch.branch_files = snapshots.then(|| {
         if files {
             format!("before-undo-{}", branch.id)
@@ -135,6 +136,7 @@ pub fn fork(
     fork.title = format!("{base}{FORK_SUFFIX}");
     fork.cost = None;
     fork.conversation = conversation[..at].to_vec();
+    fork.beside = crate::beside::within(&of.beside, &fork.conversation);
     fork.marks = of.marks[..mark].to_vec();
     Some(fork)
 }

@@ -87,8 +87,11 @@ pub struct Mail {
     held_since: Option<Instant>,
     /// Those that follow the turn under way, with what their sender could do then.
     waiting: Vec<(String, Sender)>,
-    /// The request the turn under way answers, by this window's number for it.
+    /// The request the turn under way answers, by this window's number for it — or, that turn over, the one its
+    /// subagents still work for (#135): the answer is what the session says last.
     pub answering: Option<u32>,
+    /// The turn under way, or the last one, was about something else: its reply is no answer to that request.
+    elsewhere: bool,
     /// Requests no turn here will answer, for the window's books.
     declined: Vec<(u32, Unanswered)>,
     /// How many messages the session's model sent.
@@ -149,9 +152,12 @@ impl Mail {
     }
 
     /// What follows a turn that ended, `answered` or not, in a session that can do what `mine` says: what is held now,
-    /// then the one message the next turn begins on, if any.
+    /// then the one message the next turn begins on, if any. Nothing yet while a request is still being answered.
     pub fn after_turn(&mut self, answered: bool, mine: &Sender) -> Vec<Step> {
         let mut steps = Vec::new();
+        if self.answering.is_some() {
+            return steps;
+        }
         if answered {
             while !self.waiting.is_empty() {
                 // An answer goes first, whatever the session was granted meanwhile: it asked.
@@ -246,15 +252,34 @@ impl Mail {
         self.held.is_empty() && self.waiting.is_empty()
     }
 
-    /// The turn begins on `prompt`: a request's turn answers its asker once it ends.
+    /// The turn begins on `prompt`: a request's turn answers its asker once it ends. The owner's own words leave one
+    /// open that subagents still work for.
     pub fn begins(&mut self, prompt: &str) {
-        self.answering = tell::request_of(prompt);
+        let request = tell::request_of(prompt);
+        self.elsewhere = request.is_none();
+        if let Some(token) = request {
+            self.gives_up(Unanswered::Elsewhere);
+            self.answering = Some(token);
+        }
     }
 
-    /// The turn was refused before it began: the asker of the request it was to answer hears so.
-    pub fn refused(&mut self) {
+    /// A turn begins on what the session's subagents answered (#135): it goes on with the request they work for.
+    pub fn goes_on(&mut self) {
+        self.elsewhere = false;
+    }
+
+    /// The request the turn that ended answered, where no other follows; one it was not about is given up.
+    pub fn answered(&mut self) -> Option<u32> {
+        if self.elsewhere {
+            self.gives_up(Unanswered::Elsewhere);
+        }
+        self.answering.take()
+    }
+
+    /// No turn here will answer the request under way, and `why`: its asker hears so.
+    pub fn gives_up(&mut self, why: Unanswered) {
         if let Some(token) = self.answering.take() {
-            self.declined.push((token, Unanswered::Refused));
+            self.declined.push((token, why));
         }
     }
 
@@ -263,6 +288,7 @@ impl Mail {
         let held = std::mem::take(&mut self.held);
         let waiting = std::mem::take(&mut self.waiting);
         self.held_since = None;
+        self.gives_up(Unanswered::SetAside);
         for message in held
             .iter()
             .map(|held| &held.message)
@@ -399,6 +425,39 @@ mod tests {
         delivered
     }
 
+    /// The turn that works on a request may end while its subagents work on; the owner's next word is no answer to it.
+    #[test]
+    fn a_reply_to_something_else_is_no_answer_to_a_request() {
+        let ask = |token| wrapped_marked(2, "find it", crate::tell::Mark::Request(token));
+        let mut mail = Mail::default();
+        mail.begins(&ask(1));
+        mail.goes_on();
+        assert_eq!(mail.answered(), Some(1));
+        assert!(mail.declined.is_empty());
+
+        mail.begins(&ask(2));
+        mail.begins("what is the time?");
+        assert_eq!(
+            mail.answering,
+            Some(2),
+            "its subagents may still bring the answer"
+        );
+        assert_eq!(mail.answered(), None);
+        assert_eq!(
+            std::mem::take(&mut mail.declined),
+            [(2, Unanswered::Elsewhere)]
+        );
+
+        mail.begins(&ask(3));
+        mail.begins("what is the time?");
+        mail.goes_on();
+        assert_eq!(mail.answered(), Some(3));
+        mail.begins(&ask(4));
+        mail.begins(&ask(5));
+        assert_eq!(mail.declined, [(4, Unanswered::Elsewhere)]);
+        assert_eq!(mail.answered(), Some(5));
+    }
+
     #[test]
     fn a_message_begins_a_turn_only_where_it_may_and_nothing_waits_before_it() {
         let mut mail = Mail::default();
@@ -469,7 +528,7 @@ mod tests {
         assert!(!mail.is_settled(), "just shown");
         mail.drop_held(None).unwrap();
         mail.begins(&request(3));
-        mail.refused();
+        mail.gives_up(Unanswered::Refused);
         takes(&mut mail, &request(4), false, FREE);
         mail.forget();
         assert_eq!(

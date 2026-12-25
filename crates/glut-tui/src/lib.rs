@@ -12,6 +12,7 @@ mod app;
 mod arena;
 mod background;
 use glut_app::bench;
+use glut_app::beside;
 use glut_app::branch;
 mod btw;
 use glut_app::choices;

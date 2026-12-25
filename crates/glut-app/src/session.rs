@@ -122,6 +122,9 @@ pub enum Report {
     Files((Vec<String>, bool)),
     /// `/handoff write` ended: where the handoff is and what it cost, or why there is none; the conversation as it was.
     HandedOff(Result<(PathBuf, Usage), String>, Vec<Message>),
+    /// What became of a subagent beside the turns (#135), of the conversation with that mark
+    /// ([`crate::beside::Beside::talk`]).
+    Beside(u64, crate::beside::Step),
     /// The host said something from outside the session.
     Host(Signal),
     /// The host refused the turn before it ran ([`Host::before_turn`]): why, the owner's message back for the input,
@@ -914,6 +917,9 @@ pub struct Before {
     pub budget: Option<crate::budget::Budget>,
     /// What the session spent so far: its cost and its budgeted tokens from the start.
     pub spent: crate::budget::Spent,
+    /// The conversation's subagents beside its turns (#135); `None` where nobody goes on meanwhile, and a turn waits
+    /// for its own.
+    pub beside: Option<crate::beside::Beside>,
 }
 
 /// Runs one turn in the background: `prompt` after `conversation` on `engine`, every step to the screen, the end as
@@ -938,13 +944,25 @@ pub fn turn(
         lsp,
         budget: session_budget,
         spent,
+        beside,
     } = before;
     let kept = conversation.clone();
     let host = Arc::clone(&parts.host);
+    // An arena's model answers for its work alone: it waits for its own subagents.
+    let beside = beside.filter(|_| !parts.pane_link.is_contained());
     let asked = match &input {
-        TurnInput::Message(prompt, _) => prompt.clone(),
-        TurnInput::Resume(_) => String::new(),
+        TurnInput::Message(prompt, _) => {
+            // Another agent's model is not the owner (T36c).
+            if crate::tell::shown(prompt).is_none()
+                && let Some(beside) = &beside
+            {
+                beside.owner_spoke();
+            }
+            prompt.clone()
+        }
+        TurnInput::Returned | TurnInput::Resume(_) => String::new(),
     };
+    let ending = beside.clone();
     let told = reports.clone();
     let run = tokio::spawn(async move {
         let mut sink = parts.sink.clone();
@@ -962,6 +980,7 @@ pub fn turn(
         // A loop's round ends as its loop says, never asked to go on (T73); nor is a turn while an answer it asked
         // for is still to come — that answer starts the next turn (#142).
         config.nudge = nudge && parts.loop_link.left().is_none() && !parts.pane_link.awaits();
+        config.background = beside.as_ref().map(|beside| beside.for_turn(&engine));
         config.remind = remind;
         config.diagnostics = lsp;
         config.todo_list = todos;
@@ -1012,7 +1031,7 @@ pub fn turn(
         parts.host.state(State::Working);
         // The host's word first (its budget, its stop): a refused turn sends nothing and leaves the conversation.
         let kind = match input {
-            TurnInput::Message(..) => Turn::Message,
+            TurnInput::Message(..) | TurnInput::Returned => Turn::Message,
             TurnInput::Resume(_) => Turn::Resumed,
         };
         match until_cancelled(parts.host.before_turn(&mut config, kind), &cancel).await {
@@ -1020,44 +1039,44 @@ pub fn turn(
             Some(Err(reason)) => return Ended::Refused(reason),
             None => return Ended::Refused(tr!(stopped_before_turn).to_owned()),
         }
-        let (outcome, after) = match input {
+        let prompt = match input {
             TurnInput::Message(prompt, images) => {
                 config.prompt_images = images;
-                let prompt = with_editor(&parts, prompt, &told).await;
-                glut::run_continuing(
-                    &config,
-                    engine.model.as_ref(),
-                    &parts.tools,
-                    conversation,
-                    &prompt,
-                    &mut sink,
-                    &cancel,
-                )
-                .await
+                with_editor(&parts, prompt, &told).await
             }
+            TurnInput::Returned => glut::background::RETURNED.to_owned(),
             TurnInput::Resume(run) => {
-                match glut::resume(
+                let resumed = glut::resume(
                     &config,
                     engine.model.as_ref(),
                     &parts.tools,
                     &run,
                     &mut sink,
                     &cancel,
-                )
-                .await
-                {
-                    Ok(done) => done,
+                );
+                return match resumed.await {
+                    Ok((outcome, after)) => Ended::Ran(outcome, after),
                     // A journal that cannot go on is the host's to give up; the session goes on from what it kept.
                     Err(reason) => {
                         parts.host.not_resumed(&run, &reason);
                         sink.emit(Event::Error {
                             message: format!("the cut-off turn cannot go on: {reason}"),
                         });
-                        return Ended::Ran(refused(), conversation);
+                        Ended::Ran(refused(), conversation)
                     }
-                }
+                };
             }
         };
+        let (outcome, after) = glut::run_continuing(
+            &config,
+            engine.model.as_ref(),
+            &parts.tools,
+            conversation,
+            &prompt,
+            &mut sink,
+            &cancel,
+        )
+        .await;
         Ended::Ran(outcome, after)
     });
     tokio::spawn(async move {
@@ -1075,6 +1094,10 @@ pub fn turn(
                 Report::Done(refused(), kept)
             }
         };
+        if let Some(beside) = ending {
+            let well = matches!(&done, Report::Done(outcome, _) if outcome.reason == FinishReason::Answered);
+            beside.turn_ended(well);
+        }
         host.state(State::Idle);
         let _ = reports.send(done);
     });
@@ -1084,6 +1107,8 @@ pub fn turn(
 pub enum TurnInput {
     /// The owner's message, and the images it carries (T45).
     Message(String, Vec<glut::images::Image>),
+    /// What subagents beside the turns answered (#135, [`crate::beside::Beside::due`]): no word of the owner's.
+    Returned,
     /// The lost run of this name, from its journal.
     Resume(String),
 }

@@ -224,8 +224,9 @@ pub const COMMANDS: [Command; 74] = [
     command(
         Topic::View,
         "agents",
-        "",
-        "the session's subagents: open one's own stream (a click on its tile does too; ⌃X A: the Agents tab)",
+        "[stop]",
+        "the session's subagents: open one's own stream (a click on its tile does too; ⌃X A: the Agents tab); /agents \
+         stop stops all",
     ),
     command(
         Topic::View,

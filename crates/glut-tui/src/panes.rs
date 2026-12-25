@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::app::App;
 use crate::arena::Seat;
+use crate::beside;
 use crate::host::{Host, Launch, Servers};
 pub use crate::layout::{MOST, SHARE, SHARE_LEAST, SHARE_MOST, SHARE_STEP, is_name};
 use crate::mail::{Delivered, Mail, Stands, Why};
@@ -20,6 +21,7 @@ pub use crate::team::Place;
 use crate::team::{
     self, Agent, BACKGROUND_ASKED, Background, More, Send, Standing, Team, To, Unsent,
 };
+use crate::text;
 use crate::transcript::Tone;
 
 /// How long a first `/quit` or `/close` stays armed while a pane works: the second within it goes on.
@@ -376,8 +378,12 @@ enum Tiled {
     Asks(String),
     /// A turn ended — not one the owner stopped.
     Ended { answered: bool, answer: String },
-    /// A subagent the turn started ended, by its `task` call.
-    Subagent { id: String, ok: bool },
+    /// A subagent ended, by its `task` call; `beside` the turn (#135) by its number too, or with the answer to that call.
+    Subagent {
+        id: String,
+        ok: bool,
+        beside: Option<u64>,
+    },
 }
 
 impl Tiled {
@@ -395,6 +401,17 @@ impl Tiled {
                 Some(Tiled::Subagent {
                     id: id.clone(),
                     ok: *ok,
+                    beside: None,
+                })
+            }
+            // Not one the owner stopped.
+            Report::Beside(_, beside::Step::Ended { worker, reason, .. })
+                if *reason != glut::FinishReason::Cancelled =>
+            {
+                Some(Tiled::Subagent {
+                    id: worker.task.clone(),
+                    ok: *reason == glut::FinishReason::Answered,
+                    beside: Some(worker.number),
                 })
             }
             _ => None,
@@ -597,6 +614,14 @@ impl Agent for Pane {
 
     fn stands(&self) -> Stands {
         self.app.stands()
+    }
+
+    fn goes_on(&self) -> bool {
+        self.app.goes_on()
+    }
+
+    fn out_of_budget(&self) -> bool {
+        self.app.out_of_budget()
     }
 
     fn waits_for_owner(&self) -> bool {
@@ -1134,7 +1159,7 @@ impl Panes {
             }
             Tiled::Asks(_) => {}
             // A queued message started the next turn: the work is not done.
-            Tiled::Ended { .. } if pane.app.working() => {}
+            Tiled::Ended { .. } if pane.app.working() || pane.app.goes_on() => {}
             Tiled::Ended { answered, answer } => {
                 let unseen = if pane.background {
                     !self.agents_shown()
@@ -1150,10 +1175,12 @@ impl Panes {
                     self.tiles.push(Tile::new(who, stand, &line, goes));
                 }
             }
-            Tiled::Subagent { id, ok } => {
-                // One the owner stopped with the turn (Esc) ended as they wanted it to.
+            Tiled::Subagent { id, ok, beside } => {
+                // One the owner stopped with the turn (Esc) ended as they wanted it to; one beside it did not end with
+                // its call.
                 if pane.background
-                    || pane.app.stopping()
+                    || beside.is_none()
+                        && (pane.app.stopping() || pane.app.transcript.is_beside(&id))
                     || (at == self.active && self.agents_shown())
                 {
                     return;
@@ -1163,7 +1190,9 @@ impl Panes {
                     .transcript
                     .agents()
                     .into_iter()
-                    .find(|(path, agent)| path.len() == 1 && agent.id == id)
+                    .find(|(path, agent)| {
+                        path.len() == 1 && agent.id == id && agent.beside == beside
+                    })
                     .map(|(path, agent)| (path, agent.task.clone(), agent.answer.clone()));
                 if let Some((path, task, answer)) = found {
                     let id = pane.id;
@@ -1214,7 +1243,8 @@ impl Panes {
             .looping
             .as_ref()
             .is_some_and(|looping| !looping.asked.notify);
-        if !occasion.is_ask() && (self.list[at].app.working() || quiet_loop) {
+        let app = &self.list[at].app;
+        if !occasion.is_ask() && (app.working() || app.goes_on() || quiet_loop) {
             return;
         }
         let who = (self.list.len() > 1).then(|| {
@@ -1380,7 +1410,7 @@ impl Panes {
     fn close_helper(&mut self, at: usize) {
         let keys = self.list[self.active].id;
         let mut pane = self.list.remove(at);
-        pane.app.stop_turn();
+        drop(pane.app.ends());
         self.grid.remove(pane.id);
         if self.peek == Some(pane.id) {
             self.peek = None;
@@ -1630,6 +1660,7 @@ impl Panes {
             self.restore_step(host);
         }
         self.step_loops(Instant::now());
+        self.step_beside(Instant::now());
         self.step_arena(host);
         // A lead's helpers, one built at a time (#142).
         if self.building.is_none() && self.restoring.is_none() && !self.team.queue.is_empty() {
@@ -1777,23 +1808,35 @@ impl Panes {
             return false;
         };
         let others: Vec<String> = (0..self.list.len())
-            .filter(|other| *other != at && self.list[*other].app.working())
-            .map(|other| self.shown_label(other))
+            .filter(|other| *other != at && self.list[*other].app.would_lose())
+            .map(|other| self.working_label(other))
             .collect();
-        let works = !others.is_empty() || self.list[at].app.working();
+        let works = !others.is_empty() || self.list[at].app.would_lose();
         let armed = self.quit_armed.is_some_and(|since| since.elapsed() < ARMED);
         if !works || armed {
             return true;
         }
         self.quit_armed = Some(Instant::now());
+        let mut others = others;
         let app = &mut self.list[at].app;
         app.quit = false;
+        // Its own subagents by their names, which a turn of its own needs none beside.
+        others.extend(app.beside_named().map(|names| format!("⬡ {names}")));
         app.tell(if others.is_empty() {
             tr!(works_quit).to_owned()
         } else {
-            tr!(still_works_quit, who = listed(&others))
+            tr!(still_works_quit, who = text::listed(&others))
         });
         false
+    }
+
+    /// The pane at `at` as the owner is told that it works: with the subagents beside its turns by name (#135).
+    fn working_label(&self, at: usize) -> String {
+        let label = self.shown_label(at);
+        match self.list[at].app.beside_named() {
+            Some(names) => format!("{label} (⬡ {names})"),
+            None => label,
+        }
     }
 
     /// Glut goes on in `folder` (T44): at once while nothing works; else the owner says so first — no the default, no
@@ -1803,8 +1846,8 @@ impl Panes {
             return self.active().tell(tr!(project_same));
         }
         let working: Vec<String> = (0..self.list.len())
-            .filter(|at| self.list[*at].app.working())
-            .map(|at| self.shown_label(at))
+            .filter(|at| self.list[*at].app.would_lose())
+            .map(|at| self.working_label(at))
             .collect();
         if working.is_empty() {
             self.switch_to = Some(to);
@@ -1826,7 +1869,7 @@ impl Panes {
                 crate::picker::Pick::Pane(Request::SwitchNow(to)),
             ),
         ];
-        let question = tr!(switch_question, who = listed(&working));
+        let question = tr!(switch_question, who = text::listed(&working));
         self.active().picker = Some(crate::picker::Picker::new(question, items, None).guarded());
     }
 
@@ -1938,15 +1981,20 @@ impl Panes {
         let armed = self
             .close_armed
             .is_some_and(|(armed, since)| armed == number && since.elapsed() < ARMED);
-        if self.active().working() && !armed {
+        if self.active().would_lose() && !armed {
             self.close_armed = Some((number, Instant::now()));
-            return self.active().tell(tr!(close_working));
+            let named = self.active().beside_named();
+            let who = named.filter(|_| !self.active().working());
+            return self.active().tell(match who {
+                Some(who) => tr!(close_beside, who = who),
+                None => tr!(close_working).to_owned(),
+            });
         }
         self.close_armed = None;
         if let Some(tree) = self.list[self.active].tree.clone() {
             // Git goes over the worktree only once nothing writes there any more.
-            if self.active().working() {
-                self.active().stop_turn();
+            if self.active().has_work() {
+                self.active().stop_all();
                 return self.active().tell(tr!(close_stopping));
             }
             let picker = leaving_picker(&tree, crate::worktree::standing(&tree));
@@ -1966,7 +2014,7 @@ impl Panes {
         let Some(tree) = self.list[self.active].tree.clone() else {
             return self.remove_active();
         };
-        if self.active().working() {
+        if self.active().has_work() {
             return self.active().tell(tr!(close_works_again));
         }
         let standing = crate::worktree::standing(&tree);
@@ -2030,8 +2078,8 @@ impl Panes {
         let mut pane = self.list.remove(self.active);
         self.grid.remove(pane.id);
         let number = pane.number;
-        let stopped = pane.app.working();
-        pane.app.stop_turn();
+        let stopped = pane.app.has_work();
+        drop(pane.app.ends());
         // The keys go to a pane on the screen, never to an agent in the background.
         let near = self.active.min(self.list.len() - 1);
         let next = self
@@ -3680,7 +3728,7 @@ impl Panes {
                 continue;
             };
             let app = &mut pane.app;
-            if app.working() || app.waits_for_owner() || app.picker.is_some() {
+            if app.has_work() || app.waits_for_owner() || app.picker.is_some() {
                 continue;
             }
             if looping.running() {
@@ -3712,6 +3760,23 @@ impl Panes {
         }
     }
 
+    /// A turn begins by itself where a session's subagents came back (#135) and nothing goes before it.
+    fn step_beside(&mut self, now: Instant) {
+        for pane in &mut self.list {
+            if pane.app.beside_due().is_some_and(|due| due <= now) {
+                pane.app.go_on_with_answers();
+            }
+        }
+    }
+
+    /// When the next of those turns is due: the screen wakes for it.
+    pub fn beside_due(&self) -> Option<Instant> {
+        self.list
+            .iter()
+            .filter_map(|pane| pane.app.beside_due())
+            .min()
+    }
+
     /// When the next round of a loop is due: the screen wakes for it.
     pub fn loop_due(&self) -> Option<Instant> {
         // Only an agent free to start it: one busy is woken by the report or the key that frees it, and a time long
@@ -3720,7 +3785,7 @@ impl Panes {
             .iter()
             .filter(|pane| {
                 let app = &pane.app;
-                !(app.working() || app.waits_for_owner() || app.picker.is_some())
+                !(app.has_work() || app.waits_for_owner() || app.picker.is_some())
             })
             .filter_map(|pane| pane.looping.as_ref()?.next)
             .min()
@@ -3890,8 +3955,8 @@ impl Panes {
         }
         let keys = self.list[self.active].id;
         let mut pane = self.list.remove(at);
-        let stopped = pane.app.working();
-        pane.app.stop_turn();
+        let stopped = pane.app.has_work();
+        drop(pane.app.ends());
         if self.peek == Some(pane.id) {
             self.peek = None;
         }
@@ -4419,17 +4484,7 @@ fn contains(area: Rect, column: u16, row: u16) -> bool {
 #[cfg(test)]
 fn numbers(numbers: &[u8]) -> String {
     let words: Vec<String> = numbers.iter().map(u8::to_string).collect();
-    listed(&words)
-}
-
-/// Words read as a list: "a", "a and b", "a, b and c".
-fn listed(words: &[String]) -> String {
-    match words.split_last() {
-        Some((last, rest)) if !rest.is_empty() => {
-            tr!(list_and, rest = rest.join(tr!(list_comma)), last = last)
-        }
-        _ => words.join(""),
-    }
+    text::listed(&words)
 }
 
 #[cfg(test)]
@@ -4831,6 +4886,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_subagent_beside_the_turns_is_named_before_glut_ends_and_begins_a_turn_as_it_is_back()
+    {
+        use crate::beside::testing::{says, sends, session};
+        let script = [
+            (
+                "go",
+                vec![
+                    (0, sends(&["A"])),
+                    (0, says("Started.")),
+                    (0, says("Back.")),
+                ],
+            ),
+            ("A", vec![(400, says("answer A"))]),
+        ];
+        let (parts, engine, send, reports) = session(script.into()).await;
+        let first = App::new(Arc::new(parts), engine, send);
+        let (mut panes, mut inlets) = Panes::new(first, reports, true, Servers::Owner);
+        let host: Arc<dyn Host> = Arc::new(crate::Standalone);
+        let began = Instant::now();
+        let mut hears = async |panes: &mut Panes, done: &dyn Fn(&Panes) -> bool| {
+            while !done(panes) {
+                assert!(began.elapsed() < Duration::from_secs(10), "nothing came");
+                while let Ok((id, report)) = inlets.reports.try_recv() {
+                    panes.on_report(id, report);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        panes.active().send("go".into());
+        hears(&mut panes, &|panes| !panes.list[0].app.working()).await;
+        panes.active().quit = true;
+        assert!(!panes.quitting(), "its subagent still works");
+        let said = panes.active().transcript.blocks.last();
+        let said = format!("{:?}", said.map(|block| &block.kind));
+        assert!(said.contains("⬡ do A"), "{said}");
+        hears(&mut panes, &|panes| {
+            panes.beside_due().is_some_and(|due| due <= Instant::now())
+        })
+        .await;
+        panes.settle(&host);
+        assert!(panes.list[0].app.working(), "a turn of its own");
+        hears(&mut panes, &|panes| !panes.list[0].app.working()).await;
+        assert!(panes.beside_due().is_none() && !panes.list[0].app.has_work());
+        let _ = std::fs::remove_dir_all(&panes.list[0].app.parts.home);
+    }
+
+    #[tokio::test]
     async fn a_switch_goes_at_once_while_nothing_works_and_asks_first_while_a_pane_does() {
         let host: Arc<dyn Host> = Arc::new(crate::Standalone);
         let there = std::path::PathBuf::from("/elsewhere");
@@ -5056,7 +5158,7 @@ mod tests {
         let (mut panes, _inlets) = split();
         let home = std::env::temp_dir().join(format!("glut-ide-front-{}", std::process::id()));
         for pane in &mut panes.list {
-            Arc::get_mut(&mut pane.app.parts).unwrap().home = home.clone();
+            pane.app.parts_alone().home = home.clone();
         }
         let folder = panes.list[0].app.parts.config.cwd.clone();
         let dir = crate::ide::dir(&home);
@@ -5296,7 +5398,7 @@ mod tests {
         };
         let (mut panes, _inlets) = split();
         for pane in &mut panes.list {
-            Arc::get_mut(&mut pane.app.parts).unwrap().home = home.clone();
+            pane.app.parts_alone().home = home.clone();
         }
         let mut delete = |id: &str| {
             panes.active().delete_session(id);
@@ -5528,7 +5630,7 @@ mod tests {
         let (home, top) = crate::worktree::testing::repo("panes-take");
         let (mut panes, mut inlets) = split();
         for pane in &mut panes.list {
-            Arc::get_mut(&mut pane.app.parts).unwrap().home = home.clone();
+            pane.app.parts_alone().home = home.clone();
         }
         let contender = |model: &str| crate::arena::Contender {
             provider: "p".into(),
@@ -5987,6 +6089,66 @@ mod tests {
         ));
     }
 
+    /// The answer to a request is what the session says last: not while subagents of its own still look (#135).
+    #[tokio::test]
+    async fn a_request_waits_for_the_subagents_of_whoever_answers_it() {
+        use crate::beside::testing::{says, sends, session};
+        for (meanwhile, answer) in [
+            ("nothing", "answer to r1: Found it."),
+            ("stopped", "the subagents it was waiting for were stopped"),
+            ("spent", "the budget there is spent"),
+        ] {
+            let stops = meanwhile == "stopped";
+            let script = [
+                (
+                    "<pane_message",
+                    vec![
+                        (0, sends(&["A"])),
+                        (0, says("Looking.")),
+                        (0, says("Found it.")),
+                    ],
+                ),
+                (
+                    "A",
+                    vec![(if stops { 9_000 } else { 200 }, says("answer A"))],
+                ),
+            ];
+            let (parts, engine, send, mut reports) = session(script.into()).await;
+            let (mut panes, _inlets) = split();
+            panes.list[1].app = App::new(Arc::new(parts), engine, send);
+            panes.sync();
+            let (first, second) = (panes.list[0].id, panes.list[1].id);
+            let host: Arc<dyn Host> = Arc::new(crate::Standalone);
+            requested(&mut panes, first, "find the bug");
+            let began = Instant::now();
+            let mut stopped = false;
+            while !noted(&panes.list[0].app, "answer to r1") {
+                assert!(began.elapsed() < Duration::from_secs(10), "no answer");
+                while let Ok(report) = reports.try_recv() {
+                    panes.on_report(second, report);
+                }
+                let app = &mut panes.list[1].app;
+                if !app.working() && app.goes_on() {
+                    assert_eq!(app.mail.answering, Some(1), "it is not over");
+                    assert!(app.stands().turn && !app.stands().works);
+                    if meanwhile == "spent" && app.session.budget.is_none() {
+                        app.session.budget = Some(glut_app::budget::Budget::Tokens(1));
+                        assert!(app.out_of_budget() && !app.goes_on());
+                    }
+                    if stops && !stopped {
+                        app.command("agents stop");
+                        stopped = true;
+                    }
+                }
+                panes.settle(&host);
+                panes.sync();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(noted(&panes.list[0].app, answer), "{meanwhile}");
+            assert_eq!(panes.list[1].app.mail.answering, None);
+        }
+    }
+
     #[tokio::test]
     async fn an_answer_is_held_neither_by_the_chain_nor_by_rights_the_asker_gained_meanwhile() {
         let (mut panes, _inlets) = split();
@@ -6148,12 +6310,6 @@ mod tests {
         let helper = panes.list.iter().position(|pane| pane.id == 9).unwrap();
         let belongs = |panes: &Panes| panes.list[helper].app.session.project.clone();
         assert_eq!(belongs(&panes), Some("/lead/repo".into()));
-        panes.list[helper].app.go_on_from(Vec::new());
-        assert_eq!(
-            belongs(&panes),
-            Some("/lead/repo".into()),
-            "a later session of the helper's is its lead's project's too"
-        );
         assert_eq!(
             panes.list[helper].app.mail.answering,
             Some(1),
@@ -6176,6 +6332,12 @@ mod tests {
         }
         panes.on_report(9, answered);
         assert!(noted(&panes.list[0].app, "answer to r1: Docs written."));
+        panes.list[helper].app.go_on_from(Vec::new());
+        assert_eq!(
+            belongs(&panes),
+            Some("/lead/repo".into()),
+            "a later session of the helper's is its lead's project's too"
+        );
         let second = panes.list[1].id;
         assert!(
             panes.take_work(second, "docs", true, None, None).is_err(),

@@ -446,8 +446,9 @@ pub struct RunConfig {
     /// one for a whole conversation and clones it into each turn's config — also into one that offers no subagents or
     /// has such a model: the answer to an earlier turn's call is its to take.
     ///
-    /// Leave it `None` until the host sees to it that a subagent beside the turn only reads in the run's folders: its
-    /// edits are judged and asked about, but nothing here keeps it and the run from writing there at once.
+    /// A subagent beside the turn only reads in the run's folders: it is offered and allowed no tool that changes a
+    /// file, none of an MCP server's, and its commands run in a sandbox that keeps the project as it is. A tool of the
+    /// host's own judged as [`crate::Access::Other`] is the host's to hold to that.
     pub background: Option<crate::background::Background>,
 }
 
