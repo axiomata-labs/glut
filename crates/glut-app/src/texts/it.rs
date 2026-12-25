@@ -2045,10 +2045,10 @@ usi e rinomine",
              predefinito",
         ),
         (
-            "A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); the key from GLUT_API_KEY",
-            "Un endpoint occasionale invece di un provider: la base dell’API, senza /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); la chiave da GLUT_API_KEY",
+            "A one-off endpoint instead of a provider: the API's base, with or without /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY",
+            "Un endpoint occasionale invece di un provider: la base dell’API, con o senza /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); la chiave da GLUT_API_KEY",
         ),
         (
             "The model; with a provider, its default model when left out",

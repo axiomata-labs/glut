@@ -260,6 +260,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **In an editor, the message after a stop is answered.** Whoever stopped an answer and wrote on got the next one
   stopped as well, before it began.
 - **In an editor, what subagents use counts**: to the session's cost and its budget, as in the terminal.
+- **`glut run` keeps to a moved home.** With `GLUT_HOME` set, it still read the settings, MCP servers, skills and rules
+  of your own `~/.glut` and wrote its runs and snapshots there; `glut resume` and `glut undo` looked there too.
+- **`glut run --base-url` takes an address that ends with its version** (`https://openrouter.ai/api/v1`), as providers
+  write theirs, and one without, as before.
+- **A message that begins with a path is a message**: `/app/data.csv holds …` was refused as an unknown command.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 
 ## [0.3.0] — 2026-12-25

@@ -143,8 +143,8 @@ pub struct RunArgs {
     #[arg(long, conflicts_with = "base_url")]
     #[serde(default)]
     provider: Option<String>,
-    /// A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api,
-    /// http://localhost:11434); the key from GLUT_API_KEY.
+    /// A one-off endpoint instead of a provider: the API's base, with or without /v1
+    /// (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY.
     #[arg(long)]
     #[serde(default)]
     base_url: Option<String>,
@@ -357,11 +357,11 @@ async fn endpoint(
         let model = model.ok_or("--base-url needs --model")?;
         return Ok((
             ModelEndpoint {
+                versioned: names_version(&base_url),
                 base_url,
                 api_key: std::env::var(KEY_ENV).ok().filter(|key| !key.is_empty()),
                 model,
                 effort: None,
-                versioned: false,
             },
             None,
         ));
@@ -512,6 +512,13 @@ impl crate::agents::ModelSource for CliModels {
     }
 }
 
+/// Whether the root of an API ends with its version (`https://openrouter.ai/api/v1`), as most providers write theirs.
+fn names_version(url: &str) -> bool {
+    let last = url.trim_end_matches('/').rsplit('/').next();
+    last.and_then(|last| last.strip_prefix('v'))
+        .is_some_and(|number| number.parse::<u8>().is_ok())
+}
+
 /// Whether `url` names a user or a password before its host (`https://user:pw@host`).
 fn has_userinfo(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -522,10 +529,13 @@ fn has_userinfo(url: &str) -> bool {
 
 /// Where `glut` keeps the journals of its own runs (durable runs, D5) — the app keeps its own elsewhere.
 fn journal_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join(".glut").join("runs"))
+    glut_folder("runs")
+}
+
+/// The folder `name` of Glut's own, in the harness's home (`$GLUT_HOME` or `$HOME`).
+fn glut_folder(name: &str) -> Option<PathBuf> {
+    let home = crate::permissions::settings::home_dir().ok()?;
+    Some(home.join(".glut").join(name))
 }
 
 /// `glut resume`: lists the unfinished runs, gives one up, or goes on with one — built from the flags it began with.
@@ -667,9 +677,7 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         return fail("name a prompt, or run a skill with --skill <name>".into());
     }
     // Before anything else is done: on a desk the flag must start nothing at all.
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute());
+    let home = crate::permissions::settings::home_dir().ok();
     if container && let Err(why) = container_is_the_fence(home.as_deref()) {
         return fail(why);
     }
@@ -725,10 +733,7 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         });
     }
     // Glut 2 (D): snapshots before changes, for `glut undo`.
-    config.snapshots = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join(".glut").join("snapshots"));
+    config.snapshots = glut_folder("snapshots");
     // Glut lean (N9): the count of savings, where `glut gain` and the app's runs keep it.
     config.savings = savings_file();
     // The folders the run reads skills from, beside the owner's and the project's (HS6, K2).
@@ -1083,11 +1088,7 @@ fn undo(cwd: &std::path::Path, run: Option<String>, step: Option<u32>, list: boo
         eprintln!("glut undo: {message}");
         ExitCode::from(1)
     };
-    let Some(root) = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join(".glut").join("snapshots"))
-    else {
+    let Some(root) = glut_folder("snapshots") else {
         return fail(say!(home_unset).into());
     };
     let cwd = match cwd.canonicalize() {
@@ -1173,6 +1174,25 @@ mod tests {
         .unwrap();
         assert_eq!(args.provider.as_deref(), Some("openrouter"));
         assert_eq!(args.base_url, None);
+    }
+
+    #[tokio::test]
+    async fn a_base_url_is_taken_with_and_without_its_version() {
+        for (url, versioned) in [
+            ("https://openrouter.ai/api", false),
+            ("https://openrouter.ai/api/v1", true),
+            ("https://api.z.ai/api/paas/v4/", true),
+            ("http://localhost:11434", false),
+            ("http://localhost:11434/vllm", false),
+        ] {
+            let one_off = endpoint(None, Some(url.into()), Some("m".into())).await;
+            let (endpoint, provider) = one_off.unwrap();
+            assert_eq!(
+                (endpoint.versioned, endpoint.base_url),
+                (versioned, url.into())
+            );
+            assert!(provider.is_none());
+        }
     }
 
     #[tokio::test]

@@ -181,7 +181,8 @@ impl Registry {
     }
 
     /// A `/name …` line as the run should see it: [`None`] for an ordinary prompt (C6), an error for a line the
-    /// harness cannot make a prompt of — an unknown name, or a `!` command line it does not run yet (C4).
+    /// harness cannot make a prompt of — an unknown name, or a `!` command line it does not run yet (C4). A line that
+    /// begins with a path (`/app/data holds …`) is an ordinary one.
     ///
     /// An `@path` in the body is left as it stands: HS4 does not read the file (C4); the model can call `read_file`.
     /// Nothing but `$ARGUMENTS` and `$1`, `$2`, … is substituted.
@@ -195,7 +196,9 @@ impl Registry {
             None => (line, ""),
         };
         let Some(command) = self.commands.iter().find(|command| command.name == name) else {
-            return Some(Err(format!("unknown command /{name}; /help lists them")));
+            let path =
+                name.contains('/') || (!name.is_empty() && Path::new("/").join(name).exists());
+            return (!path).then(|| Err(format!("unknown command /{name}; /help lists them")));
         };
         if command.source == Source::Builtin {
             let Some(text) = builtin::text(&command.name, self) else {
@@ -728,6 +731,9 @@ mod tests {
             registry.expand("hello").is_none() && registry.expand("").is_none(),
             "text without a slash is no command at all"
         );
+        for path in ["/usr is full", "/app/data/in.csv holds the rows"] {
+            assert!(registry.expand(path).is_none(), "{path}");
+        }
         let unknown = problem(&registry, "/nope everything");
         assert!(unknown.contains("unknown command /nope") && unknown.contains("/help"));
         let bang = problem(&registry, "/bang");

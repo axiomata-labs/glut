@@ -913,7 +913,7 @@ refused, so name what the run may do with `--allow` or `--permission-mode` — o
 | Option | Meaning |
 |---|---|
 | `--provider <id>` | A configured provider; else the default |
-| `--base-url <url>` | A one-off endpoint instead (API base without `/v1`); key from `GLUT_API_KEY` |
+| `--base-url <url>` | A one-off endpoint instead (API base, with or without `/v1`); key from `GLUT_API_KEY` |
 | `--model <id>` | The model |
 | `--effort <level>` | Over a skill's or command's `effort`, `settings.json` and the provider's default |
 | `--cwd <dir>` | The folder the run works in; file tools are confined to it |

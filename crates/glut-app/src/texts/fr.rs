@@ -2062,9 +2062,9 @@ code",
              par défaut",
         ),
         (
-            "A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); the key from GLUT_API_KEY",
-            "Un point d’accès ponctuel au lieu d’un fournisseur : la base de l’API, sans /v1 \
+            "A one-off endpoint instead of a provider: the API's base, with or without /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY",
+            "Un point d’accès ponctuel au lieu d’un fournisseur : la base de l’API, avec ou sans /v1 \
              (https://openrouter.ai/api, http://localhost:11434) ; la clé vient de GLUT_API_KEY",
         ),
         (

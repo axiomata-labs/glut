@@ -2022,10 +2022,10 @@ definiciones, usos y renombres",
             "Un proveedor de ~/.glut/providers.json (glut providers list); sin él y sin --base-url, el predeterminado",
         ),
         (
-            "A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); the key from GLUT_API_KEY",
-            "Un endpoint puntual en lugar de un proveedor: la base de la API, sin /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); la clave de GLUT_API_KEY",
+            "A one-off endpoint instead of a provider: the API's base, with or without /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY",
+            "Un endpoint puntual en lugar de un proveedor: la base de la API, con o sin /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); la clave de GLUT_API_KEY",
         ),
         (
             "The model; with a provider, its default model when left out",

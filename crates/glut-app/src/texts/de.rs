@@ -2025,10 +2025,10 @@ einen",
              Standard-Provider",
         ),
         (
-            "A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); the key from GLUT_API_KEY",
-            "Ein einmaliger Endpunkt statt eines Providers: die Basis der API, ohne /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); der Schlüssel aus GLUT_API_KEY",
+            "A one-off endpoint instead of a provider: the API's base, with or without /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY",
+            "Ein einmaliger Endpunkt statt eines Providers: die Basis der API, mit oder ohne /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); der Schlüssel aus GLUT_API_KEY",
         ),
         (
             "The model; with a provider, its default model when left out",

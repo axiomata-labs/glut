@@ -1795,9 +1795,9 @@ pub const TEXTS: Texts = Texts {
             "~/.glut/providers.json 中的提供商（glut providers list）；不指定且无 --base-url 时使用默认提供商",
         ),
         (
-            "A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); the key from GLUT_API_KEY",
-            "一次性端点，代替提供商：API 的基础地址，不含 /v1（https://openrouter.ai/api、http://localhost:11434）；密钥来自 GLUT_API_KEY",
+            "A one-off endpoint instead of a provider: the API's base, with or without /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY",
+            "一次性端点，代替提供商：API 的基础地址，带不带 /v1 都可以（https://openrouter.ai/api、http://localhost:11434）；密钥来自 GLUT_API_KEY",
         ),
         (
             "The model; with a provider, its default model when left out",

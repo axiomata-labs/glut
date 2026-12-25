@@ -1924,9 +1924,9 @@ pub const TEXTS: Texts = Texts {
             "~/.glut/providers.json のプロバイダー（glut providers list）; それも --base-url もなければ既定のもの",
         ),
         (
-            "A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); the key from GLUT_API_KEY",
-            "プロバイダーの代わりに一度だけ使うエンドポイント: API のベース、/v1 なし（https://openrouter.ai/api、http://localhost:11434）; キーは \
+            "A one-off endpoint instead of a provider: the API's base, with or without /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY",
+            "プロバイダーの代わりに一度だけ使うエンドポイント: API のベース、/v1 はあってもなくても可（https://openrouter.ai/api、http://localhost:11434）; キーは \
              GLUT_API_KEY から",
         ),
         (

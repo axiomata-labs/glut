@@ -2006,10 +2006,10 @@ usos e renomeações",
             "Um provedor de ~/.glut/providers.json (glut providers list); sem ele e sem --base-url, o padrão",
         ),
         (
-            "A one-off endpoint instead of a provider: the API's base, without /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); the key from GLUT_API_KEY",
-            "Um endpoint avulso em vez de um provedor: a base da API, sem /v1 (https://openrouter.ai/api, \
-             http://localhost:11434); a chave vem de GLUT_API_KEY",
+            "A one-off endpoint instead of a provider: the API's base, with or without /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); the key from GLUT_API_KEY",
+            "Um endpoint avulso em vez de um provedor: a base da API, com ou sem /v1 \
+             (https://openrouter.ai/api, http://localhost:11434); a chave vem de GLUT_API_KEY",
         ),
         (
             "The model; with a provider, its default model when left out",
