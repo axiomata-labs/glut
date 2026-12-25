@@ -1177,6 +1177,7 @@ pub const TEXTS: Texts = Texts {
         one: "未読の回答 1 件",
         other: "未読の回答 {n} 件",
     },
+    job_ended: "バックグラウンドのコマンド {id} が終了しました（{ending}）: {command}",
     beside_leave: "{who} が終了します — 続けますか？",
     beside_leave_yes: "はい、終了する",
     beside_leave_detail: "まだ会話に入っていないものは失われます",

@@ -64,4 +64,4 @@ pub use event::{Event, EventSink, FinishReason, McpStatus, NudgeKind, SharedSink
 pub use model::{ChatModel, Message, Model, OpenAiCompat, Piece, Reply, ToolCall, ToolSpec, Usage};
 pub use permissions::{Access, Gate, Mode, Rule, RuleSet};
 pub use run::{Ahead, Cancel, RunOutcome, Warm, compact_from, resume, run, run_continuing};
-pub use tools::{Tool, ToolFuture, Toolbox};
+pub use tools::{EndedJob, OnJobEnd, Tool, ToolFuture, Toolbox};

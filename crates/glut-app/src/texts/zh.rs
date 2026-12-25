@@ -1070,6 +1070,7 @@ pub const TEXTS: Texts = Texts {
         one: "1 条未读回答",
         other: "{n} 条未读回答",
     },
+    job_ended: "后台命令 {id} 已结束（{ending}）：{command}",
     beside_leave: "这会结束 {who} — 继续吗？",
     beside_leave_yes: "是，结束",
     beside_leave_detail: "尚未进入对话的内容将丢失",

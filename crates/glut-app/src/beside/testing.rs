@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use glut::tools::shell::{ShellOptions, shell_tools};
 use glut::{Event, EventSink, SharedSink};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -89,6 +90,31 @@ pub fn sends(prompts: &[&str]) -> Value {
                "function": {"name": "task", "arguments": arguments.to_string()}})
     });
     json!({"role": "assistant", "tool_calls": calls.collect::<Vec<_>>()})
+}
+
+/// A reply that calls `tool`, by the id `c`.
+pub fn calls(tool: &str, arguments: &str) -> Value {
+    let function = json!({"name": tool, "arguments": arguments});
+    let call = json!({"index": 0, "id": "c", "type": "function", "function": function});
+    json!({"role": "assistant", "tool_calls": [call]})
+}
+
+/// A reply that leaves `command` running in the background.
+pub fn leaves_running(command: &str) -> Value {
+    let arguments = json!({"command": command, "run_in_background": true});
+    calls("bash", &arguments.to_string())
+}
+
+/// Gives `parts` a shell of its own, without a sandbox: only for commands that write nothing.
+pub fn with_shell(parts: &mut Parts) {
+    let options = ShellOptions {
+        shell: "/bin/sh".into(),
+        profile: false,
+        sandbox: None,
+        ..ShellOptions::from_environment()
+    };
+    let tools = shell_tools(&std::env::temp_dir(), options);
+    parts.tools.extend(tools.expect("a shell"));
 }
 
 /// Tells the events as a session's own sink does.

@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use glut::permissions::Answer;
-use glut_app::beside::testing::{says, sends, session};
-use glut_app::session::Report;
+use glut_app::beside::testing::{leaves_running, says, sends, session, with_shell};
+use glut_app::session::{Parts, Report};
 use gpui_kit::{TestAppContext, px, size};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -33,9 +33,18 @@ impl<'a> Scripted<'a> {
         script: Vec<(&'static str, Vec<(u64, Value)>)>,
         cx: &'a mut TestAppContext,
     ) -> Scripted<'a> {
+        Self::with(script, |_| {}, cx)
+    }
+
+    fn with(
+        script: Vec<(&'static str, Vec<(u64, Value)>)>,
+        change: impl FnOnce(&mut Parts),
+        cx: &'a mut TestAppContext,
+    ) -> Scripted<'a> {
         let opened = Opened::talking(cx);
         let script = script.into_iter().collect();
-        let (parts, engine, reports, heard) = opened.makes(session(script));
+        let (mut parts, engine, reports, heard) = opened.makes(session(script));
+        change(&mut parts);
         let (_unused, inbox) = tokio::sync::mpsc::unbounded_channel();
         let inbox = std::sync::Arc::new(tokio::sync::Mutex::new(inbox));
         let folder = parts.config.cwd.clone();
@@ -197,6 +206,24 @@ fn what_subagents_bring_begins_a_turn_by_itself_after_what_the_owner_is_at(
         assert!(said.contains("Both are back."));
         assert!(!said.contains("[glut]"), "{said}");
     }
+    tidy(scripted);
+}
+
+#[gpui_kit::test]
+fn a_background_job_that_ends_is_said_and_begins_a_turn(cx: &mut TestAppContext) {
+    let go = vec![
+        (0, leaves_running("sleep 0.3; exit 3")),
+        (0, says("Started.")),
+        (0, says("It failed.")),
+    ];
+    let mut scripted = Scripted::with(vec![("go", go)], with_shell, cx);
+    let said = |live: &Live, words: &str| format!("{:?}", live.talk).contains(words);
+    scripted.says("go");
+    scripted.until(|live| !live.busy());
+    scripted.until(|live| said(live, "It failed.") && !live.busy());
+    let line = "background job bg1 ended, exit code 3: sleep 0.3; exit 3";
+    assert!(scripted.session(|live| said(live, line)));
+    assert!(!scripted.session(Live::still_works));
     tidy(scripted);
 }
 

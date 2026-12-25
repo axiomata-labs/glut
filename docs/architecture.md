@@ -119,6 +119,8 @@ Below are the parts of the diagram in the order they act.
   bubblewrap plus Glut's own seccomp filter on Linux (`sandbox/{bwrap,linux,seccomp,scan,watcher}.rs`). Network
   access goes through the run's proxy (`sandbox/proxy.rs`), which asks the gate per host (`Access::Network`). A chain
   (`a && b`) is split with random marks (`output::marked`/`unmark`) so that the output of each part can be filtered.
+  The end of a background job is told to the model before its next call (`Toolbox::ended_jobs`), and to the host
+  (`on_job_end`), which may begin a turn for it.
 - **Code mode.** `codemode.rs` runs a model-written JavaScript in QuickJS, without regular expressions. Every
   `tools.<name>()` call goes back to the loop and takes the same path as a direct call.
 - **Subagents.** A `task` call starts a nested run on the parent's toolbox without `task` (one level only). Its events

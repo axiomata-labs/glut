@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use glut::background::{Ended, Kept, Subagent, SubagentHost};
-use glut::{Background, Cancel, Event, EventSink, FinishReason, Message};
+use glut::background::{Ended, JOB_ENDED, Kept, RETURNED, Subagent, SubagentHost};
+use glut::{Background, Cancel, EndedJob, Event, EventSink, FinishReason, Message};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -31,6 +31,13 @@ pub const CLOSING: Duration = Duration::from_secs(3);
 
 /// The most columns of a subagent's name where several are named.
 const NAME_COLUMNS: usize = 40;
+
+/// The most turns in a row that the ends of background jobs begin: such a turn may start the next job, and would else
+/// go on for ever. From there on a job's end waits for the owner's next message.
+const MOST_BY_JOBS: u32 = 10;
+
+/// The most columns of a command in [`job_line`].
+const COMMAND_COLUMNS: usize = 80;
 
 /// A subagent at work, as the owner sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +73,8 @@ pub enum Step {
         answer: Option<String>,
         awaited: bool,
     },
+    /// Not one of them: a command the turns left running in the background ended by itself.
+    JobEnded(EndedJob),
 }
 
 /// How a subagent's name begins that works beside the turns, among names that are calls' ids.
@@ -101,6 +110,11 @@ struct State {
     /// Nothing begins by itself until the owner speaks or another one is back: the last turn went wrong, or the owner
     /// stopped it.
     rests: bool,
+    /// How many turns the ends of background jobs began since the owner's last message ([`MOST_BY_JOBS`]).
+    by_jobs: u32,
+    /// The jobs that ended while a loop ran: its next round learns of them, or the owner's next message brings them
+    /// along — a turn of their own would be paid past the loop's limits.
+    looped: Vec<usize>,
     /// The conversation is closed: none starts, and none of its steps is told any more.
     over: bool,
 }
@@ -132,10 +146,55 @@ impl Beside {
     ) -> Self {
         let hands = Hands::new(parts, engine, reports, false);
         let host: Arc<dyn SubagentHost> = Arc::clone(&hands) as _;
-        Beside {
-            background: Background::reopened(host, kept),
-            hands,
+        let background = Background::reopened(host, kept);
+        // What runs already was started in another conversation, which this one knows nothing of.
+        background.jobs_after(hands.parts.tools.jobs_started());
+        Self { background, hands }.hears_jobs()
+    }
+
+    /// Tells of the background jobs that end from here on.
+    fn hears_jobs(self) -> Self {
+        // Weak: the tools are the session's, and so is what listens to them.
+        let hands = Arc::downgrade(&self.hands);
+        let earlier = self.background.earlier_jobs();
+        let listener = move |job: &EndedJob| {
+            if let Some(hands) = hands.upgrade().filter(|_| job.number > earlier) {
+                hands.job_ended(job);
+            }
+        };
+        self.hands.parts.tools.on_job_end(Arc::new(listener));
+        self
+    }
+
+    /// Whether something waits that a turn may begin for: an answer, or a job's end the model does not know.
+    fn waits(&self, state: &State) -> bool {
+        if self.background.waiting() > 0 {
+            return true;
         }
+        // An arena's model is done when it says so: its copy is compared and checked then, and changes no more.
+        let parts = &self.hands.parts;
+        if state.by_jobs >= MOST_BY_JOBS || parts.pane_link.is_contained() || parts.loop_link.on() {
+            return false;
+        }
+        let ended = self.background.ended_jobs(&parts.tools);
+        ended.iter().any(|job| !state.looped.contains(&job.number))
+    }
+
+    /// What a turn that begins now by itself is told first.
+    pub fn returns(&self) -> &'static str {
+        match self.background.waiting() {
+            0 => JOB_ENDED,
+            _ => RETURNED,
+        }
+    }
+
+    /// [`Self::returns`] for the turn that does begin.
+    pub(crate) fn begins(&self) -> &'static str {
+        let first = self.returns();
+        if first == JOB_ENDED {
+            self.hands.state().by_jobs += 1;
+        }
+        first
     }
 
     /// The conversation's own mark in this process: a report that carries another one ([`Report::Beside`]) tells of a
@@ -153,7 +212,9 @@ impl Beside {
     /// The owner's own message begins a turn: how many may start counts anew, and what comes back may begin turns.
     pub(crate) fn owner_spoke(&self) {
         self.background.owners_turn();
-        self.hands.state().rests = false;
+        let mut state = self.hands.state();
+        state.rests = false;
+        state.by_jobs = 0;
     }
 
     /// A turn ended, `well` or not.
@@ -165,7 +226,7 @@ impl Beside {
     /// nothing waits, or not before the owner speaks.
     pub fn due_at(&self) -> Option<Instant> {
         let state = self.hands.state();
-        if state.over || state.rests || self.background.waiting() == 0 {
+        if state.over || state.rests || !self.waits(&state) {
             return None;
         }
         Some(state.back.map_or_else(Instant::now, |back| back + GATHER))
@@ -176,9 +237,11 @@ impl Beside {
         self.due_at().is_some_and(|at| at <= Instant::now())
     }
 
-    /// Whether a turn is still to come by itself: subagents work, or their answers wait.
+    /// Whether a turn is still to come by itself: subagents work, or something waits. Not for a job that runs: it may
+    /// be a server, which runs on for good.
     pub fn awaits(&self) -> bool {
-        self.background.running() > 0 || !self.hands.state().rests && self.background.waiting() > 0
+        let state = self.hands.state();
+        self.background.running() > 0 || !state.rests && self.waits(&state)
     }
 
     /// How many work, or wait for a place.
@@ -274,7 +337,19 @@ impl Beside {
             background: self.background.rewound(host, kept),
             hands,
         }
+        .hears_jobs()
     }
+}
+
+/// The owner's line on a background job that ended by itself.
+pub fn job_line(job: &EndedJob) -> String {
+    let command = text::clean(&job.command).replace('\n', " ");
+    tr!(
+        job_ended,
+        id = job.id,
+        ending = text::clean(&job.ending),
+        command = text::cut(&command, COMMAND_COLUMNS)
+    )
 }
 
 /// What of `kept` belongs to `conversation`, a part of the one it was kept with: the subagents it still waits for, one
@@ -305,6 +380,8 @@ impl Hands {
                 at_work: BTreeMap::new(),
                 back: None,
                 rests,
+                by_jobs: 0,
+                looped: Vec::new(),
                 over: false,
             }),
         })
@@ -312,6 +389,21 @@ impl Hands {
 
     fn tells(&self, step: Step) {
         let _ = self.reports.send(Report::Beside(self.talk, step));
+    }
+
+    /// A background job ended. Where the owner stopped the last turn, or it went wrong, that begins none: they speak
+    /// first.
+    fn job_ended(&self, job: &EndedJob) {
+        let mut state = self.state();
+        if state.over {
+            return;
+        }
+        state.back = Some(Instant::now());
+        if self.parts.loop_link.on() {
+            state.looped.push(job.number);
+        }
+        drop(state);
+        self.tells(Step::JobEnded(job.clone()));
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -458,7 +550,7 @@ mod tests {
     use glut::RunOutcome;
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    use super::testing::{Script, says, sends};
+    use super::testing::{Script, leaves_running, says, sends};
     use super::*;
     use crate::session::{self, Before, TurnInput};
 
@@ -477,7 +569,12 @@ mod tests {
 
     impl Talk {
         async fn new(script: Script) -> Self {
-            let (parts, engine, send, heard) = testing::session(script).await;
+            Self::with(script, |_| {}).await
+        }
+
+        async fn with(script: Script, change: impl FnOnce(&mut Parts)) -> Self {
+            let (mut parts, engine, send, heard) = testing::session(script).await;
+            change(&mut parts);
             let parts = Arc::new(parts);
             let beside = Beside::new(
                 Arc::clone(&parts),
@@ -582,6 +679,114 @@ mod tests {
             let last = self.conversation.last().unwrap();
             last.content.as_deref().unwrap_or_default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_job_that_ends_by_itself_begins_a_turn_but_not_for_ever() {
+        let mut script = vec![
+            (0, leaves_running("sleep 0.2; exit 3")),
+            (0, says("Started.")),
+        ];
+        script.extend((0..20).flat_map(|_| [(0, leaves_running("true")), (0, says("Again."))]));
+        let script = HashMap::from([("go", script)]);
+        let mut talk = Talk::with(script, testing::with_shell).await;
+        talk.turn("go").await;
+        assert_eq!(talk.last(), "Started.");
+        let ended = |talk: &Talk| {
+            let ends = talk.steps.iter().filter_map(|step| match step {
+                Step::JobEnded(job) => Some(job_line(job)),
+                _ => None,
+            });
+            ends.collect::<Vec<_>>()
+        };
+        talk.until(|talk| talk.beside.due()).await;
+        assert_eq!(
+            ended(&talk),
+            ["background job bg1 ended, exit code 3: sleep 0.2; exit 3"]
+        );
+        assert_eq!(talk.beside.returns(), JOB_ENDED);
+        for turn in 1..=MOST_BY_JOBS {
+            talk.until(|talk| talk.beside.due()).await;
+            talk.begins(TurnInput::Returned).await;
+            assert_eq!(talk.last(), "Again.", "{turn}");
+        }
+        let told = talk
+            .conversation
+            .iter()
+            .filter_map(|m| m.content.as_deref());
+        let told: Vec<&str> = told
+            .filter(|text| text.contains("ended by itself"))
+            .collect();
+        assert!(
+            told[0].starts_with(
+                "[glut] Background job bg1 ended by itself, exit code 3: sleep 0.2; exit 3."
+            ),
+            "{told:?}"
+        );
+        // The turn started another: its end waits for the owner now.
+        let all = MOST_BY_JOBS as usize + 1;
+        talk.until(|talk| ended(talk).len() == all).await;
+        tokio::time::sleep(GATHER).await;
+        assert!(!talk.beside.due() && !talk.beside.awaits());
+        // Their next message brings it along, and it is told once.
+        talk.turn("go on").await;
+        let last = format!("[glut] Background job bg{all} ended by itself");
+        let told = |message: &&Message| {
+            let text = message.content.as_deref();
+            text.is_some_and(|text| text.starts_with(&last))
+        };
+        assert_eq!(talk.conversation.iter().filter(told).count(), 1);
+    }
+
+    /// A conversation on a shell that left `command` running, and nobody told of its end yet.
+    async fn left_running(command: &str) -> Talk {
+        let go = vec![(0, leaves_running(command)), (0, says("Started."))];
+        let script = HashMap::from([("go", go)]);
+        let mut talk = Talk::with(script, testing::with_shell).await;
+        talk.turn("go").await;
+        talk
+    }
+
+    fn jobs_told(talk: &Talk) -> usize {
+        let ends = talk.steps.iter();
+        ends.filter(|step| matches!(step, Step::JobEnded(_)))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_job_that_ends_begins_no_turn_in_the_arena_nor_for_a_loop_that_is_over() {
+        let mut talk = left_running("sleep 0.3").await;
+        talk.parts.pane_link.contain();
+        talk.until(|talk| jobs_told(talk) == 1).await;
+        tokio::time::sleep(GATHER).await;
+        assert!(!talk.beside.due() && !talk.beside.awaits());
+
+        let mut talk = left_running("sleep 0.3").await;
+        talk.parts.loop_link.start_for_tests();
+        talk.until(|talk| jobs_told(talk) == 1).await;
+        talk.parts.loop_link.stop();
+        tokio::time::sleep(GATHER).await;
+        assert!(!talk.beside.due() && !talk.beside.awaits());
+        assert_eq!(talk.parts.tools.ended_jobs().len(), 1, "told with the next");
+    }
+
+    #[tokio::test]
+    async fn a_jobs_end_waits_for_the_owner_after_a_turn_that_went_wrong_and_is_none_of_the_next_conversations()
+     {
+        let mut talk = left_running("sleep 0.3").await;
+        talk.beside.turn_ended(false);
+        talk.until(|talk| jobs_told(talk) == 1).await;
+        tokio::time::sleep(GATHER).await;
+        assert!(!talk.beside.due() && !talk.beside.awaits());
+        talk.beside.owner_spoke();
+        assert!(talk.beside.due());
+
+        // `/clear`: another conversation on the same tools hears nothing of what this one started, ended or not.
+        talk.conversation.clear();
+        let (parts, engine) = (Arc::clone(&talk.parts), talk.engine.clone());
+        let next = Beside::new(parts, engine, talk.send.clone(), Kept::default());
+        assert_eq!(talk.parts.tools.ended_jobs().len(), 1);
+        assert!(!next.due() && !next.awaits());
     }
 
     #[tokio::test]

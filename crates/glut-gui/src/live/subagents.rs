@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use glut::background::{Kept, RETURNED};
+use glut::background::Kept;
 use glut::{Event, FinishReason};
-use glut_app::beside::{Beside, Step};
+use glut_app::beside::{self, Beside, Step};
 use glut_app::session::{self, TurnInput};
 use glut_app::text::{self, Tone};
 use glut_app::tr;
@@ -64,7 +64,8 @@ impl Live {
         self.parts.log.follow(&self.kept.id);
         self.seat.mail.goes_on();
         self.unkept = true;
-        let turn = self.turn(RETURNED.to_owned(), Vec::new());
+        let returns = self.beside.as_ref().map(Beside::returns);
+        let turn = self.turn(returns.unwrap_or_default().to_owned(), Vec::new());
         self.starts(runtime, turn, TurnInput::Returned);
     }
 
@@ -125,6 +126,10 @@ impl Live {
                 After::Beside {
                     stopped: reason == FinishReason::Cancelled,
                 }
+            }
+            Step::JobEnded(job) => {
+                self.talk.aside(beside::job_line(&job), Tone::Quiet);
+                After::Nothing
             }
         }
     }

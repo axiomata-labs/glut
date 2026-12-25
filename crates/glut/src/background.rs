@@ -31,12 +31,17 @@ use crate::model::{ChatModel, Message, Role, Usage};
 use crate::permissions::Access;
 use crate::planning;
 use crate::run::{Cancel, Group, Order, RunOutcome, Tally, run_apart};
-use crate::tools::Toolbox;
+use crate::tools::{EndedJob, Toolbox};
 
 /// The prompt of a turn a host starts by itself because answers wait ([`Background::waiting`]): the run puts them right
 /// behind it. Glut's own word, not the owner's.
 pub const RETURNED: &str = "[glut] Subagents you started are back; what they answered follows. Go on from there: \
                             carry on with the task, or tell the owner what matters.";
+
+/// The prompt of a turn a host starts by itself because a background job of the conversation ended
+/// ([`Background::ended_jobs`]) and no answer waits: the run says which, right behind it.
+pub const JOB_ENDED: &str = "[glut] A command you left running in the background ended; which one follows. Look at \
+                             what it wrote if it matters, and go on from there, or tell the owner what matters.";
 
 /// The highest number a conversation taken up again goes on from, whatever its file says: from here no session counts
 /// past what a number holds.
@@ -108,6 +113,8 @@ struct Book {
     back: Vec<Returned>,
     /// What those spent that went without an [`Ended`].
     dropped: Tally,
+    /// How many background jobs the toolbox had started before this conversation: those are another one's.
+    earlier_jobs: usize,
 }
 
 impl Shared {
@@ -186,6 +193,7 @@ impl Background {
     pub fn rewound(&self, host: Arc<dyn SubagentHost>, kept: Kept) -> Self {
         let background = Self::reopened(host, kept);
         let mine = self.back();
+        background.jobs_after(self.shared.book().earlier_jobs);
         for lost in &mut background.shared.book().back {
             let number = lost.started.number;
             if let Some(back) = mine.iter().find(|back| back.started.number == number) {
@@ -213,6 +221,27 @@ impl Background {
     /// by another agent's message, or by any clock.
     pub fn owners_turn(&self) {
         self.shared.book().started = 0;
+    }
+
+    /// The conversation begins on a toolbox that has started `earlier` background jobs already
+    /// ([`Toolbox::jobs_started`]): their ends are not told in it.
+    pub fn jobs_after(&self, earlier: usize) {
+        self.shared.book().earlier_jobs = earlier;
+    }
+
+    /// What [`Self::jobs_after`] was told.
+    pub fn earlier_jobs(&self) -> usize {
+        self.shared.book().earlier_jobs
+    }
+
+    /// The background jobs of this conversation's turns that ended by themselves, and its model does not know it. A run
+    /// under way tells it before its next model call; where none is, the host may start one with [`JOB_ENDED`] as its
+    /// prompt. Nothing bounds how many such turns follow each other but the host: a turn may start the next job.
+    pub fn ended_jobs(&self, tools: &Toolbox) -> Vec<EndedJob> {
+        let earlier = self.shared.book().earlier_jobs;
+        let mut jobs = tools.ended_jobs();
+        jobs.retain(|job| job.number > earlier);
+        jobs
     }
 
     /// How many subagents were started and have not ended — those waiting for a place too.
@@ -851,7 +880,7 @@ impl Returned {
 
 /// `label` as Glut's lines name a subagent by it: one line, no longer than a name, with nothing that ends a quote or
 /// opens a tag, and never as Glut's own word.
-fn name_of(label: &str) -> String {
+pub(crate) fn name_of(label: &str) -> String {
     let line = label.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = planning::unforged(line.replace(['"', '<', '>'], "'"));
     if line.chars().count() <= MOST_NAME_CHARS {

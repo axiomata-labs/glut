@@ -1942,7 +1942,8 @@ impl App {
         self.scroll = 0;
         self.parts.log.follow(&self.session.id);
         self.conversation.append(&mut self.pending);
-        self.lend(Some(glut::background::RETURNED.to_owned()));
+        let returns = self.beside.as_ref().map(beside::Beside::returns);
+        self.lend(returns.map(str::to_owned));
         self.mail.goes_on();
         self.begin_turn(session::TurnInput::Returned);
     }
@@ -2040,6 +2041,9 @@ impl App {
                 if !self.working() && !self.goes_on() && self.mail.waiting() > 0 {
                     self.after_turn(self.last_turn == Some(true));
                 }
+            }
+            beside::Step::JobEnded(job) => {
+                self.transcript.note(beside::job_line(&job), Tone::Quiet);
             }
         }
     }
@@ -13045,6 +13049,39 @@ pub(crate) mod tests {
         app.on_report(late);
         assert_eq!(app.transcript.blocks.len(), blocks);
         assert!(tiles_of(&app.transcript).is_empty());
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn a_background_job_that_ends_is_said_and_begins_a_turn() {
+        use crate::beside::testing::{leaves_running, says, session, with_shell};
+        let go = vec![
+            (0, leaves_running("sleep 0.2; exit 3")),
+            (0, says("Started.")),
+            (0, says("It failed.")),
+        ];
+        let (mut parts, engine, send, mut reports) = session([("go", go)].into()).await;
+        with_shell(&mut parts);
+        let mut app = App::new(Arc::new(parts), engine, send);
+        app.send("go".into());
+        until(&mut app, &mut reports, |app| {
+            app.beside_due().is_some_and(|due| due <= Instant::now())
+        })
+        .await;
+        let line = "background job bg1 ended, exit code 3: sleep 0.2; exit 3";
+        let said = |app: &App| {
+            let blocks = app.transcript.blocks.iter();
+            let said = blocks.filter(|block| {
+                matches!(&block.kind, crate::transcript::Kind::Note { text, .. } if text == line)
+            });
+            said.count()
+        };
+        assert_eq!(said(&app), 1);
+        app.go_on_with_answers();
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        assert!(app.beside_due().is_none() && !app.goes_on() && said(&app) == 1);
+        let last = app.conversation.last().unwrap().content.as_deref();
+        assert_eq!(last, Some("It failed."));
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 

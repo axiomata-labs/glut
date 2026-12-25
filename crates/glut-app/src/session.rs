@@ -1044,7 +1044,10 @@ pub fn turn(
                 config.prompt_images = images;
                 with_editor(&parts, prompt, &told).await
             }
-            TurnInput::Returned => glut::background::RETURNED.to_owned(),
+            TurnInput::Returned => {
+                let said = beside.as_ref().map(crate::beside::Beside::begins);
+                said.unwrap_or(glut::background::RETURNED).to_owned()
+            }
             TurnInput::Resume(run) => {
                 let resumed = glut::resume(
                     &config,
@@ -1107,7 +1110,8 @@ pub fn turn(
 pub enum TurnInput {
     /// The owner's message, and the images it carries (T45).
     Message(String, Vec<glut::images::Image>),
-    /// What subagents beside the turns answered (#135, [`crate::beside::Beside::due`]): no word of the owner's.
+    /// What subagents beside the turns answered, or that a background job ended (#135,
+    /// [`crate::beside::Beside::due`]): no word of the owner's.
     Returned,
     /// The lost run of this name, from its journal.
     Resume(String),

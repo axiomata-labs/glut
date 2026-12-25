@@ -654,6 +654,12 @@ impl Link {
         self.lock().on
     }
 
+    /// A loop begins, as `/loop` does it.
+    #[cfg(test)]
+    pub(crate) fn start_for_tests(&self) {
+        self.lock().on = true;
+    }
+
     /// The loop ended by its model, as `end_loop` does it.
     #[cfg(any(test, feature = "testing"))]
     pub fn end_for_tests(&self, reason: &str) {

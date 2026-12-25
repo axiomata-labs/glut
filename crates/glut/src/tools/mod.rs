@@ -157,7 +157,35 @@ pub trait Tool: Send + Sync {
     fn jobs_started(&self) -> usize {
         0
     }
+    /// Those that ended by themselves, and the model does not know it ([`Toolbox::ended_jobs`]).
+    fn ended_jobs(&self) -> Vec<EndedJob> {
+        Vec::new()
+    }
+    /// The model knows that job `id` ended.
+    fn job_told(&self, _id: &str) {}
+    /// Whom to tell when one ends by itself ([`Toolbox::on_job_end`]).
+    fn on_job_end(&self, _listener: &OnJobEnd) {}
 }
+
+/// A background job whose command came to its end by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EndedJob {
+    /// What the model knows it by: `bg3`.
+    pub id: String,
+    /// Which of its toolbox's jobs it is, from one.
+    pub number: usize,
+    /// As the model wrote it.
+    pub command: String,
+    /// How it ended: `exit code 0`.
+    pub ending: String,
+    /// The sandbox refused it something, or moved away what it made. `bash_output` says what: the words name files of
+    /// the command's choosing, so they stand in no line of Glut's.
+    pub refused: bool,
+}
+
+/// Who hears of a job's end: called on a thread of the runtime, and not to wait there.
+pub type OnJobEnd = Arc<dyn Fn(&EndedJob) + Send + Sync>;
 
 /// The tools of a run.
 #[derive(Default)]
@@ -272,8 +300,30 @@ impl Toolbox {
     }
 
     /// How many background jobs its commands ever started.
-    pub(crate) fn jobs_started(&self) -> usize {
+    pub fn jobs_started(&self) -> usize {
         self.tools.iter().map(|tool| tool.jobs_started()).sum()
+    }
+
+    /// The background jobs that ended by themselves, and whose end the model does not know yet: it neither read it
+    /// with `bash_output` nor was told. Not those a subagent beside the turn started: they are its own.
+    pub fn ended_jobs(&self) -> Vec<EndedJob> {
+        self.tools
+            .iter()
+            .flat_map(|tool| tool.ended_jobs())
+            .collect()
+    }
+
+    /// The model was told that job `id` ended.
+    pub(crate) fn job_told(&self, id: &str) {
+        self.tools.iter().for_each(|tool| tool.job_told(id));
+    }
+
+    /// `listener` hears of every job that ends by itself from here on, in place of the one before: a host shows it, and
+    /// may begin a turn for it ([`crate::background::Background::ended_jobs`]).
+    pub fn on_job_end(&self, listener: OnJobEnd) {
+        self.tools
+            .iter()
+            .for_each(|tool| tool.on_job_end(&listener));
     }
 
     /// The MCP servers whose tools this box offers beside its own (T56).

@@ -1598,7 +1598,7 @@ async fn with_what_comes_back(
             reason = take_turn(peer, live, TurnInput::Returned).await?.0;
             continue;
         }
-        if !std::mem::replace(&mut told, true) {
+        if beside.running() > 0 && !std::mem::replace(&mut told, true) {
             let at_work = glut_app::texts::t()
                 .beside_count
                 .of(beside.running() as u64);
@@ -2010,6 +2010,10 @@ async fn beside_did(peer: &Peer, live: &Live, step: Step) {
             }
             live.unkept.store(true, Ordering::SeqCst);
             live.keep_beside().await;
+        }
+        Step::JobEnded(job) => {
+            let line = glut_app::beside::job_line(&job);
+            note(peer, live, &line, crate::transcript::Tone::Quiet).await;
         }
     }
 }

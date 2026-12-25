@@ -1020,6 +1020,8 @@ glut::catalog! {
         beside_none: &'static str,
         /// Answers of subagents that no turn read yet, in a list of what would be lost.
         beside_unread: Plural,
+        /// A background job ended by itself: `{id}`, `{ending}` (`exit code 0`), `{command}`.
+        job_ended: &'static str,
         /// Before a conversation goes that subagents work for: `{who}` lists them. Its yes, and what that means.
         beside_leave: &'static str,
         beside_leave_yes: &'static str,

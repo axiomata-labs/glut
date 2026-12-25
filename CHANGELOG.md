@@ -22,6 +22,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   went on with what they found; the step that sent one shows its answer, and a stop ends them, unless your next message
   follows at once. `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they
   did.
+- **Glut hears when a background command ends.** A build or a test run it left running (`run_in_background`) says so by
+  itself: a quiet line for you — which command, and how it ended — and Glut goes on with it, before its next step or,
+  where nothing runs, in a turn of its own. Before, it had to ask again and again, or you had to. Not after you stopped
+  it: then it waits for your next message, as it does after ten such turns in a row. In an editor it learns of it with
+  your next message.
 - **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
   viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
   kept up to date while the run works, so one ended by a time limit still has its steps.
@@ -225,6 +230,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **What you agree to is read to its end first**: where a dialog shows more than fits — a plan's new rules, a server's
   command, a plugin's rights — its *Yes* reads *Read on* until the last line was in sight. On a card a jump by the wheel
   or the scrollbar over a piece leaves that piece unread; ↓ goes on where the reading stopped.
+- **For library users: `Toolbox::on_job_end` and `Toolbox::ended_jobs`** tell of background jobs that ended by
+  themselves; a run tells its model of them before its next call, and `background::JOB_ENDED` begins a turn for one.
 - **For library users: subagents can run beside the turn.** `RunConfig::background` takes a `glut::Background`, made
   with a `SubagentHost` of the host's: every `task` call the hooks and the gate let through then becomes a `Subagent`
   the host runs on a task of its own (`Subagent::run`), and the model goes on. Its answer joins the conversation before

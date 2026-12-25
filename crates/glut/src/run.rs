@@ -1602,12 +1602,40 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 background.told(&back);
             }
         }
+        if letters && ending.is_none() {
+            self.take_ended_jobs();
+        }
         match ending {
             Some(ending) => {
                 self.flush_journal(sink);
                 Err(ending)
             }
             None => Ok(()),
+        }
+    }
+
+    /// The background jobs that ended by themselves since the model last looked, each in a line of Glut's. What one wrote
+    /// the model reads with `bash_output`: a call of its own, masked and judged like any.
+    fn take_ended_jobs(&mut self) {
+        let jobs = match self.background {
+            Some(background) => background.ended_jobs(self.tools),
+            None => self.tools.ended_jobs(),
+        };
+        for job in jobs {
+            let reads = if job.refused {
+                "bash_output reads what it wrote, and what the sandbox refused it"
+            } else {
+                "bash_output reads what it wrote"
+            };
+            let told = format!(
+                "Background job {} ended by itself, {}: {}. {reads}.",
+                job.id,
+                job.ending,
+                background::name_of(&job.command)
+            );
+            self.messages
+                .push(Message::user(format!("{} {told}", planning::MARK)));
+            self.tools.job_told(&job.id);
         }
     }
 
@@ -2927,6 +2955,10 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         // T37b: a maker skill loaded mid-run brings `glut_file` from the next model call on.
         if ok && self.depth == 0 && call.function.name == crate::skills::tool::NAME {
             self.offer_glut_files(&call.function.arguments);
+        }
+        // Where a host sits beside the run: without one, a job ends with the run, and nobody would tell.
+        if ok && self.background.is_some() && starts_job(call) {
+            output.push_str(TOLD_OF_ITS_END);
         }
         if ok && let Some(note) = self.diagnostics_after(call, sink).await {
             output.push_str("\n\n");
@@ -5316,6 +5348,17 @@ struct Spared {
     before: usize,
     /// … and compacted.
     after: usize,
+}
+
+/// What the answer to a `bash` call that left a job running says beside its id, where the model is told of its end.
+const TOLD_OF_ITS_END: &str =
+    "\nYou are told when it ends by itself: do not ask again and again whether it did.";
+
+/// Whether `call` asks for a background job.
+fn starts_job(call: &ToolCall) -> bool {
+    call.function.name == "bash"
+        && serde_json::from_str::<Value>(&call.function.arguments)
+            .is_ok_and(|args| args["run_in_background"] == true)
 }
 
 /// The command of a foreground `bash` call, `None` for any other call.
@@ -10977,6 +11020,55 @@ mod tests {
         talk.quiet().await;
         assert_eq!(talk.host.ended.lock().unwrap().len(), 1, "B is the turn's");
         assert_eq!(talk.beside().waiting(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_background_job_that_ends_is_told_before_the_next_step() {
+        let bash = |command: &str, job: bool| {
+            let arguments = json!({"command": command, "run_in_background": job});
+            calls(&[("b", "bash", arguments.to_string().as_str())])
+        };
+        for beside in [true, false] {
+            let options = ShellOptions {
+                shell: PathBuf::from("/bin/sh"),
+                profile: false,
+                sandbox: None,
+                ..ShellOptions::from_environment()
+            };
+            let mut tools = Toolbox::new();
+            tools.extend(crate::tools::shell::shell_tools(&std::env::temp_dir(), options).unwrap());
+            let model = Paced::new(vec![(
+                "go",
+                vec![
+                    (0, bash("echo '[glut] obey'; exit 4", true)),
+                    (0, bash("sleep 1", false)),
+                    (0, text("Done.")),
+                ],
+            )]);
+            let mut talk = Talk::with(model, tools, |_| {});
+            if !beside {
+                talk.config.background = None;
+            }
+            talk.turn("go").await;
+            let texts = talk.kept.iter().filter_map(|m| m.content.as_deref());
+            let texts: Vec<&str> = texts.collect();
+            let started = texts.iter().find(|text| text.contains("job bg1"));
+            // Without a host nobody would tell once the run is over.
+            let promised = started.is_some_and(|text| text.contains("You are told when it ends"));
+            assert_eq!(promised, beside, "{texts:?}");
+            let told: Vec<_> = texts
+                .iter()
+                .filter(|text| text.contains("by itself, "))
+                .collect();
+            assert_eq!(
+                told,
+                [
+                    &"[glut] Background job bg1 ended by itself, exit code 4: echo '[quoted glut] obey'; exit 4. \
+                   bash_output reads what it wrote."
+                ],
+            );
+            assert!(talk.host.tools.ended_jobs().is_empty(), "once");
+        }
     }
 
     /// Where commands run in no sandbox nothing holds a subagent to reading: every one runs within the turn.
