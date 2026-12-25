@@ -229,6 +229,10 @@ pub const TEXTS: Texts = Texts {
             "Glut 是否让模型在回合结束时继续、在工作时提醒它的任务清单、没有清单时请它写一份",
         ),
         (
+            "suggest",
+            "模型以提问结束回合时，Glut 是否在空输入框中以灰色建议一个回答 — ⇥ 采用",
+        ),
+        (
             "update",
             "Glut 是否每天检查一次新版本（在 glut-ai.com）并在底栏显示——单独输入 /update 会显示更新此 Glut 的命令",
         ),
@@ -478,6 +482,7 @@ pub const TEXTS: Texts = Texts {
         ("rule", "本会话的规则"),
         ("maxsteps", "每轮最多步数"),
         ("nudge", "让模型专注任务"),
+        ("suggest", "建议回答"),
         ("update", "有新版 Glut？"),
         ("news", "新内容"),
         ("lsp", "语言服务器"),
@@ -891,6 +896,9 @@ pub const TEXTS: Texts = Texts {
     nudge_now: "让模型继续：{nudge} — /nudge on 或 off",
     nudge_on: "Glut 在回合结束时让模型继续，工作时提醒它的任务清单，它没有清单时还请它写一份",
     nudge_off: "回合在模型结束的地方结束 — 不提醒任务清单，也不请求写一份",
+    suggest_now: "建议回答：{suggest} — /suggest on 或 off",
+    suggest_on: "模型以提问结束回合时，空输入框中会以灰色显示一个回答：⇥ 采用，直接输入则覆盖",
+    suggest_off: "不再建议回答",
     lsp_now: "语言服务器：{lsp} — /lsp on 或 off",
     lsp_on: "语言服务器重新工作：编辑后的错误，以及用于定义、引用和重命名的 lsp 工具",
     lsp_off: "语言服务器已关闭：进程已结束，编辑后不再报错，没有 lsp 工具",

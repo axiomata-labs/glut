@@ -98,6 +98,8 @@ leaves git's hooks and the like alone, and reaches the network only through Glut
   live, `⌃N` the meter (context, tokens, cost per turn and tool), `⌃X A` the agents.
 - **The footer**: the mode, the model, the context used, the cost, the branch.
 
+Where the model ends with a question, an answer may stand grey in the empty field: `⇥` takes it, `/suggest off` ends it.
+
 `/copy` puts the last answer on the clipboard, `/copy code` its last code block. `/budget 2` stops the session before it
 costs more than that, `/budget 500k` before it uses more tokens. `/spending` shows what all sessions of the month cost
 together, and `/spending warn 20` tells you before it is more than that.

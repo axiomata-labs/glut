@@ -341,6 +341,8 @@ pub struct GlutWindow {
     sides: side::Sides,
     /// How those ended that the owner has not looked at since, by their ids.
     ended: HashMap<String, panel::Ended>,
+    /// The answer suggested in the empty field, as it stands there.
+    offered: Option<String>,
     /// Whether the month came near the sum the owner wants to hear about.
     month: glut_app::spending::Watch,
     /// `/bg`'s words whose sessions are still being made.
@@ -648,6 +650,7 @@ impl GlutWindow {
             behind: Vec::new(),
             sides,
             ended: HashMap::new(),
+            offered: None,
             month: Default::default(),
             begins: Vec::new(),
             server_acts: HashMap::new(),
@@ -1655,6 +1658,9 @@ impl GlutWindow {
         }
         if let Stage::Talking(live) = &mut self.stage {
             live.keep_warm(&runtime);
+            if well && work.is_none() {
+                live.suggest_reply(&runtime);
+            }
         }
         if work.is_none()
             && let Stage::Talking(live) = &self.stage
@@ -2865,6 +2871,7 @@ impl Render for GlutWindow {
         self.rest_field(window, cx);
         self.stand_card(window, cx);
         self.stand_overview(window, cx);
+        self.stand_offer(window, cx);
         self.keep_keys(window, cx);
         self.keep_overview_keys(window, cx);
         self.stand_find(cx);

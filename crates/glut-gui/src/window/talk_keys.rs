@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 
-use glut_app::prefs;
 use glut_app::text::Thinking;
+use glut_app::{prefs, suggest};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
@@ -13,6 +13,7 @@ use super::overview::Stands;
 use super::{GlutWindow, PageKind, Stage};
 use crate::blocks::Holds;
 use crate::panel;
+use crate::texts::t;
 
 /// How an open menu is called among what hears keys.
 const MENU: &str = "PopupMenu";
@@ -55,6 +56,7 @@ impl GlutWindow {
         // On an empty line the keys of the text's ends have none to go to.
         let ends = empty && (!held.modified() || held == Modifiers::secondary_key(cx));
         match key.key.as_str() {
+            "tab" if empty && !held.modified() && self.take_reply(window, cx) => {}
             // With a question over the field it goes back to its keys.
             "tab" if held == Modifiers::shift() && self.no_card() => self.cycle_mode(cx),
             "pageup" if !held.modified() && !listed => self.history.scroll_pages(-1., window, cx),
@@ -109,6 +111,35 @@ impl GlutWindow {
     }
 
     /// Whether no question waits for a word of the owner's.
+    /// The suggested answer of the session in the window stands faint in the empty field, or the usual hint does.
+    pub(super) fn stand_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let offered = match &self.stage {
+            Stage::Talking(live) => live.offer.reply().map(suggest::shown),
+            _ => None,
+        };
+        if offered == self.offered {
+            return;
+        }
+        let hint = offered.clone().unwrap_or_else(|| t().placeholder.into());
+        self.input
+            .update(cx, |field, cx| field.set_placeholder(hint, window, cx));
+        self.offered = offered;
+    }
+
+    /// Puts the suggested answer into the field, where the owner may change it: only their ⏎ sends it.
+    fn take_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let reply = match &self.stage {
+            Stage::Talking(live) if self.no_card() => live.offer.reply().map(str::to_owned),
+            _ => None,
+        };
+        let Some(reply) = reply else {
+            return false;
+        };
+        self.input
+            .update(cx, |field, cx| field.insert(reply, window, cx));
+        true
+    }
+
     fn no_card(&self) -> bool {
         matches!(&self.stage, Stage::Talking(live) if live.asks.is_empty()) || self.letter_stands()
     }

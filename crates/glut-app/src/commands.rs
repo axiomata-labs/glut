@@ -97,7 +97,7 @@ const fn command(
 }
 
 /// Every command, grouped by topic in [`Topic::ALL`]'s order, the most used first inside a topic.
-pub const COMMANDS: [Command; 75] = [
+pub const COMMANDS: [Command; 76] = [
     command(Topic::Session, "clear", "", "start a new session"),
     command(
         Topic::Session,
@@ -494,6 +494,13 @@ pub const COMMANDS: [Command; 75] = [
         "on|off",
         "whether Glut asks the model to go on at a turn's end, to keep to its task list, and to write one when it \
          works without one",
+    ),
+    command(
+        Topic::Settings,
+        "suggest",
+        "on|off",
+        "whether Glut suggests an answer, grey in the empty field, when the model ends its turn with a question — ⇥ \
+         takes it",
     ),
     command(
         Topic::Settings,

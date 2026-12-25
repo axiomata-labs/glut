@@ -293,6 +293,10 @@ pub const TEXTS: Texts = Texts {
              escreva uma quando trabalha sem nenhuma",
         ),
         (
+            "suggest",
+            "se o Glut sugere uma resposta, a cinzento no campo vazio, quando o modelo termina com uma pergunta — ⇥ aceita-a",
+        ),
+        (
             "update",
             "se o Glut procura uma vez por dia uma versão mais nova (em glut-ai.com) e a mostra no rodapé — /update sozinho mostra o comando que atualiza este Glut",
         ),
@@ -575,6 +579,7 @@ pub const TEXTS: Texts = Texts {
         ("rule", "uma regra para esta sessão"),
         ("maxsteps", "passos por turno no máximo"),
         ("nudge", "manter o modelo na tarefa"),
+        ("suggest", "sugerir uma resposta"),
         ("update", "Glut mais novo?"),
         ("news", "novidades"),
         ("lsp", "servidores de linguagem"),
@@ -1056,6 +1061,9 @@ pub const TEXTS: Texts = Texts {
     nudge_on: "O Glut pede ao modelo que continue no fim de um turno, lembra-lhe a lista de tarefas enquanto \
                trabalha e pede-lhe que escreva uma quando não tem nenhuma",
     nudge_off: "um turno termina onde o modelo o termina — sem lembrete da lista nem pedido de uma",
+    suggest_now: "respostas sugeridas: {suggest} — /suggest on ou off",
+    suggest_on: "quando o modelo termina com uma pergunta, uma resposta fica a cinzento no campo vazio: ⇥ aceita-a, escrever substitui-a",
+    suggest_off: "não são sugeridas respostas",
     lsp_now: "servidores de linguagem: {lsp} — /lsp on ou off",
     lsp_on: "os servidores de linguagem voltam a servir: erros após uma edição e a ferramenta lsp para definições, \
 usos e renomeações",

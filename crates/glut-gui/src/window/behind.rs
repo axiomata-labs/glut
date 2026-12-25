@@ -565,6 +565,9 @@ impl GlutWindow {
                 live.go_on_unseen(&runtime);
             }
             live.keep_warm(&runtime);
+            if well && work.is_none() {
+                live.suggest_reply(&runtime);
+            }
             if work.is_none() && !live.still_works() && !stopped {
                 let tag = format!("{END_NOTIFICATION}-{id}");
                 self.tell_end(

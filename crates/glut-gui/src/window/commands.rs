@@ -444,6 +444,7 @@ impl GlutWindow {
             "vim" => self.vim_word(rest, cx),
             "editor" => self.own_editor(rest, cx),
             "cache" => self.cache(rest, cx),
+            "suggest" => self.suggest(rest),
             "ide" => self.editor_command(rest),
             "folder" if matches!(rest, "" | "add") => {
                 self.folders(rest, cx);
@@ -1082,6 +1083,7 @@ impl GlutWindow {
             view.input.update(cx, |field, cx| {
                 field.set_placeholder(t().placeholder, window, cx);
             });
+            view.offered = None;
             view.overview.item.update(cx, |field, cx| {
                 field.set_placeholder(t().todo_new, window, cx);
             });
@@ -1206,6 +1208,19 @@ impl GlutWindow {
         self.keep_cache(mode, cx)?;
         let (name, about) = cache_said(mode);
         self.say(format!("{}: {name}. {about}", t().cache_title), Tone::Fine);
+        Ok(())
+    }
+
+    /// `/suggest`: whether an answer is suggested after a question of the model's; one that stands goes with a change.
+    fn suggest(&mut self, rest: &str) -> Result<(), String> {
+        let Some(live) = self.live() else {
+            return Ok(());
+        };
+        let said = glut_app::suggest::command(&live.parts.home, &live.engine, rest)?;
+        if !rest.is_empty() {
+            live.offer.clear();
+        }
+        self.say(said, Tone::Fine);
         Ok(())
     }
 

@@ -272,6 +272,7 @@ pub const TEXTS: Texts = Texts {
         ("rule", "a rule for this session"),
         ("maxsteps", "steps per turn at most"),
         ("nudge", "keep the model on task"),
+        ("suggest", "suggest an answer"),
         ("update", "newer Glut?"),
         ("news", "what is new"),
         ("lsp", "language servers"),
@@ -633,6 +634,9 @@ pub const TEXTS: Texts = Texts {
     nudge_on: "Glut asks the model to go on at the end of a turn, reminds it of its task list while it works, and \
                asks it to write one when it has none",
     nudge_off: "a turn ends where the model ends it — no reminder of the task list and no request for one",
+    suggest_now: "suggested answers: {suggest} — /suggest on or off",
+    suggest_on: "where the model ends its turn with a question, an answer stands grey in the empty field: ⇥ takes it, writing overwrites it",
+    suggest_off: "no answers are suggested",
     lsp_now: "language servers: {lsp} — /lsp on or off",
     lsp_on: "the language servers serve again: errors after an edit, and the lsp tool for definitions, uses and \
 renames",

@@ -95,7 +95,14 @@ pub fn request(asked: &Asked, question: &str) -> (Vec<Message>, Vec<ToolSpec>) {
         .conversation
         .iter()
         .any(|message| message.role == Role::User);
-    let ask = framed(question, asked.under_way.as_ref(), asked_before);
+    sent(
+        asked,
+        framed(question, asked.under_way.as_ref(), asked_before),
+    )
+}
+
+/// [`request`] with `ask` as the last message, as it stands.
+pub(crate) fn sent(asked: &Asked, ask: String) -> (Vec<Message>, Vec<ToolSpec>) {
     let called_tools = asked
         .conversation
         .iter()
@@ -272,6 +279,11 @@ fn piece_of(text: &str, most: usize) -> String {
 pub struct Call(tokio::task::JoinHandle<()>);
 
 impl Call {
+    /// `work` in the background. Inside a runtime.
+    pub(crate) fn new(work: impl Future<Output = ()> + Send + 'static) -> Self {
+        Call(tokio::spawn(work))
+    }
+
     /// A call that asks nothing, for a screen's tests. Inside a runtime.
     pub fn idle() -> Self {
         Call(tokio::spawn(async {}))

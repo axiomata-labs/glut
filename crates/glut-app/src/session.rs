@@ -112,6 +112,8 @@ pub enum Report {
     Kept(Arc<crate::finder::Corpus>),
     /// A piece of a side question's answer, or its end (T57), under the question's id.
     Side(u64, Came),
+    /// The answer suggested to the owner after a question of the model's, under its call's id.
+    Suggested(u64, crate::suggest::Suggested),
     /// What a `/mcp` command came to (T56): a note, a secret to ask for, a sign-in that waits for the browser.
     Mcp(crate::mcp::Step),
     /// What the Plugins tab's work beside the screen came to (plugins step 5).

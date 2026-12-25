@@ -362,6 +362,10 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   functions as `glut plugin` (`cli::plugin`), on plugins of its own (never `plugins::owners`, which opens them anew
   after a change for the next session alone: a running session's plugin never changes) and on threads of its own; a plugin's page runs with no session (`plugins::page`/`handle`:
   it reaches nothing through Glut) and is drawn only through `text::clean`/`cut` (`glut-app`) — keep both.
+- **A suggested answer is never the owner's word** (`crates/glut-app/src/suggest.rs`, `/suggest`): it stands as a hint in
+  the empty field and gets into it by `⇥` alone; no key sends it from there. It is asked for only after a turn that ended
+  with a question to the owner, never for a card (a question of the gate, a plan, a form), and only one plain line is
+  shown (`read`): nothing Glut would run once sent, nothing in Glut's name. It goes as the next turn begins.
 - **What an answer cost is written down in one place** (`crates/glut/src/spending.rs`, `Model::set_books`): the
   `Model` itself counts each reply and each warm-up into `~/.glut/spending/<month>.jsonl`, whoever asked for it — never
   a surface, or a call is counted twice or not at all. A new place that builds a `Model` for the owner's runs gives it

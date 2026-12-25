@@ -2,7 +2,7 @@
 //! The pages are Markdown in `manual/it/`, one file a command, read by the website too.
 
 /// Every command's page, by its name, in `commands::COMMANDS`' order.
-pub const PAGES: [(&str, &str); 75] = [
+pub const PAGES: [(&str, &str); 76] = [
     ("clear", include_str!("../../manual/it/clear.md")),
     ("resume", include_str!("../../manual/it/resume.md")),
     ("search", include_str!("../../manual/it/search.md")),
@@ -67,6 +67,7 @@ pub const PAGES: [(&str, &str); 75] = [
     ("rule", include_str!("../../manual/it/rule.md")),
     ("maxsteps", include_str!("../../manual/it/maxsteps.md")),
     ("nudge", include_str!("../../manual/it/nudge.md")),
+    ("suggest", include_str!("../../manual/it/suggest.md")),
     ("update", include_str!("../../manual/it/update.md")),
     ("news", include_str!("../../manual/it/news.md")),
     ("lsp", include_str!("../../manual/it/lsp.md")),

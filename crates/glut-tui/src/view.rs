@@ -1887,6 +1887,16 @@ fn draw_input(
             theme::quiet().add_modifier(Modifier::DIM),
         ));
     }
+    // An answer to the model's question, as faint: ⇥ takes it.
+    if app.input.is_empty()
+        && let Some(reply) = app.offer.reply()
+        && let Some(line) = lines.last_mut()
+    {
+        line.spans.push(Span::styled(
+            crate::text::cut(&crate::suggest::shown(reply), width),
+            theme::quiet().add_modifier(Modifier::DIM),
+        ));
+    }
     frame.render_widget(Paragraph::new(lines), text);
     if active && app.ask.is_none() && app.form.is_none() && app.picker.is_none() {
         frame.set_cursor_position(Position {

@@ -98,6 +98,9 @@ pub struct Prefs {
     /// Whether Glut asks the model once to go on (T73, `/nudge`); `None`: `nudge` of the settings, else on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudge: Option<bool>,
+    /// Whether Glut suggests an answer to the model's question (`/suggest`); `None`: where a provider answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest: Option<bool>,
     /// Whether Glut looks once a day for a newer version (#159, `/update`); `None`: `updateCheck` of the settings,
     /// else on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -468,6 +471,17 @@ pub fn set_spending_told(home: &Path, told: crate::spending::Told) -> Result<(),
 pub fn set_nudge(home: &Path, on: bool) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.nudge = Some(on);
+    prefs.save(home)
+}
+
+/// Keeps whether Glut suggests an answer to the model's question (`/suggest`).
+///
+/// # Errors
+///
+/// A message when the file cannot be read (it is not written over) or written.
+pub fn set_suggest(home: &Path, on: bool) -> Result<(), String> {
+    let mut prefs = Prefs::read(home)?;
+    prefs.suggest = Some(on);
     prefs.save(home)
 }
 

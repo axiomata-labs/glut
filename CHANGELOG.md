@@ -22,6 +22,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   went on with what they found; the step that sent one shows its answer, and a stop ends them, unless your next message
   follows at once. `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they
   did.
+- **An answer suggested to the model's question.** Where the model ends its turn with a question, a reply stands grey in
+  the empty field: `⇥` takes it, writing overwrites it, and `⏎` alone never sends it. The session's own model writes it
+  beside the conversation, which holds nothing of it; it counts in the session's cost. Never for a card that asks for
+  your approval. On with a provider; `/suggest off` ends it, `/suggest on` switches it on for a model on your machine.
 - **`/spending`: what the month cost, every session together.** Glut writes down what each answer of a model costs —
   a turn's, a subagent's, a summary's, `glut run`'s, a plan's at night — and `/spending` shows the month's sum, the
   models it went to and the month before; `/spending 2026-11` shows another month. `/spending warn 20` tells you at

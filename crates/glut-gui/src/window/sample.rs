@@ -268,6 +268,11 @@ fn pose(
                 Vec::new(),
             );
         }
+        "suggested" => {
+            talk(&mut live, "conversation");
+            let reply = "Yes, use the pause the server suggests, and cap it at 30 seconds.";
+            live.offer.stands_for_tests(reply);
+        }
         "pictures" => pictures(&mut live, view),
         page if page.starts_with("subagents") => {
             *live = subagents::live(project, page, &view.runtime);

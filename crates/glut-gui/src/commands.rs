@@ -12,7 +12,7 @@ use crate::talk::{Does, Entry, List, Part};
 use crate::texts::{fill, t};
 
 /// The commands of the catalogue the window does; the rest the terminal alone has so far.
-pub const HERE: [&str; 64] = [
+pub const HERE: [&str; 65] = [
     "panel",
     "meter",
     "agents",
@@ -61,6 +61,7 @@ pub const HERE: [&str; 64] = [
     "rule",
     "maxsteps",
     "nudge",
+    "suggest",
     "lsp",
     "ide",
     "language",
@@ -80,7 +81,9 @@ pub const HERE: [&str; 64] = [
 ];
 /// Those that show what there is to choose from when nothing follows them, though what they take does not stand in
 /// brackets: Enter on such a suggestion runs it, as on every one that needs nothing more.
-const CHOOSERS: [&str; 6] = ["handoff", "thinking", "notify", "nudge", "send", "cache"];
+const CHOOSERS: [&str; 7] = [
+    "handoff", "thinking", "notify", "nudge", "suggest", "send", "cache",
+];
 /// What some of them take here, where that is less or else than in the terminal.
 const ARGS_HERE: [(&str, &str); 10] = [
     (

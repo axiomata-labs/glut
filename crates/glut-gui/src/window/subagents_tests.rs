@@ -226,6 +226,38 @@ fn the_owner_is_told_after_a_turn_that_the_month_comes_near_their_sum(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn an_answer_to_the_models_question_waits_in_the_empty_field_and_only_enter_sends_it(
+    cx: &mut TestAppContext,
+) {
+    let go = ["Push it?", "Yes, push it.", "Pushed."].map(|text| (0, says(text)));
+    let mut scripted = Scripted::new(vec![("go", go.into())], cx);
+    scripted.says("go");
+    scripted.until(|live| live.offer.reply().is_some());
+    let opened = &mut scripted.opened;
+    opened.view.update(opened.visual, |view, cx| {
+        view.keys_to_message(cx);
+        cx.notify();
+    });
+    opened.visual.run_until_parked();
+    let hint = |opened: &mut Opened| {
+        let offered = |view: &GlutWindow, _: &gpui_kit::App| view.offered.clone();
+        opened.view.read_with(opened.visual, offered)
+    };
+    assert_eq!(hint(opened).as_deref(), Some("⇥ Yes, push it."));
+    opened.strikes("enter");
+    assert_eq!(opened.typed(), "", "⏎ alone sends nothing");
+    opened.strikes("tab");
+    assert_eq!(opened.typed(), "Yes, push it.");
+    assert!(!scripted.session(|live| live.busy()));
+    scripted.opened.strikes("enter");
+    assert!(scripted.session(|live| live.busy() && live.offer.reply().is_none()));
+    scripted.until(|live| !live.busy());
+    assert_eq!(hint(&mut scripted.opened), None, "no question, no answer");
+    assert_eq!(scripted.session(|live| live.usage.output_tokens), 3);
+    tidy(scripted);
+}
+
+#[gpui_kit::test]
 fn a_background_job_that_ends_is_said_and_begins_a_turn(cx: &mut TestAppContext) {
     let go = vec![
         (0, leaves_running("sleep 0.3; exit 3")),

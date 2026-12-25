@@ -206,6 +206,8 @@ pub struct Live {
     /// last time it was read again.
     pub cache_seen: bool,
     pub warm_until: Option<Instant>,
+    /// The answer suggested to the owner after a question of the model's (`/suggest`).
+    pub offer: glut_app::suggest::Offer,
     /// The owner's editor beside the window, and the questions that stand open there (`/ide`).
     pub editor: Link,
     /// They asked for the connection: that it is made is said, not only shown.
@@ -408,6 +410,7 @@ impl Live {
             plan_note: None,
             cache_seen: false,
             warm_until: None,
+            offer: Default::default(),
             editor: Link::default(),
             tells_editor: false,
             left: None,
@@ -699,6 +702,20 @@ impl Live {
         );
     }
 
+    /// The turn is over and nothing follows it by itself: where it ended with a question, an answer is suggested.
+    pub fn suggest_reply(&mut self, runtime: &Handle) {
+        if self.busy() || self.awaits() || !self.waiting.is_empty() || self.budget_over().is_some()
+        {
+            return;
+        }
+        let _inside = runtime.enter();
+        let mut offer = std::mem::take(&mut self.offer);
+        let (conversation, reports) = (&self.kept.conversation, self.reports());
+        let lends = || self.lends();
+        offer.after(&self.parts, &self.engine, conversation, lends, reports);
+        self.offer = offer;
+    }
+
     /// The session's budget, once it is spent: nothing more is paid in it.
     fn budget_over(&self) -> Option<Budget> {
         self.kept.budget_over(self.engine.priced())
@@ -863,6 +880,11 @@ impl Live {
             }
             Report::Side(id, came) => {
                 self.aside_came(id, came);
+                return After::Nothing;
+            }
+            Report::Suggested(id, came) => {
+                let (usage, prices) = self.offer.came(id, came);
+                self.pays(usage, prices);
                 return After::Nothing;
             }
             Report::Editor(said) => {
@@ -1542,6 +1564,7 @@ impl Live {
 
     /// The turn that begins now, on `prompt`: the conversation waits for it from here on.
     fn turn(&mut self, prompt: String, images: Vec<Image>) -> Turn {
+        self.offer.clear();
         self.talk.begin();
         let before = Before {
             session: self.kept.id.clone(),

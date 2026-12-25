@@ -93,6 +93,7 @@ mod tests {
             ("links", "clickable · plain"),
             ("images", "inline · blocks · off"),
             ("nudge", "on · off"),
+            ("suggest", "on · off"),
             ("reader", "on · off"),
         ];
         for lang in glut::lang::Lang::ALL {

@@ -68,6 +68,7 @@ pub mod source;
 pub mod spending;
 pub mod spoken;
 pub mod store;
+pub mod suggest;
 pub mod team;
 pub mod tell;
 pub mod text;

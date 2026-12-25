@@ -692,6 +692,12 @@ glut::catalog! {
         nudge_on: &'static str,
         /// `/nudge off` (T73).
         nudge_off: &'static str,
+        /// `/suggest` alone: `{suggest}` on or off.
+        suggest_now: &'static str,
+        /// `/suggest on`.
+        suggest_on: &'static str,
+        /// `/suggest off`.
+        suggest_off: &'static str,
         /// `/lsp` alone: `{lsp}` on or off (T62).
         lsp_now: &'static str,
         /// `/lsp on`.

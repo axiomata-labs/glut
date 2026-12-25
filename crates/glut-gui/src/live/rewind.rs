@@ -151,6 +151,7 @@ impl Live {
         self.kept.todos.clear();
         self.offered_plans.clear();
         self.ahead = None;
+        self.offer.clear();
         self.context_used = 0;
         self.forget_warm();
         self.talk = Talk::of(&self.kept);

@@ -70,6 +70,7 @@ use glut_app::sessions;
 pub mod setup;
 use glut_app::shell;
 use glut_app::store;
+use glut_app::suggest;
 use glut_app::team;
 use glut_app::tell;
 use glut_app::text;

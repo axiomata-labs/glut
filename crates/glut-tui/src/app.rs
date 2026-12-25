@@ -455,6 +455,8 @@ pub struct App {
     keeper: Option<crate::warm::Keeper>,
     /// Until when the provider holds the cache, as far as Glut knows; `None` before it held any.
     pub warm_until: Option<Instant>,
+    /// The answer suggested to the owner after a question of the model's (`/suggest`).
+    pub offer: crate::suggest::Offer,
     /// The provider has said it cached something in this session: only then does the footer mark the cache.
     pub cache_seen: bool,
     /// The agents in the background as the Agents tab shows them (T36e, as cards since T69), told by the screen.
@@ -749,6 +751,7 @@ impl App {
             background: Vec::new(),
             keeper: None,
             warm_until: None,
+            offer: Default::default(),
             cache_seen: false,
             held_shown: false,
             busy_since: None,
@@ -2265,6 +2268,7 @@ impl App {
     /// T63: a summary under way is stopped and one kept from the last turn forgotten — the session is left, cleared
     /// or rewound, so neither fits it any more.
     fn forget_prepared(&mut self) {
+        self.offer.clear();
         if let Some(preparing) = self.preparing.take() {
             preparing.abort.abort();
         }
@@ -2617,6 +2621,9 @@ impl App {
                 } else {
                     self.after_turn(answered);
                 }
+                if answered {
+                    self.suggest_reply();
+                }
             }
             Report::Beside(talk, step) => self.on_beside(talk, step),
             Report::Prepared(result, base) => self.prepared(result, base),
@@ -2872,6 +2879,10 @@ impl App {
             }
             Report::Key(step) => self.key_step(step),
             Report::Side(id, came) => self.side_came(id, came),
+            Report::Suggested(id, came) => {
+                let (usage, prices) = self.offer.came(id, came);
+                self.pays_beside(usage, prices);
+            }
             Report::Files(found) => {
                 let (files, truncated) = found;
                 self.files = Some((Instant::now(), files, truncated));
@@ -3320,6 +3331,11 @@ impl App {
             return;
         }
         if !self.chord && self.on_selection_key(key, selection) {
+            return;
+        }
+        // In vi's Normal mode too: there ⇥ says nothing.
+        let plain = key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE;
+        if plain && !self.chord && self.take_reply() {
             return;
         }
         // The vi mode sees a key before the input does: Normal mode's keys are its own, Insert mode types.
@@ -4444,6 +4460,14 @@ impl App {
                 }
             }
             "nudge" => self.choose_setting(name, rest),
+            "suggest" if matches!(rest, "on" | "off") => {
+                self.offer.clear();
+                match crate::suggest::command(&self.parts.home, &self.engine, rest) {
+                    Ok(said) => self.say(said),
+                    Err(reason) => self.transcript.note(reason, Tone::Fault),
+                }
+            }
+            "suggest" => self.choose_setting(name, rest),
             "reader" => match rest {
                 "on" => self.set_reader(true),
                 "off" => self.set_reader(false),
@@ -4525,6 +4549,7 @@ impl App {
             "links" => "plain",
             "images" => crate::pictures::drawing().label(),
             "nudge" => switch(crate::said::nudges(&self.parts)),
+            "suggest" => switch(crate::suggest::on(&self.parts.home, &self.engine)),
             "reader" => switch(crate::motion::reader()),
             _ => crate::notify::word(crate::notify::choice().when),
         };
@@ -6849,6 +6874,7 @@ impl App {
     /// Keeps a copy of the conversation as it is handed to a turn (`prompt`: the owner's message it works on), a
     /// compaction or a handoff (`None`): a side question sees it while they hold the conversation (T57).
     fn lend(&mut self, prompt: Option<String>) {
+        self.offer.clear();
         self.lent = Some(Lent {
             conversation: self.conversation.clone(),
             from: self.transcript.blocks.len(),
@@ -6944,13 +6970,41 @@ impl App {
         };
         let prices = side.prices;
         if let Some(usage) = side.take(came) {
-            if let Some(prices) = prices {
-                *self.cost.get_or_insert(0.0) += prices.cost_usd(&usage);
-            }
-            self.usage += usage;
-            self.spent(usage);
-            self.keep_spent();
+            self.pays_beside(usage, prices);
         }
+    }
+
+    /// A call beside the turns counts in the session's cost, in no context.
+    fn pays_beside(&mut self, usage: Usage, prices: Option<glut::Prices>) {
+        if let Some(prices) = prices {
+            *self.cost.get_or_insert(0.0) += prices.cost_usd(&usage);
+        }
+        self.usage += usage;
+        self.spent(usage);
+        self.keep_spent();
+    }
+
+    /// The turn is over and nothing follows it by itself: where it ended with a question, an answer is suggested.
+    fn suggest_reply(&mut self) {
+        let rests = !self.has_work() && !self.goes_on() && self.queue.is_empty();
+        if !rests || self.budget_reached() {
+            return;
+        }
+        let mut offer = std::mem::take(&mut self.offer);
+        let (parts, reports) = (&self.parts, self.reports.clone());
+        let lends = || self.side_asked();
+        offer.after(parts, &self.engine, &self.conversation, lends, reports);
+        self.offer = offer;
+    }
+
+    /// The suggested answer goes into the empty field, where the owner may change it: only their ⏎ sends it.
+    fn take_reply(&mut self) -> bool {
+        let reply = self.offer.reply().filter(|_| self.input.is_empty());
+        let Some(reply) = reply.map(str::to_owned) else {
+            return false;
+        };
+        self.input.insert_text(&reply);
+        true
     }
 
     /// Closes the side question's card; nothing of it stays in the stream (T79).
@@ -13067,6 +13121,41 @@ pub(crate) mod tests {
         app.on_report(late);
         assert_eq!(app.transcript.blocks.len(), blocks);
         assert!(tiles_of(&app.transcript).is_empty());
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_the_models_question_waits_in_the_empty_field_and_only_enter_sends_it() {
+        use crate::beside::testing::says;
+        let go = ["Push it?", "Yes, push it.", "Pushed."].map(|text| (0, says(text)));
+        let (mut app, mut reports) = on_script(vec![("go", go.into())]).await;
+        app.send("go".into());
+        until(&mut app, &mut reports, |app| app.offer.reply().is_some()).await;
+        let shown = |app: &mut App| {
+            let drawn = drawn(app).backend().buffer().clone();
+            let cells = drawn.content().iter().map(|cell| cell.symbol());
+            cells.collect::<String>().contains("⇥ Yes, push it.")
+        };
+        let press = |app: &mut App, code| app.on_terminal(key(code, KeyModifiers::NONE));
+        assert!(shown(&mut app));
+        let said = app.conversation.len();
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            !app.working() && app.input.is_empty(),
+            "⏎ alone sends nothing"
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert!(!shown(&mut app), "what is written goes before it");
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.input.text(), "Yes, push it.");
+        assert!(!app.working() && app.conversation.len() == said);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.working() && app.offer.reply().is_none());
+        until(&mut app, &mut reports, |app| !app.working()).await;
+        assert_eq!(app.usage.output_tokens, 3, "the suggestion's call counts");
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.input.text(), " ", "no question, no answer");
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 
