@@ -1058,6 +1058,8 @@ glut::catalog! {
         beside_untaken_some: &'static str,
         /// Beside a subagent that changes files, not in the session's folder.
         beside_in_copy: &'static str,
+        /// On the card of such a one's question: where what it asks for would happen, and how far an "always" reaches.
+        beside_asks_in_copy: &'static str,
         /// The same of some among several at work.
         beside_in_copies: Plural,
         /// A background job ended by itself: `{id}`, `{ending}` (`exit code 0`), `{command}`.

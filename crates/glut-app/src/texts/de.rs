@@ -1275,6 +1275,7 @@ einen",
     },
     beside_untaken_some: "Arbeit, noch nicht übernommen",
     beside_in_copy: "in eigener Kopie",
+    beside_asks_in_copy: "in eigener Kopie, nicht in deinem Ordner – ein „immer“ gälte für beide",
     beside_in_copies: Plural {
         one: "1 in eigener Kopie",
         other: "{n} in eigenen Kopien",

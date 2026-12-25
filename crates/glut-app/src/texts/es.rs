@@ -1280,6 +1280,7 @@ definiciones, usos y renombres",
     },
     beside_untaken_some: "trabajo, aún sin incorporar",
     beside_in_copy: "en su propia copia",
+    beside_asks_in_copy: "en su propia copia, no en tu carpeta — un «siempre» valdría para ambas",
     beside_in_copies: Plural {
         one: "1 en su propia copia",
         other: "{n} en su propia copia",

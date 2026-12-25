@@ -1302,6 +1302,7 @@ usi e rinomine",
     },
     beside_untaken_some: "lavoro, non ancora ripreso",
     beside_in_copy: "nella propria copia",
+    beside_asks_in_copy: "nella propria copia, non nella tua cartella — un «sempre» varrebbe per entrambe",
     beside_in_copies: Plural {
         one: "1 nella propria copia",
         other: "{n} nella propria copia",

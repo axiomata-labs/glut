@@ -313,6 +313,28 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   write theirs, and one without, as before.
 - **A message that begins with a path is a message**: `/app/data.csv holds …` was refused as an unknown command.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
+- **The undo brings back the whole folder, wherever Glut was started.** Started further down in it (`glut run --cwd ..`,
+  the window from a terminal there), Glut brought back only what lay below that place.
+- **Linux: commands run in a helper's and in an arena model's copy.** None did: bubblewrap refused to cover the
+  repository and its git folder both, and Glut showed an empty error. Where the sandbox starts no command, Glut now says
+  what it said.
+- **A copy that a command locked (`chflags uchg`) goes with its helper** or its arena on macOS, and `glut clean` no
+  longer counts what it could not remove.
+
+### Security
+
+- **A command could have your own git run a program of its choice.** A repository made elsewhere and moved deep into
+  `target/`, `node_modules/` or a virtualenv was not found by the check after the command; named in the index as a
+  submodule is, it ran what its `config` says at the next `git status` in your project — yours, your editor's or Glut's
+  own, outside the sandbox. In a helper's or an arena's copy, Glut's own git ran it as soon as it looked at what had
+  changed. These folders are now searched whole, what the index names is looked at however full the folders are, and
+  Glut's git looks into no repository the index names. This is in every
+  version before this one. To see whether one lies in a project: `git ls-files --stage | grep ^160000` names the
+  submodules, and only those you know should stand there.
+- **What works in a copy writes nothing into your repository**, whatever `sandbox.allowWrite` opens: not a helper's
+  commands, and now not your hooks and the language servers either, which run beside them. Your hooks there read your
+  repository, but for its `.env` files and its git folder.
+- **A card says when what it asks about happens in a subagent's own copy**, not in your folder.
 
 ## [0.3.0] — 2026-12-25
 

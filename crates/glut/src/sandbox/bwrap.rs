@@ -285,6 +285,7 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
             mounts.insert(root.clone(), own);
         }
     }
+    cover_once(policy, &mut mounts);
     // A link itself is put back after the command (`links::put_back`). Every folder on the way to it and to where it
     // leads stays where it is: moved, it would take the keys along to a name nobody holds, and leave its own to
     // another. Only where the command writes at all, or the mount would open what lies over it. (The price: a rename
@@ -302,6 +303,32 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
         }
     }
     mounts
+}
+
+/// Leaves out what lies in a covered folder anyway: nothing can be mounted there any more, and bubblewrap would start
+/// no command at all. (A repository and its `.git`, both hidden from a copy.) A working folder in one stays, and with
+/// it what the command writes there.
+fn cover_once(policy: &Policy, mounts: &mut BTreeMap<PathBuf, Mount>) {
+    let covered = |path: &PathBuf| {
+        let over = path
+            .ancestors()
+            .skip(1)
+            .find(|above| mounts.contains_key(*above));
+        over.is_some_and(|over| {
+            let opened = policy.roots().any(|root| root.starts_with(over));
+            let stays =
+                opened && mounts[path] == Mount::Write || policy.roots().any(|root| root == path);
+            mounts[over] == Mount::Hide && !stays
+        })
+    };
+    let covered: Vec<PathBuf> = mounts
+        .keys()
+        .filter(|path| covered(path))
+        .cloned()
+        .collect();
+    for path in covered {
+        mounts.remove(&path);
+    }
 }
 
 fn push(args: &mut Vec<OsString>, flags: &[&str], paths: &[&Path]) {
@@ -389,6 +416,44 @@ mod tests {
         assert!(covered < bound, "{args}");
         assert!(args.contains(&format!("--tmpfs {}", home.join(".ssh").display())));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Nothing is mounted below a cover, or bubblewrap starts nothing: no helper's and no arena's command ran on Linux.
+    #[test]
+    fn what_lies_in_a_covered_folder_is_covered_with_it() {
+        let base = folder("cover-once");
+        let (root, repo) = (base.join("copy"), base.join("repo"));
+        for path in [&root, &repo.join(".git"), &base.join("beside")] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let mut policy = Policy::new(&root, &base.join("home"), &[], &[]);
+        for path in [repo.clone(), repo.join(".git"), base.join("beside")] {
+            policy.write_denied.push(path.clone());
+            policy.read_denied.push(path);
+        }
+        policy.writable.push(repo.join("cache"));
+        let made = mounts(&policy, &Found::default());
+        assert_eq!(made.get(&repo), Some(&Mount::Hide));
+        assert_eq!(made.get(&repo.join(".git")), None);
+        assert_eq!(
+            made.get(&repo.join("cache")),
+            None,
+            "nor what the owner opened there"
+        );
+        assert_eq!(made.get(&base.join("beside")), Some(&Mount::Hide));
+        // A working folder in a hidden one stays, though the command only reads there.
+        let inside = base.join("hidden/worktrees/a");
+        std::fs::create_dir_all(&inside).unwrap();
+        let mut policy = Policy::new(&inside, &base.join("home"), &[], &[]);
+        policy.read_denied.push(base.join("hidden"));
+        for reads in [false, true] {
+            policy.reads = reads;
+            let own = if reads { Mount::Read } else { Mount::Write };
+            let made = mounts(&policy, &Found::default());
+            assert_eq!(made.get(&base.join("hidden")), Some(&Mount::Hide));
+            assert_eq!(made.get(&inside), Some(&own));
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

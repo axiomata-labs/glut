@@ -152,10 +152,11 @@ fn worktrees(home: &Path, dry: bool, now: SystemTime) -> Tally {
     tally.bytes = glut::clean::size_of(&trees);
     tally.count = glut::clean::entries_in(&trees);
     for left in crate::worktree::unheld(home, COPY_GRACE, now) {
-        tally.freeable_bytes += left.bytes();
-        tally.freeable_count += 1;
-        if !dry {
-            let _ = left.remove();
+        let bytes = left.bytes();
+        // What could not go is not said to have gone.
+        if dry || left.remove().is_ok() {
+            tally.freeable_bytes += bytes;
+            tally.freeable_count += 1;
         }
     }
     tally

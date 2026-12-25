@@ -77,6 +77,9 @@ fn tidy(talk: Talk) {
 
 #[tokio::test]
 async fn what_a_subagent_changes_stands_in_its_copy_and_goes_with_the_conversation() {
+    if !glut::sandbox::available() {
+        return;
+    }
     let agents = vec![(
         "A",
         vec![
@@ -132,6 +135,9 @@ async fn what_a_subagent_changes_stands_in_its_copy_and_goes_with_the_conversati
 
 #[tokio::test]
 async fn a_copy_nothing_was_changed_in_goes_at_once() {
+    if !glut::sandbox::available() {
+        return;
+    }
     let agents = vec![("A", vec![(0, says("Nothing to do."))])];
     let mut talk = Talk::in_a_repository("beside-unchanged", script(agents)).await;
     talk.turn("go").await;
@@ -154,6 +160,9 @@ async fn a_copy_nothing_was_changed_in_goes_at_once() {
 
 #[tokio::test]
 async fn two_at_once_work_in_a_copy_each() {
+    if !glut::sandbox::available() {
+        return;
+    }
     let agents = vec![
         ("A", vec![(0, writes("a.txt", "A\n")), (0, says("done"))]),
         ("B", vec![(0, writes("a.txt", "B\n")), (0, says("done"))]),
@@ -227,6 +236,9 @@ async fn what_cannot_be_taken_is_told_and_kept_all_the_same() {
 /// Stopped, what it did so far is no less there; closed, it goes with its conversation.
 #[tokio::test]
 async fn one_called_off_leaves_what_it_did_unless_its_conversation_is_closed() {
+    if !glut::sandbox::available() {
+        return;
+    }
     let slow = || vec![(0, writes("a.txt", "two\n")), (9_000, says("never"))];
     let agents = vec![("A", slow()), ("B", slow())];
     let mut talk = Talk::in_a_repository("beside-stopped", script(agents)).await;
@@ -258,6 +270,9 @@ async fn one_called_off_leaves_what_it_did_unless_its_conversation_is_closed() {
 
 #[tokio::test]
 async fn a_rewind_keeps_the_work_its_conversation_still_speaks_of_and_no_other() {
+    if !glut::sandbox::available() {
+        return;
+    }
     let agents = vec![("A", vec![(0, writes("a.txt", "two\n")), (0, says("done"))])];
     let mut talk = Talk::in_a_repository("beside-rewound", script(agents)).await;
     talk.turn("go").await;

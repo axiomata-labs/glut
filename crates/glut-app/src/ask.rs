@@ -139,17 +139,24 @@ pub fn why(reason: &str) -> Option<String> {
     (!only_the_mode && !line.is_empty()).then_some(line)
 }
 
-/// As [`why`], with what a start of a language server ([`crate::calls::starts_server`]) is for before it.
-pub fn why_of(server: bool, reason: Option<&str>) -> Option<String> {
-    let reason = reason.and_then(why);
-    if !server {
-        return reason;
-    }
-    let server = tr!(ask_server).to_owned();
-    Some(match reason {
-        Some(reason) => format!("{server}; {reason}"),
-        None => server,
-    })
+/// What a card says of a question beside why the gate asks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// A language server is to start ([`crate::calls::starts_server`]).
+    pub server: bool,
+    /// A subagent asks that works in a copy of its own (#135): the command or file named lies there.
+    pub copy: bool,
+}
+
+/// As [`why`], with what is to be known `beside` it before it.
+pub fn why_of(beside: Beside, reason: Option<&str>) -> Option<String> {
+    let parts = [
+        beside.copy.then(|| tr!(beside_asks_in_copy).to_owned()),
+        beside.server.then(|| tr!(ask_server).to_owned()),
+        reason.and_then(why),
+    ];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// Words another party chose (a plugin's or an agent's name, a second model's note) as one line of at most `most`
@@ -290,12 +297,21 @@ mod tests {
     #[test]
     fn a_language_servers_start_says_what_it_is_for_before_why_it_asks() {
         let reason = "it reaches the network";
-        let why = why_of(false, Some(reason));
+        let none = Beside::default();
+        let server = Beside {
+            server: true,
+            ..none
+        };
+        let why = why_of(none, Some(reason));
         assert!(why.is_some());
-        assert_eq!(why_of(false, None), None);
-        assert_eq!(why_of(true, None).as_deref(), Some(tr!(ask_server)));
+        assert_eq!(why_of(none, None), None);
+        assert_eq!(why_of(server, None).as_deref(), Some(tr!(ask_server)));
         let both = format!("{}; {}", tr!(ask_server), why.unwrap());
-        assert_eq!(why_of(true, Some(reason)), Some(both));
+        assert_eq!(why_of(server, Some(reason)), Some(both));
+        // A subagent's command in its own copy says so first: the owner knows their own folder's `./check.sh`.
+        let copy = Beside { copy: true, ..none };
+        let said = why_of(copy, Some(reason)).unwrap();
+        assert!(said.starts_with(tr!(beside_asks_in_copy)) && said.contains("network"));
     }
 
     #[test]

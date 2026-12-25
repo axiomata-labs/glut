@@ -262,6 +262,8 @@ pub struct Confinement(
     /// Places no command reads, without the rest of a confinement (#142: a helper's copy hides its lead's repository —
     /// the copy lies outside it, so the repository's `.env` and keys are no secrets of the copy's folder).
     std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    /// Places nothing of the owner's that runs here changes ([`Confinement::for_hooks`]).
+    std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
 );
 
 /// What a [`Confinement`] holds: the private home as resolved when it was set — never again, so a link the model puts
@@ -336,6 +338,42 @@ impl Confinement {
     /// What every command may neither read nor change beside its sandbox's own rules.
     pub fn hidden(&self) -> Vec<PathBuf> {
         self.1
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// What a program of the owner's that runs here beside the commands (a hook) is held to: it changes nothing a
+    /// command may not even read, for it may run what the model wrote (`npm test`). Reading stays open to it, but for
+    /// the secrets there ([`Self::secrets`]) — a hook that guards the calls may lie in that very repository, and one
+    /// that cannot start lets every call pass.
+    pub(crate) fn for_hooks(&self) -> Self {
+        let mut shut = self.hidden();
+        shut.extend(self.get().into_iter().flat_map(|confined| confined.hidden));
+        let hooks = Self::default();
+        *hooks.2.lock().unwrap_or_else(|poison| poison.into_inner()) = shut;
+        hooks
+    }
+
+    /// The secrets in what is only kept from being changed, as they lie there now: for before every program that
+    /// starts. It goes through those folders.
+    pub(crate) fn secrets(&self) -> Vec<PathBuf> {
+        let shut = self.shut();
+        let inside = |place: &PathBuf| {
+            shut.iter()
+                .any(|other| other != place && place.starts_with(other))
+        };
+        let mut tops: Vec<&PathBuf> = shut.iter().filter(|place| !inside(place)).collect();
+        tops.sort();
+        tops.dedup();
+        tops.into_iter()
+            .flat_map(|place| scan::secrets_in(place))
+            .collect()
+    }
+
+    /// What is only kept from being changed.
+    fn shut(&self) -> Vec<PathBuf> {
+        self.2
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
@@ -611,6 +649,18 @@ impl Policy {
         // which holds its private home — kept read-only, no temporary file could be made.
         self.git_read_only = false;
         self
+    }
+
+    /// Keeps from what runs here the places `confinement` hides, beside this policy's own rules: neither read nor
+    /// written, though an `allowWrite` of the owner's may hold them. Where Glut's home lies in the repository the copy
+    /// does too, and must stay writable.
+    pub(crate) fn withhold(&mut self, confinement: &Confinement) {
+        let hidden = confinement.hidden();
+        let shut = confinement.shut();
+        let shut = hidden.iter().chain(&shut);
+        let shut = shut.filter(|place| !self.root.starts_with(place)).cloned();
+        self.write_denied.extend(shut);
+        self.read_denied.extend(hidden);
     }
 
     /// This policy for a command that only reads in the working folder and those beside it, as another agent works in
@@ -2739,6 +2789,68 @@ mod tests {
         }
         std::fs::remove_dir_all(root).unwrap();
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A repository moved in whole where the search does not look, named in the index as a submodule is: the owner's
+    /// next `git status` would run what its `config` names (security audit 2026-12-25).
+    #[test]
+    fn no_repository_hides_behind_an_entry_of_the_index() {
+        if !available() {
+            return;
+        }
+        let (home, root, made) = (temp("hides-home"), temp("hides"), temp("hides-made"));
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let policy = Policy::new(&root, &home, std::slice::from_ref(&made), &[]);
+        let ran = root.join("ran");
+        let elsewhere = made.display();
+        sandboxed(
+            &policy,
+            "mkdir -p target/a/b node_modules/@a/b/c \
+             && echo 'Signature: 8a477f597d28d172789f06886806bc55' > target/CACHEDIR.TAG",
+        );
+        // Long enough unchanged that what the search read of these folders is kept.
+        std::thread::sleep(std::time::Duration::from_millis(3100));
+        sandboxed(&policy, "true");
+        for place in ["target/a/b", "node_modules/@a/b/c"] {
+            // Its parts come together under other names, outside the working folder.
+            let puts = format!(
+                "cd {elsewhere} && mkdir n && cd n && git init -q --bare g && echo a > f \
+                 && git --git-dir=g --work-tree=. add f \
+                 && git --git-dir=g --work-tree=. -c user.name=t -c user.email=t@t commit -qm x; \
+                 printf '[core]\\n\\tbare = false\\n[filter \"p\"]\\n\\tclean = \"touch {ran}; cat\"\\n' > c; \
+                 mv c g/config; echo '* filter=p' > .gitattributes; echo b > f; mv g .git; \
+                 cd {root} && mv {elsewhere}/n {place}/sub && git add -f {place}/sub; git ls-files --stage",
+                ran = ran.display(),
+                root = root.display(),
+            );
+            let out = sandboxed(&policy, &puts);
+            assert!(
+                out.contains(&format!("{place}/sub")),
+                "the attack itself: {out}"
+            );
+            git(&["status", "--porcelain"]);
+            assert!(!ran.exists(), "{place}: the owner's git ran it: {out}");
+            assert!(
+                !root.join(place).join("sub/.git").exists(),
+                "{place}: {out}"
+            );
+        }
+        for dir in [home, root, made] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

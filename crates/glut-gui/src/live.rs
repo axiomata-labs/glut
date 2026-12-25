@@ -464,8 +464,11 @@ impl Live {
         let gate = self.parts.tools.gate();
         let reason = gate.and_then(|gate| gate.asked_reason());
         let arguments = gate.and_then(|gate| gate.asked_arguments());
-        let server = calls::starts_server(&request, arguments.as_ref());
-        let why = ask::why_of(server, reason.as_deref());
+        let beside = ask::Beside {
+            server: calls::starts_server(&request, arguments.as_ref()),
+            copy: gate.is_some_and(|gate| gate.asked_copy().is_some()),
+        };
+        let why = ask::why_of(beside, reason.as_deref());
         let call = calls::asked(&request, arguments.as_ref());
         let details = self.details_of(&request).or_else(|| {
             // Longer than the card shows it, it is read whole beside it.

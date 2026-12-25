@@ -535,7 +535,7 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
             // Why the gate asks, where that is more than the mode: shown only where the pane has the room. A run
             // outside the sandbox has said its reason already, in the title and the line under the command.
             let reason = open.reason.as_deref();
-            let why = glut_app::ask::why_of(open.starts_server, reason)
+            let why = glut_app::ask::why_of(open.beside, reason)
                 .filter(|_| !open.request.unsandboxed)
                 .map(|reason| {
                     let mut rows = wrap(&tr!(ask_why, reason = reason), width);

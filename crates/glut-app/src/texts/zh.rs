@@ -1102,6 +1102,7 @@ pub const TEXTS: Texts = Texts {
     },
     beside_untaken_some: "有工作尚未采用",
     beside_in_copy: "在自己的副本中",
+    beside_asks_in_copy: "在自己的副本中，而非你的文件夹；选择“始终”则对两者都有效",
     beside_in_copies: Plural {
         one: "1 个在自己的副本中",
         other: "{n} 个在各自的副本中",

@@ -1311,6 +1311,7 @@ code",
     },
     beside_untaken_some: "du travail, pas encore repris",
     beside_in_copy: "dans sa propre copie",
+    beside_asks_in_copy: "dans sa propre copie, pas dans votre dossier — un « toujours » vaudrait pour les deux",
     beside_in_copies: Plural {
         one: "1 dans sa propre copie",
         other: "{n} dans leur propre copie",

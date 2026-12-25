@@ -56,8 +56,8 @@ pub struct OpenAsk {
     /// What the call would do, where what is asked about names it alone (`glut_app::calls::asked`): a subagent's
     /// order, a server's tool with what it is called with.
     pub call: Option<String>,
-    /// Glut's own start of a language server, not a command of the model's.
-    pub starts_server: bool,
+    /// What is to be known of it beside the reason.
+    pub beside: glut_app::ask::Beside,
     reply: oneshot::Sender<Answer>,
     /// When the card came up: keys before [`ASK_SETTLE`] has passed do not answer it.
     opened: Instant,
@@ -2486,6 +2486,7 @@ impl App {
                 let gate = self.parts.tools.gate();
                 let reason = gate.and_then(|gate| gate.asked_reason());
                 let arguments = gate.and_then(|gate| gate.asked_arguments());
+                let copy = gate.is_some_and(|gate| gate.asked_copy().is_some());
                 let call = glut_app::calls::asked(&request, arguments.as_ref())
                     .map(|call| glut_app::ask::head_and_tail(&call, ASKED_CALL_CHARS));
                 self.asked += 1;
@@ -2493,10 +2494,13 @@ impl App {
                     number: self.asked,
                     request,
                     reason,
-                    starts_server: glut_app::calls::starts_server(
-                        &request_for_diff,
-                        arguments.as_ref(),
-                    ),
+                    beside: glut_app::ask::Beside {
+                        server: glut_app::calls::starts_server(
+                            &request_for_diff,
+                            arguments.as_ref(),
+                        ),
+                        copy,
+                    },
                     call,
                     reply,
                     opened: Instant::now(),

@@ -352,8 +352,9 @@ impl Snapshots {
             return Ok(None);
         }
         let _locked = lock(&self.git_dir)?;
-        let left_out = self.write_exclude()?;
         let index = self.index();
+        forget_repositories(&self.git_dir, &self.work_tree, &index)?;
+        let left_out = self.write_exclude()?;
         let git = |args: &[&str]| git_with_index(&self.git_dir, &self.work_tree, &index, args);
         git(&["add", "--all"])?;
         let tree = git(&["write-tree"])?.trim().to_owned();
@@ -811,11 +812,30 @@ fn tree_now(git_dir: &Path, work_tree: &Path, run: &str) -> Result<String, Strin
                     .set_modified(time)
             });
     }
-    let tree = git_with_index(git_dir, work_tree, &scratch, &["add", "--all"])
+    let tree = forget_repositories(git_dir, work_tree, &scratch)
+        .and_then(|()| git_with_index(git_dir, work_tree, &scratch, &["add", "--all"]))
         .and_then(|_| git_with_index(git_dir, work_tree, &scratch, &["write-tree"]));
     let _ = std::fs::remove_file(&scratch);
     let tree = tree?.trim().to_owned();
     Ok(checked_commit(&tree)?.to_owned())
+}
+
+/// Takes every repository out of `index`: where it names one, `git add` starts `git status` in it, which runs what that
+/// one's own `config` names, outside the sandbox — and a command may have put it there between the look at the folder
+/// and the step's record, or under a name the exclude list cannot hold (security audit 2026-12-25). One named anew runs
+/// nothing.
+fn forget_repositories(git_dir: &Path, work_tree: &Path, index: &Path) -> Result<(), String> {
+    let listed = git_with_index(git_dir, work_tree, index, &["ls-files", "--stage", "-z"])?;
+    for path in named_repositories(&listed) {
+        if path.contains(char::REPLACEMENT_CHARACTER) {
+            // Its name is no text, so none that git would find again: the index is begun anew, which is slower and
+            // never wrong.
+            return std::fs::remove_file(index).map_err(|err| err.to_string());
+        }
+        let forget = ["update-index", "--force-remove", "--", path];
+        git_with_index(git_dir, work_tree, index, &forget)?;
+    }
+    Ok(())
 }
 
 /// The change from before step `step` (the run's first without one) to the next step's snapshot when `to_next` and
@@ -1114,6 +1134,89 @@ fn git(git_dir: &Path, work_tree: &Path, args: &[&str]) -> Result<String, String
     )
 }
 
+/// The repositories the index of the one `folder` lies in names inside `folder`, by their paths from there: git looks
+/// into each of them that is there. Reading an index looks into none. Empty where `folder` lies in no repository, or in
+/// one without files.
+///
+/// # Errors
+///
+/// Git's own words: there is none, or the index cannot be read.
+#[cfg(unix)]
+pub(crate) fn repositories_named_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let listed = match run_limited_bytes(
+        beside_the_store(folder, &["ls-files", "--stage", "-z"]),
+        "ls-files",
+    ) {
+        Err(err) if NO_INDEX.iter().any(|said| err.contains(said)) => return Ok(Vec::new()),
+        listed => listed?,
+    };
+    // `160000 <id> <stage>`, a tab, the path.
+    let entries = listed.split(|byte| *byte == 0);
+    Ok(entries
+        .filter(|entry| entry.starts_with(b"160000 "))
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            Some(PathBuf::from(std::ffi::OsStr::from_bytes(
+                &entry[tab + 1..],
+            )))
+        })
+        .collect())
+}
+
+/// Takes the repository at `path` (as [`repositories_named_in`] gives it) out of the index again, looking into none.
+///
+/// # Errors
+///
+/// Git's own words: another git at work holds the index, say, and went on holding it.
+#[cfg(unix)]
+pub(crate) fn unname_repository(folder: &Path, path: &Path) -> Result<(), String> {
+    let mut tries = 5;
+    loop {
+        let mut command = beside_the_store(folder, &["update-index", "--force-remove", "--"]);
+        command.arg(path);
+        tries -= 1;
+        match run_limited_bytes(command, "update-index") {
+            Ok(_) => return Ok(()),
+            Err(err) if tries == 0 => return Err(err),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// What git says where no index is: nothing for it to look into either.
+#[cfg(unix)]
+const NO_INDEX: [&str; 2] = ["not a git repository", "must be run in a work tree"];
+
+/// Git on the owner's own repository around `folder`, without the owner's config and with nothing of the repository's
+/// started: so whose the folder is matters nothing here, as it need not to the owner's git (`safe.directory`).
+#[cfg(unix)]
+fn beside_the_store(folder: &Path, args: &[&str]) -> Command {
+    let mut command = isolated(Command::new("git"));
+    command
+        .arg("-C")
+        .arg(folder)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "safe.directory=*",
+        ])
+        .args(args);
+    command
+}
+
+/// The paths of the repositories among what `git ls-files --stage -z` said.
+fn named_repositories(listed: &str) -> impl Iterator<Item = &str> {
+    listed.split('\0').filter_map(|entry| {
+        let (mode, rest) = entry.split_once(' ')?;
+        let (_, path) = rest.split_once('\t')?;
+        (mode == "160000").then_some(path)
+    })
+}
+
 fn git_with_index(
     git_dir: &Path,
     work_tree: &Path,
@@ -1129,6 +1232,10 @@ fn git_with_index(
 /// Git on the shadow store, cut off from the owner's own setup; with `index`, the run's own index file.
 fn git_command(git_dir: &Path, work_tree: &Path, index: Option<&Path>, args: &[&str]) -> Command {
     let mut command = isolated(Command::new("git"));
+    // From its top: standing in a folder below, where Glut may have been started, git lists and restores only that.
+    if work_tree.is_dir() {
+        command.arg("-C").arg(work_tree);
+    }
     command
         .arg("--git-dir")
         .arg(git_dir)
@@ -1162,19 +1269,23 @@ fn git_command(git_dir: &Path, work_tree: &Path, index: Option<&Path>, args: &[&
     command
 }
 
+/// [`run_limited_bytes`]'s answer as text: a file name that is no UTF-8 must not cost the rest of it.
+fn run_limited(command: Command, what: &str) -> Result<String, String> {
+    run_limited_bytes(command, what).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Runs `command` within [`GIT_LIMIT`], its output read on threads so a large answer never blocks it.
-fn run_limited(mut command: Command, what: &str) -> Result<String, String> {
+fn run_limited_bytes(mut command: Command, what: &str) -> Result<Vec<u8>, String> {
     let mut child = command
         .spawn()
         .map_err(|err| format!("could not run git: {err}"))?;
     let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
-            // Bytes, then lossy text: a file name that is no UTF-8 must not cost the rest of the answer.
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
             }
-            String::from_utf8_lossy(&bytes).into_owned()
+            bytes
         })
     };
     let out = read(
@@ -1190,10 +1301,15 @@ fn run_limited(mut command: Command, what: &str) -> Result<String, String> {
             .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
     );
     let deadline = Instant::now() + GIT_LIMIT;
+    // Most calls are done in a few milliseconds.
+    let mut pause = Duration::from_millis(1);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(20));
+            }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1207,6 +1323,7 @@ fn run_limited(mut command: Command, what: &str) -> Result<String, String> {
     };
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr);
     if status.success() {
         Ok(stdout)
     } else {
@@ -1479,6 +1596,95 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Started below the folder it works in (`glut run --cwd ..`, the window from a terminal there), Glut's git sees
+    /// all of it.
+    #[test]
+    fn git_works_on_the_whole_folder_wherever_glut_was_started() {
+        let base = temp("started-below");
+        let work = base.join("work");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        for file in ["a.txt", "sub/b.txt"] {
+            std::fs::write(work.join(file), "one").unwrap();
+        }
+        let store = base.join("store");
+        Snapshots::open(&store, &work, "run")
+            .unwrap()
+            .take(1)
+            .unwrap();
+        let store = store_of(&store, &work);
+        let index = store.join("index-run");
+        std::fs::remove_file(work.join("a.txt")).unwrap();
+        let below = |args: &[&str]| {
+            let mut git = git_command(&store, &work, Some(&index), args);
+            git.current_dir(work.join("sub"));
+            run_limited(git, "git").unwrap()
+        };
+        assert_eq!(below(&["ls-files"]), "a.txt\nsub/b.txt\n");
+        below(&["checkout-index", "--all", "--force"]);
+        assert!(
+            work.join("a.txt").exists(),
+            "what lies above comes back too"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A name the exclude list cannot hold lets a repository into the index, and the next `git add` would run what its
+    /// `config` names, outside the sandbox (security audit 2026-12-25).
+    #[test]
+    fn no_step_runs_what_a_repository_in_the_folder_names() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let base = temp("runs-nothing");
+        let (work, mark) = (base.join("work"), base.join("ran"));
+        let mut names = vec![std::ffi::OsStr::new("line\nbreak")];
+        // macOS takes no such name.
+        if cfg!(target_os = "linux") {
+            names.push(std::ffi::OsStr::from_bytes(b"no\ntext\xff"));
+        }
+        for name in &names {
+            let dir = work.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("f.txt"), "one").unwrap();
+            let clean = format!("filter.x.clean=touch {}; cat", mark.display());
+            let (key, value) = clean.split_once('=').unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &["add", "."],
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-qm",
+                    "one",
+                ],
+                &["config", key, value],
+            ] {
+                let made = Command::new("git").args(args).current_dir(&dir).output();
+                assert!(made.unwrap().status.success(), "{args:?}");
+            }
+            std::fs::write(dir.join(".gitattributes"), "* filter=x\n").unwrap();
+            std::fs::write(dir.join("f.txt"), "two").unwrap();
+        }
+        let store = base.join("store");
+        let mut snapshots = Snapshots::open(&store, &work, "run").unwrap();
+        for turn in 1..=3 {
+            std::fs::write(work.join("a.txt"), format!("step {turn}")).unwrap();
+            let commit = snapshots.take(turn).unwrap().unwrap();
+            let held = git(
+                &store_of(&store, &work),
+                &work,
+                &["show", &format!("{commit}:a.txt")],
+            );
+            assert_eq!(held.unwrap().trim(), format!("step {turn}"));
+            assert!(!mark.exists(), "step {turn} ran it");
+        }
+        let said = changed(&store, &work, "run", None, false).unwrap();
+        assert!(said.contains("step 1") || said.is_empty(), "{said}");
+        assert!(!mark.exists(), "the look at the changes ran it");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -49,10 +49,10 @@ pub fn use_helper(program: PathBuf) {
     let _ = HELPER.set(program);
 }
 
-/// The helper's program, where it is set — in the library's own tests, a built `glut` named by `GLUT_TEST_HELPER`
-/// (the test binary cannot serve it), so the shell's sandbox tests run on Linux too.
+/// The helper's program, where it is set — in the tests of this crate and those around it, a built `glut` named by
+/// `GLUT_TEST_HELPER` (a test binary cannot serve it), so what needs the sandbox is tested on Linux too.
 pub(crate) fn helper_program() -> Option<&'static Path> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if HELPER.get().is_none()
         && let Some(program) = std::env::var_os("GLUT_TEST_HELPER")
     {

@@ -94,8 +94,9 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   where no rule holds), no image mounted but in `/Volumes`, no disk snapshot. A new place a command may not read or
   change goes through `read_denied`, `write_denied` or the search, never through a path rule of its own, or a moved
   folder leaves it behind. A folder git takes for a repository by its shape (`HEAD`, `objects`, `refs`) counts as a git
-  folder whatever its name (`scan::is_git_folder`); in a folder a tool fills only two levels are searched, a new one
-  whole (`look_for_repositories`). A link among the held names is held where it leads, with every
+  folder whatever its name (`scan::is_git_folder`); a folder a tool fills is searched for repositories whole, for
+  `.env` files two levels down, a new one whole for both (`look_for_repositories`, `scan::Kept`: a folder is read anew
+  only once its `ctime` changed). A link among the held names is held where it leads, with every
   link on the way (`sandbox/links.rs`, `Policy::linked_names`, `linked_secrets`): path rules judge the real path, and
   bubblewrap mounts over no link — it starts nothing at all. Seatbelt keeps each link in its place; on Linux a changed
   one is put back after the command (`links::put_back`; every folder on the way to it and to where it leads is bound,
@@ -114,6 +115,20 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
+- **Git looks into every repository an index names** (security audit 2026-12-25): where an entry of mode 160000 has a
+  `.git` beside it, `status`, `diff`, `describe --dirty` and the second `add --all` start `git status` in it, which runs
+  the filters its `config` names — and a command may have put both there. So Glut's own git never does: every `status`
+  and `diff` over a folder takes `worktree.rs` `NOT_INSIDE`, an `add` over a copy goes through `add_all`, one of the
+  snapshots after `snapshot.rs` `forget_repositories`. `-c diff.ignoreSubmodules` does not reach `add`. A new call of
+  git over a folder needs one of these, and a case in `no_call_of_gluts_looks_into_a_repository_the_index_names`. Where
+  a search gave up (`Found::complete`), what each index in the folders names is looked at all the same: a new one is
+  moved away where the search before the command was whole (`scan::named_in`), else — and from then on for as long as
+  Glut runs (`scan::PAST`) — only taken out of the index (`Watch::settle_named`): it may be the owner's, whom nobody saw
+  add it.
+- **What a copy hides** (`Confinement`): its commands and language servers neither read nor write there, the owner's
+  hooks (`for_hooks`) read all but the secrets and git's folders — a guard script of theirs may lie there, and one that
+  cannot start lets every call pass. On Linux nothing is mounted below a cover (`bwrap::cover_once`), or no command
+  starts at all; what the sandbox says then is shown (`shell.rs` `SANDBOX_SAYS`).
 - **`glut run --container` takes a container for the fence** (`sandbox/container.rs` `check`, `Gate::set_in_container`):
   a flag of `glut run` alone, never a setting, a surface's switch or a guess of Glut's; `check` comes before anything
   else and refuses the machine itself, Toolbx/Distrobox and a reachable engine. Only commands and file changes run

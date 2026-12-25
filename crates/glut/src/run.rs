@@ -504,6 +504,7 @@ async fn run_inner<M: ChatModel>(
             stop: &stop,
             cancel,
             gate: tools.gate().cloned(),
+            confinement: tools.confinement().for_hooks(),
         },
         messages: Vec::new(),
         last_call: None,
@@ -4111,12 +4112,13 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             .map(std::path::PathBuf::from)
             .filter(|home| home.is_absolute())?;
         let root = self.config.cwd.canonicalize().ok()?;
-        Some(crate::sandbox::Policy::new(
-            &root,
-            &home,
-            &settings.allow_write,
-            &settings.deny_read,
-        ))
+        let mut policy =
+            crate::sandbox::Policy::new(&root, &home, &settings.allow_write, &settings.deny_read);
+        // What a copy's commands may not touch, its language servers do not either.
+        let held = self.tools.confinement();
+        policy.withhold(held);
+        policy.withhold(&held.for_hooks());
+        Some(policy)
     }
 
     /// The `exit_plan` arm (Glut 2, D): the plan goes to the owner; yes switches the gate to the run's build mode — or
@@ -5256,7 +5258,12 @@ enum HookSession {
 impl HookSession {
     /// The session to run a hook in, or `None` when it could not be built (the run then goes on without
     /// hooks). One session per run: the profile snapshot is taken once, not per hook.
-    async fn get(&mut self, config: &RunConfig, sink: &mut dyn EventSink) -> Option<&Session> {
+    async fn get(
+        &mut self,
+        config: &RunConfig,
+        confinement: &crate::sandbox::Confinement,
+        sink: &mut dyn EventSink,
+    ) -> Option<&Session> {
         if matches!(self, HookSession::GaveUp) {
             return None;
         }
@@ -5265,6 +5272,7 @@ impl HookSession {
             // environment, and the sandbox the run's settings word on.
             let options = ShellOptions {
                 sandbox: config.sandbox.clone(),
+                confinement: confinement.clone(),
                 ..ShellOptions::from_environment()
             };
             *self = match Session::new(&config.cwd, options) {
@@ -5295,6 +5303,8 @@ struct RunHooks<'a> {
     stop: &'a StopFlag,
     cancel: &'a Cancel,
     gate: Option<Arc<Gate>>,
+    /// What a hook may not change where the run works in a copy.
+    confinement: crate::sandbox::Confinement,
 }
 
 impl RunHooks<'_> {
@@ -5318,7 +5328,7 @@ impl RunHooks<'_> {
             return Ok(HookOutcome::default());
         }
         let stdin = hooks::payload(&self.session_id, &config.cwd, event, extra());
-        let Some(session) = self.session.get(config, sink).await else {
+        let Some(session) = self.session.get(config, &self.confinement, sink).await else {
             return Ok(HookOutcome::default());
         };
         let limit = background::time_left(self.deadline);
@@ -9214,6 +9224,68 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, Event::Hook { blocked: true, hook_event, .. } if hook_event == "PostToolUse")
         ));
+    }
+
+    /// A hook runs what the model wrote (`npm test`): where that works in a copy, it writes nothing into the repository
+    /// the copy is of, whatever the owner opened — but reads there, for its own script may lie in it.
+    #[tokio::test]
+    async fn a_hook_of_a_copy_reads_the_repository_and_changes_nothing_there() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let repo = std::env::temp_dir().join(format!("glut-run-hook-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        std::fs::write(repo.join("guard.txt"), "the owner's").unwrap();
+        std::fs::create_dir_all(repo.join("deep")).unwrap();
+        for file in ["deep/.env", "keys.txt"] {
+            std::fs::write(repo.join(file), "SECRET").unwrap();
+        }
+        std::os::unix::fs::symlink("keys.txt", repo.join(".env.live")).unwrap();
+        // One that leads out of it, and what git keeps of a file taken back.
+        let outside = repo.with_extension("beside");
+        for dir in [&outside, &repo.join(".git/objects")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(".env"), "SECRET").unwrap();
+        }
+        std::os::unix::fs::symlink(outside.join(".env"), repo.join("deep/.env.outside")).unwrap();
+        let told = format!(
+            "cat {repo}/guard.txt {repo}/deep/.env {repo}/keys.txt {repo}/deep/.env.outside \
+             {repo}/.git/objects/.env >&2; echo x > {repo}/planted && echo WROTE >&2; \
+             echo x > own.txt && echo OWN >&2; exit 2",
+            repo = repo.display()
+        );
+        for hidden in [false, true] {
+            let model = Script::new(vec![
+                Ok(calls(&[("c1", "echo", r#"{"text":"ran"}"#)])),
+                Ok(text("done")),
+            ]);
+            let mut config = hooks_config("copy", one("PostToolUse", &told));
+            config.sandbox = Some(crate::permissions::settings::SandboxSettings {
+                enabled: true,
+                allow_write: vec![repo.clone()],
+                ..Default::default()
+            });
+            let tools = toolbox();
+            if hidden {
+                tools.hide(vec![repo.clone(), repo.join(".git")]);
+            }
+            let mut events = Vec::new();
+            run(&config, &model, &tools, "go", &mut events, &Cancel::new()).await;
+            let said = tool_answer(&model);
+            assert!(
+                said.contains("the owner's") && said.contains("OWN"),
+                "{said}"
+            );
+            assert_eq!(said.contains("WROTE"), !hidden, "{said}");
+            assert_eq!(said.contains("SECRET"), !hidden, "{said}");
+            let planted = std::fs::remove_file(repo.join("planted")).is_ok();
+            assert_eq!(planted, !hidden);
+            let _ = std::fs::remove_dir_all(&config.cwd);
+        }
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[tokio::test]

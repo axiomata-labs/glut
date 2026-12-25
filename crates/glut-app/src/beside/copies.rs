@@ -169,8 +169,8 @@ impl Place {
         path.strip_prefix(&self.copy.tree.repo.top).ok()
     }
 
-    /// The session's `settings` as they hold here: what they name in the repository is meant in the copy, and nothing
-    /// that runs here reads the repository itself.
+    /// The session's `settings` as they hold here: what they name in the repository is meant in the copy. The
+    /// repository itself is kept from what runs here by its tools ([`Self::tools`]).
     fn settings(&self, settings: &SandboxSettings) -> SandboxSettings {
         let mine = |path: &PathBuf| match self.within(path) {
             Some(within) => self.copy.tree.place.join(within),
@@ -178,9 +178,7 @@ impl Place {
         };
         SandboxSettings {
             allow_write: settings.allow_write.iter().map(mine).collect(),
-            deny_read: (settings.deny_read.iter().map(mine))
-                .chain(self.hidden.iter().cloned())
-                .collect(),
+            deny_read: settings.deny_read.iter().map(mine).collect(),
             ..settings.clone()
         }
     }

@@ -55,6 +55,10 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The bytes of a foreground command's output that are kept. The tool result is cut further for the model; this only
 /// keeps a command that prints without end from filling the memory.
 const MAX_FOREGROUND_BYTES: usize = 256 * 1024;
+/// The bytes kept of what the sandbox says where it starts no command.
+const MAX_START_BYTES: usize = 4 * 1024;
+/// How each of the sandbox's own programs begins what it says, so nothing of a shell's start is taken for it.
+const SANDBOX_SAYS: [&str; 3] = ["bwrap: ", "sandbox-exec: ", "glut's sandbox: "];
 /// The bytes of a background job's output that are kept: its latest part.
 const MAX_JOB_BYTES: usize = 1024 * 1024;
 /// Jobs that may run at the same time.
@@ -592,12 +596,7 @@ impl Session {
                 if reads {
                     policy = policy.reading();
                 }
-                let hidden = self.confinement.hidden();
-                // Nor written: an `allowWrite` of the owner's may hold them. Where Glut's home lies in the repository
-                // the copy does too, and must stay writable.
-                let shut = hidden.iter().filter(|place| !self.root.starts_with(place));
-                policy.write_denied.extend(shut.cloned());
-                policy.read_denied.extend(hidden);
+                policy.withhold(&self.confinement);
                 if !online {
                     policy.proxy_port = None;
                 }
@@ -622,13 +621,17 @@ impl Session {
                             .map_err(|err| format!("no note for the command's folder: {err}"))?;
                     }
                     // It walks the folders: off the async threads.
-                    let looked = policy.clone();
-                    tokio::task::spawn_blocking(move || {
+                    let (looked, confinement) = (policy.clone(), self.confinement.clone());
+                    let (found, secrets) = tokio::task::spawn_blocking(move || {
                         looked.make_ready();
-                        crate::sandbox::scan::search(&looked.root, &looked.beside, &looked.git_dirs)
+                        let (root, beside) = (&looked.root, &looked.beside);
+                        let found = crate::sandbox::scan::search(root, beside, &looked.git_dirs);
+                        (found, confinement.secrets())
                     })
                     .await
-                    .map_err(|err| format!("the search before the command failed: {err}"))?
+                    .map_err(|err| format!("the search before the command failed: {err}"))?;
+                    policy.read_denied.extend(secrets);
+                    found
                 } else {
                     crate::sandbox::scan::Found::default()
                 };
@@ -640,12 +643,17 @@ impl Session {
                     .map(crate::sandbox::proxy::Bridge::path);
                 let process =
                     Command::from(policy.command(&self.shell, &self.root, &found, relay)?);
-                // On macOS a search cut short checks nothing after: the profile, not the search, holds there.
-                if linux || searched && found.complete {
+                if searched {
                     // It follows every folder the search went through: off the async threads too.
                     let watched = policy.clone();
                     watch = Some(
                         tokio::task::spawn_blocking(move || {
+                            // On macOS a search cut short checks little after: the profile, not the search, holds
+                            // there.
+                            #[cfg(target_os = "macos")]
+                            if !found.complete {
+                                return crate::sandbox::scan::Watch::of_named(&watched, &found);
+                            }
                             crate::sandbox::scan::Watch::new(&watched, found)
                         })
                         .await
@@ -760,6 +768,8 @@ impl Session {
                 &command_script(self.family),
             )
             .await?;
+        // What comes here comes before the command: the script sends its own errors after its output.
+        process.stderr(Stdio::piped());
         let mut child = process
             .spawn()
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
@@ -767,6 +777,8 @@ impl Session {
         let group = GroupGuard(Group::of(&child));
         let output = Arc::new(Mutex::new(Capture::keep_ends(MAX_FOREGROUND_BYTES)));
         let mut reader = collect(&mut child, Arc::clone(&output));
+        let start = Arc::new(Mutex::new(Capture::keep_head(MAX_START_BYTES)));
+        let mut start_reader = collect_from(child.stderr.take(), Arc::clone(&start));
         let waited = tokio::time::timeout(limit, async {
             loop {
                 tokio::select! {
@@ -795,19 +807,31 @@ impl Session {
             let _ = child.wait().await;
         }
         drop(group);
-        if tokio::time::timeout(DRAIN_GRACE, &mut reader)
-            .await
-            .is_err()
-        {
-            reader.abort();
+        for reader in [&mut reader, &mut start_reader] {
+            if tokio::time::timeout(DRAIN_GRACE, &mut *reader)
+                .await
+                .is_err()
+            {
+                reader.abort();
+            }
         }
-        let mut text = moved_back.unwrap_or_default();
-        text.push_str(
-            &output
+        let read = |capture: &Mutex<Capture>| {
+            capture
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
-                .text(),
-        );
+                .text()
+        };
+        let mut text = moved_back.unwrap_or_default();
+        let said = read(&output);
+        // A command that never began has nothing to say: the sandbox says why.
+        if said.is_empty() && !matches!(&ending, Ok(status) if status.success()) {
+            let start = read(&start);
+            let its_own = |line: &&str| SANDBOX_SAYS.iter().any(|begins| line.starts_with(begins));
+            for line in start.lines().filter(its_own) {
+                text.push_str(&format!("[the command never started: {line}]\n"));
+            }
+        }
+        text.push_str(&said);
         if let Some(moved) = self.carry_folder(&note) {
             text.push_str(&moved);
         }
@@ -2099,7 +2123,7 @@ mod tests {
         let dir = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&dir);
         let (repo, root) = (dir.join("repo"), dir.join("copy"));
-        for folder in [&repo, &root] {
+        for folder in [&repo.join(".git"), &root] {
             std::fs::create_dir_all(folder).unwrap();
         }
         let (dir, repo, root) = (
@@ -2126,7 +2150,8 @@ mod tests {
         };
         let mut tools = Toolbox::new();
         tools.extend(shell_tools(&root, options).unwrap());
-        confinement.hide(vec![repo.clone()]);
+        // As a copy hides them: a repository, and its git folder by itself.
+        confinement.hide(vec![repo.clone(), repo.join(".git")]);
         let text = "cat ../repo/a.txt || echo READ-REFUSED; echo x > ../repo/a.txt || echo WRITE-REFUSED; \
                     echo x > ../repo/b.txt || echo NEW-REFUSED; echo mine > own.txt && cat own.txt";
         let (_, said) = bash(&tools, text).await;

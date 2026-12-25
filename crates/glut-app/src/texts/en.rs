@@ -843,6 +843,7 @@ renames",
     },
     beside_untaken_some: "work, not taken yet",
     beside_in_copy: "in its own copy",
+    beside_asks_in_copy: "in its own copy, not in your folder — an “always” would count for both",
     beside_in_copies: Plural {
         one: "1 in its own copy",
         other: "{n} in their own copies",

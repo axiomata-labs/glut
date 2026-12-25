@@ -3,18 +3,20 @@
 //! before every command the roots are searched for what to cover, and right after it for what it made that a pattern
 //! would have refused — moved to a quarantine below `~/.glut`, never deleted.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use super::built::{IN_PACKAGES, is_built};
 use super::links::{self, Hop, Link, Search, UnderWay};
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 
-/// Folders searched no further where they carry their tool's mark: what a build or a package manager fills, where a
-/// project keeps no `.env` of its own. One of such a name without its mark is searched like any other — a command
-/// could name a folder so to hide a `.git` in it — and one that carries it only since the command ran is searched for
-/// git's folders whole ([`Filled`]). Git folders are searched on their own ([`guard_git_dir`]).
+/// Folders searched for git's folders alone where they carry their tool's mark: what a build or a package manager
+/// fills, where a project keeps no `.env` of its own. One of such a name without its mark is searched like any other —
+/// a command could name a folder so to hide an `.env` in it — and one that carries it only since the command ran is
+/// searched for `.env` files whole too ([`Filled`]). Git folders are searched on their own ([`guard_git_dir`]).
 const SKIPPED: [(&str, &[&str]); 5] = [
     ("target", &["CACHEDIR.TAG"]),
     (
@@ -71,6 +73,8 @@ pub struct Found {
     pub(super) filled: Filled,
     /// Whether the search saw everything ([`MAX_ENTRIES`]).
     pub complete: bool,
+    /// Where it did not, the indexes it could not ask what they name, each with why ([`named_in`]).
+    pub(super) not_asked: Vec<(PathBuf, String)>,
     /// The folders it could not list: one a command made unlistable (`chmod 111`) hides what lies in it, which a tool
     /// entering it by its exact path still reads.
     pub unreadable: Vec<PathBuf>,
@@ -140,16 +144,95 @@ impl Identity {
 
 /// Searches the working folder `root`, the folders `beside` it and the repository's `git_dirs`.
 pub fn search(root: &Path, beside: &[PathBuf], git_dirs: &[PathBuf]) -> Found {
-    search_since(root, beside, git_dirs, None)
+    search_since(root, beside, git_dirs, None, MAX_ENTRIES)
+}
+
+/// The files in `place`, another folder than a program's own, that it may not read though it reads there: the secret
+/// `.env` ones, and what a link among them leads to. Where Linux could not find them all, the place itself; macOS
+/// closes every `.env` in the owner's home by its name as well.
+///
+/// Git's folders too, whole: they keep what was staged and taken back, and what was put aside.
+pub(super) fn secrets_in(place: &Path) -> Vec<PathBuf> {
+    if place.file_name().is_some_and(|name| name == ".git") || is_git_folder(place) {
+        return vec![place.to_path_buf()];
+    }
+    let found = search(place, &[], &[]);
+    let whole = (!found.complete && cfg!(target_os = "linux")).then(|| place.to_path_buf());
+    let links = found.links.into_iter().filter(|link| link.secret);
+    let led_to = links.map(|link| link.real).filter(|real| real.is_file());
+    let files = found.env_files.into_iter().chain(led_to);
+    files.chain(found.git_dirs).chain(whole).collect()
+}
+
+/// The folders with an index of their own among the roots and what a search `found` there: a repository's, a
+/// submodule's, a worktree's.
+fn indexed<'a>(roots: impl Iterator<Item = &'a PathBuf>, found: &Found) -> BTreeSet<PathBuf> {
+    let git = |path: &&PathBuf| {
+        path.file_name()
+            .is_some_and(|name| super::folded(&name.to_string_lossy()) == ".git")
+    };
+    let inner = found
+        .guarded
+        .keys()
+        .filter(git)
+        .filter_map(|git| git.parent());
+    roots.cloned().chain(inner.map(Path::to_path_buf)).collect()
+}
+
+/// What this program saw of a working folder beyond one search.
+#[derive(Default)]
+struct Past {
+    /// The folders with an index of their own ([`indexed`]) when it was last searched whole.
+    tops: BTreeSet<PathBuf>,
+    /// Whether a search ever gave up there: a command may have hidden a repository then, which a later search takes for
+    /// one that was always there.
+    gave_up: bool,
+}
+
+/// Each working folder's [`Past`], for as long as Glut runs.
+static PAST: LazyLock<Mutex<HashMap<PathBuf, Past>>> = LazyLock::new(Mutex::default);
+
+/// Keeps what `found` says of the working folder `root` and those `beside` it for the commands after this one.
+fn remember(root: &Path, beside: &[PathBuf], found: &Found) {
+    let root = root.to_path_buf();
+    let mut past = PAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let past = past.entry(root.clone()).or_default();
+    if found.complete {
+        past.tops = indexed(std::iter::once(&root).chain(beside), found);
+    } else {
+        past.gave_up = true;
+    }
+}
+
+/// What each index of `tops` names, however full the folders are: git looks into each repository that is there.
+fn named_in(tops: &BTreeSet<PathBuf>) -> Vec<(&PathBuf, Result<Vec<PathBuf>, String>)> {
+    /// So many gits at once: a folder may hold a hundred projects, and every command waits for them.
+    const AT_ONCE: usize = 8;
+    let tops: Vec<&PathBuf> = tops.iter().collect();
+    let each = |top: &&'_ PathBuf| crate::snapshot::repositories_named_in(top);
+    let mut named = Vec::new();
+    for tops in tops.chunks(AT_ONCE) {
+        named.extend(std::thread::scope(|scope| {
+            let asked: Vec<_> = tops
+                .iter()
+                .map(|top| scope.spawn(move || each(top)))
+                .collect();
+            let lost = |_| Err("the look at it ended early".to_owned());
+            let answers = asked.into_iter().map(|one| one.join().unwrap_or_else(lost));
+            tops.iter().copied().zip(answers).collect::<Vec<_>>()
+        }));
+    }
+    named
 }
 
 /// [`search`] after a command, `before` what it found before it: a folder that only now looks like one a tool fills may
-/// have been made so to hide a repository in it.
+/// have been made so to hide a repository in it. At `most` so many entries, and folders in those tools fill.
 fn search_since(
     root: &Path,
     beside: &[PathBuf],
     git_dirs: &[PathBuf],
     before: Option<&Found>,
+    most: usize,
 ) -> Found {
     // From here on, so no command ends unseen that led a link elsewhere as it was read.
     let search = Search::begin();
@@ -158,15 +241,35 @@ fn search_since(
         began: search.began(),
         ..Found::default()
     };
-    let mut seen = 0usize;
+    // Each for itself: a `target` filled with folders keeps the search from nothing beside it.
+    let mut left = Left {
+        entries: most,
+        filled: most,
+    };
     for name in PROTECTED_IN_ROOT {
         guard(&mut found, root.join(name), false);
     }
     let known = before.map(|before| &before.filled);
-    walk(root, false, known, &mut found, &mut seen);
+    walk(root, false, known, &mut found, &mut left);
     for folder in beside {
-        walk(folder, true, known, &mut found, &mut seen);
+        walk(folder, true, known, &mut found, &mut left);
     }
+    // The command itself filled them: what it hides behind so much is none git would go into.
+    if let Some(before) = before.filter(|before| before.complete && !found.complete) {
+        let root = root.to_path_buf();
+        let tops = indexed(std::iter::once(&root).chain(beside), before);
+        for (top, named) in named_in(&tops) {
+            match named {
+                Ok(named) => {
+                    for path in named {
+                        guard(&mut found, top.join(path).join(".git"), true);
+                    }
+                }
+                Err(err) => found.not_asked.push((top.clone(), err)),
+            }
+        }
+    }
+    remember(root, beside, &found);
     for dir in git_dirs.iter().chain(found.git_dirs.clone().iter()) {
         guard_git_dir(dir, &mut found);
     }
@@ -193,10 +296,14 @@ fn search_since(
 /// What appeared in `after` that `before` did not hold: made by the command that ran between them. One that was there
 /// before under another name only moved with a folder (`mv packages/a packages/b` with a repository in it).
 pub fn appeared(before: &Found, after: &Found) -> Vec<PathBuf> {
-    let known: std::collections::HashSet<(u64, u64)> = before
+    // With what a link names: a command may remove one, and make a folder until it gets the freed number.
+    fn number(id: &Identity) -> (u64, u64, Option<&Path>) {
+        (id.device, id.inode, id.target.as_deref())
+    }
+    let known: std::collections::HashSet<_> = before
         .guarded
         .values()
-        .map(|guard| (guard.id.device, guard.id.inode))
+        .map(|guard| number(&guard.id))
         .collect();
     // A held link is the owner's as it was: on macOS no command changes one, on Linux Glut put it back
     // ([`links::put_back`]) — one that still names something else could not be. What shows behind one is held where it
@@ -222,7 +329,7 @@ pub fn appeared(before: &Found, after: &Found) -> Vec<PathBuf> {
         })
         .filter(|(path, now)| !theirs(path, now))
         .filter(|(path, now)| {
-            before.guarded.contains_key(*path) || !known.contains(&(now.id.device, now.id.inode))
+            before.guarded.contains_key(*path) || !known.contains(&number(&now.id))
         })
         .map(|(path, _)| path.clone())
         .collect();
@@ -258,15 +365,25 @@ pub(crate) fn move_away(path: &Path, quarantine: &Path, at: usize) -> std::io::R
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(std::io::Error::other("not a path to move"));
     };
-    let target = quarantine.join(path.strip_prefix("/").unwrap_or(path));
-    let held = target.parent().unwrap_or(quarantine);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(held)?;
+    let made = |held: PathBuf| {
+        let mut dirs = std::fs::DirBuilder::new();
+        dirs.recursive(true)
+            .mode(0o700)
+            .create(&held)
+            .map(|()| held)
+    };
+    let whole = quarantine.join(parent.strip_prefix("/").unwrap_or(parent));
+    let held = made(whole).or_else(|err| match err.kind() {
+        // As long as the system takes a path, or nearly, it is too long below the quarantine.
+        std::io::ErrorKind::InvalidFilename => {
+            made(quarantine.join(format!("too-long-{}", next())))
+        }
+        _ => Err(err),
+    })?;
+    let target = held.join(name);
     let from = open_without_links(parent)?;
     let to = rustix::fs::open(
-        held,
+        &held,
         rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::RDONLY,
         rustix::fs::Mode::empty(),
     )?;
@@ -324,11 +441,66 @@ pub struct Watch {
     places: Vec<PathBuf>,
     /// What those that start beside it need to know of it.
     under_way: Option<UnderWay>,
+    /// What each index named before, where a search gave up ([`Past`]).
+    named: Option<Named>,
 }
+
+/// The repositories each index in some folders names, with what lies at their `.git`, or why it could not be read.
+type Named = BTreeMap<PathBuf, Result<BTreeMap<PathBuf, Option<Identity>>, String>>;
 
 impl Watch {
     /// Watches a command about to run under `policy`, with `before` searched for it.
-    pub fn new(policy: &super::Policy, mut before: Found) -> Self {
+    pub fn new(policy: &super::Policy, before: Found) -> Self {
+        let past = PAST.lock().unwrap_or_else(PoisonError::into_inner);
+        let gave_up = past.get(&policy.root).is_some_and(|past| past.gave_up);
+        drop(past);
+        let named = gave_up.then(|| Self::names(policy, &before));
+        Self::over(policy, before, named)
+    }
+
+    /// The same where the folders are too full to be searched whole, as far as `found` goes: only which repositories
+    /// each index there names is looked at, since git looks into those.
+    #[cfg(target_os = "macos")]
+    pub fn of_named(policy: &super::Policy, found: &Found) -> Self {
+        let named = Self::names(policy, found);
+        let built = found.built.clone();
+        let mut watch = Self::over(
+            policy,
+            Found {
+                built,
+                ..Found::default()
+            },
+            Some(named),
+        );
+        watch.before = None;
+        watch.under_way = None;
+        watch
+    }
+
+    /// What each index names now in the folders of `policy`: in those `found`, and in those there when they were last
+    /// searched whole.
+    fn names(policy: &super::Policy, found: &Found) -> Named {
+        let mut tops = indexed(policy.roots(), found);
+        let past = PAST.lock().unwrap_or_else(PoisonError::into_inner);
+        tops.extend(
+            past.get(&policy.root)
+                .into_iter()
+                .flat_map(|past| past.tops.clone()),
+        );
+        drop(past);
+        tops.retain(|top| top.is_dir());
+        let named = named_in(&tops).into_iter().map(|(top, named)| {
+            let there = |path: PathBuf| {
+                let git = Identity::at(&top.join(&path).join(".git"));
+                (path, git)
+            };
+            let named = named.map(|named| named.into_iter().map(there).collect());
+            (top.clone(), named)
+        });
+        named.collect()
+    }
+
+    fn over(policy: &super::Policy, mut before: Found, named: Option<Named>) -> Self {
         links::forget(&mut before);
         let only_in = policy
             .reads
@@ -354,6 +526,7 @@ impl Watch {
         };
         Watch {
             under_way: Some(UnderWay::over(&before, writes, makes)),
+            named,
             before: Some(before),
             #[cfg(target_os = "linux")]
             watcher,
@@ -367,12 +540,62 @@ impl Watch {
         }
     }
 
+    /// Looks at what the command did to the repositories git goes into. One it named is taken out of the index again:
+    /// its own or the owner's, nobody can tell here, so the folder stays where it is, and git goes into it no more than
+    /// before. One it put where a name stood already goes to the quarantine as ever, and so does one that stays named.
+    fn settle_named(&self, before: &Named) -> String {
+        let mut notes = String::new();
+        let mut made = Vec::new();
+        let tops: BTreeSet<PathBuf> = before.keys().cloned().collect();
+        let none = BTreeMap::new();
+        for (top, named) in named_in(&tops) {
+            let (then, now) = match (&before[top], named) {
+                (_, Err(err)) => {
+                    notes.push_str(&not_checked(top, &err));
+                    continue;
+                }
+                (Ok(then), Ok(now)) => (then, now),
+                // A command before this one may have broken it to name one unseen: each counts as named now.
+                (Err(err), Ok(now)) => {
+                    notes.push_str(&not_checked(top, err));
+                    (&none, now)
+                }
+            };
+            for path in now {
+                let git = top.join(&path).join(".git");
+                let there = Identity::at(&git);
+                match then.get(&path) {
+                    Some(was) if *was != there && there.is_some() => made.push(git),
+                    None if there.is_some() || is_too_long(&git) => {
+                        let done = crate::snapshot::unname_repository(top, &path);
+                        if done.is_err() {
+                            made.push(git);
+                        }
+                        notes.push_str(&unnamed(&top.join(&path), done));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        made.retain(|path| may_write(&self.only_in, path));
+        notes + &moved_away(&made, &self.quarantine.join(held_name()))
+    }
+
     /// Moves what the command made that the sandbox refuses to the quarantine, and says so for its output.
     pub fn settle(mut self) -> Option<String> {
         self.settle_now()
     }
 
     fn settle_now(&mut self) -> Option<String> {
+        let mut notes = self.settle_found().unwrap_or_default();
+        if let Some(named) = self.named.take() {
+            notes.push_str(&self.settle_named(&named));
+        }
+        (!notes.is_empty()).then_some(notes)
+    }
+
+    /// What the search after the command finds that the one before it did not.
+    fn settle_found(&mut self) -> Option<String> {
         let mut before = self.before.take()?;
         let mut notes = String::new();
         #[cfg(target_os = "linux")]
@@ -389,7 +612,10 @@ impl Watch {
             notes.extend(links::put_back(&before, |path| self.written(path), &held));
             links::forget(&mut before);
         }
-        let look = || search_since(&self.root, &self.beside, &self.git_dirs, Some(&before));
+        let look = || {
+            let (root, beside, dirs) = (&self.root, &self.beside, &self.git_dirs);
+            search_since(root, beside, dirs, Some(&before), MAX_ENTRIES)
+        };
         let mut after = look();
         if weighing.is_none() && !after.links.is_empty() {
             weighing = Some(links::weighing());
@@ -428,25 +654,17 @@ impl Watch {
         }
         if !after.complete {
             notes.push_str(&format!(
-                "[the folders hold more than {MAX_ENTRIES} entries: what the command made past them was not checked]\n"
+                "[the folders hold more than {MAX_ENTRIES} entries: what the command made past them was not checked, \
+                 but for the repositories git's index names]\n"
             ));
+            notes.extend(
+                after
+                    .not_asked
+                    .iter()
+                    .map(|(top, err)| not_checked(top, err)),
+            );
         }
-        if !made.is_empty() {
-            for (path, moved) in quarantine(&made, &held) {
-                notes.push_str(&match moved {
-                    Ok(to) => format!(
-                        "[refused by the sandbox: the command made {}, which no command may; Glut moved it to {}]\n",
-                        path.display(),
-                        to.display()
-                    ),
-                    Err(err) => format!(
-                        "[refused by the sandbox: the command made {}, which no command may; Glut could not move it \
-                         away ({err}) — do not use it]\n",
-                        path.display()
-                    ),
-                });
-            }
-        }
+        notes.push_str(&moved_away(&made, &held));
         for (path, moved) in quarantine(&new.links, &held) {
             notes.push_str(&match moved {
                 Ok(to) => format!(
@@ -470,6 +688,52 @@ impl Watch {
     fn written(&self, path: &Path) -> bool {
         writes_at(&self.places, &self.only_in, path)
     }
+}
+
+/// Moves what a command `made` and may not to `held` ([`quarantine`]), and says so for its output.
+fn moved_away(made: &[PathBuf], held: &Path) -> String {
+    let said = quarantine(made, held).into_iter().map(|(path, moved)| match moved {
+        Ok(to) => format!(
+            "[refused by the sandbox: the command made {}, which no command may; Glut moved it to {}]\n",
+            path.display(),
+            to.display()
+        ),
+        Err(err) => format!(
+            "[refused by the sandbox: the command made {}, which no command may; Glut could not move it away ({err}) \
+             — do not use it]\n",
+            path.display()
+        ),
+    });
+    said.collect()
+}
+
+/// What stands in a command's output about the repository `at`, which it added to git's index and Glut took out again,
+/// or could not.
+fn unnamed(at: &Path, done: Result<(), String>) -> String {
+    let added = format!(
+        "[refused by the sandbox: the command added the repository {} to git's index, where git runs what its config \
+         names",
+        at.display()
+    );
+    match done {
+        Ok(()) => format!(
+            "{added}. The folders here are or were too full to tell whose it is: Glut took it out of the index again, \
+             the user may add it]\n"
+        ),
+        Err(err) => {
+            format!(
+                "{added}, and Glut could not take it out again ({err}): its git folder may not stay]\n"
+            )
+        }
+    }
+}
+
+/// The same where the index of `top` could not be read.
+fn not_checked(top: &Path, err: &str) -> String {
+    format!(
+        "[the folders are or were too full to be searched, and git's index in {} could not be checked: {err}]\n",
+        top.display()
+    )
 }
 
 /// Whether a command that writes in `places`, and `only_in` some folders there, writes at `path`.
@@ -575,16 +839,17 @@ fn inside_git_dir(path: &Path, git_dirs: &[PathBuf]) -> bool {
 
 /// A new folder's name in the quarantine: when, which Glut, and a count, so no two moves meet.
 fn held_name() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    format!(
-        "{secs}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+    format!("{secs}-{}-{}", std::process::id(), next())
+}
+
+/// A number this program gave to nothing yet.
+fn next() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Drop for Watch {
@@ -595,8 +860,16 @@ impl Drop for Watch {
     }
 }
 
-/// Records `path` as guarded if it is there (a link too, never followed).
+/// Records `path` as guarded if it is there (a link too, never followed); its folder as one nobody can look into where
+/// that cannot be told ([`is_too_long`]).
 fn guard(found: &mut Found, path: PathBuf, writable: bool) {
+    if is_too_long(&path) {
+        let folder = path.parent().unwrap_or(&path).to_path_buf();
+        if !found.unreadable.contains(&folder) {
+            found.unreadable.push(folder);
+        }
+        return;
+    }
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         let id = Identity::of(&path, &meta);
         // Where a git folder's link leads is a git folder, held as those are.
@@ -633,7 +906,7 @@ fn linked_env(top: &Path, path: &Path, found: &mut Found) {
 
 /// Searches `top` without following a link. A protected name counts at any depth and in any case — in the working
 /// folder but a package's `.vscode` where packages are unpacked ([`PACKAGED`]), in a folder `beside` it everywhere.
-fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, seen: &mut usize) {
+fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, left: &mut Left) {
     // Breadth first: past the limit, what is left uncovered lies deepest. Each folder with whether it lies where
     // packages are unpacked.
     let mut pending = std::collections::VecDeque::from([(top.to_path_buf(), false)]);
@@ -649,11 +922,11 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, see
         };
         let mut head = None;
         for entry in entries.flatten() {
-            *seen += 1;
-            if *seen > MAX_ENTRIES {
+            let Some(rest) = left.entries.checked_sub(1) else {
                 found.complete = false;
                 return;
-            }
+            };
+            left.entries = rest;
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let path = entry.path();
@@ -710,7 +983,7 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, see
                     let id = (meta.dev(), meta.ino());
                     found.filled.insert(id);
                     let new = known.is_some_and(|known| !known.contains(&id));
-                    look_for_repositories(&path, new, found);
+                    look_for_repositories(&path, new, found, left);
                 }
             } else if kind.is_dir() {
                 let filled = filled || lower == PACKAGES;
@@ -734,51 +1007,150 @@ fn holds_repository(found: &mut Found, dir: PathBuf, head: PathBuf) {
     found.unnamed_git_dirs.push(dir);
 }
 
-/// Looks for git's folders and `.env` files in `top`, which a tool fills: not far — every command asks, and there may
-/// be thousands of files —, but where the tools put a repository (`.venv/src/<name>`, `node_modules/@<scope>/<name>`),
-/// and all the way down where the command itself made it one (`whole`).
-fn look_for_repositories(top: &Path, whole: bool, found: &mut Found) {
+/// Looks for git's folders and `.env` files in `top`, which a tool fills. Git's all the way down: one moved in whole
+/// passes every path rule, and named in the index as a submodule is, it runs what its `config` names at the owner's
+/// next `git status` in the folder above (security audit 2026-12-25). `.env` files where the tools put a repository
+/// (`.venv/src/<name>`, `node_modules/@<scope>/<name>`), and all the way down where the command itself made it one
+/// (`whole`). There may be thousands of folders and every command asks, so what each holds is kept ([`Kept`]).
+fn look_for_repositories(top: &Path, whole: bool, found: &mut Found, left: &mut Left) {
     let named = |dir: &Path| {
         dir.file_name()
             .map(|name| super::folded(&name.to_string_lossy()))
     };
-    // Of thousands of packages only those of a scope lie deeper; their `.env` files are their own.
+    // A package's `.env` files are its own.
     let packages = named(top).is_some_and(|name| name == PACKAGES);
-    let mut seen = 0usize;
+    // jj keeps its objects in a bare repository of its own there, which it writes itself.
+    let jj = named(top).is_some_and(|name| name == ".jj");
     let mut pending = vec![(top.to_path_buf(), 0u8)];
     while let Some((dir, depth)) = pending.pop() {
-        let git = dir.join(".git");
-        if let Ok(meta) = std::fs::symlink_metadata(&git) {
+        let Some(rest) = left.filled.checked_sub(1) else {
+            found.complete = false;
+            return;
+        };
+        left.filled = rest;
+        let Some(holds) = Kept::of(&dir) else {
+            // A build at work makes and removes folders meanwhile: one that is gone hides nothing.
+            if std::fs::symlink_metadata(&dir).is_ok() || is_too_long(&dir) {
+                found.unreadable.push(dir);
+            }
+            continue;
+        };
+        if holds.git {
+            let git = dir.join(".git");
             guard(found, git.clone(), true);
-            if meta.is_dir() {
+            if std::fs::symlink_metadata(&git).is_ok_and(|meta| meta.is_dir()) {
                 found.git_dirs.push(git);
             }
         }
-        if is_git_folder(&dir) {
+        if holds.head && !(jj && depth > 2) && is_git_folder(&dir) {
             holds_repository(found, dir.clone(), dir.join("HEAD"));
         }
-        let scope = || named(&dir).is_some_and(|name| name.starts_with('@'));
-        let goes_on = whole || depth == 0 || depth == 1 && (!packages || scope());
-        if !goes_on {
-            continue;
+        if !packages && (whole || depth < 2) {
+            found
+                .env_files
+                .extend(holds.env.iter().map(|name| dir.join(name)));
         }
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            seen += 1;
-            if seen > MAX_ENTRIES {
-                found.complete = false;
-                return;
-            }
+        let below = holds.folders.iter();
+        pending.extend(below.map(|name| (dir.join(name), depth.saturating_add(1))));
+    }
+}
+
+/// How much more one search looks at.
+struct Left {
+    /// Entries of the folders it goes through.
+    entries: usize,
+    /// Folders in those a tool fills.
+    filled: usize,
+}
+
+/// Whether `path` is longer than the system takes one whole: that says nothing of what lies there, and git reaches it
+/// all the same, from a folder on the way.
+fn is_too_long(path: &Path) -> bool {
+    let long = std::io::ErrorKind::InvalidFilename;
+    std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == long)
+}
+
+/// What a folder in one a tool fills holds that the search asks for.
+#[derive(Debug, Default)]
+struct Holds {
+    folders: Vec<OsString>,
+    env: Vec<OsString>,
+    /// Something named as git's folder is, whatever it is.
+    git: bool,
+    /// Something named as the file is that makes a folder one of git's.
+    head: bool,
+}
+
+/// What was read of the folders tools fill, by device and inode, for as long as nothing in them changes: a `target`
+/// has tens of thousands of folders, and looking at each folder's times takes a millionth of a second where reading it
+/// takes fifty (measured on 24,000 folders: 25 ms instead of 1.2 s).
+#[derive(Default)]
+struct Kept(HashMap<(u64, u64), (Changed, Arc<Holds>)>);
+
+/// When a folder last changed. Its `ctime`, which no command sets — it turns back an `mtime` as it likes.
+type Changed = (i64, i64);
+
+/// The most folders kept: past it all are read anew.
+const MAX_KEPT: usize = 2 * MAX_ENTRIES;
+
+/// How long a folder has to stand unchanged before what was read of it is kept: a file system's clock may tell two
+/// changes that follow each other at once the same time.
+const SETTLED_SECS: i64 = 2;
+
+impl Kept {
+    /// What the folder `dir` holds; `None` where it cannot be read, or is none.
+    fn of(dir: &Path) -> Option<Arc<Holds>> {
+        static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+        let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        // Before it is read: a change during the reading leaves an older time here, and it is read again.
+        let meta = std::fs::symlink_metadata(dir).ok()?;
+        let (id, changed) = ((meta.dev(), meta.ino()), (meta.ctime(), meta.ctime_nsec()));
+        if let Some((then, holds)) = kept().0.get(&id)
+            && *then == changed
+        {
+            return Some(Arc::clone(holds));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|now| i64::try_from(now.as_secs()).ok());
+        let holds = Arc::new(Holds::read(dir)?);
+        let settled = now.is_some_and(|now| changed.0 < now - SETTLED_SECS);
+        let mut kept = kept();
+        if kept.0.len() >= MAX_KEPT {
+            kept.0.clear();
+        }
+        if settled {
+            kept.0.insert(id, (changed, Arc::clone(&holds)));
+        } else {
+            kept.0.remove(&id);
+        }
+        Some(holds)
+    }
+}
+
+impl Holds {
+    fn read(dir: &Path) -> Option<Self> {
+        // One that shows its names but lets nobody at what lies there hides as much.
+        std::fs::symlink_metadata(dir.join(".")).ok()?;
+        let mut holds = Self::default();
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
             let (name, kind) = (entry.file_name(), entry.file_type());
-            let name = name.to_string_lossy();
-            if super::folded(&name) == ".git" {
+            let text = name.to_string_lossy();
+            let folded = super::folded(&text);
+            if folded == ".git" {
+                holds.git = true;
                 continue;
             }
+            holds.head |= folded == GIT_HEAD;
             if kind.as_ref().is_ok_and(|kind| kind.is_dir()) {
-                pending.push((entry.path(), depth.saturating_add(1)));
-            } else if !packages && is_env(&name) && kind.is_ok_and(|kind| kind.is_file()) {
-                found.env_files.push(entry.path());
+                holds.folders.push(name);
+            } else if is_env(&text) && kind.is_ok_and(|kind| kind.is_file()) {
+                holds.env.push(name);
             }
         }
+        Some(holds)
     }
 }
 
@@ -1253,7 +1625,7 @@ mod tests {
             assert!(before.git_dirs.contains(&root.join(known)), "{known}");
         }
         assert_eq!(before.env_files, [root.join("a/venv/.env")]);
-        let since = || search_since(&root, &[], &[], Some(&before));
+        let since = || search_since(&root, &[], &[], Some(&before), MAX_ENTRIES);
         assert_eq!(appeared(&before, &since()), Vec::<PathBuf>::new());
         marked("b/venv");
         make("b/venv/lib/deep/r");
@@ -1269,6 +1641,241 @@ mod tests {
         ];
         assert_eq!(new, expected.map(|path| root.join(path)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// On Linux a command may remove a held link before Glut puts it back, and the number that frees goes to what it
+    /// makes next: a new repository is none that was there under another name.
+    #[test]
+    fn a_new_folder_with_a_removed_links_number_is_new() {
+        let root = folder();
+        std::os::unix::fs::symlink("shared", root.join(".vscode")).unwrap();
+        let before = search(&root, &[], &[]);
+        std::fs::create_dir_all(root.join("a/.git")).unwrap();
+        let mut after = search(&root, &[], &[]);
+        let link = before.guarded[&root.join(".vscode")].id.clone();
+        let made = after.guarded.get_mut(&root.join("a/.git")).unwrap();
+        (made.id.device, made.id.inode) = (link.device, link.inode);
+        assert_eq!(appeared(&before, &after), [root.join("a/.git")]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A repository in `root` that names one at `path` in its index, where no search has to find it.
+    fn names_one(root: &Path, path: &str) {
+        let git = |folder: &Path, args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            let done = git.args(args).current_dir(folder).output().unwrap();
+            assert!(done.status.success(), "{args:?}: {done:?}");
+        };
+        let inner = root.join(path);
+        std::fs::create_dir_all(&inner).unwrap();
+        // Once: a second time writes `config` anew, and the number it frees may go to the next folder made.
+        if !root.join(".git/HEAD").exists() {
+            git(root, &["init", "-q"]);
+        }
+        if !inner.join(".git").exists() {
+            git(&inner, &["init", "-q"]);
+            std::fs::write(inner.join("f"), "f").unwrap();
+            git(&inner, &["add", "f"]);
+            git(&inner, &["commit", "-qm", "one"]);
+        }
+        git(root, &["add", "-f", path]);
+    }
+
+    /// Filled with entries past what one search looks at, the folders hide no repository that git would go into: what
+    /// the index names is looked at all the same (security audit 2026-12-25).
+    #[test]
+    fn a_folder_too_full_to_search_hides_no_repository_the_index_names() {
+        let root = folder();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let before = search(&root, &[], &[root.join(".git")]);
+        assert!(before.complete);
+        names_one(&root, "target/a/b/sub");
+        std::fs::write(
+            root.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        let named = root.join("target/a/b/sub/.git");
+        // Before a command there is nothing to compare with, and the index is not asked.
+        let alone = search_since(&root, &[], &[], None, 3);
+        assert!(!alone.complete && !alone.guarded.contains_key(&named));
+        for most in [1, 3, MAX_ENTRIES] {
+            let after = search_since(&root, &[], &[], Some(&before), most);
+            assert_eq!(after.complete, most == MAX_ENTRIES);
+            assert!(appeared(&before, &after).contains(&named), "{most}");
+        }
+        // Nor where the working folder is no repository itself, but holds some.
+        let above = folder();
+        names_one(&above.join("one"), "vendor/own");
+        let before = search(&above, &[], &[]);
+        names_one(&above.join("one"), "a/b/sub");
+        let after = search_since(&above, &[], &[], Some(&before), 1);
+        let new = appeared(&before, &after);
+        assert_eq!(new, [above.join("one/a/b/sub/.git")]);
+        std::fs::remove_dir_all(above).unwrap();
+        // A tool's own folder, however full, keeps the search from nothing beside it.
+        for at in 0..40 {
+            std::fs::create_dir_all(root.join(format!("target/fill/{at}"))).unwrap();
+        }
+        std::fs::create_dir_all(root.join("z/y/.vscode")).unwrap();
+        let after = search_since(&root, &[], &[], Some(&before), 30);
+        assert!(!after.complete);
+        assert!(after.guarded.contains_key(&root.join("z/y/.vscode")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// What was hidden while the folders were too full to be searched is no old one of the owner's once they are not
+    /// any more: whatever an index names from then on is looked at.
+    #[test]
+    fn a_repository_hidden_while_no_search_went_through_is_not_named_later() {
+        let (above, home) = (folder(), folder());
+        let root = above.join("one");
+        names_one(&root, "vendor/own");
+        let mut policy = super::super::Policy::new(&above, &home, &[], &[]);
+        policy.quarantine = home.join("quarantine");
+        let names = |path: &str, watch: Watch| {
+            names_one(&root, path);
+            watch.settle().unwrap_or_default()
+        };
+        let whole = || search(&above, &[], &[]);
+        assert_eq!(names("vendor/own", Watch::new(&policy, whole())), "");
+        // Put there without a name meanwhile, in the project last seen when the search still went through.
+        assert!(!search_since(&above, &[], &[], None, 1).complete);
+        names_one(&root, "a/b/sub");
+        crate::snapshot::unname_repository(&root, Path::new("a/b/sub")).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let found = search_since(&above, &[], &[], None, 0);
+            assert!(found.guarded.is_empty());
+            let said = names("a/b/sub", Watch::of_named(&policy, &found));
+            assert!(said.contains("a/b/sub to git"), "{said}");
+        }
+        let said = names("a/b/sub", Watch::new(&policy, whole()));
+        assert!(said.contains("a/b/sub to git"), "{said}");
+        let named = crate::snapshot::repositories_named_in(&root).unwrap();
+        assert_eq!(named, [PathBuf::from("vendor/own")]);
+        for dir in [above, home] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The same where the folders were too full before the command already, which macOS runs all the same.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_never_searched_whole_is_checked_for_what_its_index_names() {
+        let (root, home) = (folder(), folder());
+        names_one(&root, "vendor/own");
+        let mut policy = super::super::Policy::new(&root, &home, &[], &[]);
+        policy.quarantine = home.join("quarantine");
+        let found = search_since(&root, &[], &[], None, 1);
+        assert!(!found.complete);
+        let watch = Watch::of_named(&policy, &found);
+        names_one(&root, "a/b/sub");
+        let said = watch.settle().unwrap();
+        assert!(
+            said.contains("a/b/sub to git") && !said.contains("vendor"),
+            "{said}"
+        );
+        // It may be the owner's, who has it here since long: it stays, and git goes into it no more.
+        assert!(root.join("a/b/sub/.git").exists());
+        let named = crate::snapshot::repositories_named_in(&root).unwrap();
+        assert_eq!(named, [PathBuf::from("vendor/own")]);
+        assert_eq!(Watch::of_named(&policy, &found).settle(), None);
+        // Put where a name stands already, the index says nothing of it: at a submodule never fetched, then in place of
+        // one that was.
+        let own = root.join("vendor/own/.git");
+        for name in ["one", "two", "three"] {
+            names_one(&home.join(name), "sub");
+        }
+        let put = |name: &str| std::fs::rename(home.join(name).join("sub/.git"), &own).unwrap();
+        std::fs::rename(&own, home.join("fetched")).unwrap();
+        for stands in [false, true] {
+            if stands {
+                put("two");
+            }
+            let watch = Watch::of_named(&policy, &found);
+            if stands {
+                std::fs::rename(&own, home.join("away")).unwrap();
+            }
+            put(if stands { "three" } else { "one" });
+            let said = watch.settle().unwrap();
+            assert!(
+                said.contains("vendor/own/.git, which no command may"),
+                "{said}"
+            );
+            assert!(!own.exists());
+            let still = crate::snapshot::repositories_named_in(&root).unwrap();
+            assert_eq!(still, named);
+        }
+        // An index nobody can read is said, and costs no name.
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        std::fs::write(root.join(".git/index"), "none").unwrap();
+        let watch = Watch::of_named(&policy, &found);
+        std::fs::write(root.join(".git/index"), index).unwrap();
+        names_one(&root, "a/b/sub");
+        let said = watch.settle().unwrap();
+        assert!(
+            said.contains("could not be checked") && said.contains("a/b/sub to git"),
+            "{said}"
+        );
+        let still = crate::snapshot::repositories_named_in(&root).unwrap();
+        assert_eq!(still, named);
+        // Kept from taking it out again, Glut leaves nothing there git could go into.
+        let watch = Watch::of_named(&policy, &found);
+        names_one(&root, "a/b/sub");
+        std::fs::write(root.join(".git/index.lock"), "").unwrap();
+        let said = watch.settle().unwrap();
+        assert!(said.contains("could not take it out again"), "{said}");
+        assert!(!root.join("a/b/sub/.git").exists(), "{said}");
+        for dir in [root, home] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Git goes from folder to folder, so it reaches what no whole path names any more: such a folder is none that is
+    /// gone.
+    #[test]
+    fn a_path_too_long_for_the_system_hides_no_repository() {
+        use rustix::fs::{Mode, mkdirat};
+        let (root, home) = (folder(), folder());
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::write(
+            root.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        let mut policy = super::super::Policy::new(&root, &home, &[], &[]);
+        policy.quarantine = home.join("quarantine");
+        let before = search(&root, &[], &[]);
+        assert!(before.complete && before.unreadable.is_empty());
+        let watch = Watch::new(&policy, before);
+        // Folder by folder, as a command does with `cd`.
+        let name = "d".repeat(40);
+        let mut at = open_without_links(&root.join("target")).unwrap();
+        let mut length = root.join("target").as_os_str().len();
+        let most = if cfg!(target_os = "macos") {
+            1024
+        } else {
+            4096
+        };
+        while length < most {
+            mkdirat(&at, name.as_str(), Mode::RWXU).unwrap();
+            at = opened(&at, std::ffi::OsStr::new(&name)).unwrap();
+            length += name.len() + 1;
+        }
+        mkdirat(&at, ".git", Mode::RWXU).unwrap();
+        let said = watch.settle().unwrap_or_default();
+        assert!(
+            said.contains("Glut moved it to") && said.contains("/too-long-"),
+            "{said}"
+        );
+        assert!(rustix::fs::openat(&at, ".git", rustix::fs::OFlags::RDONLY, Mode::empty()).is_ok());
+        let after = search(&root, &[], &[]);
+        assert!(after.unreadable.is_empty(), "it stands there no more");
+        for dir in [root, home] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// A folder git takes for a repository without being named `.git` runs code by its `config` as well: a new one is

@@ -185,6 +185,10 @@ What a sandboxed command may do, on both systems:
 - **Git's runnable parts** are never written: `config`, `config.worktree`, `hooks`, `info`, `commondir`, `gitdir`,
   in the repository's git folder and in every submodule's or worktree's; no `.git` is created, moved or removed below
   the working folder. Commits still work. `/sandbox git read-only` makes every git folder read-only.
+- **A repository inside the repository** is what `git status` looks into once the index names it, running what its
+  `config` says. The search finds a new one also deep in `target/` or `node_modules/`, and in folders too full to be
+  searched it still looks at those the index names. Glut's own git — the snapshots, the diffs, what it takes over from
+  a copy — looks into none, wherever it came from.
 - **A folder that git would take for a repository** without being called `.git` — one with `HEAD`, `objects` and `refs`,
   or a `commondir` — runs what its `config` says as soon as you type `git status` in it. No command makes one in the
   working folder: macOS refuses the file `HEAD` there, and on both systems the check after the command moves such a
@@ -502,16 +506,18 @@ is opened again and looked into. That check is best effort, not a wall:
   the state it started from.
 - **A job's profile is the one it began with.** What is held is found before a command starts. A folder with a `.env` or
   a repository that came after a background job began is not held for that job.
-- **Deep in what a tool fills.** In `target/`, `node_modules/` and a virtualenv Glut looks for repositories only where
-  tools put them (`.venv/src/<name>`, `node_modules/@<scope>/<name>`), since every command waits for the search. One
-  that lay deeper before can be moved out, changed and moved back, and one made elsewhere can be moved in as deep. A
-  folder that became such a one only through the command is searched whole.
+- **Deep in what a tool fills.** `target/`, `node_modules/` and a virtualenv are searched for repositories all the way
+  down, but for `.env` files only where tools put a repository (`.venv/src/<name>`, `node_modules/@<scope>/<name>`),
+  unless the folder became such a one only through the command. In a `.jj` a folder shaped like a repository is looked
+  for as deep.
 - **Inside a bare repository of the project.** Git makes folders with a `HEAD` in one itself (`worktrees/`, `modules/`),
   so what a command makes there is not looked at: do not run git in a folder below one that you did not make.
 - **A link.** A symbolic link in the project pointing at a prepared folder outside it brings that folder's
   `.cargo/config.toml` or git hooks to any tool you start inside the link.
-- **Very large folders.** Past 500,000 entries the search stops; on macOS the command still runs, without the check
-  (on Linux it does not run).
+- **Very large folders.** Past 500,000 entries, or as many folders in what tools fill, the search stops; on macOS the
+  command still runs, and only the repositories git's index names are checked after it: one the command added is taken
+  out of the index again and stays where it is (on Linux the command does not run). That goes on once they are small
+  enough again, until Glut is closed: a repository hidden meanwhile would count as yours after that.
 - **A package's `.vscode`** is let through inside `node_modules` and can be moved out of it to another place in the
   project.
 

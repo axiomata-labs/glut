@@ -1209,6 +1209,7 @@ pub const TEXTS: Texts = Texts {
     },
     beside_untaken_some: "未取り込みの作業",
     beside_in_copy: "専用のコピーで作業",
+    beside_asks_in_copy: "専用のコピーでの実行で、あなたのフォルダーではありません。「常に」は両方に効きます",
     beside_in_copies: Plural {
         one: "1 件は専用のコピーで作業",
         other: "{n} 件は専用のコピーで作業",

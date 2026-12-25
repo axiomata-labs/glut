@@ -1271,6 +1271,7 @@ usos e renomeações",
     },
     beside_untaken_some: "trabalho, ainda não incorporado",
     beside_in_copy: "na própria cópia",
+    beside_asks_in_copy: "na própria cópia, não na sua pasta — um “sempre” valeria para as duas",
     beside_in_copies: Plural {
         one: "1 na própria cópia",
         other: "{n} nas próprias cópias",

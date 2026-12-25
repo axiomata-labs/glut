@@ -38,6 +38,8 @@ const TIMEOUT_CHANGING: Duration = Duration::from_secs(120);
 const GRACE: Duration = Duration::from_secs(3);
 /// The most of git's output read: a status of a tree with countless new files is not read whole.
 const MOST_OUTPUT: u64 = 1024 * 1024;
+/// The most of a list of every file of a repository, which is read for a few of its lines alone.
+const MOST_LISTED: u64 = 256 * 1024 * 1024;
 /// The environment that would point git elsewhere than where Glut pins it, or bring config past the preflight.
 const GIT_PLACES: [&str; 15] = [
     "GIT_DIR",
@@ -357,11 +359,16 @@ fn pinned(pin: &Pin, args: &[&str]) -> (Command, Duration) {
 
 /// A git call outside any repository's pins: finding one, from a folder.
 fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+    run(unpinned(dir, args), TIMEOUT)
+}
+
+/// [`git_in`]'s command.
+fn unpinned(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.current_dir(dir);
     scrub(&mut command);
     command.args(args);
-    run(command, TIMEOUT)
+    command
 }
 
 /// Clears what in the environment would point git elsewhere or add config, and sets what every call of Glut's has:
@@ -387,6 +394,9 @@ fn scrub(command: &mut Command) {
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            // Whatever the owner's config says: git goes into no submodule to move its files along.
+            "-c",
+            "submodule.recurse=false",
             // No folder is a repository because a command put a `HEAD` and a `config` into it.
             "-c",
             "safe.bareRepository=explicit",
@@ -401,10 +411,16 @@ fn run(command: Command, limit: Duration) -> Result<String, String> {
 }
 
 /// [`run`]'s output as it came.
-fn run_bytes(
+fn run_bytes(command: Command, limit: Duration, input: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    run_up_to(command, limit, input, MOST_OUTPUT)
+}
+
+/// [`run_bytes`] with at most `most` bytes of output.
+fn run_up_to(
     mut command: Command,
     limit: Duration,
     input: Option<Vec<u8>>,
+    most: u64,
 ) -> Result<Vec<u8>, String> {
     use std::os::unix::process::CommandExt as _;
     let mut child = command
@@ -419,12 +435,12 @@ fn run_bytes(
         .process_group(0)
         .spawn()
         .map_err(|err| tr!(git_cannot_run, reason = err))?;
-    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+    let read = move |pipe: Option<Box<dyn std::io::Read + Send>>| {
         let (sent, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = (&mut pipe).take(MOST_OUTPUT + 1).read_to_end(&mut bytes);
+                let _ = (&mut pipe).take(most + 1).read_to_end(&mut bytes);
                 // The rest is drained, not kept: git must not wait on a full pipe.
                 let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             }
@@ -455,7 +471,7 @@ fn run_bytes(
     // A helper that kept the pipes open must not hold the screen: what came within the grace is what counts.
     let out = out.recv_timeout(GRACE).unwrap_or_default();
     let err = err.recv_timeout(GRACE).unwrap_or_default();
-    if out.len() as u64 > MOST_OUTPUT {
+    if out.len() as u64 > most {
         return Err(tr!(git_too_much).to_owned());
     }
     if status.success() {
@@ -646,6 +662,12 @@ pub fn uncommitted_beside(tree: &Tree) -> Result<usize, String> {
     Ok(open_files(&tree.repo.pin())?.len())
 }
 
+/// How every call of Glut's that holds an index against its folder has git look at a submodule: whether another commit
+/// stands there, never what changed in its files. For that git would start `git status` in it, and that one runs what
+/// the submodule's own `config` names (a filter) — of a repository a command may have put there (security audit
+/// 2026-12-25). `git add` has no such word: [`add_all`].
+const NOT_INSIDE: &str = "--ignore-submodules=dirty";
+
 /// The changed and new files there that nobody committed, by their paths. Whatever the owner's config hides from
 /// `git status`: what it does not show must not get lost.
 fn open_files(pin: &Pin) -> Result<Vec<String>, String> {
@@ -654,7 +676,7 @@ fn open_files(pin: &Pin) -> Result<Vec<String>, String> {
         "--porcelain",
         "-z",
         "--untracked-files=all",
-        "--ignore-submodules=none",
+        NOT_INSIDE,
         "--no-renames",
     ];
     let said = git(pin, &status)?;
@@ -993,6 +1015,7 @@ pub fn clone_for_arena(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, S
             cloned: true,
         };
         git_alone_text(&tree.pin(), &["read-tree", &head])?;
+        git_alone_text(&tree.pin(), &["update-ref", CLONED_AT, &head])?;
         Ok(tree)
     })();
     if made.is_err() {
@@ -1001,6 +1024,9 @@ pub fn clone_for_arena(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, S
     }
     made
 }
+
+/// The commit a copy was made from, in Glut's store of it: which submodules are the project's own ([`add_all`]).
+const CLONED_AT: &str = "refs/glut/cloned-at";
 
 /// Where Glut keeps its store beside an arena's copy at `place` ([`clone_for_arena`]).
 fn store_of(place: &Path) -> PathBuf {
@@ -1058,6 +1084,12 @@ pub fn unheld(home: &Path, grace: Duration, now: SystemTime) -> Vec<Unheld> {
         .filter_map(|store| {
             let name = store.file_name().into_string().ok()?;
             let place = store.path().with_file_name(name.strip_suffix(".store")?);
+            // A branch may be called so too, and its worktree hold a file of that name: only Glut's own store, a bare
+            // one that borrows the repository's objects, says that the folder beside it may go.
+            let has = |part: &str| std::fs::symlink_metadata(store.path().join(part)).is_ok();
+            if has(".git") || !has("HEAD") || !has("objects/info/alternates") {
+                return None;
+            }
             let held = crate::held::open(&store.path().join(SUBAGENTS), false)?;
             let made = held.metadata().and_then(|meta| meta.modified()).ok()?;
             let old = now.duration_since(made).is_ok_and(|age| age >= grace);
@@ -1073,6 +1105,13 @@ fn remove_writable(dir: &Path) -> std::io::Result<()> {
     if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
         return Ok(());
     }
+    // Nor does macOS remove what a command locked (`chflags uchg`), its owner's or not; links keep where they lead.
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("/usr/bin/chflags")
+        .args(["-R", "nouchg,nouappnd"])
+        .arg(dir)
+        .stdin(Stdio::null())
+        .output();
     let mut left = vec![dir.to_path_buf()];
     while let Some(folder) = left.pop() {
         let meta = std::fs::symlink_metadata(&folder)?;
@@ -1177,7 +1216,16 @@ fn held(tree: &Tree) -> Result<(Vec<String>, usize, usize), String> {
     let there = tree.place.exists();
     let files = if there {
         checked(&tree.pin())?;
-        open_files(&tree.pin())?
+        let mut files = open_files(&tree.pin())?;
+        // What changed in a submodule's files is not looked at: one that has any counts as work of somebody's.
+        for path in submodules(&tree.pin(), &["ls-files", "--stage", "-z"])? {
+            let path = String::from_utf8_lossy(&path.1).into_owned();
+            let stands = std::fs::symlink_metadata(tree.place.join(&path).join(".git")).is_ok();
+            if stands && !files.contains(&path) {
+                files.push(path);
+            }
+        }
+        files
     } else {
         Vec::new()
     };
@@ -1539,7 +1587,8 @@ pub fn take_over(tree: &Tree) -> Result<String, Stopped> {
         return Err(tr!(repo_merging).into());
     }
     // Untracked files in the folder do not stop a merge that does not touch them; git says so when one would.
-    if !git(&repo, &["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+    let status = ["status", "--porcelain", "--untracked-files=no", NOT_INSIDE];
+    if !git(&repo, &status)?.is_empty() {
         return Err(tr!(repo_uncommitted, folder = tree.repo.top.display()).into());
     }
     // Both sides pinned to what they are now: a ref moved by something still running changes nothing below.
@@ -1598,7 +1647,7 @@ pub fn take_over(tree: &Tree) -> Result<String, Stopped> {
     };
     if let Err(reason) = merged {
         // Git names them where nobody reads: beside its error, not in it.
-        let both = ["diff", "--name-only", "--diff-filter=U", "-z"];
+        let both = ["diff", "--name-only", "--diff-filter=U", NOT_INSIDE, "-z"];
         let conflicts = git(&repo, &both).unwrap_or_default();
         take_back();
         let conflicts: Vec<String> = conflicts
@@ -1944,20 +1993,34 @@ fn plain_parents(top: &Path, path: &str, make: bool) -> bool {
     true
 }
 
-/// Copies the owner's `from` to the new worktree's `to` without following a link on either side: `from` opened as
-/// the file it is (its folders checked first), `to` written only where nothing or a plain file stands. The bytes
-/// copied, or `None` where it is no plain file within `room`.
-fn copy_plain(top: &Path, place: &Path, path: &str, room: u64) -> Option<u64> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    if !plain_parents(top, path, false) {
+/// The file at `path` below `top`, for reading, each folder opened from the one above it: whoever puts a link where one
+/// was — a command left running in the owner's folder — leads nowhere.
+fn open_below(top: &Path, path: &str) -> Option<File> {
+    use rustix::fs::{Mode, OFlags};
+    let folder = OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY;
+    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut at = rustix::fs::open(top, folder, Mode::empty()).ok()?;
+    let mut parts = parents.split('/').filter(|part| !part.is_empty());
+    let plain = |part: &str| part != "." && part != "..";
+    if !plain(name) || !parts.clone().all(plain) {
         return None;
     }
-    let mut from = std::fs::OpenOptions::new()
-        .read(true)
-        // Not blocking: a pipe where a file was must not hold the screen; it is no plain file and stays out.
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(top.join(path))
-        .ok()?;
+    at = parts.try_fold(at, |at, part| {
+        rustix::fs::openat(&at, part, folder | OFlags::NOFOLLOW, Mode::empty()).ok()
+    })?;
+    // Not blocking: a pipe where a file was must not hold the screen; it is no plain file and stays out.
+    let file = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    rustix::fs::openat(&at, name, file, Mode::empty())
+        .ok()
+        .map(File::from)
+}
+
+/// Copies the owner's `from` to the new worktree's `to` without following a link on either side: `from` opened as
+/// the file it is ([`open_below`]), `to` written only where nothing or a plain file stands. The bytes copied, or
+/// `None` where it is no plain file within `room`.
+fn copy_plain(top: &Path, place: &Path, path: &str, room: u64) -> Option<u64> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut from = open_below(top, path)?;
     let meta = from.metadata().ok()?;
     if !meta.is_file() || meta.len() > MIRROR_FILE_BYTES || meta.len() > room {
         return None;
@@ -1999,7 +2062,15 @@ pub fn head(repo: &Repo) -> Result<String, String> {
 /// Every changed, deleted and new file of `repo` that git does not ignore, as git wrote their names: a name's leading
 /// space or bytes no UTF-8 holds stay as they are.
 fn not_committed(repo: &Pin) -> Result<Vec<Vec<u8>>, String> {
-    let changed = git_bytes(repo, &["diff", "--name-only", "-z", "--no-renames", "HEAD"])?;
+    let changed = [
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        NOT_INSIDE,
+        "HEAD",
+    ];
+    let changed = git_bytes(repo, &changed)?;
     let untracked = git_bytes(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let paths = [changed, untracked].concat();
     let paths = paths.split(|byte| *byte == 0);
@@ -2021,7 +2092,8 @@ pub fn mirrors(repo: &Repo, cwd: &Path) -> bool {
             "--",
             ".",
         ];
-        git_in(cwd, &args).is_ok_and(|files| !files.is_empty())
+        run_up_to(unpinned(cwd, &args), TIMEOUT, None, MOST_LISTED)
+            .is_ok_and(|files| !files.is_empty())
     };
     let top = cwd.canonicalize().is_ok_and(|cwd| cwd == repo.top);
     head(repo).is_ok()
@@ -2078,7 +2150,7 @@ pub fn mirror(tree: &Tree) -> Result<Mirrored, String> {
             },
         }
     }
-    git_alone(&tree.pin(), &["add", "--all"], None)?;
+    add_all(&tree.pin())?;
     let start = git_alone_text(&tree.pin(), &["write-tree"])?;
     Ok(Mirrored {
         start,
@@ -2100,8 +2172,54 @@ pub fn snapshot(tree: &Tree) -> Result<String, String> {
 /// [`snapshot`]'s work.
 fn written(tree: &Tree) -> Result<String, String> {
     checked(&tree.pin())?;
-    git_alone(&tree.pin(), &["add", "--all"], None)?;
+    add_all(&tree.pin())?;
     git_alone_text(&tree.pin(), &["write-tree"])
+}
+
+/// Takes all that stands in a model's folder into the index of Glut's own store over it. `git add` starts `git status`
+/// in every repository the index names already, which runs what that one's `config` names: outside the sandbox, though
+/// a command put it there. So those are taken out of the index first — one that still stands is named anew, which runs
+/// nothing —, and a submodule of the project's own keeps the commit it was at, never looked at again.
+fn add_all(pin: &Pin) -> Result<(), String> {
+    let named = submodules(pin, &["ls-files", "--stage", "-z"])?;
+    if !named.is_empty() {
+        let own = submodules(pin, &["ls-tree", "-r", "-z", CLONED_AT])?;
+        let (own, others): (Vec<_>, Vec<_>) =
+            named.into_iter().partition(|entry| own.contains(entry));
+        for (entries, how) in [(own, "--assume-unchanged"), (others, "--force-remove")] {
+            if entries.is_empty() {
+                continue;
+            }
+            let paths = entries
+                .into_iter()
+                .flat_map(|(_, path)| path.into_iter().chain([0]))
+                .collect();
+            git_alone(pin, &["update-index", how, "-z", "--stdin"], Some(paths))?;
+        }
+    }
+    git_alone(pin, &["add", "--all"], None).map(drop)
+}
+
+/// A repository an index or a tree names: its commit and its path, as git wrote them.
+type Submodule = (Vec<u8>, Vec<u8>);
+
+/// The repositories among the entries git lists with `args` (`ls-files --stage`, `ls-tree`).
+fn submodules(pin: &Pin, args: &[&str]) -> Result<Vec<Submodule>, String> {
+    let (command, limit) = alone(pin, args);
+    let listed = run_up_to(command, limit, None, MOST_LISTED)?;
+    // `<mode> <id> <stage>` or `<mode> <kind> <id>`, a tab, then the path.
+    let entries = listed.split(|byte| *byte == 0);
+    Ok(entries
+        .filter_map(|entry| {
+            let about = entry.strip_prefix(b"160000 ")?;
+            let tab = about.iter().position(|byte| *byte == b'\t')?;
+            let (about, path) = (&about[..tab], &about[tab + 1..]);
+            let id = about
+                .split(|byte| *byte == b' ')
+                .find(|word| word.len() >= 40)?;
+            Some((id.to_vec(), path.to_vec()))
+        })
+        .collect())
 }
 
 /// What the model of an arena's worktree changed from `start` (git's tree id from [`mirror`]) to `now`: files, lines
@@ -2525,6 +2643,7 @@ pub fn uncommitted(repo: &Repo, files: &[String]) -> Result<Vec<String>, String>
         "-z",
         "--no-renames",
         "--untracked-files=all",
+        NOT_INSIDE,
         "--ignored",
         "--",
     ];
@@ -3143,6 +3262,158 @@ mod tests {
         assert!(mark.exists(), "the owner's git would have");
         remove(&tree, true).unwrap();
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// A repository in `dir` with one commit and a change after it, whose own `config` names a program for every file:
+    /// git runs it as soon as it looks at what changed in there. The file that says it ran.
+    fn planted(dir: &Path, mark: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        plain(dir, &["init", "-q"]).unwrap();
+        for (key, value) in [("user.email", "test@example.com"), ("user.name", "Test")] {
+            plain(dir, &["config", key, value]).unwrap();
+        }
+        commit(dir, "f.txt", "one\n");
+        std::fs::write(dir.join(".gitattributes"), "* filter=x\n").unwrap();
+        let clean = format!("touch {}; cat", mark.display());
+        plain(dir, &["config", "filter.x.clean", &clean]).unwrap();
+        std::fs::write(dir.join("f.txt"), "two\n").unwrap();
+    }
+
+    /// Git looks into every repository its index names, with what that one's `config` says (security audit
+    /// 2026-12-25): a command puts one there and names it, and Glut's own git ran the program outside the sandbox.
+    #[test]
+    fn no_call_of_gluts_looks_into_a_repository_the_index_names() {
+        let (home, top) = repo("planted");
+        let base = top.parent().unwrap().to_path_buf();
+        let mark = base.join("ran");
+        // A submodule of the project's own keeps its commit; it stands in the copy as an empty folder.
+        planted(&top.join("own"), &mark);
+        plain(&top, &["add", "own"]).unwrap();
+        commit(&top, "c.txt", "own\n");
+        let _ = std::fs::remove_file(&mark);
+        let owner = pinned(&top);
+
+        let tree = clone_for_arena(&home, &owner, "glut/arena-1").unwrap();
+        let start = mirror(&tree).unwrap().start;
+        assert!(!mark.exists(), "the owner's changes were read without it");
+        for name in ["own", "deep/er/theirs", "line\nbreak"] {
+            planted(&tree.place.join(name), &mark);
+        }
+        let _ = std::fs::remove_file(&mark);
+        // Named by the first, looked into by the second, were it not taken out before.
+        let first = snapshot(&tree).unwrap();
+        for _ in 0..2 {
+            assert_eq!(snapshot(&tree).unwrap(), first);
+        }
+        assert!(!mark.exists(), "a snapshot ran it");
+        let listed = |id: &str| git_alone_text(&tree.pin(), &["ls-tree", "-r", id]).unwrap();
+        let own = |id: &str| {
+            let listed = listed(id);
+            let line = listed.lines().find(|line| line.ends_with("\town"));
+            line.map(str::to_owned)
+        };
+        assert!(own(&start).is_some() && own(&start) == own(&first));
+        assert!(
+            listed(&first).contains("\tdeep/er/theirs"),
+            "no work is lost unseen"
+        );
+
+        // Nor any look at a worktree, or at the owner's folder.
+        let beside = add(&home, &owner, "glut/pane-2").unwrap();
+        planted(&beside.place.join("theirs"), &mark);
+        plain(&beside.place, &["add", "theirs"]).unwrap();
+        let _ = std::fs::remove_file(&mark);
+        assert_eq!(standing(&beside).unwrap().uncommitted, 1);
+        assert_eq!(uncommitted_beside(&beside).unwrap(), 0);
+        assert!(mirrors(&owner, &top));
+        let _ = take_over(&beside);
+        commit(&beside.place, "d.txt", "theirs\n");
+        let _ = std::fs::remove_file(&mark);
+        assert_eq!(
+            standing(&beside).unwrap().uncommitted,
+            1,
+            "work in a repository there counts, though nothing of it is read"
+        );
+        let _ = take_over(&beside);
+        // Merged into the folder where the project's own stands, with a change in it.
+        let merged = add(&home, &owner, "glut/pane-3").unwrap();
+        commit(&merged.place, "e.txt", "e\n");
+        let _ = std::fs::remove_file(&mark);
+        let said = take_over(&merged).unwrap();
+        assert!(
+            said.contains("merged into main") && top.join("e.txt").exists(),
+            "{said}"
+        );
+        assert!(!mark.exists(), "a look ran it");
+        // The owner's own git does: this is what all of the above is about.
+        plain(&beside.place, &["status"]).unwrap();
+        assert!(
+            mark.exists(),
+            "git no longer looks in there: the guards may go"
+        );
+        remove(&tree, true).unwrap();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Whoever swaps a folder for a link while a copy is made brings nothing into it from elsewhere.
+    #[test]
+    fn a_file_is_opened_through_no_link_on_its_way() {
+        let (_, top) = repo("below");
+        let base = top.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(base.join("elsewhere")).unwrap();
+        std::fs::write(base.join("elsewhere/key.txt"), "secret").unwrap();
+        std::fs::create_dir_all(top.join("d/e")).unwrap();
+        std::fs::write(top.join("d/e/f.txt"), "f").unwrap();
+        std::os::unix::fs::symlink(base.join("elsewhere"), top.join("d/link")).unwrap();
+        std::os::unix::fs::symlink(base.join("elsewhere/key.txt"), top.join("key.txt")).unwrap();
+        for name in ["a.txt", "d/e/f.txt"] {
+            assert!(open_below(&top, name).is_some(), "{name}");
+        }
+        for name in [
+            "d/link/key.txt",
+            "key.txt",
+            "../elsewhere/key.txt",
+            "d/../d/e/f.txt",
+            "gone/f.txt",
+        ] {
+            assert!(open_below(&top, name).is_none(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_in_a_copy_does_not_keep_it_for_ever() {
+        let (home, top) = repo("locked");
+        let base = top.parent().unwrap().to_path_buf();
+        std::fs::write(base.join("mine.txt"), "mine").unwrap();
+        let locks = |flags: &str, path: &Path| {
+            let set = Command::new("/usr/bin/chflags")
+                .arg(flags)
+                .arg(path)
+                .status();
+            assert!(set.unwrap().success());
+        };
+        let tree = clone_for_arena(&home, &pinned(&top), "glut/arena-1").unwrap();
+        std::fs::create_dir_all(tree.place.join("d")).unwrap();
+        std::fs::write(tree.place.join("d/kept.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(base.join("mine.txt"), tree.place.join("d/link")).unwrap();
+        for path in [
+            tree.place.join("d/kept.txt"),
+            tree.place.join("d"),
+            base.join("mine.txt"),
+        ] {
+            locks("uchg", &path);
+        }
+        remove(&tree, true).unwrap();
+        assert!(!tree.place.exists());
+        let refused = std::fs::remove_file(base.join("mine.txt")).is_err();
+        assert!(
+            refused,
+            "what a link there leads to stays as the owner set it"
+        );
+        locks("nouchg", &base.join("mine.txt"));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
