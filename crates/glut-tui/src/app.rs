@@ -1942,6 +1942,7 @@ impl App {
     pub fn go_on_with_answers(&mut self) {
         self.go_on = false;
         self.keeper = None;
+        self.take_ahead();
         self.scroll = 0;
         self.parts.log.follow(&self.session.id);
         self.conversation.append(&mut self.pending);
@@ -2084,6 +2085,7 @@ impl App {
         self.key_answer = None;
         // The turn reads the cache itself: no keeping beside it.
         self.keeper = None;
+        self.take_ahead();
         // Another pane's model is not the owner (T36c): its message stands apart, and only the owner's word ends a
         // chain of messages between models.
         if let Some(shown) = crate::tell::shown(&prompt) {
@@ -2235,6 +2237,27 @@ impl App {
             return self.keep_spent();
         }
         self.summary_ahead(compacted.conversation, base);
+    }
+
+    /// The turn that begins goes on from the summary made ahead, where one waits and still fits.
+    fn take_ahead(&mut self) {
+        if let Some((ahead, made)) = self.ahead.take()
+            && made.fits(&self.session.id, &self.conversation)
+        {
+            self.summary_ahead(ahead.conversation, ahead.base);
+        }
+    }
+
+    /// The summary made while the session rested (`/cache compact`): its cost counts, and it waits for the next turn.
+    fn rested(&mut self, made: glut::compact::Compacted, base: usize) {
+        self.pays_beside(made.usage, self.engine.prices);
+        if self.working() {
+            return;
+        }
+        if let Some(ahead) = crate::warm::rested(made, base, &self.conversation) {
+            let made = Made::of(&self.session.id, &self.conversation, base);
+            self.ahead = Some((ahead, made));
+        }
     }
 
     /// The session goes on from a summary made ahead (T63) in place of its first `base` messages, what came since
@@ -2730,6 +2753,7 @@ impl App {
                 self.keep_spent();
                 self.rest_in_budget();
             }
+            Report::Rested(made, base) => self.rested(made, base),
             Report::Warmed(Err(reason)) => {
                 self.keeper = None;
                 self.transcript
@@ -4366,6 +4390,13 @@ impl App {
                 self.pane_request = Some(crate::panes::Request::Peek(None))
             }
             "peek" => self.pane_request = Some(crate::panes::Request::Peek(Some(rest.to_owned()))),
+            "cache" if rest == "compact on" || rest == "compact off" => {
+                let on = rest == "compact on";
+                match crate::warm::set_compacts(&self.parts.home, on) {
+                    Ok(said) => self.tell(said),
+                    Err(reason) => self.transcript.note(reason, Tone::Fault),
+                }
+            }
             "cache" => match crate::warm::CacheMode::parse(rest) {
                 Some(mode) => self.set_cache(mode),
                 None => self.choose_setting(name, rest),
@@ -4554,6 +4585,10 @@ impl App {
             _ => crate::notify::word(crate::notify::choice().when),
         };
         let mut now = vec![(now.to_owned(), aside)];
+        if name == "cache" {
+            let compacts = switch(crate::warm::compacts(&self.parts.home));
+            now.push((format!("compact {compacts}"), None));
+        }
         if name == "notify" {
             let choice = crate::notify::choice();
             let way = crate::notify::Env::read().way(choice.when);
@@ -7529,6 +7564,7 @@ impl App {
                 &self.engine,
                 warm,
                 conversation,
+                self.context_used,
                 self.reports.clone(),
             );
         }
@@ -15533,6 +15569,44 @@ pub(crate) mod tests {
             2,
         ));
         assert_eq!(app.conversation[0], Message::user("one"));
+    }
+
+    #[tokio::test]
+    async fn a_summary_made_in_a_pause_waits_for_the_next_turn_and_is_none_of_another_conversation()
+    {
+        let (mut app, _reports) = app();
+        let whole = vec![Message::user("one"), Message::user("two")];
+        let made = || glut::compact::Compacted {
+            conversation: vec![Message::user("summary"), Message::user("two")],
+            usage: Usage {
+                output_tokens: 300,
+                ..Usage::default()
+            },
+            replaced: 1,
+            older: Vec::new(),
+        };
+        app.conversation.clone_from(&whole);
+        app.on_report(Report::Rested(made(), 2));
+        assert_eq!(app.conversation, whole, "whole until the owner writes");
+        assert_eq!(app.usage.output_tokens, 300);
+        app.send("three".into());
+        let lent = &app.lent.as_ref().expect("a turn").conversation;
+        assert_eq!(lent[..2], made().conversation);
+        // One that comes as the turn runs, or once the conversation is another, only counts.
+        app.on_report(Report::Rested(made(), 2));
+        assert!(app.ahead.is_none());
+        app.busy = None;
+        app.conversation = vec![Message::user("something else")];
+        app.on_report(Report::Rested(made(), 2));
+        assert!(app.ahead.is_none() && app.usage.output_tokens == 900);
+        // `/cache compact`: kept beside the way the cache is kept, and marked in the list.
+        assert!(!crate::warm::compacts(&app.parts.home));
+        typed(&mut app, "/cache compact on");
+        assert!(crate::warm::compacts(&app.parts.home));
+        assert_eq!(Prefs::load(&app.parts.home).cache, None);
+        typed(&mut app, "/cache");
+        assert!(app.picker.is_some());
+        let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 
     /// T84's preview: two screens as the terminal draws them, written as HTML to `GLUT_PREVIEW` (a file) — run by

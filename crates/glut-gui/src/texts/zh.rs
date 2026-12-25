@@ -1076,6 +1076,8 @@ pub const TEXTS: Texts = Texts {
     cache_hour_about: "Anthropic 会保留一小时；每轮写入的费用加倍。对于其他提供方，Glut 会保持温热。",
     cache_off: "不保持",
     cache_off_about: "暂停几分钟后，下一轮会以全价读取整个对话。",
+    cache_compact: "停顿时总结",
+    cache_compact_about: "缓存过期后，Glut 会总结长对话中较早的部分，下一轮就读得更少。它要花一次调用，而且总结保留的内容少于全文。",
     pill_editor: "Glut 已连接的编辑器：你在那里的文件和选区会随消息发送，更改会在那里显示为差异",
     folders_title: "工作文件夹旁的文件夹",
     folder_take_away: "在此会话中移除",

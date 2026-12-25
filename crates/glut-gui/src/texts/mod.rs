@@ -1524,6 +1524,8 @@ glut::catalog! {
         cache_hour_about: &'static str,
         cache_off: &'static str,
         cache_off_about: &'static str,
+        cache_compact: &'static str,
+        cache_compact_about: &'static str,
         /// The editor beside the window, in the pill: what it is connected for.
         pill_editor: &'static str,
         /// The folders beside the working one (`/folder`), and what a click does there.

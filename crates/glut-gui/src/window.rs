@@ -1579,7 +1579,11 @@ impl GlutWindow {
         // A turn's end, that is: Glut's own work ends in a moment, with nobody away for it.
         let work = live.work;
         let ends_a_step = matches!(report, Report::Event(Event::ToolResult { .. }));
-        let warmed = matches!(report, Report::Warmed(_));
+        // What was paid beside a turn is kept at once: none may follow.
+        let paid = matches!(
+            report,
+            Report::Warmed(_) | Report::Rested(..) | Report::Suggested(..)
+        );
         let stayed = match &report {
             Report::Restored(Err(reason)) => {
                 let reason = text::clean(reason);
@@ -1602,7 +1606,7 @@ impl GlutWindow {
                 if ends_a_step {
                     self.read_changes(cx);
                 }
-                if warmed {
+                if paid {
                     self.watch_cache(cx);
                     self.save(cx);
                 }

@@ -172,6 +172,8 @@ pub struct SettingsPage {
     providers: Option<Result<Vec<Listed>, String>>,
     said: BTreeMap<String, Said>,
     cache: CacheMode,
+    /// Whether a long conversation is summarised once its cache ran out.
+    cache_compacts: bool,
     servers: servers::Servers,
     shelf: plugins::Shelf,
     kept: storage::Kept,
@@ -190,6 +192,7 @@ impl SettingsPage {
             providers: None,
             said: BTreeMap::new(),
             cache: CacheMode::default(),
+            cache_compacts: false,
             servers: servers::Servers::default(),
             shelf: plugins::Shelf::default(),
             kept: storage::Kept::default(),

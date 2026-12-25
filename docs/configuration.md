@@ -572,6 +572,7 @@ know are kept as they are.
 | `vi` | boolean | `false` | Edit the input the vi way | `/vim` |
 | `footer` | string | guessed | `powerline` or `plain` | `/footer` |
 | `cache` | string | `ping` | `ping`, `1h` (Anthropic's hour) or `off` | `/cache` |
+| `cacheCompacts` | boolean | `false` | A long conversation is summarised once its cache ran out | `/cache compact` |
 | `images` | string | `inline` | `inline`, `blocks` or `off` | `/images` |
 | `links` | string | by terminal | `clickable` or `plain` | `/links` |
 | `notify` | string | settings, else `on` | `on`, `asks`, `off` or `system` | `/notify` |
@@ -583,6 +584,7 @@ know are kept as they are.
 | `motion` | string | `full` | `full`, `calm` or `off` | `/motion` |
 | `steps` | integer | settings, else 100 | Most steps a turn takes | `/maxsteps` |
 | `nudge` | boolean | settings, else `true` | Ask the model once to go on | `/nudge` |
+| `suggest` | boolean | `true` with a provider | An answer suggested to the model's question | `/suggest` |
 | `updateCheck` | boolean | settings, else `true` | Look once a day for a newer Glut and your plugins' updates | `/update` |
 | `lsp` | boolean | settings, else `true` | Language servers serve the turns | `/lsp` |
 | `reader` | boolean | `false` | Screen reader mode | `/reader`, `glut --reader` |

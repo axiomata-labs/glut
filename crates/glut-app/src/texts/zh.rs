@@ -256,7 +256,7 @@ pub const TEXTS: Texts = Texts {
         ("editor", "选择你的编辑器，或 /editor <command>"),
         (
             "cache",
-            "空闲会话如何保持缓存：重新读取（ping）、Anthropic 的一小时（1h），或完全不保持",
+            "空闲会话如何保持缓存：重新读取（ping）、Anthropic 的一小时（1h），或完全不保持；compact：缓存过期后是否总结长对话",
         ),
         (
             "footer",
@@ -1108,6 +1108,8 @@ pub const TEXTS: Texts = Texts {
     cache_ping: "缓存：会话空闲时通过读取保温（最多 30 分钟）",
     cache_hour: "缓存：Anthropic 保留一小时（每次写入费用加倍）；其他提供商通过读取保持",
     cache_off: "缓存：不保持 — 超过提供商几分钟的暂停后将冷启动",
+    cache_compact_on: "缓存：缓存过期后会总结长对话，你的下一条消息就读得更少；每次停顿花费一次调用",
+    cache_compact_off: "缓存：长对话在停顿时保持完整",
     role_played: "此 Pane 扮演 {name}（{about}）：工具立即生效，提示词从下一轮生效",
     role_none: "此 Pane 恢复为全能角色",
     no_role: "没有角色 {name}：{known}（/role 列出全部）",

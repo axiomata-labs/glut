@@ -88,7 +88,7 @@ mod tests {
             ("vim", "on · off"),
             ("thinking", "off · folded · open"),
             ("footer", "powerline · plain"),
-            ("cache", "ping · 1h · off"),
+            ("cache", "ping · 1h · off · compact on · compact off"),
             ("motion", "full · calm · off"),
             ("links", "clickable · plain"),
             ("images", "inline · blocks · off"),

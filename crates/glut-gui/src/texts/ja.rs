@@ -1076,6 +1076,8 @@ pub const TEXTS: Texts = Texts {
     cache_hour_about: "Anthropic が 1 時間保持します。各ターンの書き込みは 2 倍の費用です。他のプロバイダーでは Glut が温かく保ちます。",
     cache_off: "保たない",
     cache_off_about: "数分休むと、次のターンは会話全体を通常料金で読みます。",
+    cache_compact: "休止中に要約する",
+    cache_compact_about: "キャッシュの期限が切れると、Glut は長い会話の古い部分を要約します。次のターンで読む量が減ります。呼び出し一回分の費用がかかり、要約は全体より情報が少なくなります。",
     pill_editor: "Glut が接続しているエディター：そこで開いているファイルと選択範囲がメッセージに添えられ、変更は差分で表示されます",
     folders_title: "作業フォルダーと並ぶフォルダー",
     folder_take_away: "このセッションから外す",

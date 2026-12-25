@@ -47,6 +47,9 @@ pub enum Report {
     /// T63: the summary made while the owner typed, of the conversation's first `usize` messages — or why there is
     /// none.
     Prepared(Result<Compacted, String>, usize),
+    /// The conversation's older part summarised once its cache ran out while the session rested (`/cache compact`), with
+    /// how many messages it was made of: it waits for the next turn.
+    Rested(Compacted, usize),
     /// `/model`, `/provider` or `/effort` built the new engine, with what to say about it — or why not.
     Switched(Result<(Engine, Vec<String>), String>),
     /// `/provider` named a provider without a model: its list is fetched, the owner picks one of it.
@@ -1396,7 +1399,7 @@ fn readable(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
 }
 
 /// The references `@path#L10-22` (or `#L10`) in `text`: the path relative, the lines 1-based and in order.
-fn references(text: &str) -> Vec<(String, usize, usize)> {
+pub(crate) fn references(text: &str) -> Vec<(String, usize, usize)> {
     text.split_whitespace()
         .filter_map(|word| {
             let (path, lines) = word.strip_prefix('@')?.split_once("#L")?;

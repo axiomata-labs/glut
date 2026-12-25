@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use glut::providers::catalog::{self, Known};
 use glut::providers::{self as kept, Entry, KeyChange, Providers, change};
 use glut_app::mcp;
-use glut_app::prefs::Prefs;
 use glut_app::providers::{self, Lacking, Way};
 use glut_app::session::Report;
 use glut_app::text::{self, Tone};
@@ -59,9 +58,7 @@ impl GlutWindow {
         for live in self.lives() {
             live.know_providers();
         }
-        let cache = Prefs::load(&self.home).cache.unwrap_or_default();
-        self.settings
-            .update(cx, |settings, cx| settings.know_cache(cache, cx));
+        self.tell_cache(cx);
         let home = self.home.clone();
         let list = cx.background_spawn(async move { providers::list(&home) });
         cx.spawn(async move |this, cx| {
@@ -120,6 +117,12 @@ impl GlutWindow {
             }
             Asked::Cache(mode) => {
                 let unkept = self.keep_cache(mode, cx).err();
+                self.settings
+                    .update(cx, |settings, cx| settings.not_kept(unkept, cx));
+            }
+            Asked::CacheCompacts(on) => {
+                let unkept = glut_app::warm::set_compacts(&self.home, on).err();
+                self.tell_cache(cx);
                 self.settings
                     .update(cx, |settings, cx| settings.not_kept(unkept, cx));
             }

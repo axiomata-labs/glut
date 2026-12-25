@@ -300,7 +300,7 @@ pub const TEXTS: Texts = Texts {
         ("editor", "エディターを選ぶ、または /editor <command>"),
         (
             "cache",
-            "休止中のセッションのキャッシュの保ち方: 読み直し（ping）、Anthropic の一時間（1h）、または保たない",
+            "休止中のセッションのキャッシュの保ち方: 読み直し（ping）、Anthropic の一時間（1h）、または保たない。compact: 期限が切れたら長い会話を要約するかどうか",
         ),
         (
             "footer",
@@ -1215,6 +1215,8 @@ pub const TEXTS: Texts = Texts {
     cache_ping: "キャッシュ: セッション休止中に読み直して保温（最大 30 分）",
     cache_hour: "キャッシュ: Anthropic は 1 時間保持（書き込みごとに 2 倍の費用）; 他のプロバイダーは読み直して保持",
     cache_off: "キャッシュ: 保持しない — プロバイダーの数分を超える休止後はコールドスタート",
+    cache_compact_on: "キャッシュ: 期限が切れたら長い会話を要約し、次のメッセージで読む量を減らします。休止ごとに呼び出し一回分の費用がかかります",
+    cache_compact_off: "キャッシュ: 長い会話は休止中もそのまま残ります",
     role_played: "この Pane は {name}（{about}）を担当: ツールは今から、プロンプトは次のターンから",
     role_none: "この Pane は再び万能型です",
     no_role: "役割 {name} はありません: {known}（/role で一覧）",

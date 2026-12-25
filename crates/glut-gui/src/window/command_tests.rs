@@ -565,6 +565,14 @@ fn how_a_cache_is_kept_is_chosen_by_word_and_in_the_settings(cx: &mut TestAppCon
         view.asked_by_settings(crate::settings::Asked::Cache(CacheMode::Off), cx);
     });
     assert_eq!(kept(), Some(CacheMode::Off));
+    let compacts = || glut_app::warm::compacts(&home);
+    assert!(!compacts(), "off until the owner wants it");
+    opened.sends("/cache compact on");
+    assert!(compacts() && kept() == Some(CacheMode::Off));
+    opened.view.update(opened.visual, |view, cx| {
+        view.asked_by_settings(crate::settings::Asked::CacheCompacts(false), cx);
+    });
+    assert!(!compacts());
 }
 
 #[gpui_kit::test]

@@ -698,6 +698,7 @@ impl Live {
             &self.engine,
             &left,
             &self.kept.conversation,
+            self.context_used,
             self.reports(),
         );
     }
@@ -880,6 +881,14 @@ impl Live {
             }
             Report::Side(id, came) => {
                 self.aside_came(id, came);
+                return After::Nothing;
+            }
+            Report::Rested(made, base) => {
+                self.pays(made.usage, self.engine.prices);
+                if !self.busy() {
+                    let ahead = warm::rested(made, base, &self.kept.conversation);
+                    self.ahead = ahead.or(self.ahead.take());
+                }
                 return After::Nothing;
             }
             Report::Suggested(id, came) => {
@@ -1071,6 +1080,7 @@ impl Live {
         self.work = Some(work);
         self.cancel = Some(cancel.clone());
         self.asks.take_waits(None);
+        self.offer.clear();
         self.talk.begin();
         cancel
     }
@@ -1895,6 +1905,30 @@ pub(crate) mod tests {
             Some(crate::talk::Said::Note { .. })
         ));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_summary_made_in_a_pause_waits_for_the_next_turn_and_is_none_of_another_conversation() {
+        let mut live = live();
+        let whole = vec![Message::user("one"), Message::user("two")];
+        let made = || glut::compact::Compacted {
+            conversation: vec![Message::user("summary"), Message::user("two")],
+            usage: Usage {
+                output_tokens: 300,
+                ..Usage::default()
+            },
+            replaced: 1,
+            older: Vec::new(),
+        };
+        live.kept.conversation = vec![Message::user("something else")];
+        live.take(Report::Rested(made(), 2));
+        assert!(live.ahead.is_none() && live.usage.output_tokens == 300);
+        live.kept.conversation.clone_from(&whole);
+        live.take(Report::Rested(made(), 2));
+        assert_eq!(live.kept.conversation, whole, "whole until the next turn");
+        live.makes_way();
+        assert_eq!(live.kept.conversation, made().conversation);
+        assert!(live.ahead.is_none());
     }
 
     #[test]

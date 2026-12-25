@@ -1076,6 +1076,8 @@ pub const TEXTS: Texts = Texts {
     cache_hour_about: "A Anthropic o guarda por uma hora; o que cada turno acrescenta custa o dobro. Com outros provedores o Glut o mantém quente.",
     cache_off: "Não manter",
     cache_off_about: "Após uma pausa de alguns minutos, o próximo turno lê a conversa inteira pelo preço cheio.",
+    cache_compact: "Resumir na pausa",
+    cache_compact_about: "Quando o cache expirou, o Glut resume a parte mais antiga de uma conversa longa. O próximo turno lê então menos. Custa uma chamada, e um resumo guarda menos do que o todo.",
     pill_editor: "O editor ao qual o Glut está conectado: seu arquivo e sua seleção vão com suas mensagens, e as mudanças aparecem lá como diffs",
     folders_title: "Pastas ao lado da pasta de trabalho",
     folder_take_away: "tirá-la desta sessão",

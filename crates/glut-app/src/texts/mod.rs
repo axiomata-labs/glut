@@ -1075,6 +1075,8 @@ glut::catalog! {
         cache_hour: &'static str,
         /// The cache not kept.
         cache_off: &'static str,
+        cache_compact_on: &'static str,
+        cache_compact_off: &'static str,
         /// A role set: `{name}`, `{about}` where it comes from and its tools.
         role_played: &'static str,
         /// The role taken off.

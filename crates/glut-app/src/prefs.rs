@@ -98,6 +98,9 @@ pub struct Prefs {
     /// Whether Glut asks the model once to go on (T73, `/nudge`); `None`: `nudge` of the settings, else on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudge: Option<bool>,
+    /// Whether a long conversation is summarised once its cache ran out in a pause (`/cache compact`); `None`: no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_compacts: Option<bool>,
     /// Whether Glut suggests an answer to the model's question (`/suggest`); `None`: where a provider answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggest: Option<bool>,
@@ -276,6 +279,17 @@ pub fn set_vi(home: &Path, on: bool) -> Result<(), String> {
 pub fn set_cache(home: &Path, mode: crate::warm::CacheMode) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.cache = Some(mode);
+    prefs.save(home)
+}
+
+/// Keeps whether a long conversation is summarised once its cache ran out (`/cache compact`).
+///
+/// # Errors
+///
+/// A message when the file cannot be read (it is not written over) or written.
+pub fn set_cache_compacts(home: &Path, on: bool) -> Result<(), String> {
+    let mut prefs = Prefs::read(home)?;
+    prefs.cache_compacts = Some(on);
     prefs.save(home)
 }
 

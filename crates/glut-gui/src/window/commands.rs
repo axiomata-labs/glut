@@ -15,7 +15,7 @@ use glut_app::notify::{self, Choice};
 use glut_app::prefs::{self, Prefs};
 use glut_app::session;
 use glut_app::text::{Thinking, Tone};
-use glut_app::warm::CacheMode;
+use glut_app::warm::{self, CacheMode};
 use glut_app::{export, login, models, projects, roster, said, shell, text, tr};
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
@@ -1189,7 +1189,7 @@ impl GlutWindow {
     fn cache(&mut self, rest: &str, cx: &mut Context<Self>) -> Result<(), String> {
         if rest.is_empty() {
             let now = Prefs::load(&self.home).cache.unwrap_or_default();
-            let entries = CacheMode::ALL.map(|mode| {
+            let modes = CacheMode::ALL.map(|mode| {
                 let (name, about) = cache_said(mode);
                 Entry {
                     name: name.to_owned(),
@@ -1198,9 +1198,30 @@ impl GlutWindow {
                     does: Does::Runs(format!("cache {}", mode.label())),
                 }
             });
+            let compacts = warm::compacts(&self.home);
+            let mut entries = Vec::from(modes);
+            entries.push(Entry {
+                name: t().cache_compact.to_owned(),
+                about: t().cache_compact_about.to_owned(),
+                now: compacts,
+                does: Does::Runs(format!(
+                    "cache compact {}",
+                    if compacts { "off" } else { "on" }
+                )),
+            });
             if let Some(live) = self.live() {
-                live.talk.offer(of_one(t().cache_title, entries.into()));
+                live.talk.offer(of_one(t().cache_title, entries));
             }
+            return Ok(());
+        }
+        if let Some(on) = match rest {
+            "compact on" => Some(true),
+            "compact off" => Some(false),
+            _ => None,
+        } {
+            let said = warm::set_compacts(&self.home, on)?;
+            self.tell_cache(cx);
+            self.say(said, Tone::Fine);
             return Ok(());
         }
         let mode = CacheMode::parse(rest)
@@ -1234,9 +1255,16 @@ impl GlutWindow {
         for live in self.lives() {
             live.cache_changed();
         }
-        self.settings
-            .update(cx, |settings, cx| settings.know_cache(mode, cx));
+        self.tell_cache(cx);
         Ok(())
+    }
+
+    /// How the cache is kept, for the settings.
+    pub(super) fn tell_cache(&mut self, cx: &mut Context<Self>) {
+        let mode = Prefs::load(&self.home).cache.unwrap_or_default();
+        let compacts = warm::compacts(&self.home);
+        self.settings
+            .update(cx, |settings, cx| settings.know_cache(mode, compacts, cx));
     }
 
     /// `/notify`, `/notify on|asks|off`, `/notify after <s>`: what the system tells the owner while they look

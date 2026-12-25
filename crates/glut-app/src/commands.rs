@@ -549,8 +549,9 @@ pub const COMMANDS: [Command; 76] = [
     command(
         Topic::Settings,
         "cache",
-        "ping|1h|off",
-        "how a resting session keeps its cache: read again (ping), Anthropic's hour (1h), or not at all",
+        "ping|1h|off|compact on|off",
+        "how a resting session keeps its cache: read again (ping), Anthropic's hour (1h), or not at all; compact: \
+         whether a long conversation is summarised once it ran out",
     ),
     command(
         Topic::Settings,
@@ -1318,6 +1319,7 @@ mod tests {
                 "clean",
                 "clickable",
                 "close",
+                "compact",
                 "copy",
                 "end",
                 "folded",

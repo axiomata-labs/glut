@@ -26,6 +26,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   the empty field: `⇥` takes it, writing overwrites it, and `⏎` alone never sends it. The session's own model writes it
   beside the conversation, which holds nothing of it; it counts in the session's cost. Never for a card that asks for
   your approval. On with a provider; `/suggest off` ends it, `/suggest on` switches it on for a model on your machine.
+- **`/cache compact on`: a long conversation is summarised in a pause.** Once the provider's cache ran out, the next
+  message would read the whole conversation anew at full price. Glut then summarises its older part beforehand, from
+  100,000 tokens or half the point where it compacts itself. The conversation stays whole until your next message. Off
+  by default: it costs a call you may never use, and a summary keeps less than the whole. In the window's settings too.
 - **`/spending`: what the month cost, every session together.** Glut writes down what each answer of a model costs —
   a turn's, a subagent's, a summary's, `glut run`'s, a plan's at night — and `/spending` shows the month's sum, the
   models it went to and the month before; `/spending 2026-11` shows another month. `/spending warn 20` tells you at

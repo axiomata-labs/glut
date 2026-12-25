@@ -517,7 +517,11 @@ impl GlutWindow {
         let mut stopped = matches!(&report, Report::Done(outcome, _)
             if outcome.reason == FinishReason::Cancelled);
         let mut picks = false;
-        let warmed = matches!(report, Report::Warmed(_));
+        // What was paid beside a turn is kept at once: none may follow.
+        let paid = matches!(
+            report,
+            Report::Warmed(_) | Report::Rested(..) | Report::Suggested(..)
+        );
         let ended = match live.take(report) {
             After::Nothing => None,
             After::Goes => {
@@ -546,7 +550,7 @@ impl GlutWindow {
                 Some(false)
             }
         };
-        if warmed {
+        if paid {
             self.save_of(&id, cx);
         }
         if let Some(well) = ended {

@@ -9,7 +9,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use schimmer::parts::{
-    Badge, Card, Divider, DropdownKey, Key, MenuItem, Notice, NoticeTone, Picker, SettingRow, grown,
+    Badge, Card, Divider, DropdownKey, Key, MenuItem, Notice, NoticeTone, Picker, SettingRow,
+    Switch, grown,
 };
 
 use super::{Section, SettingsPage};
@@ -35,6 +36,8 @@ pub enum Asked {
     Speak(Lang),
     /// How a resting session's cache is kept.
     Cache(CacheMode),
+    /// Whether a long conversation is summarised once its cache ran out.
+    CacheCompacts(bool),
 }
 
 impl EventEmitter<Asked> for SettingsPage {}
@@ -84,8 +87,8 @@ impl SettingsPage {
         cx.notify();
     }
 
-    pub fn know_cache(&mut self, mode: CacheMode, cx: &mut Context<Self>) {
-        self.cache = mode;
+    pub fn know_cache(&mut self, mode: CacheMode, compacts: bool, cx: &mut Context<Self>) {
+        (self.cache, self.cache_compacts) = (mode, compacts);
         cx.notify();
     }
 
@@ -103,11 +106,16 @@ impl SettingsPage {
                 }
             });
         let about = format!("{}\n{}", texts.cache_about, cache_said(self.cache).1);
-        Card::new().child(
-            SettingRow::new(texts.cache_title)
-                .detail(about)
-                .control(modes),
-        )
+        let compacts = Switch::new("settings-cache-compact", texts.cache_compact)
+            .on(self.cache_compacts)
+            .on_click(cx.listener(|_, on: &bool, _, cx| cx.emit(Asked::CacheCompacts(*on))));
+        let modes = SettingRow::new(texts.cache_title)
+            .detail(about)
+            .control(modes);
+        let compacts = SettingRow::new(texts.cache_compact)
+            .detail(texts.cache_compact_about)
+            .control(compacts);
+        Card::new().child(modes).child(compacts)
     }
 
     pub fn show_providers(&mut self, cx: &mut Context<Self>) {

@@ -3,8 +3,7 @@
 //! overwrites it, and ⏎ alone never sends it: nothing the model wrote becomes the owner's word by itself. Never for a
 //! question of the gate, a server or a plan: those are cards of their own.
 //!
-//! Asked aside like `/btw`: the same messages and tools as the turn's last call, so the provider's cache answers the
-//! most of it. Neither the question nor the reply enters the conversation.
+//! Asked aside like `/btw`: the head the next turn sends too, so the provider's cache answers the most of it. Neither the question nor the reply enters the conversation.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -127,10 +126,13 @@ fn asks_the_owner(conversation: &[Message]) -> bool {
     };
     let answered = last.role == Role::Assistant && last.tool_calls.is_empty();
     let mut asked = conversation.iter().rev();
-    let asked = asked.find(|message| message.role == Role::User);
-    let from_another = asked
-        .and_then(|message| message.content.as_deref())
-        .is_some_and(|words| tell::shown(words).is_some());
+    // Glut's own notes and what subagents brought stand on the user's side as well: whom the turn answers is before them.
+    let asked = asked.find_map(|message| {
+        let words = message.content.as_deref().unwrap_or_default();
+        let glut = words.starts_with(glut::planning::MARK);
+        (message.role == Role::User && !glut).then_some(words)
+    });
+    let from_another = asked.is_some_and(|words| tell::shown(words).is_some());
     answered && !from_another && last.content.as_deref().is_some_and(asks)
 }
 
@@ -144,11 +146,17 @@ fn asks(answer: &str) -> bool {
     });
     let lines: Vec<&str> = lines.collect();
     let last = &lines[lines.len().saturating_sub(LAST_LINES)..];
-    last.iter().any(|line| {
-        let end =
-            line.trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '?' | '？' | '؟'));
-        end.ends_with(['?', '？', '؟'])
-    })
+    let mark = |c: char| matches!(c, '?' | '？' | '؟');
+    // In the last line a word may follow it: "Shall I? (y/n)", "Shall I? I would." An address' `?` ends no word.
+    let holds = |line: &&str| {
+        line.match_indices(mark)
+            .any(|(at, found)| !line[at + found.len()..].starts_with(char::is_alphanumeric))
+    };
+    last.last().is_some_and(holds)
+        || last.iter().any(|line| {
+            let end = line.trim_end_matches(|c: char| !c.is_alphanumeric() && !mark(c));
+            end.ends_with(mark)
+        })
 }
 
 /// What came of a call for a suggestion.
@@ -189,10 +197,12 @@ fn read(words: &str) -> Option<String> {
     let line = text::clean(line);
     let line = line
         .trim()
-        .trim_matches(['"', '“', '”', '„', '«', '»', '`'])
+        .trim_matches(['"', '“', '”', '„', '«', '»', '`', '*', '_'])
         .trim();
     let none = line.trim_end_matches('.').eq_ignore_ascii_case(NONE);
-    let runs = line.starts_with(['/', '!', '#', '@']);
+    // Sent, a reference would carry a file's lines along.
+    let carries = !crate::session::references(line).is_empty();
+    let runs = carries || line.starts_with(['/', '!', '#', '@']);
     let forged = glut::planning::unforged(line.to_owned()) != line;
     let fits = !line.is_empty() && line.chars().count() <= MOST_CHARS;
     (fits && !none && !runs && !forged).then(|| line.to_owned())
@@ -213,13 +223,16 @@ mod tests {
             "続けますか？",
             "- run it?\n",
             "(Or both?)",
+            "Shall I push it? (y/n)",
+            "A oder B? Ich empfehle A.",
         ] {
             assert!(asks(asked), "{asked}");
         }
         for told in [
             "",
             "All tests pass.",
-            "I wondered why it fails? No: the path was wrong.",
+            "I wondered why it fails? No: the path was wrong.\nIt works now.",
+            "It is at https://example.com/?q=glut",
             "The query is:\n```sql\nselect a where b = ?\n```\nIt works.",
         ] {
             assert!(!asks(told), "{told}");
@@ -240,6 +253,8 @@ mod tests {
             "",
             "NONE",
             "none.",
+            "**NONE**",
+            "Yes, fix @src/a.rs#L1-200",
             "/clear",
             "!rm -rf .",
             "`/undo`",
@@ -340,7 +355,17 @@ mod tests {
         assert!(!asks(&parts, &talk[..1]), "no answer yet");
         assert!(!asks(&parts, &[Message::user("go"), told("Done.")]));
         let another = tell::wrapped(1, "Which file?");
-        assert!(!asks(&parts, &[Message::user(another), talk[1].clone()]));
+        let nudged = [
+            Message::user(another),
+            told("Next I run it."),
+            Message::user("[glut] You ended with an announcement."),
+            talk[1].clone(),
+        ];
+        assert!(
+            !asks(&parts, &nudged),
+            "Glut's own note is no word of theirs"
+        );
+        assert!(!asks(&parts, &[nudged[0].clone(), talk[1].clone()]));
         command(&parts.home, &engine, "off").unwrap();
         assert!(!asks(&parts, &talk));
         assert!(command(&parts.home, &engine, "").unwrap().contains("off"));

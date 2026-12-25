@@ -329,7 +329,7 @@ pub const TEXTS: Texts = Texts {
         ("editor", "scegliere il tuo editor, o /editor <command>"),
         (
             "cache",
-            "come una sessione a riposo mantiene la sua cache: rilettura (ping), l’ora di Anthropic (1h), o per niente",
+            "come una sessione a riposo mantiene la sua cache: rilettura (ping), l’ora di Anthropic (1h), o per niente; compact: se una conversazione lunga viene riassunta quando la cache è scaduta",
         ),
         (
             "footer",
@@ -1309,6 +1309,8 @@ usi e rinomine",
     cache_hour: "cache: Anthropic la tiene un’ora (ogni scrittura costa il doppio); gli altri provider vengono \
                  riletti per mantenerla",
     cache_off: "cache: non mantenuta — una pausa oltre i pochi minuti del provider riparte a freddo",
+    cache_compact_on: "cache: una conversazione lunga viene riassunta quando la cache è scaduta, così il tuo prossimo messaggio legge meno; costa una chiamata per pausa",
+    cache_compact_off: "cache: una conversazione lunga resta intera durante una pausa",
     role_played: "questo pane interpreta {name} ({about}): i suoi strumenti da ora, il suo prompt dal prossimo turno",
     role_none: "questo pane è di nuovo tuttofare",
     no_role: "nessun ruolo {name}: {known} (/role li elenca)",
