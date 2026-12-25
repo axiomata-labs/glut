@@ -1,0 +1,183 @@
+//! The session's subagents beside its turns (#135): what `glut_app::beside` tells of them, what they spend, and the
+//! turn that begins by itself on what they answered.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use glut::background::{Kept, RETURNED};
+use glut::{Event, FinishReason};
+use glut_app::beside::{self, Beside, Step};
+use glut_app::session::{self, TurnInput};
+use glut_app::text::{self, Tone};
+use glut_app::tr;
+use tokio::runtime::Handle;
+
+use super::{After, Hold, Live, Turn};
+
+impl Live {
+    /// How many work beside the turns, or wait for a place.
+    pub fn subagents(&self) -> usize {
+        self.beside.as_ref().map_or(0, Beside::running)
+    }
+
+    /// Who of them would be lost with the conversation, in the owner's words ([`Beside::named`]).
+    pub fn subagents_named(&self) -> Option<String> {
+        self.beside.as_ref()?.named()
+    }
+
+    /// Whether a turn follows by itself: they work, or what they answered waits — and the budget lets one begin.
+    pub fn awaits(&self) -> bool {
+        self.beside.as_ref().is_some_and(Beside::awaits) && self.budget_over().is_none()
+    }
+
+    /// Whether none follows though they work, or answered: the budget is spent.
+    pub(super) fn awaits_in_vain(&self) -> bool {
+        self.beside.as_ref().is_some_and(Beside::awaits) && self.budget_over().is_some()
+    }
+
+    /// When what they answered begins a turn; `None` while something else goes before it: a turn or other work, a
+    /// question, a model to be picked, what the owner wrote, a loop, a spent budget.
+    pub fn answers_due(&self) -> Option<Instant> {
+        let due = self.beside.as_ref()?.due_at()?;
+        let free = !self.busy()
+            && self.work.is_none()
+            && self.waiting.is_empty()
+            && self.hold != Hold::Pick
+            && self.looping.is_none()
+            && !self.asks_owner()
+            && self.budget_over().is_none();
+        free.then_some(due)
+    }
+
+    /// Whether a question of its own stands: another agent's message, which waits as well, holds nothing up.
+    fn asks_owner(&self) -> bool {
+        self.asks.first().is_some_and(|open| !open.waits())
+    }
+
+    /// The turn on what they answered: no word of the owner's, so nothing of theirs is closed or named by it, and a
+    /// request that is open stays so.
+    pub fn go_on_with_answers(&mut self, runtime: &Handle) {
+        if self.busy() {
+            return;
+        }
+        self.makes_way();
+        self.parts.log.follow(&self.kept.id);
+        self.seat.mail.goes_on();
+        self.unkept = true;
+        let turn = self.turn(RETURNED.to_owned(), Vec::new());
+        self.starts(runtime, turn, TurnInput::Returned);
+    }
+
+    /// Starts `turn` on `input`.
+    pub(super) fn starts(&self, runtime: &Handle, turn: Turn, input: TurnInput) {
+        // The turn starts its tasks on the runtime.
+        let _inside = runtime.enter();
+        session::turn(
+            Arc::clone(&self.parts),
+            self.engine.clone(),
+            turn.before,
+            input,
+            turn.cancel,
+            turn.steering,
+            self.reports(),
+        );
+    }
+
+    /// What became of one of them, in the conversation `talk`.
+    pub(super) fn beside_did(&mut self, talk: u64, step: Step) -> After {
+        // Told before its conversation closed, heard after.
+        if self.beside.as_ref().is_none_or(|it| it.talk() != talk) {
+            return After::Nothing;
+        }
+        match step {
+            Step::Began(worker) => {
+                // The model it began with is the session's now; another chosen later sets no price for it.
+                if let Some(prices) = self.engine.prices {
+                    self.sub_prices.insert(beside::key(worker.number), prices);
+                }
+                self.talk.runs_beside(&worker.task, worker.number);
+                After::Nothing
+            }
+            Step::Did { number, event } => {
+                self.count(&event);
+                self.meter.take(&event, self.engine.prices);
+                self.watch.take(&event);
+                if let Event::Sub { event, .. } = &event {
+                    self.talk.beside_did(number, event);
+                }
+                After::Nothing
+            }
+            Step::Ended {
+                worker,
+                reason,
+                answer,
+                awaited,
+            } => {
+                self.talk.beside_ended(worker.number, reason, answer);
+                // Its step may stand far up. Whoever stopped it knows, and a call that waited goes on under it.
+                if !awaited && reason != FinishReason::Cancelled {
+                    let state = match reason {
+                        FinishReason::Answered => tr!(agent_done),
+                        _ => tr!(agent_stopped),
+                    };
+                    let task = text::clean(&worker.label).replace('\n', " ");
+                    self.talk.aside(format!("{task}: {state}"), Tone::Quiet);
+                }
+                self.unkept = true;
+                After::Beside {
+                    stopped: reason == FinishReason::Cancelled,
+                }
+            }
+        }
+    }
+
+    /// Calls off the one that runs as `number`, and says so; `false` where it ended already.
+    pub fn stop_subagent(&self, number: u64) -> bool {
+        self.beside.as_ref().is_some_and(|all| all.stop(number))
+    }
+
+    /// Calls off all of them; the turn goes on.
+    pub fn stop_subagents(&self) -> usize {
+        self.beside.as_ref().map_or(0, Beside::stop_all)
+    }
+
+    /// Nothing follows the subagents any more: what other agents wrote meanwhile goes on, as after the last turn.
+    pub fn heeds_late_mail(&mut self, runtime: &Handle) {
+        if !self.busy() && !self.awaits() && self.seat.mail.waiting() > 0 {
+            self.heeds_mail(Some(self.seat.went_well), runtime);
+        }
+    }
+
+    /// What of them is kept with the conversation, as it stands now.
+    pub(super) fn note_subagents(&mut self) {
+        if let Some(beside) = &self.beside {
+            self.kept.beside = beside.kept();
+        }
+    }
+
+    /// The conversation was cut to its beginning: those of the rest end, and their questions with them.
+    pub(super) fn cut_subagents(&mut self) {
+        let conversation = &self.kept.conversation;
+        let cut = self
+            .beside
+            .take()
+            .map(|beside| beside.rewound(conversation));
+        self.beside = cut;
+        self.note_subagents();
+        self.sub_prices.clear();
+        self.asks.clear();
+        self.show_held();
+    }
+
+    /// The subagents of the conversation `kept`, on the session's parts as they are.
+    pub(super) fn subagents_of(&self, kept: Kept) -> Option<Beside> {
+        Beside::of(&self.parts, &self.engine, &self.reports, kept)
+    }
+
+    /// The session's parts, for a test or a picture to change: held by nothing else, its subagents neither.
+    #[cfg(any(test, feature = "shots"))]
+    pub fn parts_alone(&mut self) -> &mut session::Parts {
+        self.beside = None;
+        Arc::get_mut(&mut self.parts).expect("nobody else has them")
+    }
+}

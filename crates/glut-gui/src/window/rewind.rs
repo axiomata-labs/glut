@@ -282,7 +282,7 @@ impl GlutWindow {
 
     /// A new session from before mark `mark`; the one left stays as it is.
     fn fork(&mut self, mark: usize, cx: &mut Context<Self>) {
-        let Stage::Talking(live) = &self.stage else {
+        let Stage::Talking(live) = &mut self.stage else {
             return;
         };
         match live.fork(mark) {
@@ -386,6 +386,12 @@ impl GlutWindow {
             (title.to_owned(), Some(prompt))
         };
         let about = asked.ways.get(asked.chosen).map_or("", |way| way.said().1);
+        // The conversation goes from under them.
+        let cuts = matches!(asked.ways.get(asked.chosen), Some(Way::Talk | Way::Both));
+        let ends = match &self.stage {
+            Stage::Talking(live) if cuts => live.subagents_named(),
+            _ => None,
+        };
         let ways = asked.ways.iter().map(|way| Radio::new(way.said().0));
         let body = v_flex()
             .gap(grown(DIALOG_GAP))
@@ -406,7 +412,11 @@ impl GlutWindow {
                         }),
                 ),
             )
-            .child(div().text_sm().text_color(quiet).child(about));
+            .child(div().text_sm().text_color(quiet).child(about))
+            .children(ends.map(|who| {
+                let says = fill(t().ends_subagents, &[("who", &who)]);
+                div().debug_selector(|| "rewind-ends".into()).child(says)
+            }));
         let yes = if asked.ways.get(asked.chosen) == Some(&Way::Fork) {
             t().rewind_fork
         } else {

@@ -74,7 +74,7 @@ impl<'a> Ring<'a> {
             project: project.clone(),
         };
         let mut live = live_in(Mode::Default);
-        let parts = Arc::get_mut(&mut live.parts).expect("held by nobody else yet");
+        let parts = live.parts_alone();
         parts.config.cwd.clone_from(&project);
         parts.home = home;
         ring.view(|view, cx| {
@@ -452,10 +452,7 @@ fn a_folder_without_git_holds_no_arena(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&bare).expect("a folder");
     ring.view(|view, _| {
         let live = view.live().expect("a session");
-        Arc::get_mut(&mut live.parts)
-            .expect("held by nobody else")
-            .config
-            .cwd = bare;
+        live.parts_alone().config.cwd = bare;
     });
     ring.view(|view, cx| view.begin_arena(asked(), None, cx))
         .expect("asked for");

@@ -41,7 +41,7 @@ fn opened<'a>(name: &str, todos: Option<&str>, cx: &'a mut TestAppContext) -> (O
         look::fit(window.viewport_size(), cx);
     });
     let cwd = project.clone();
-    opened.live(|live| Arc::get_mut(&mut live.parts).expect("its own").config.cwd = cwd);
+    opened.live(|live| live.parts_alone().config.cwd = cwd);
     opened.visual.run_until_parked();
     (opened, Work { folder, project })
 }
@@ -399,7 +399,7 @@ fn an_allowance_is_taken_back(cx: &mut TestAppContext) {
         .expect("allowed");
     let behind = gate.clone();
     opened.live(|live| {
-        let parts = Arc::get_mut(&mut live.parts).expect("its own");
+        let parts = live.parts_alone();
         parts.tools.set_gate(behind);
     });
     assert_eq!(gate.granted().len(), 1);
@@ -589,7 +589,7 @@ fn a_todo_begun_for_one_project_waits_there(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&other).expect("another project");
     let goes_to = |opened: &mut Opened, folder: &Path| {
         let folder = folder.to_path_buf();
-        opened.live(|live| Arc::get_mut(&mut live.parts).expect("its own").config.cwd = folder);
+        opened.live(|live| live.parts_alone().config.cwd = folder);
         opened.view.update(opened.visual, |_, cx| cx.notify());
         opened.visual.run_until_parked();
         opened.view.read_with(opened.visual, |view, cx| {

@@ -4,7 +4,6 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use glut::mcp::State;
 use glut::mcp::config::{self, ServerConfig};
@@ -77,7 +76,7 @@ impl Opened<'_> {
     fn lies_in(&mut self, home: &Home, folder: &Path) {
         let home = home.path().to_owned();
         self.live(|live| {
-            let parts = Arc::get_mut(&mut live.parts).expect("its own");
+            let parts = live.parts_alone();
             (parts.home, parts.config.cwd) = (home.clone(), folder.to_owned());
         });
         self.view

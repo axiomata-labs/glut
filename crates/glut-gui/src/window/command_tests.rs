@@ -1,8 +1,6 @@
 //! What the owner writes in the field, in a real window of GPUI's: commands, messages into a turn under way and after
 //! it, and what looks like a secret.
 
-use std::sync::Arc;
-
 use glut::permissions::Answer;
 use glut::{Event, FinishReason, Message, RunOutcome, Usage};
 use glut_app::prefs::Prefs;
@@ -212,7 +210,7 @@ fn after_a_stop_nothing_goes_on_by_itself_and_nothing_written_is_lost(cx: &mut T
 fn what_looks_like_a_secret_is_asked_about_before_it_goes(cx: &mut TestAppContext) {
     let mut opened = Opened::talking(cx);
     opened.live(|live| {
-        let parts = Arc::get_mut(&mut live.parts).expect("the session's alone");
+        let parts = live.parts_alone();
         parts.config.masks = Some(glut::masks::Masks::new(&glut::masks::Owner::default()));
     });
     let words = format!("use {}", key());
@@ -272,7 +270,7 @@ fn a_choice_is_kept_and_a_list_shows_what_is_chosen(cx: &mut TestAppContext) {
 fn a_skill_runs_by_its_own_name_and_reads_as_its_command(cx: &mut TestAppContext) {
     let mut opened = Opened::talking(cx);
     opened.live(|live| {
-        let parts = Arc::get_mut(&mut live.parts).expect("the session's alone");
+        let parts = live.parts_alone();
         parts.skills = vec![("deploy".into(), "puts it online".into())];
     });
     opened.sends("/deploy the site");
@@ -304,7 +302,7 @@ fn a_command_queued_that_fails_holds_the_rest(cx: &mut TestAppContext) {
 
 fn masked(opened: &mut Opened) {
     opened.live(|live| {
-        let parts = Arc::get_mut(&mut live.parts).expect("the session's alone");
+        let parts = live.parts_alone();
         parts.config.masks = Some(glut::masks::Masks::new(&glut::masks::Owner::default()));
     });
 }
@@ -522,7 +520,7 @@ fn the_arrows_bring_back_what_was_sent(cx: &mut TestAppContext) {
 fn help_knows_a_second_name_a_skill_and_what_only_the_terminal_has(cx: &mut TestAppContext) {
     let mut opened = Opened::talking(cx);
     opened.live(|live| {
-        let parts = Arc::get_mut(&mut live.parts).expect("the session's alone");
+        let parts = live.parts_alone();
         parts.skills = vec![("deploy".into(), "puts it online".into())];
     });
     let mut said = |about: &str| {
@@ -578,7 +576,7 @@ fn a_folder_beside_is_added_by_the_dialog_and_taken_away_from_the_list(cx: &mut 
     let id = opened.view.update(opened.visual, |view, cx| {
         let mut live = super::team_tests::live_in(glut::Mode::Default);
         // Not the temporary folder itself: the one beside it lies in there on Linux.
-        let parts = Arc::get_mut(&mut live.parts).expect("its own");
+        let parts = live.parts_alone();
         parts.config.cwd = scratch("works-here");
         let id = live.kept.id.clone();
         view.stage = Stage::Talking(Box::new(live));

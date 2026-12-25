@@ -540,7 +540,10 @@ impl GlutWindow {
     /// Whether something moves in another one in sight.
     pub(super) fn works_beside(&self) -> bool {
         let mut behind = self.behind.iter().map(|one| &one.live);
-        behind.any(|live| (live.busy() || live.runs_own()) && self.in_sight(&live.kept.id))
+        behind.any(|live| {
+            let moves = live.busy() || live.runs_own() || live.subagents() > 0;
+            moves && self.in_sight(&live.kept.id)
+        })
     }
 
     /// How many sessions the window has room for, with what else stands beside the conversation; `narrow` says whether

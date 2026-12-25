@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use glut_app::beside;
 use glut_app::helpers::Preview;
 use glut_app::host::{Screen, Servers};
 use glut_app::session::{self, Report};
@@ -247,7 +248,7 @@ impl GlutWindow {
         cx: &mut Context<Self>,
     ) -> Option<Report> {
         // What a turn streams concerns nobody else.
-        if matches!(report, Report::Event(_)) {
+        if Self::streams(&report) {
             return Some(report);
         }
         let seat = self.live_of(id)?.seat.id;
@@ -287,7 +288,10 @@ impl GlutWindow {
 
     /// Whether `report` is one of the many of a turn under way.
     pub(super) fn streams(report: &Report) -> bool {
-        matches!(report, Report::Event(_))
+        matches!(
+            report,
+            Report::Event(_) | Report::Beside(_, beside::Step::Did { .. })
+        )
     }
 
     /// What the sessions share, told to each of them.

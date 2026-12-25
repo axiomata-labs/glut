@@ -74,7 +74,7 @@ pub fn prepare(live: &mut Live, page: &str, project: &Path) {
     if page != "overview-empty" {
         std::fs::write(project.join("TODO.md"), TODOS).ok();
     }
-    let parts = Arc::get_mut(&mut live.parts).expect("the sample's own");
+    let parts = live.parts_alone();
     parts.config.cwd = project.to_owned();
     parts.config.sandbox = Some(SandboxSettings::default());
     if let Some(gate) = gate() {

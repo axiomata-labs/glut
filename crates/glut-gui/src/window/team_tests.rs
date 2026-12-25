@@ -548,7 +548,7 @@ impl Leads {
         let (home, folder) = testing::repo(name);
         std::fs::create_dir_all(&home).expect("a home");
         let mut lead = live_in(Mode::AcceptEdits);
-        let parts = Arc::get_mut(&mut lead.parts).expect("nobody else has them");
+        let parts = lead.parts_alone();
         parts.home = home;
         parts.config.cwd = folder.clone();
         let raw = "---\nname: narrow\ndescription: d\ntools: read_file, tell\n---\nOnly look.";

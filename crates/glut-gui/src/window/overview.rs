@@ -19,7 +19,7 @@ use super::{DETAILS_MIN, GAPS, GlutWindow, PAGE_MIN, PageKind, RAIL, Stage};
 use crate::look;
 use crate::overview::{Crew, Overview, Sheet, Tab};
 use crate::scroll::scrolled_by;
-use crate::talk::Place;
+use crate::talk::{Call, Place};
 use crate::texts::{fill, t};
 
 /// How wide it stands beside the conversation, px in words of the look's own size: its tabs in one line, in every
@@ -73,6 +73,11 @@ impl GlutWindow {
     /// Whether the task list stands in it: then it need not stand over the field too.
     pub(super) fn shows_tasks(&self, cx: &App) -> bool {
         self.overview_stands(cx) == Stands::Beside && look::now(cx).overview_tab == Tab::Plan
+    }
+
+    /// Whether the agents are in sight: then nothing needs to say over the field how many work.
+    pub(super) fn shows_agents(&self, cx: &App) -> bool {
+        self.overview_stands(cx) != Stands::Not && look::now(cx).overview_tab == Tab::Agents
     }
 
     /// Whether it wants room beside the conversation; what an open question is about goes before it.
@@ -185,7 +190,7 @@ impl GlutWindow {
     }
 
     /// Something in it was pressed and is done: with the mouse in the middle of a message, the message goes on.
-    fn pressed_overview(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pressed_overview(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.overview.from_message) {
             self.keys_to_message(cx);
         }
@@ -440,17 +445,24 @@ impl GlutWindow {
         cx.notify();
     }
 
-    /// Stops the agent of the call `id` alone; the turn and the others go on.
-    pub(crate) fn stop_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Stops the agent of the call `id` alone — `beside` the turns the one of that number —; the turn and the others go
+    /// on.
+    pub(crate) fn stop_agent(&mut self, id: &str, beside: Option<u64>, cx: &mut Context<Self>) {
         let Stage::Talking(live) = &mut self.stage else {
             return;
         };
-        let stops = live
-            .cancel
-            .as_ref()
-            .is_some_and(|cancel| cancel.cancel_subagent(id));
-        let task = live.talk.calls().find(|call| call.id == id);
-        if let Some(task) = task.filter(|_| stops).map(|call| call.target.clone()) {
+        let stops = match beside {
+            Some(number) => live.stop_subagent(number),
+            None => live
+                .cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.cancel_subagent(id)),
+        };
+        // The latest of that id: a provider gives one again in a later turn.
+        let of_it = |call: &&Call| call.id == id && call.beside == beside;
+        let task = live.talk.calls().rev().find(of_it);
+        let task = task.filter(|_| stops).map(|call| call.target.clone());
+        if let Some(task) = task {
             self.say(tr!(subagent_stopping, task = task), Tone::Quiet);
         }
         self.pressed_overview(cx);

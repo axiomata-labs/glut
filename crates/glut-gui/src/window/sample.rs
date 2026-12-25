@@ -36,6 +36,7 @@ mod plugins;
 mod providers;
 mod questions;
 mod servers;
+mod subagents;
 mod team;
 mod trees;
 
@@ -268,6 +269,10 @@ fn pose(
             );
         }
         "pictures" => pictures(&mut live, view),
+        page if page.starts_with("subagents") => {
+            *live = subagents::live(project, page, &view.runtime);
+            view.quitting = page == "subagents-quit";
+        }
         "compacting" => {
             talk(&mut live, page);
             live.work = Some(crate::live::Work::Compacting);

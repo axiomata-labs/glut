@@ -2,10 +2,9 @@
 //! chose meanwhile, what waited sent on.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use glut::Effort;
-use glut_app::session::{self, TurnInput};
+use glut_app::session::TurnInput;
 use glut_app::text::Tone;
 use glut_app::{said, shell, text, tr};
 use tokio::runtime::Handle;
@@ -36,20 +35,14 @@ impl Live {
         pictures: Vec<Picture>,
         guide: Option<PathBuf>,
     ) -> bool {
-        let Some(turn) = self.begin_on(prompt, pictures, guide) else {
+        let Some(mut turn) = self.begin_on(prompt, pictures, guide) else {
             return false;
         };
-        // The turn starts its tasks on the runtime.
-        let _inside = runtime.enter();
-        session::turn(
-            Arc::clone(&self.parts),
-            self.engine.clone(),
-            turn.before,
-            TurnInput::Message(turn.prompt, turn.images),
-            turn.cancel,
-            turn.steering,
-            self.reports(),
+        let (prompt, images) = (
+            std::mem::take(&mut turn.prompt),
+            std::mem::take(&mut turn.images),
         );
+        self.starts(runtime, turn, TurnInput::Message(prompt, images));
         true
     }
 

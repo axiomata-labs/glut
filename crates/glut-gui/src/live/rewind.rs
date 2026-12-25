@@ -112,6 +112,7 @@ impl Live {
             }
         };
         self.undo.clear();
+        self.note_subagents();
         let branch = self.branch_off(at, files)?;
         let (message, images) = rewind::message_at(&self.kept.conversation, at);
         self.cut(mark, at);
@@ -154,6 +155,7 @@ impl Live {
         self.forget_warm();
         self.talk = Talk::of(&self.kept);
         self.unkept = true;
+        self.cut_subagents();
     }
 
     /// The conversation as it is, before a rewind cuts it: a session of its own under this one (G1). `None` where
@@ -163,7 +165,7 @@ impl Live {
             return Ok(None);
         }
         let mut branch = rewind::branch(
-            self.beside(),
+            self.another(),
             &self.kept,
             &self.kept.conversation,
             &self.kept.todos,
@@ -182,9 +184,10 @@ impl Live {
     /// # Errors
     ///
     /// Why there is none.
-    pub fn fork(&self, mark: usize) -> Result<(store::Session, Again), String> {
+    pub fn fork(&mut self, mark: usize) -> Result<(store::Session, Again), String> {
         self.goes_back()?;
-        let mut fork = rewind::fork(self.beside(), &self.kept, &self.kept.conversation, mark)
+        self.note_subagents();
+        let mut fork = rewind::fork(self.another(), &self.kept, &self.kept.conversation, mark)
             .ok_or_else(|| tr!(fork_compacted).to_owned())?;
         fork.save(&self.parts.home)
             .map_err(|reason| tr!(session_unkept, reason = text::clean(&reason)).to_string())?;
@@ -194,7 +197,7 @@ impl Live {
     }
 
     /// A new session in this one's folder, on its model.
-    fn beside(&self) -> store::Session {
+    fn another(&self) -> store::Session {
         store::Session::new(
             &self.kept.cwd,
             &self.engine.provider,

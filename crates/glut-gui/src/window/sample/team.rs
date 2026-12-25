@@ -24,7 +24,7 @@ fn one(words: &str, project: &Path, mode: Mode) -> Live {
 
 /// A gate that stands in `mode` before `live`, and Glut's own roles.
 fn guard(live: &mut Live, mode: Mode) {
-    let parts = Arc::get_mut(&mut live.parts).expect("the sample's own");
+    let parts = live.parts_alone();
     let gate = Gate::new(RuleSet::default(), mode, Arc::new(Nobody));
     parts.tools.set_gate(Arc::new(gate));
     parts.config.agents = Arc::new(Catalog::default().with_glut_own());

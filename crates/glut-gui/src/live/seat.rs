@@ -52,6 +52,8 @@ pub struct Seat {
     writes: HashMap<String, String>,
     /// How the last turn ended, until what other agents wrote meanwhile went on.
     answered: Option<bool>,
+    /// And how it ended, whatever went on since.
+    pub(super) went_well: bool,
 }
 
 impl Seat {
@@ -70,6 +72,7 @@ impl Seat {
             told: 0,
             writes: HashMap::new(),
             answered: None,
+            went_well: false,
         }
     }
 
@@ -142,6 +145,7 @@ impl Live {
     /// What was under way ended, `answered` or not where it was a turn: what other agents wrote meanwhile goes on —
     /// once nothing works any more, a model the owner chose meanwhile being made first.
     pub fn heeds_mail(&mut self, answered: Option<bool>, runtime: &Handle) {
+        self.seat.went_well = answered.unwrap_or(self.seat.went_well);
         self.seat.answered = answered.or(self.seat.answered);
         if self.busy() {
             return;
@@ -149,6 +153,8 @@ impl Live {
         let Some(answered) = self.seat.answered.take() else {
             return;
         };
+        // A session at its budget begins nothing more until the owner raises it.
+        let answered = answered && self.budget_over().is_none();
         let mine = Sender::of(&self.parts);
         for step in self.seat.mail.after_turn(answered, &mine) {
             match step {
@@ -301,11 +307,20 @@ impl Agent for Live {
         &mut self.seat.mail
     }
 
+    fn goes_on(&self) -> bool {
+        self.awaits()
+    }
+
+    fn out_of_budget(&self) -> bool {
+        self.awaits_in_vain()
+    }
+
     fn stands(&self) -> Stands {
         // What the owner wrote or is asked here goes before another agent's words.
         let asked = self.asks.first().is_some_and(|open| !open.waits());
         Stands {
-            turn: self.steering.is_some(),
+            // A request its subagents still work for is a turn not over yet (#135).
+            turn: self.steering.is_some() || self.seat.mail.answering.is_some(),
             works: self.busy(),
             open: asked || !self.waiting.is_empty() || self.hold == Hold::Pick,
         }

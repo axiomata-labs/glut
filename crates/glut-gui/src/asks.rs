@@ -205,6 +205,19 @@ impl Asks {
         self.open.clear();
     }
 
+    /// The turn ended, subagents beside it go on: its own questions count as no, theirs stand.
+    pub fn leave_subagents(&mut self) {
+        let first = self.open.front().map(|open| open.number);
+        self.open.retain(|open| match &open.what {
+            What::Gate(gate) => gate.request.from.is_some() && !open.abandoned(),
+            What::Server(..) | What::Model(_) => !open.abandoned(),
+            What::Waits(_) => false,
+        });
+        if self.open.front().map(|open| open.number) != first {
+            self.restart();
+        }
+    }
+
     #[cfg(test)]
     pub fn all(&self) -> Vec<&Open> {
         self.open.iter().collect()

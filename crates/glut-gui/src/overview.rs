@@ -599,7 +599,17 @@ impl Sheet<'_> {
         }
         let rows = agents.into_iter().enumerate();
         let rows = rows.map(|(at, (path, call))| self.agent_row(at, path, call, cx));
-        let rows: Vec<AnyElement> = rows.collect();
+        let mut rows: Vec<AnyElement> = rows.collect();
+        if self.live.subagents() > 1 {
+            let stop = Key::new("agents-stop", self.texts().agents_stop)
+                .quiet()
+                .small()
+                .icon(IconName::CircleStop)
+                .on_click(cx.listener(|view, _, _, cx| view.stop_agents(cx)));
+            let stop = beside_rows(stop);
+            let stop = div().debug_selector(|| "agents-stop".into()).child(stop);
+            rows.insert(0, h_flex().child(stop).into_any_element());
+        }
         if crew.is_empty() {
             return sheet_card().child(self.under(rows)).into_any_element();
         }
@@ -630,11 +640,11 @@ impl Sheet<'_> {
             call.target.clone()
         };
         let stop = (runs && steps == 0).then(|| {
-            let id = call.id.clone();
+            let (id, beside) = (call.id.clone(), call.beside);
             Key::icon_only(("agent-stop", at), IconName::CircleStop, texts.agent_stop)
                 .quiet()
                 .small()
-                .on_click(cx.listener(move |view, _, _, cx| view.stop_agent(&id, cx)))
+                .on_click(cx.listener(move |view, _, _, cx| view.stop_agent(&id, beside, cx)))
         });
         let spoken = format!("{name}, {}, {about}", agent_state(call, texts).0);
         let row = Row::new(
@@ -698,11 +708,11 @@ impl Sheet<'_> {
         let own = matches!(&self.state.agent, Some((path, _)) if path.len() == 1);
         let runs = call.state == CallState::Running && own;
         let stop = runs.then(|| {
-            let id = call.id.clone();
+            let (id, beside) = (call.id.clone(), call.beside);
             Key::icon_only("agent-stop", IconName::CircleStop, texts.agent_stop)
                 .quiet()
                 .small()
-                .on_click(cx.listener(move |view, _, _, cx| view.stop_agent(&id, cx)))
+                .on_click(cx.listener(move |view, _, _, cx| view.stop_agent(&id, beside, cx)))
         });
         let read = call.inner.as_ref().map_or(0, |inner| inner.read());
         let read = (read > 0).then(|| {

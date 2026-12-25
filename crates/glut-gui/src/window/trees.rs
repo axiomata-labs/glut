@@ -387,7 +387,7 @@ impl GlutWindow {
         let stays = [
             (goes.looping, t().tree_loops),
             (
-                goes.works || goes.job || goes.waits || goes.helpers,
+                goes.works || goes.beside.is_some() || goes.job || goes.waits || goes.helpers,
                 t().tree_busy,
             ),
             (goes.notes, t().tree_notes),
@@ -505,7 +505,8 @@ impl GlutWindow {
         } = leaves.clone();
         // Another agent may have written to it since, or a loop begun.
         let goes = self.goes(&id, cx);
-        if goes.works || goes.looping || self.shares(&tree.place, &id, cx) {
+        let works = goes.works || goes.beside.is_some() || goes.looping;
+        if works || self.shares(&tree.place, &id, cx) {
             return panel::grave(t().tree_busy, cx);
         }
         // Whatever comes of it, the session goes on as the owner set it up.

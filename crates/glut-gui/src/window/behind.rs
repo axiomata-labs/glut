@@ -68,10 +68,12 @@ pub(super) struct Behind {
 }
 
 /// What goes on in the running sessions.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct AtWork {
     /// How many are at work.
     pub(super) busy: usize,
+    /// The subagents beside their turns, by name ([`Live::subagents_named`]).
+    pub(super) beside: Option<String>,
     /// One of them runs a command of the owner's own.
     pub(super) own: bool,
     /// An agent left a command running.
@@ -87,10 +89,12 @@ pub(super) struct AtWork {
 }
 
 /// What would go with a running session if it ended now.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Goes {
     /// It is at work, or runs a command of the owner's own.
     pub(super) works: bool,
+    /// Its subagents beside the turns, by name, and what they answered that no turn read yet.
+    pub(super) beside: Option<String>,
     /// A command its agent left running.
     pub(super) job: bool,
     /// A message of the owner's that waits in it.
@@ -106,15 +110,19 @@ pub(super) struct Goes {
 }
 
 impl Goes {
-    fn any(self) -> bool {
-        self != Self::default()
+    fn any(&self) -> bool {
+        *self != Self::default()
     }
 
     /// For the owner who is asked whether it is to end.
-    pub(super) fn says(self) -> String {
+    pub(super) fn says(&self) -> String {
         let texts = t();
+        let beside = self.beside.as_ref();
+        let beside = beside.map(|who| fill(texts.ends_subagents, &[("who", who)]));
+        let beside = beside.as_deref().unwrap_or_default();
         let says = [
             (self.works, texts.close_works),
+            (self.beside.is_some(), beside),
             (self.job, texts.close_job),
             (self.looping, texts.close_loop),
             (self.waits, texts.close_waits),
@@ -135,10 +143,13 @@ impl Goes {
     }
 
     /// Why it is not deleted now.
-    pub(super) fn keeps(self) -> Option<&'static str> {
+    pub(super) fn keeps(&self) -> Option<&'static str> {
         let texts = t();
         let keeps = [
-            (self.works, texts.session_busy_delete),
+            (
+                self.works || self.beside.is_some(),
+                texts.session_busy_delete,
+            ),
             (self.waits, texts.session_waits_delete),
             (self.notes, texts.session_notes_delete),
             (self.job, texts.session_job_delete),
@@ -252,7 +263,7 @@ pub(super) fn state_of(live: &Live) -> State {
     let held = !live.busy() && live.hold == Hold::Word && !live.waiting.is_empty();
     if !live.asks.is_empty() || held || live.waits_for_window() {
         State::Waiting
-    } else if live.busy() || live.runs_own() {
+    } else if live.busy() || live.runs_own() || live.subagents() > 0 || live.awaits() {
         State::Working
     } else if live.looping.is_some() {
         State::Looping
@@ -261,17 +272,24 @@ pub(super) fn state_of(live: &Live) -> State {
     }
 }
 
-/// Whether `live` holds what must not end with it: its turn, a question of it, a command of the owner's own, a job the
-/// agent left running — or words of the owner's that nobody read yet, waiting there or begun in its `changes`.
+/// Whether `live` holds what must not end with it: its turn, subagents beside it or what they answered, a question of
+/// it, a command of the owner's own, a job the agent left running — or words of the owner's that nobody read yet, waiting there or begun in its `changes`.
 fn holds(live: &Live, changes: Option<&Changes>, cx: &App) -> bool {
     live.busy()
         || live.runs_own()
+        || live.subagents_named().is_some()
         || !live.asks.is_empty()
         || !live.waiting.is_empty()
         || !live.seat.mail.is_empty()
         || live.parts.tools.running_jobs() > 0
         || live.looping.is_some()
         || changes.is_some_and(|changes| changes.holds_words(cx))
+}
+
+/// `names` one after another, where there are any.
+fn listed(names: impl Iterator<Item = String>) -> Option<String> {
+    let names: Vec<String> = names.collect();
+    (!names.is_empty()).then(|| names.join(" · "))
 }
 
 /// Whether `words`, once their turn comes, take the window away from the session they wait in.
@@ -359,15 +377,15 @@ impl GlutWindow {
             return;
         };
         let streams = Self::streams(&report);
-        let steps = !matches!(report, Report::Event(_));
         if let Some(at) = self.behind.iter().position(|one| one.live.kept.id == id) {
             self.report_behind(at, report, cx);
         } else if matches!(&self.stage, Stage::Talking(live) if live.kept.id == id) {
             self.report(report, cx);
         }
         self.told_others(id, streams, cx);
-        if steps {
+        if !streams {
             self.step_loops(cx);
+            self.watch_subagents(cx);
         }
     }
 
@@ -496,7 +514,7 @@ impl GlutWindow {
         let live = &mut one.live;
         let id = live.kept.id.clone();
         let (asked, ran, work) = (live.asked, live.talk.running(), live.work);
-        let stopped = matches!(&report, Report::Done(outcome, _)
+        let mut stopped = matches!(&report, Report::Done(outcome, _)
             if outcome.reason == FinishReason::Cancelled);
         let mut picks = false;
         let warmed = matches!(report, Report::Warmed(_));
@@ -505,6 +523,11 @@ impl GlutWindow {
             After::Goes => {
                 live.hold = Hold::Free;
                 live.go_on_unseen(&runtime);
+                None
+            }
+            After::Beside { stopped: by_owner } => {
+                stopped = by_owner;
+                self.subagent_ended(&id, cx);
                 None
             }
             After::Ended { well } => {
@@ -541,7 +564,7 @@ impl GlutWindow {
                 live.go_on_unseen(&runtime);
             }
             live.keep_warm(&runtime);
-            if work.is_none() && !live.goes_on() && !stopped {
+            if work.is_none() && !live.still_works() && !stopped {
                 let tag = format!("{END_NOTIFICATION}-{id}");
                 self.tell_end(
                     &self.behind[at].live,
@@ -833,6 +856,7 @@ impl GlutWindow {
             .or_else(behind)
             .map_or_else(Goes::default, |(live, changes)| Goes {
                 works: live.busy() || live.runs_own(),
+                beside: live.subagents_named(),
                 job: live.parts.tools.running_jobs() > 0,
                 looping: live.looping.is_some(),
                 waits: !live.waiting.is_empty() || begun(id) || helped(live),
@@ -849,6 +873,7 @@ impl GlutWindow {
     /// Calls off what the running session `id` does, the owner's own commands in it too.
     pub(super) fn stop_of(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(live) = self.live_of(id) else { return };
+        live.stop_subagents();
         if live.looping.is_some() && !live.busy() {
             return self.end_loop(id, &LoopEnded::Stopped, cx);
         }
@@ -866,6 +891,7 @@ impl GlutWindow {
         };
         AtWork {
             busy: self.each_live().filter(|live| live.busy()).count(),
+            beside: listed(self.each_live().filter_map(Live::subagents_named)),
             own: self.each_live().any(Live::runs_own),
             job: self.running_jobs() > 0,
             looping: self.each_live().any(|live| live.looping.is_some())
@@ -883,7 +909,9 @@ impl GlutWindow {
             Stage::Talking(live) => Some(&**live),
             _ => None,
         };
-        let stops = |live: &Live| live.busy() || live.runs_own() || live.looping.is_some();
+        let stops = |live: &Live| {
+            live.busy() || live.runs_own() || live.looping.is_some() || live.subagents() > 0
+        };
         let job = |live: &Live| live.parts.tools.running_jobs() > 0;
         let shown = self.shown_session().map(|kept| Shown {
             id: kept.id.clone(),

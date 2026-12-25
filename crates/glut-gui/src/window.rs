@@ -70,6 +70,9 @@ mod side_ways_tests;
 mod start;
 #[cfg(test)]
 mod start_tests;
+mod subagents;
+#[cfg(test)]
+mod subagents_tests;
 mod talk_keys;
 mod team;
 #[cfg(test)]
@@ -293,7 +296,11 @@ enum Next {
 /// The host a window's session runs under: no studio around it, nothing to split into yet.
 struct WindowHost;
 
-impl Host for WindowHost {}
+impl Host for WindowHost {
+    fn beside(&self) -> bool {
+        true
+    }
+}
 
 /// Makes a session in `folder`, its reports on `reports`.
 async fn make(
@@ -352,6 +359,8 @@ pub struct GlutWindow {
     stood: HashMap<String, behind::Stood>,
     /// Wakes for the round of a loop that is due next.
     loop_watch: Option<Task<()>>,
+    /// Wakes for the turn that begins on what subagents answered, and when that is.
+    answers_watch: Option<(Instant, Task<()>)>,
     /// The owner's plans, and how they are started.
     plans: Plans,
     arenas: Arenas,
@@ -647,6 +656,7 @@ impl GlutWindow {
             treeing: None,
             stood: HashMap::new(),
             loop_watch: None,
+            answers_watch: None,
             plans: Plans::new(),
             arenas: Arenas::default(),
             editors: editor::Editors::default(),
@@ -1153,9 +1163,12 @@ impl GlutWindow {
         matches!(&self.stage, Stage::Talking(live) if live.busy())
     }
 
-    /// Whether something runs in the window's session: an agent, or a command of the owner's own.
+    /// Whether something runs in the window's session: an agent, a subagent beside its turns, or a command of the
+    /// owner's own.
     fn occupied(&self) -> bool {
-        self.busy() || matches!(&self.stage, Stage::Talking(live) if live.runs_own())
+        self.busy()
+            || matches!(&self.stage, Stage::Talking(live)
+                if live.runs_own() || live.subagents() > 0)
     }
 
     /// The kept session the window shows, running or not.
@@ -1262,8 +1275,13 @@ impl GlutWindow {
     /// of.
     pub(crate) fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
         let work = self.at_work(cx);
-        let goes =
-            work.busy > 0 || work.own || work.job || work.looping || work.copies || work.arena;
+        let goes = work.busy > 0
+            || work.beside.is_some()
+            || work.own
+            || work.job
+            || work.looping
+            || work.copies
+            || work.arena;
         if !goes && !self.unsent(cx) {
             return true;
         }
@@ -1550,6 +1568,7 @@ impl GlutWindow {
         let Stage::Talking(live) = &mut self.stage else {
             return;
         };
+        let id = live.kept.id.clone();
         let (asked, ran) = (live.asked, live.talk.running());
         // A turn's end, that is: Glut's own work ends in a moment, with nobody away for it.
         let work = live.work;
@@ -1584,6 +1603,7 @@ impl GlutWindow {
                 return cx.notify();
             }
             After::Goes => return self.let_go(cx),
+            After::Beside { .. } => return self.subagent_ended(&id, cx),
             After::Ended { well } => (well, None),
             After::Refused(words, pictures) => {
                 refused = Some((words, pictures));
@@ -1634,7 +1654,7 @@ impl GlutWindow {
         }
         if work.is_none()
             && let Stage::Talking(live) = &self.stage
-            && !live.goes_on()
+            && !live.still_works()
         {
             self.tell_end(live, END_NOTIFICATION, well, ran.unwrap_or_default(), cx);
         }
@@ -2219,6 +2239,8 @@ impl GlutWindow {
                 }),
             self.loop_over_field(live, cx)
                 .filter(|_| !(asks && self.low)),
+            self.subagents_over(live, cx)
+                .filter(|_| !(asks && self.low)),
             held,
             self.undo_over(live, cx).filter(|_| !(asks && self.low)),
             self.stood_over(live, cx),
@@ -2257,11 +2279,13 @@ impl GlutWindow {
                 .shown_session()
                 .map_or_else(String::new, |kept| kept.id.clone()),
             busy,
+            // A subagent's own steps stand under its call.
             waiting: match &self.stage {
                 Stage::Talking(live) => live
                     .asks
                     .first()
                     .and_then(Open::gate)
+                    .filter(|gate| gate.request.from.is_none())
                     .map(|gate| gate.request.tool.as_str()),
                 _ => None,
             },
@@ -2481,6 +2505,9 @@ impl GlutWindow {
             0 => {}
             1 => about.push(texts.quit_busy.to_owned()),
             n => about.push(fill(texts.quit_busy_many, &[("n", &n.to_string())])),
+        }
+        if let Some(who) = &work.beside {
+            about.push(fill(texts.ends_subagents, &[("who", who)]));
         }
         if work.own {
             about.push(texts.quit_own.to_owned());
@@ -2827,6 +2854,7 @@ impl Render for GlutWindow {
         self.tidy_sides(cx);
         self.take_width(window, cx);
         self.watch_behind(cx);
+        self.watch_subagents(cx);
         self.tell_panel(cx);
         self.stand_dialog(window, cx);
         self.supply_takes_keys(window, cx);
@@ -3246,6 +3274,11 @@ mod card_tests {
         pub(super) fn drive(&self, time: std::time::Duration) {
             self.runtime
                 .block_on(async { tokio::time::sleep(time).await });
+        }
+
+        /// What `future` comes to, on the window's runtime.
+        pub(super) fn makes<T>(&self, future: impl Future<Output = T>) -> T {
+            self.runtime.block_on(future)
         }
 
         pub(super) fn talking(cx: &mut TestAppContext) -> Opened<'_> {

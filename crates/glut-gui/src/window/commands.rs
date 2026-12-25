@@ -474,6 +474,10 @@ impl GlutWindow {
                 }
                 Ok(())
             }
+            "agents" if rest == "stop" => {
+                self.stop_agents(cx);
+                Ok(())
+            }
             "plan" | "agents" | "gate" | "meter" => {
                 let tab = match name {
                     "plan" => Tab::Plan,

@@ -682,6 +682,13 @@ glut::catalog! {
         agents_none: &'static str,
         agents_all: &'static str,
         agent_stop: &'static str,
+        /// Over the agents while some work beside the turns: stops every one of them.
+        agents_stop: &'static str,
+        /// Behind how many agents work beside the turns, over the field: turns to them.
+        subagents_show: &'static str,
+        /// The owner is asked whether something goes that has subagents at work: `{who}` names them, and how many
+        /// answers nobody read yet.
+        ends_subagents: &'static str,
         /// Over the part of what a step was called with that holds the words looked for.
         step_called: &'static str,
         /// The search in the conversation, begun by a session's hit that it does not show: Glut's own notes, or what

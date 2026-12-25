@@ -113,7 +113,7 @@ impl Drop for Home {
 pub(super) fn opened<'a>(home: &Home, cx: &'a mut TestAppContext) -> Opened<'a> {
     let mut opened = Opened::talking(cx);
     let path = home.0.clone();
-    opened.live(|live| Arc::get_mut(&mut live.parts).expect("its own").home = path.clone());
+    opened.live(|live| live.parts_alone().home = path.clone());
     opened
         .view
         .update(opened.visual, |view, _| view.home = path);

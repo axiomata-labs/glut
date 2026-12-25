@@ -7,6 +7,7 @@ mod onward;
 mod rewind;
 pub mod round;
 pub mod seat;
+mod subagents;
 
 use aside::Aside;
 use rewind::Following;
@@ -24,6 +25,7 @@ use glut::mcp::elicit;
 use glut::permissions::{Answer, AskRequest};
 use glut::{Ahead, Cancel, Effort, Event, FinishReason, Message, RunOutcome, Usage};
 use glut_app::ask::{self, Renamed};
+use glut_app::beside::{Beside, CLOSING};
 use glut_app::budget::Budget;
 use glut_app::held::{By, Held};
 use glut_app::host::Signal;
@@ -117,6 +119,10 @@ pub enum After {
     /// What was under way ended: the session is to be kept, and where it went well, what waits goes on.
     Ended {
         well: bool,
+    },
+    /// A subagent beside the turns ended, `stopped` or by itself: what it spent is to be kept.
+    Beside {
+        stopped: bool,
     },
     /// A hook refused this message of the owner's, and its pictures: it is theirs to send again.
     Refused(String, Vec<Picture>),
@@ -214,6 +220,8 @@ pub struct Live {
     offered_plans: Vec<String>,
     /// A summary the last turn made ahead (T63), put in before the next one where the conversation still fits it.
     ahead: Option<Ahead>,
+    /// The conversation's subagents beside its turns (#135).
+    beside: Option<Beside>,
     /// A subagent's own prices, by its task (T37a): its tokens are counted at them.
     sub_prices: HashMap<String, Prices>,
     /// How many times the session was handed to be kept, and the latest of them written: an older one coming later
@@ -378,7 +386,8 @@ impl Live {
         }
         set_cache(&parts.home, &engine);
         let providers = provider_ids(&parts.home);
-        Self {
+        let subagents = kept.beside.clone();
+        let mut live = Self {
             folder,
             tree,
             looping: None,
@@ -406,6 +415,7 @@ impl Live {
             asked: 0,
             offered_plans: Vec::new(),
             ahead: None,
+            beside: None,
             sub_prices: HashMap::new(),
             saves: 0,
             written: Arc::new(Mutex::new(0)),
@@ -434,7 +444,9 @@ impl Live {
             aside: None,
             works_on: None,
             tools_offered: None,
-        }
+        };
+        live.beside = live.subagents_of(subagents);
+        live
     }
 
     /// A question of the gate comes up: its card after those before it, with its reason and what Details shows.
@@ -833,6 +845,7 @@ impl Live {
                     Err(reason) => self.failed(tr!(no_handoff, reason = text::clean(&reason))),
                 }
             }
+            Report::Beside(talk, step) => return self.beside_did(talk, step),
             Report::Shell {
                 id,
                 command,
@@ -901,11 +914,11 @@ impl Live {
         };
     }
 
-    /// Whether something works still that the owner waits for: Glut's own switch to the model picked meanwhile is none,
-    /// unless what waits goes on after it.
-    pub fn goes_on(&self) -> bool {
+    /// Whether something works still that the owner waits for, or a turn follows by itself: Glut's own switch to the
+    /// model picked meanwhile is none, unless what waits goes on after it.
+    pub fn still_works(&self) -> bool {
         let waits = !self.waiting.is_empty() && self.hold == Hold::Free;
-        self.busy() && (self.work != Some(Work::Switching) || waits)
+        self.awaits() || self.busy() && (self.work != Some(Work::Switching) || waits)
     }
 
     /// A list stands there for the owner to pick from: what waits is meant for what they pick.
@@ -1378,6 +1391,8 @@ impl Live {
                 if let Some(task) = task {
                     match prices {
                         Some(own) => self.sub_prices.insert(task, *own),
+                        // One beside the turns has those it began with.
+                        None if task.starts_with('#') => None,
                         None => self.sub_prices.remove(&task),
                     };
                 }
@@ -1422,8 +1437,12 @@ impl Live {
             );
         }
         let guide = self.guide.take();
-        // A turn that ends drops its open questions: each counts as no.
-        self.asks.clear();
+        // A turn that ends drops its open questions: each counts as no. A subagent beside it still waits for its own.
+        if self.subagents() > 0 {
+            self.asks.leave_subagents();
+        } else {
+            self.asks.clear();
+        }
         self.offered_plans.clear();
         if let Some(plan) = &mut self.plan
             && plan.state == plan::State::Waiting
@@ -1504,11 +1523,7 @@ impl Live {
         if self.busy() || (words.trim().is_empty() && pictures.is_empty()) {
             return None;
         }
-        self.summary_ahead();
-        // The turn reads the cache itself.
-        (self.left, self.keeper) = (None, None);
-        self.undo.clear();
-        self.kept.conversation.append(&mut self.pending);
+        self.makes_way();
         for (number, picture) in (self.next_image()..).zip(&mut pictures) {
             picture.image.number = number;
             self.images_sent = number;
@@ -1530,9 +1545,7 @@ impl Live {
                 self.talk.placed(self.kept.conversation.len());
             }
         }
-        self.asks.take_waits(None);
         self.seat.mail.begins(&prompt);
-        self.talk.begin();
         let title = title_of(shown, &images);
         // The session's event log, as the terminal writes it (`glut watch`, and what was asked and allowed later).
         self.parts.log.follow(&self.kept.id);
@@ -1552,6 +1565,22 @@ impl Live {
             prompt: title,
             run: None,
         });
+        Some(self.turn(prompt, images))
+    }
+
+    /// What stood between two turns goes, or goes into the conversation, before the next one reads it.
+    fn makes_way(&mut self) {
+        self.summary_ahead();
+        // The turn reads the cache itself.
+        (self.left, self.keeper) = (None, None);
+        self.undo.clear();
+        self.kept.conversation.append(&mut self.pending);
+        self.asks.take_waits(None);
+    }
+
+    /// The turn that begins now, on `prompt`: the conversation waits for it from here on.
+    fn turn(&mut self, prompt: String, images: Vec<Image>) -> Turn {
+        self.talk.begin();
         let before = Before {
             session: self.kept.id.clone(),
             conversation: self.kept.conversation.clone(),
@@ -1564,20 +1593,20 @@ impl Live {
             // Set in the terminal, it holds here as well.
             budget: self.kept.budget,
             spent: self.kept.spent(),
-            beside: None,
+            beside: self.beside.clone(),
         };
         self.works_on = Some((prompt.clone(), images.clone()));
         let cancel = Cancel::new();
         self.cancel = Some(cancel.clone());
         let steering = glut::Inbox::default();
         self.steering = Some(steering.clone());
-        Some(Turn {
+        Turn {
             prompt,
             images,
             before,
             cancel,
             steering,
-        })
+        }
     }
 
     /// The channel the turn reports on.
@@ -1613,6 +1642,7 @@ impl Live {
     pub fn keep(&mut self) -> Save {
         self.saves += 1;
         self.unkept = false;
+        self.note_subagents();
         // The model the next opening starts with is the one it ended on.
         self.kept.provider.clone_from(&self.engine.provider);
         self.engine.model_name().clone_into(&mut self.kept.model);
@@ -1632,6 +1662,18 @@ impl Live {
         if let Some(cancel) = &self.cancel {
             cancel.cancel();
         }
+        let inbox = Arc::clone(&self.inbox);
+        if self.subagents_named().is_some() {
+            // What they spent since the last turn, told before they end: none is heard any more then.
+            if let Ok(mut inbox) = inbox.try_lock() {
+                while let Ok(report) = inbox.try_recv() {
+                    self.take(report);
+                }
+            }
+            self.unkept = true;
+        }
+        self.note_subagents();
+        let subagents = self.beside.as_ref().map(|beside| beside.close(CLOSING));
         let until = Instant::now() + ENDING_GRACE;
         if let Some(putting) = self.putting.take()
             && let Ok(well) = putting.done.recv_timeout(ENDING_GRACE)
@@ -1642,7 +1684,6 @@ impl Live {
                 self.tell(told);
             }
         }
-        let inbox = Arc::clone(&self.inbox);
         if let Ok(mut inbox) = inbox.try_lock() {
             while self.busy() && Instant::now() < until {
                 match inbox.try_recv() {
@@ -1670,6 +1711,9 @@ impl Live {
         } else {
             Ok(())
         };
+        if let Some(subagents) = subagents {
+            runtime.block_on(subagents);
+        }
         let _inside = runtime.enter();
         let parts = Arc::clone(&self.parts);
         self.editor.let_go(&parts);
@@ -1759,18 +1803,18 @@ pub(crate) mod tests {
     #[test]
     fn a_switch_after_a_turn_is_awaited_only_where_a_message_goes_on_after_it() {
         let mut live = live();
-        assert!(!live.goes_on());
+        assert!(!live.still_works());
         live.work(Work::Switching);
-        assert!(!live.goes_on(), "the turn is over");
+        assert!(!live.still_works(), "the turn is over");
         live.wait("and then".into(), Vec::new());
-        assert!(live.goes_on(), "it goes after the switch");
+        assert!(live.still_works(), "it goes after the switch");
         live.frees(None, false);
         assert!(
-            !live.goes_on(),
+            !live.still_works(),
             "the turn failed: it waits for the owner's word"
         );
         live.work = Some(Work::Compacting);
-        assert!(live.goes_on());
+        assert!(live.still_works());
     }
 
     #[test]

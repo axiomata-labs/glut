@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use glut::images::Image;
 use glut::model::Role;
-use glut::{Event, Message};
+use glut::{Event, FinishReason, Message, background};
 use glut_app::ask;
 use glut_app::calls::{among_agents, field_of};
 use glut_app::finder;
@@ -115,6 +115,8 @@ pub struct Call {
     pub took: Option<Duration>,
     /// The conversation of the subagent it started.
     pub inner: Option<Box<Talk>>,
+    /// Beside the turns that one runs as this number, or did (#135): it ends by itself, not with the call.
+    pub beside: Option<u64>,
     /// The pictures it showed the model.
     pub images: Vec<Image>,
 }
@@ -140,6 +142,7 @@ impl Call {
             began: Instant::now(),
             took: None,
             inner: None,
+            beside: None,
             images: Vec::new(),
         }
     }
@@ -350,6 +353,12 @@ impl Talk {
             {
                 place = Some(at);
             }
+            if message.role == Role::User
+                && let Some(told) = background::told_in(words)
+            {
+                let answer = told.text.unwrap_or_default();
+                talk.came_back(told.number, told.answered, &answer);
+            }
             match message.role {
                 Role::User if words.is_empty() && message.images.is_empty() => {}
                 Role::User => match spoken::of(pictures::without_marks(words, &message.images)) {
@@ -395,15 +404,19 @@ impl Talk {
                         CallState::Done
                     };
                     if let Some(id) = &message.tool_call_id {
-                        talk.settle(id, state, words, Cut::Whole);
+                        // A subagent that ran on: its call's answer says so, a later message what it found.
+                        match background::runs_on_in(words) {
+                            Some(number) => talk.runs_beside(id, number),
+                            None => talk.settle(id, state, words, Cut::Whole),
+                        }
                     }
                 }
                 Role::System => {}
             }
         }
         talk.show_pictures(&session.conversation);
-        // A call whose answer the conversation does not hold was cut off.
-        talk.ended();
+        // A call whose answer the conversation does not hold was cut off, a subagent's too.
+        talk.all_ended();
         talk
     }
 
@@ -649,6 +662,73 @@ impl Talk {
         });
     }
 
+    /// As [`Self::say`], for what happened beside the turn: the words still coming are not parted by it.
+    pub fn aside(&mut self, text: impl Into<String>, tone: Tone) {
+        let grows = self.streamed
+            && matches!(self.said.last(), Some(Said::Answer { calls, .. }) if calls.is_empty())
+            || matches!(self.said.last(), Some(Said::Thinking { live: true, .. }));
+        if !grows {
+            return self.say(text, tone);
+        }
+        let text = text.into();
+        let before = self.said.len() - 1;
+        self.said.insert(before, Said::Note { text, tone });
+    }
+
+    /// The subagent of the call `id` runs beside the turns, as `number` (#135).
+    pub fn runs_beside(&mut self, id: &str, number: u64) {
+        if let Some(call) = self.call(id).filter(|call| call.inner.is_some()) {
+            call.beside = Some(number);
+        }
+    }
+
+    /// The call whose subagent runs beside the turns as `number`, or did.
+    fn beside(&mut self, number: u64) -> Option<&mut Call> {
+        self.said.iter_mut().rev().find_map(|said| match said {
+            Said::Answer { calls, .. } => {
+                let mut calls = calls.iter_mut().rev();
+                calls.find(|call| call.beside == Some(number))
+            }
+            _ => None,
+        })
+    }
+
+    /// A step of the subagent that runs beside the turns as `number`.
+    pub fn beside_did(&mut self, number: u64, event: &Event) {
+        if let Some(inner) = self.beside(number).and_then(|call| call.inner.as_mut()) {
+            inner.event(event);
+        }
+    }
+
+    /// The subagent that ran beside the turns as `number` came to its end, for `reason`.
+    pub fn beside_ended(&mut self, number: u64, reason: FinishReason, answer: Option<String>) {
+        let answered = reason == FinishReason::Answered;
+        // As a call that waited for one says it.
+        let answer = answer.unwrap_or_else(|| match answered {
+            true => String::new(),
+            false => format!("error: the subagent stopped without answering: {reason:?}"),
+        });
+        self.came_back(number, answered, &answer);
+    }
+
+    /// It came back, `answered` or not: what still ran inside it ended with it.
+    fn came_back(&mut self, number: u64, answered: bool, answer: &str) {
+        let Some(call) = self.beside(number) else {
+            return;
+        };
+        if let Some(inner) = &mut call.inner {
+            inner.all_ended();
+        }
+        call.took = Some(call.began.elapsed());
+        call.state = if answered {
+            CallState::Done
+        } else {
+            CallState::Failed
+        };
+        call.output = shown(answer);
+        call.cut = Cut::Whole;
+    }
+
     /// A step of the turn under way. A subagent's steps go into the conversation of the call that started it.
     pub fn event(&mut self, event: &Event) {
         match event {
@@ -832,10 +912,13 @@ impl Talk {
     /// The call `id` came to `state` with `output`, `cut` as that came. One refused before stays so where
     /// it failed: its failed result is that refusal.
     fn settle(&mut self, id: &str, state: CallState, output: &str, cut: Cut) {
-        let Some(call) = self.call(id) else { return };
+        // One beside the turns is told of by its own end.
+        let Some(call) = self.call(id).filter(|call| call.beside.is_none()) else {
+            return;
+        };
         // What still ran inside it ended with it.
         if let Some(inner) = &mut call.inner {
-            inner.ended();
+            inner.all_ended();
         }
         call.took = Some(call.began.elapsed());
         if call.state != CallState::Refused || state == CallState::Done {
@@ -854,20 +937,28 @@ impl Talk {
         }
     }
 
-    /// The turn ended: a call still running never will.
+    /// The turn ended: a call still running never will, but for the subagents beside it.
     pub fn ended(&mut self) {
+        self.ends(false);
+    }
+
+    /// The session ended, or one is read back: nothing runs any more.
+    pub fn all_ended(&mut self) {
+        self.ends(true);
+    }
+
+    fn ends(&mut self, all: bool) {
         self.streamed = false;
         self.thought();
         for said in &mut self.said {
             if let Said::Answer { calls, .. } = said {
-                for call in calls
-                    .iter_mut()
-                    .filter(|call| call.state == CallState::Running)
-                {
+                let runs = |call: &&mut Call| call.state == CallState::Running;
+                let ends = |call: &&mut Call| runs(call) && (all || call.beside.is_none());
+                for call in calls.iter_mut().filter(ends) {
                     call.state = CallState::Failed;
                     call.took = Some(call.began.elapsed());
                     if let Some(inner) = &mut call.inner {
-                        inner.ended();
+                        inner.all_ended();
                     }
                 }
             }

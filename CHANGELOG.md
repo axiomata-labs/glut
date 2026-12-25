@@ -16,9 +16,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   use counts to the session and its `/budget`. A subagent's time stands still while it waits for your answer. Before
   Glut or a pane closes, or `/clear`, another session or a rewind ends one, Glut says who still works and what nobody
   read yet, and asks; a session opened again tells its model whom it lost. Such a subagent only reads: it runs tests
-  and builds, but changes no file of yours; one that is to change files works within the turn, as before. In the
-  terminal for now; `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they
-  did.
+  and builds, but changes no file of yours; one that is to change files works within the turn, as before. In the window
+  the line stands over the field and leads to the overview's Agents tab, which stops one or all; a session you leave
+  meanwhile goes on with what comes back. An editor (`glut acp`), `glut run`, plans, loops, the arena and models on your
+  own machine wait for their subagents as they did.
 - **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
   viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
   kept up to date while the run works, so one ended by a time limit still has its steps.

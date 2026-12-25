@@ -27,6 +27,7 @@ impl Live {
     fn rests(&self) -> bool {
         !self.busy()
             && !self.runs_own()
+            && self.subagents() == 0
             && self.asks.is_empty()
             && self.waiting.is_empty()
             && self.seat.mail.is_empty()

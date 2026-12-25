@@ -95,7 +95,7 @@ fn changed(cx: &mut TestAppContext) -> (Opened<'_>, Folder) {
     let mut opened = Opened::talking(cx);
     let (home, project) = (folder.home(), folder.project());
     opened.live(|live| {
-        let parts = Arc::get_mut(&mut live.parts).expect("its own");
+        let parts = live.parts_alone();
         parts.home = home;
         parts.keep_sessions = true;
         parts.config.snapshots = Some(snapshots);
