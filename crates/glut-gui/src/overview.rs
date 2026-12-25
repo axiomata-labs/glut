@@ -449,7 +449,8 @@ impl Sheet<'_> {
                 let row = self.drawing.task(at, item);
                 div().text_sm().child(row).into_any_element()
             });
-            self.part("overview-tasks", tasks_title(tasks, texts), rows)
+            let stale = self.live.meter.stale_list(tasks);
+            self.part("overview-tasks", tasks_title(tasks, stale, texts), rows)
         });
         v_flex()
             .w_full()

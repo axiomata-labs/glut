@@ -190,6 +190,8 @@ glut::catalog! {
         no_plan: &'static str,
         /// The task list's count: `{done}` of `{all}`.
         done_of: &'static str,
+        /// Beside the task list's count, where nobody told it for long: `{n}` steps, never under fifteen.
+        list_stale: &'static str,
         /// The panel's keys with its focus: the tabs.
         keys_tabs: &'static str,
         /// The panel's keys in the Agents list.

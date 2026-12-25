@@ -12212,6 +12212,36 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 
+    #[test]
+    fn the_plan_tab_says_when_its_list_was_not_told_for_long() {
+        let (mut app, _reports) = app();
+        let step = |turn| {
+            Report::Event(Event::Usage {
+                turn,
+                input_tokens: 1,
+                cached_input_tokens: 0,
+                output_tokens: 1,
+            })
+        };
+        app.on_report(Report::Event(Event::Todo {
+            turn: 1,
+            items: vec![glut::planning::TodoItem {
+                text: "read".into(),
+                status: glut::planning::TodoStatus::InProgress,
+            }],
+        }));
+        for turn in 2..=15 {
+            app.on_report(step(turn));
+        }
+        let screen = screen_of(&mut app, 120, 24);
+        assert!(screen.contains("0 of 1 done"), "{screen}");
+        assert!(!screen.contains("not updated"), "{screen}");
+        app.on_report(step(16));
+        let screen = screen_of(&mut app, 120, 24);
+        assert!(screen.contains("not updated for 15 steps"), "{screen}");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
     /// A sign-in's address opens only for who has it before their eyes: no tab and no list lies over it.
     #[test]
     fn an_address_waits_for_its_word_until_nothing_covers_it() {

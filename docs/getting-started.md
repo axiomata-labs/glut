@@ -94,9 +94,12 @@ leaves git's hooks and the like alone, and reaches the network only through Glut
 
 - **The header**: the folder, the branch, the session.
 - **The stream**: your messages, Glut's answers, its tool calls and results.
-- **The side panel** (`⌃B`): the plan's task list; `⌃G` the gate's judgements live, `⌃N` the meter (context, tokens,
-  cost per turn and tool), `⌃X A` the agents.
+- **The side panel** (`⌃B`): the plan's task list, which Glut ticks off while the model works; `⌃G` the gate's judgements
+  live, `⌃N` the meter (context, tokens, cost per turn and tool), `⌃X A` the agents.
 - **The footer**: the mode, the model, the context used, the cost, the branch.
+
+`/copy` puts the last answer on the clipboard, `/copy code` its last code block. `/budget 2` stops the session before it
+costs more than that, `/budget 500k` before it uses more tokens.
 
 `⌃X` alone shows what may follow it: a letter for each tab of the panel, and the keys for panes and the editor.
 `⌃K` lists every key, `/` every command, `/help <command>` opens its page. `/language` switches among the eight

@@ -44,14 +44,14 @@ nothing of it; [Around the conversation](#around-the-conversation) names the sou
 |---|---|---|---|---|---|---|---|---|---|---|
 | Side panel | tabs: plan, gate, meter, agents, to-dos, runs, keys | task list, agent view | status line, `/agents` | to-dos above the prompt | sidebar: cost, to-dos, files | — | jobs pager | — | sidebar: cost, agents, files | extension widgets |
 | Take back an "always" | `/gate` | `/permissions` | — | — | — | — | — | — | — | — (no permissions) |
-| To-do list | the model's task list; the project's `TODO.md`, shared with you | task list | plan updates | per session | experimental | — | yes | extension, off | yes | example extension |
+| To-do list | the model's task list, kept up by Glut while it works; the project's `TODO.md`, shared with you | task list | plan updates | per session | experimental | — | yes | extension, off | yes | example extension |
 | Plan mode | the plan's task list ticked off as it is built; `/send plan` hands it on | plan files | yes | plan file | plan agent | architect mode | yes | — | yes | example extension |
 | Side question outside the conversation | `/btw`, to any pane or agent too | `/btw` | `/side` | — | `/btw` | — | `/btw` | — | — | — |
 | Agents talk to each other | panes, background agents, other Glut windows — across providers, lending no right | agent teams (Claude only) | parent → subagent | remote agents (A2A) | parent → child | — | parent → subagent | parent → subagent | parent → subagent | — |
 | Model **and** provider per agent | yes: each pane, background agent and subagent | model only | model only | model only | yes | main and editor model | model only | yes | yes | model (example) |
 | Background agents you address | `/bg`, `/send`, `/peek`, `/show` | agent view, `/bg` | `/agents`, `codex queue` | — | background subagents | — | background subagents | — | the model's tools only | tmux |
 | Panes inside the app | up to seven sessions in one window | tmux or iTerm2 | — | — | session tabs | — | — | — | — | — |
-| Cost of each turn; budgets | every turn and tool; budgets for runs, loops, plans | session cost; budget with `-p` | tokens | tokens; turn limit | session cost; monthly (Zen) | each reply | plan spend | estimate; turn limit | session cost | session cost |
+| Cost of each turn; budgets | every turn and tool; budgets for a session, runs, loops, plans | session cost; budget with `-p` | tokens | tokens; turn limit | session cost; monthly (Zen) | each reply | plan spend | estimate; turn limit | session cost | session cost |
 | Images | pasted; drawn in the terminal | pasted | pasted; previews | pasted | pasted | pasted | pasted; previews | — | pasted; picker preview | pasted; drawn inline |
 | Rules for this session | `/rule` | — | — | — | — | `/read` a conventions file | — | a file read every turn | — | — |
 | Hand over to a later session | `/handoff` | — | — | — | — | — | — | — | — | example extension |
@@ -292,7 +292,8 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
   (context, tokens and cost of each turn and tool), agents, the project's to-dos, scheduled runs and keys. `/gate`
   lists every "always" and takes one back; `/btw` asks a side question of any pane or agent; `/rule` keeps a rule for
   the session; `/handoff` writes what a later session reads; a run's journal lets `glut resume` take up a lost run.
-  Budgets in money for `glut run`, loops and plans. ([configuration](configuration.md))
+  Budgets in money for a session (`/budget`, also in tokens), `glut run`, loops and plans; `/copy` takes the last answer
+  or its code. ([configuration](configuration.md))
 - **Claude Code**: a task list (⌃T), the agent view with peek and reply, `/permissions` lists rules and removes them,
   `/btw`, plan files, session cost in `/usage`, a budget only with `-p`, pasted images; agent teams message each other.
   ([interactive mode](https://code.claude.com/docs/en/interactive-mode), [agent view](https://code.claude.com/docs/en/agent-view), [permissions](https://code.claude.com/docs/en/permissions),

@@ -712,6 +712,7 @@ pub const TEXTS: Texts = Texts {
     todos_none: "{name} はまだありません。/todo <text>（またはここで a）でアイデアを記録して作成: セッションをまたいで残る ToDo、あなたのものと Glut のもの。",
     no_plan: "まだプランはありません。複数ステップの作業では、Glut がここにタスク一覧を書き、進めながらチェックします。",
     done_of: "{all} 件中 {done} 件完了",
+    list_stale: "{n} ステップ更新なし",
     keys_tabs: "←→ タブ",
     keys_agents: "↑↓ で選択 · ⏎ かクリックで開く · x で止める · ⎋ で入力へ · ⌃X A で隠す",
     keys_todos: "↑↓ で選択 · スペースでチェック · a で追加 · o でエディター · ⎋ で入力へ · ⌃Y で隠す",

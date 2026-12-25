@@ -694,12 +694,8 @@ impl Transcript {
     fn think(&mut self, piece: &str) {
         // Thinking after streamed text: the text so far is complete, the thought comes after it.
         self.close_answer();
-        if let Some(block) = self.blocks.last_mut()
-            && let Kind::Thinking {
-                text,
-                streaming: true,
-                ..
-            } = &mut block.kind
+        if let Some(block) = self.open_thought()
+            && let Kind::Thinking { text, .. } = &mut block.kind
         {
             text.push_str(piece);
             block.touch();
@@ -713,13 +709,30 @@ impl Transcript {
     }
 
     fn close_thinking(&mut self) {
-        if let Some(block) = self.blocks.last_mut()
+        if let Some(block) = self.open_thought()
             && let Kind::Thinking { streaming, .. } = &mut block.kind
-            && *streaming
         {
             *streaming = false;
             block.touch();
         }
+    }
+
+    /// The thought that still streams. What the owner did meanwhile may stand after it — a note of ⌃T's, a `!!cmd` —,
+    /// so it is looked for past that, in this turn: else it would say for good that the model thinks.
+    fn open_thought(&mut self) -> Option<&mut Block> {
+        self.blocks
+            .iter_mut()
+            .rev()
+            .take_while(|block| !matches!(block.kind, Kind::Owner(_)))
+            .find(|block| {
+                matches!(
+                    block.kind,
+                    Kind::Thinking {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
     }
 
     /// Shows the thinking as `thinking` says from now on; a block opened or folded by hand keeps it.
@@ -1589,6 +1602,48 @@ mod tests {
         assert_eq!(rows(&mut stream), 3);
         stream.toggle(0);
         assert_eq!(rows(&mut stream), 2, "in the open mode a click folds one");
+    }
+
+    /// Seen in a session: ⌃T while the model thought left two thoughts behind that said for good it was thinking.
+    #[test]
+    fn a_note_in_the_middle_of_a_thought_neither_parts_it_nor_keeps_it_open() {
+        let mut stream = Transcript::default();
+        let think = |text: &str| Event::ReasoningDelta {
+            turn: 1,
+            text: text.into(),
+        };
+        stream.take(&think("Let me "));
+        stream.note("thinking: open", Tone::Quiet);
+        stream.take(&think("think."));
+        stream.note("thinking: folded", Tone::Quiet);
+        stream.push(Kind::Tool {
+            id: "!!".into(),
+            name: "bash".into(),
+            target: "ls".into(),
+            state: ToolState::Done,
+            gate: None,
+            edit: None,
+            output: String::new(),
+            unfolded: false,
+            depth: 0,
+        });
+        stream.take(&Event::ToolCall {
+            turn: 1,
+            id: "c1".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+        });
+        let thoughts: Vec<(&str, bool)> = stream
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                Kind::Thinking {
+                    text, streaming, ..
+                } => Some((text.as_str(), *streaming)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(thoughts, [("Let me think.", false)]);
     }
 
     #[test]

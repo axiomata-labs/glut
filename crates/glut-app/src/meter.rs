@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use glut::config::Prices;
 use glut::model::Usage;
+use glut::planning::{TodoItem, TodoStatus};
 use glut::{Event, RunConfig};
 
 use crate::session::Engine;
@@ -61,7 +62,14 @@ pub struct Meter {
     call_sent: Option<std::time::Instant>,
     /// When the call under way sent its first piece, and how many characters it has sent since (TUI10).
     streaming: Option<(std::time::Instant, usize)>,
+    /// How many steps the session's model took since its task list was told, and the last one counted; `None` before
+    /// the first list.
+    list: Option<(u32, u32)>,
 }
+
+/// How many steps a task list may stay as it is before both surfaces say so. Glut keeps the list itself after twelve
+/// (`glut::run`): older than this, that did not work, or `/nudge off` leaves the list to the model.
+const STALE_LIST: u32 = 15;
 
 /// Characters a token of English or code holds, roughly: what the speed is guessed by while an answer streams, before
 /// the provider counts its tokens.
@@ -74,6 +82,14 @@ impl Meter {
         let (since, chars) = self.streaming?;
         let seconds = since.elapsed().as_secs_f64();
         (seconds > 0.3 && chars > 0).then_some(chars as f64 / CHARS_PER_TOKEN / seconds)
+    }
+
+    /// How many steps ago the task list `items` was last told, where that is long enough to say and something in it is
+    /// still open: what it shows may be behind the work.
+    pub fn stale_list(&self, items: &[TodoItem]) -> Option<u32> {
+        let (steps, _) = self.list?;
+        let open = items.iter().any(|item| item.status != TodoStatus::Done);
+        (open && steps >= STALE_LIST).then_some(steps)
     }
 
     /// The speed of the last turn that streamed.
@@ -211,7 +227,12 @@ impl Meter {
                 });
                 self.call_sent = Some(std::time::Instant::now());
                 self.streaming = None;
+                // A run counts its steps from 1 again.
+                if let Some((_, last)) = &mut self.list {
+                    *last = 0;
+                }
             }
+            Event::Todo { turn, .. } if depth == 0 => self.list = Some((0, *turn)),
             // The session's own answer streaming (TUI10): when it began, and how much came.
             Event::TextDelta { text, .. } | Event::ReasoningDelta { text, .. } if depth == 0 => {
                 let now = std::time::Instant::now();
@@ -242,11 +263,19 @@ impl Meter {
                 self.take_at(event, prices, *depth);
             }
             Event::Usage {
+                turn: step,
                 input_tokens,
                 cached_input_tokens,
                 output_tokens,
-                ..
             } => {
+                // A step may count more than one call: a summary beside it, the question how the list stands.
+                if let Some((steps, last)) = &mut self.list
+                    && depth == 0
+                    && *step > *last
+                {
+                    *steps += 1;
+                    *last = *step;
+                }
                 let call = Usage {
                     input_tokens: *input_tokens,
                     cached_input_tokens: *cached_input_tokens,
@@ -442,6 +471,63 @@ mod tests {
         meter.take(&usage(1_000_000, 0, 0), Some(mine));
         let cost = meter.turns[0].cost.unwrap();
         assert!((cost - 11.0).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
+    fn a_list_left_behind_says_for_how_many_steps_while_something_in_it_is_open() {
+        let list = |status| {
+            vec![TodoItem {
+                text: "fix".into(),
+                status,
+            }]
+        };
+        let open = list(TodoStatus::InProgress);
+        let step = |turn| Event::Usage {
+            turn,
+            input_tokens: 1,
+            cached_input_tokens: 0,
+            output_tokens: 1,
+        };
+        let mut meter = Meter::default();
+        meter.take(&started(), None);
+        for turn in 1..=30 {
+            meter.take(&step(turn), None);
+        }
+        assert_eq!(meter.stale_list(&open), None, "no list was told yet");
+        meter.take(
+            &Event::Todo {
+                turn: 30,
+                items: open.clone(),
+            },
+            None,
+        );
+        for turn in 31..=44 {
+            meter.take(&step(turn), None);
+            // A second call of the same step, and a subagent's, are no step of the session's.
+            meter.take(&step(turn), None);
+            meter.take(
+                &Event::Sub {
+                    depth: 1,
+                    task: None,
+                    event: Box::new(step(turn + 100)),
+                },
+                None,
+            );
+        }
+        assert_eq!(meter.stale_list(&open), None, "fourteen steps");
+        // The next run counts from 1 again, and the list is as old as it was.
+        meter.take(&started(), None);
+        meter.take(&step(1), None);
+        assert_eq!(meter.stale_list(&open), Some(15));
+        assert_eq!(meter.stale_list(&list(TodoStatus::Done)), None, "all done");
+        meter.take(
+            &Event::Todo {
+                turn: 1,
+                items: open.clone(),
+            },
+            None,
+        );
+        assert_eq!(meter.stale_list(&open), None, "told again");
     }
 
     #[test]

@@ -23,97 +23,108 @@ pub const NEWS: &[Entry] = &[
             "`auto` asks far less. What the undo brings back or a build makes again just runs. What neither would \
              bring back is set aside first where it can be, and comes back with the undo as well. A push, a publish, \
              `sudo` and a deletion that is final still ask.",
+            "The task list keeps up by itself: beside the run Glut asks how far the model is and ticks off what is \
+             done. `/budget 2` stops a session before it costs more than that, in money or tokens, and `/copy` puts \
+             the last answer on the clipboard.",
             "Many more of vi's keys (`/vim`): text objects such as `ciw` and `da(`, counts, `.` to do it again, \
              Visual mode, undo and redo step by step.",
             "`⌃X` shows what may follow it, and a command that sets something opens a list when given alone. The \
              panel now opens in a narrow terminal too, and the help is sorted by topic.",
-            "`/projects` gathers a repository's folders and worktrees as one project. A session is open in one place \
-             at a time, so no two terminals write over each other's turns.",
-            "A skill runs by its own name (`/deploy the site`), `/model <provider> <model>` switches both at once, \
-             and `glut mcp add` takes a whole copied line from Claude Code, Codex or Gemini.",
+            "`/projects` gathers a repository's folders and worktrees as one project, and a session is open in one \
+             place at a time. A skill runs by its own name (`/deploy the site`), and `glut mcp add` takes a whole \
+             copied line from Claude Code, Codex or Gemini.",
         ],
         de: &[
             "`auto` fragt viel seltener. Was sich zurückholen lässt oder ein Build neu erzeugt, läuft einfach. Was \
              keins von beiden zurückbrächte, legt Glut vorher beiseite, wo das geht, und es kommt mit dem \
              Rückgängigmachen ebenfalls zurück. Ein Push, eine Veröffentlichung, `sudo` und ein endgültiges Löschen \
              fragen weiterhin.",
+            "Die Aufgabenliste führt sich selbst nach: Glut fragt neben dem Lauf, wie weit das Modell ist, und hakt \
+             Erledigtes ab. `/budget 2` hält eine Session an, bevor sie mehr kostet, in Geld oder Tokens, und `/copy` \
+             legt die letzte Antwort in die Zwischenablage.",
             "Viel mehr Tasten von vi (`/vim`): Textobjekte wie `ciw` und `da(`, Zahlen davor, `.` zum Wiederholen, \
              der Visual-Modus, Rückgängig und Wiederholen Schritt für Schritt.",
             "`⌃X` zeigt, was darauf folgen kann, und ein Befehl, der etwas einstellt, öffnet allein eine Liste. Das \
              Panel geht jetzt auch in einem schmalen Terminal auf, und die Hilfe ist nach Themen sortiert.",
-            "`/projects` fasst Ordner und Worktrees eines Repositorys zu einem Projekt zusammen. Eine Session ist \
-             immer nur an einer Stelle offen, so überschreiben zwei Terminals einander nichts mehr.",
-            "Ein Skill startet mit seinem eigenen Namen (`/deploy the site`), `/model <provider> <model>` wechselt \
-             beides auf einmal, und `glut mcp add` nimmt eine ganze kopierte Zeile von Claude Code, Codex oder \
-             Gemini.",
+            "`/projects` fasst Ordner und Worktrees eines Repositorys zu einem Projekt zusammen, und eine Session ist \
+             immer nur an einer Stelle offen. Ein Skill startet mit seinem eigenen Namen (`/deploy the site`), und \
+             `glut mcp add` nimmt eine ganze kopierte Zeile von Claude Code, Codex oder Gemini.",
         ],
         fr: &[
             "`auto` demande bien moins souvent. Ce que l'annulation ramène ou qu'un build recrée s'exécute sans \
              question. Ce que ni l'un ni l'autre ne ramènerait est d'abord mis de côté quand c'est possible, et \
              revient aussi avec l'annulation. Un push, une publication, `sudo` et une suppression définitive \
              demandent toujours.",
+            "La liste des tâches se tient à jour toute seule : à côté du travail, Glut demande où en est le modèle et \
+             coche ce qui est fait. `/budget 2` arrête une session avant qu'elle ne coûte plus, en argent ou en \
+             tokens, et `/copy` met la dernière réponse dans le presse-papiers.",
             "Beaucoup plus de touches de vi (`/vim`) : objets de texte comme `ciw` et `da(`, compteurs, `.` pour \
              refaire, mode Visual, annuler et rétablir pas à pas.",
             "`⌃X` montre ce qui peut suivre, et une commande de réglage donnée seule ouvre une liste. Le panneau \
              s'ouvre désormais aussi dans un terminal étroit, et l'aide est classée par sujet.",
-            "`/projects` réunit les dossiers et les worktrees d'un dépôt en un seul projet. Une session n'est ouverte \
-             qu'à un endroit à la fois : deux terminaux n'écrasent plus leurs échanges.",
-            "Un skill se lance par son propre nom (`/deploy the site`), `/model <provider> <model>` change les deux \
-             d'un coup, et `glut mcp add` accepte une ligne entière copiée de Claude Code, Codex ou Gemini.",
+            "`/projects` réunit les dossiers et les worktrees d'un dépôt en un seul projet, et une session n'est \
+             ouverte qu'à un endroit à la fois. Un skill se lance par son propre nom (`/deploy the site`), et `glut \
+             mcp add` accepte une ligne entière copiée de Claude Code, Codex ou Gemini.",
         ],
         it: &[
             "`auto` chiede molto meno. Ciò che l'annullamento riporta indietro o che una build ricrea parte senza \
              domande. Ciò che nessuno dei due riporterebbe viene prima messo da parte, se possibile, e torna \
              anch'esso con l'annullamento. Un push, una pubblicazione, `sudo` e una cancellazione definitiva chiedono \
              ancora.",
+            "L'elenco delle attività si aggiorna da solo: accanto al lavoro Glut chiede a che punto è il modello e \
+             spunta ciò che è fatto. `/budget 2` ferma una sessione prima che costi di più, in denaro o in token, e \
+             `/copy` mette l'ultima risposta negli appunti.",
             "Molti più tasti di vi (`/vim`): oggetti di testo come `ciw` e `da(`, numeri davanti, `.` per ripetere, \
              la modalità Visual, annulla e ripristina passo per passo.",
             "`⌃X` mostra che cosa può seguire, e un comando che imposta qualcosa, dato da solo, apre un elenco. Il \
              pannello ora si apre anche in un terminale stretto e l'aiuto è ordinato per argomento.",
-            "`/projects` riunisce le cartelle e i worktree di un repository in un solo progetto. Una sessione è \
-             aperta in un posto solo alla volta: due terminali non si sovrascrivono più.",
-            "Una skill parte con il proprio nome (`/deploy the site`), `/model <provider> <model>` cambia entrambi in \
-             una volta, e `glut mcp add` accetta un'intera riga copiata da Claude Code, Codex o Gemini.",
+            "`/projects` riunisce le cartelle e i worktree di un repository in un solo progetto, e una sessione è \
+             aperta in un posto solo alla volta. Una skill parte con il proprio nome (`/deploy the site`), e `glut \
+             mcp add` accetta un'intera riga copiata da Claude Code, Codex o Gemini.",
         ],
         es: &[
             "`auto` pregunta mucho menos. Lo que el deshacer recupera o un build vuelve a crear se ejecuta sin más. \
              Lo que ninguno de los dos devolvería se aparta antes, si se puede, y también vuelve al deshacer. Un \
              push, una publicación, `sudo` y un borrado definitivo siguen preguntando.",
+            "La lista de tareas se mantiene al día sola: junto al trabajo, Glut pregunta por dónde va el modelo y \
+             marca lo que está hecho. `/budget 2` detiene una sesión antes de que cueste más, en dinero o en tokens, \
+             y `/copy` pone la última respuesta en el portapapeles.",
             "Muchas más teclas de vi (`/vim`): objetos de texto como `ciw` y `da(`, números delante, `.` para \
              repetir, el modo Visual, y deshacer y rehacer paso a paso.",
             "`⌃X` muestra qué puede seguirle, y un comando que ajusta algo abre una lista si va solo. El panel se \
              abre ahora también en un terminal estrecho y la ayuda está ordenada por temas.",
-            "`/projects` reúne las carpetas y los worktrees de un repositorio en un solo proyecto. Una sesión está \
-             abierta en un solo lugar a la vez, así dos terminales ya no se sobrescriben.",
-            "Un skill se inicia con su propio nombre (`/deploy the site`), `/model <provider> <model>` cambia ambos a \
-             la vez, y `glut mcp add` acepta una línea entera copiada de Claude Code, Codex o Gemini.",
+            "`/projects` reúne las carpetas y los worktrees de un repositorio en un solo proyecto, y una sesión está \
+             abierta en un solo lugar a la vez. Un skill se inicia con su propio nombre (`/deploy the site`), y `glut \
+             mcp add` acepta una línea entera copiada de Claude Code, Codex o Gemini.",
         ],
         zh: &[
             "`auto` 的询问大幅减少。可以撤销的，或构建能重新生成的，直接运行。两者都无法恢复的内容会尽可能先另存，撤销时同样会回来。推送、发布、`sudo` 和无法挽回的删除仍会询问。",
+            "任务列表会自动跟进：Glut 在运行的同时询问模型进展到哪里，并勾掉已完成的项目。`/budget 2` 会在会话花费超过该限额之前停下，可按金额或 token 设定；`/copy` 把最后一次回答放进剪贴板。",
             "支持更多 vi 按键（`/vim`）：`ciw`、`da(` 等文本对象，数字前缀，用 `.` 重复，Visual 模式，以及逐步撤销和重做。",
             "`⌃X` 会显示接下来可按的键；用于设置的命令单独输入时会打开列表。面板现在在较窄的终端里也能打开，帮助按类别排列。",
-            "`/projects` 把同一仓库的文件夹和工作树归为一个项目。一个会话同一时间只在一处打开，两个终端不会再互相覆盖。",
-            "技能可以直接用自己的名字启动（`/deploy the site`），`/model <provider> <model>` 一次切换两者，`glut mcp add` 可接受从 Claude Code、Codex 或 Gemini 复制的整行命令。",
+            "`/projects` 把同一仓库的文件夹和工作树归为一个项目，一个会话同一时间只在一处打开。技能可以直接用自己的名字启动（`/deploy the site`），`glut mcp add` 可接受从 Claude Code、Codex 或 Gemini 复制的整行命令。",
         ],
         ja: &[
             "`auto` の確認が大幅に減りました。元に戻せるものや、ビルドで作り直せるものは、そのまま実行します。どちらでも戻らないものは、可能なかぎり先に退避し、元に戻す操作で一緒に戻ります。プッシュ、公開、`sudo`、取り返しのつかない削除は、これまでどおり確認します。",
+            "タスク一覧が自動で進むようになりました。Glut が作業と並行してモデルに進み具合をたずね、終わった項目にチェックを付けます。`/budget 2` はセッションがその金額（またはトークン数）を超える前に止め、`/copy` は最後の回答をクリップボードに入れます。",
             "vi のキーが大幅に増えました（`/vim`）。`ciw` や `da(` などのテキストオブジェクト、回数指定、`.` での繰り返し、Visual モード、1 段階ずつの取り消しとやり直しが使えます。",
             "`⌃X` を押すと、続けて押せるキーが表示されます。設定のコマンドは、単独で入力すると一覧が開きます。パネルは幅の狭いターミナルでも開き、ヘルプはトピック別に並びます。",
-            "`/projects` は、同じリポジトリのフォルダーとワークツリーを 1 つのプロジェクトにまとめます。セッションは一度に 1 か所でだけ開くので、2 つのターミナルが互いに上書きすることはなくなりました。",
-            "スキルを自分の名前で起動でき（`/deploy the site`）、`/model <provider> <model>` で両方を一度に切り替えられます。`glut mcp add` は、Claude Code、Codex、Gemini からコピーした行をそのまま受け取ります。",
+            "`/projects` は、同じリポジトリのフォルダーとワークツリーを 1 つのプロジェクトにまとめ、セッションは一度に 1 か所でだけ開きます。スキルは自分の名前で起動でき（`/deploy the site`）、`glut mcp add` は、Claude Code、Codex、Gemini からコピーした行をそのまま受け取ります。",
         ],
         pt: &[
             "O `auto` pergunta muito menos. O que o desfazer traz de volta ou um build recria simplesmente roda. O \
              que nenhum dos dois recuperaria é guardado antes, quando possível, e também volta ao desfazer. Um push, \
              uma publicação, `sudo` e uma exclusão definitiva continuam perguntando.",
+            "A lista de tarefas se mantém em dia sozinha: ao lado do trabalho, o Glut pergunta em que ponto o modelo \
+             está e marca o que está feito. `/budget 2` para uma sessão antes que ela custe mais, em dinheiro ou em \
+             tokens, e `/copy` põe a última resposta na área de transferência.",
             "Muito mais teclas do vi (`/vim`): objetos de texto como `ciw` e `da(`, números na frente, `.` para \
              repetir, o modo Visual, e desfazer e refazer passo a passo.",
             "`⌃X` mostra o que pode vir depois, e um comando que ajusta algo abre uma lista quando dado sozinho. O \
              painel agora abre também em um terminal estreito, e a ajuda está ordenada por tema.",
-            "`/projects` reúne as pastas e os worktrees de um repositório em um só projeto. Uma sessão fica aberta em \
-             um lugar de cada vez, então dois terminais não se sobrescrevem mais.",
-            "Uma skill começa pelo próprio nome (`/deploy the site`), `/model <provider> <model>` troca os dois de \
-             uma vez, e `glut mcp add` aceita uma linha inteira copiada do Claude Code, Codex ou Gemini.",
+            "`/projects` reúne as pastas e os worktrees de um repositório em um só projeto, e uma sessão fica aberta \
+             em um lugar de cada vez. Uma skill começa pelo próprio nome (`/deploy the site`), e `glut mcp add` \
+             aceita uma linha inteira copiada do Claude Code, Codex ou Gemini.",
         ],
     },
     Entry {

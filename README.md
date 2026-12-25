@@ -54,15 +54,17 @@ each other, plans that run while you sleep, and your editor at hand.
   (`ls`, `grep`, `git status` …) runs at once; `git push`, `sudo` and a command that would delete something for
   good always ask. "Always allow" means the scope *you* pick: this exact command, `git status *`, or `git *`.
 - **Any model, honestly priced.** Two dozen providers out of the box, keys in the macOS Keychain and bound to their
-  host. The footer shows tokens, cache hits and cost as they happen; budgets stop a run before it overspends.
+  host. The footer shows tokens, cache hits and cost as they happen; `/budget 2` stops a session before it costs
+  more than that.
 - **Several agents at once.** Up to seven panes, agents in the background, agents that message each other — within one
   window and across Glut windows — without ever lending each other rights.
 - **An arena for models.** The same task on two to four models, blind by default, each in a confined copy of your
   repository; compare time, cost, tokens and diffs, take the winner. A test bench of fixed tasks scores models over
   repeated runs.
-- **Built for long work.** It compacts its own context ahead of time, never cuts a tool's output (the whole stays in
-  a store the model can page through), snapshots your files before every change (`/steps` puts them back, `/rewind`
-  the conversation with them), and resumes a run that was lost midway.
+- **Built for long work.** The task list beside the conversation keeps up by itself: Glut asks beside the run how far
+  the model is, and ticks off what is done. It compacts its own context ahead of time, never cuts a tool's output (the
+  whole stays in a store the model can page through), snapshots your files before every change (`/steps` puts them
+  back, `/rewind` the conversation with them), and resumes a run that was lost midway.
 - **Plugins in WebAssembly.** Tools for the model that run in a sandbox of their own and reach your project only
   through the gate and the OS sandbox, with the rights you grant them: `glut plugin add owner/repo` shows what a
   plugin asks for first. The first one, [test-summary](https://github.com/axiomata-labs/glut-test-summary), runs your

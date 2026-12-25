@@ -7,11 +7,9 @@ use std::sync::Arc;
 
 use glut_app::finder::{self, Corpus, Hit};
 use gpui_kit::*;
+use schimmer::parts::Shelf;
 
 use super::{Asked, SessionsPanel};
-
-/// How many sessions Page Up and Page Down go at once, as in the list itself.
-const PAGE_ROWS: usize = 10;
 
 /// The search as it stands.
 #[derive(Default)]
@@ -146,18 +144,18 @@ impl SessionsPanel {
         };
     }
 
-    /// A key in the search's field, and whether it was the list's: ↑ and ↓ go through what was found, Enter opens the
-    /// one they are on at the words, Escape empties the field.
+    /// A key in the search's field, and whether it was the list's: the arrows and the page keys go through what was
+    /// found, Enter opens the one they are on at the words, Escape empties the field.
     pub fn key_of_search(
         &mut self,
-        key: &str,
+        key: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.search.read(cx).value().is_empty() {
             return false;
         }
-        match key {
+        match key.key.as_str() {
             "escape" => self
                 .search
                 .update(cx, |field, cx| field.set_value("", window, cx)),
@@ -172,20 +170,11 @@ impl SessionsPanel {
                     });
                 }
             }
+            // The list's own keys even where nothing was found: they never go through the messages sent meanwhile.
             "up" | "down" | "pageup" | "pagedown" => {
-                let lit = self.lit.as_ref();
-                let at = self.walk.iter().position(|(_, id)| Some(id) == lit);
-                let to = match at {
-                    Some(at) => match key {
-                        "up" => at.saturating_sub(1),
-                        "pageup" => at.saturating_sub(PAGE_ROWS),
-                        "down" => at + 1,
-                        _ => at + PAGE_ROWS,
-                    },
-                    None => 0,
-                };
-                let to = to.min(self.walk.len().saturating_sub(1));
-                self.lit = self.walk.get(to).map(|(_, id)| id.clone());
+                let rows: Vec<SharedString> = self.walk.iter().map(|(_, id)| id.into()).collect();
+                let lit = self.lit.as_ref().map(SharedString::from);
+                self.lit = Shelf::ring_after(&rows, lit.as_ref(), key).map(String::from);
             }
             _ => return false,
         }

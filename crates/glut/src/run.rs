@@ -112,6 +112,20 @@ fn only_reads(call: &ToolCall) -> bool {
 /// more often for it.
 const REMIND_AFTER_STEPS: u32 = 6;
 
+/// Changes of files without a word on the list after which Glut asks beside the run how it stands, whatever steps they
+/// took: a model that bundles its calls writes half its work in two steps, and the owner sees a list stand still.
+const MANY_CHANGES: u32 = 8;
+
+/// The fewest steps between Glut's reminder, or its last question beside the run, and the next one.
+const SOONEST_ASKED: u32 = 2;
+
+/// The room for the answer how the list stands: a line of numbers, and what a model thinks before it.
+const STANDING_TOKENS: u32 = 4_000;
+
+/// Answers in a row nobody can read after which Glut stops asking how the list stands: one may be a slip, two are the
+/// model's way.
+const UNREAD_MOST: u32 = 2;
+
 /// Tool calls a run makes without writing any task list before Glut asks its model for one, once (T80): a short
 /// answer of a read or two is left alone, a longer piece of work gets its list before the work, not after it.
 const ASK_FOR_LIST_AFTER: u32 = 5;
@@ -122,6 +136,9 @@ enum Pressing {
     None,
     /// Reminded by a note on a result, in this step.
     Reminded(u32),
+    /// Asked beside the run how the list stands, in this step: again every [`REMIND_AFTER_STEPS`] steps, or after
+    /// [`MANY_CHANGES`], until the model writes its list itself.
+    Asked(u32),
     /// Pressed in a message of its own: quiet from here.
     Pressed,
 }
@@ -491,13 +508,16 @@ async fn run_inner<M: ChatModel>(
         compacted_at: None,
         compacted_size: None,
         prepared: None,
+        standing: None,
         compactions: 0,
         sibling,
         read_at: HashMap::new(),
         paid_usd: 0.0,
         since_todo: 0,
+        changes: 0,
         todo_step: 0,
         pressing: Pressing::None,
+        unread: 0,
         reminded_at: 0,
         list_settled: false,
         updating_todos: false,
@@ -897,6 +917,8 @@ struct Loop<'a, M: ChatModel> {
     compacted_size: Option<u64>,
     /// T63: the summary being made beside the run, ahead of the threshold.
     prepared: Option<Prepared<'a>>,
+    /// The question how the task list stands, asked beside the run while the model leaves it behind.
+    standing: Option<Standing<'a>>,
     /// How many compactions the run made: a summary prepared before one of them no longer fits.
     compactions: u32,
     /// A subagent run beside others (TUI T40): the batch it shares a budget, the paths' locks and their writes with.
@@ -907,11 +929,16 @@ struct Loop<'a, M: ChatModel> {
     paid_usd: f64,
     /// Tool calls answered since the last `todo_write` (T80): the count before the request for a list.
     since_todo: u32,
+    /// Calls that change a file since the last `todo_write` or Glut's last question beside the run.
+    changes: u32,
     /// The step of the last `todo_write`, 0 before any (T81): the reminder's count is in steps from it.
     todo_step: u32,
     /// How far Glut went to have the list kept since its last `todo_write` (T81): reminded once by a note on a
-    /// result, then pressed once in a message of its own, then quiet for the rest of the run.
+    /// result, then asked beside the run how it stands, again and again. Where the answers cannot be read, with a
+    /// model that answers one call at a time, and in a subagent, whose list nobody watches: pressed once in a message of its own, then quiet for the rest of the run.
     pressing: Pressing,
+    /// How many answers in a row about the list could not be read: at [`UNREAD_MOST`] Glut asks no more.
+    unread: u32,
     /// The step Glut last reminded the model of its list in, and whether the step under way sends `todo_write`
     /// itself: one reminder a step at most, none to a step that updates the list anyway (MiMo, a reminder thrice in
     /// one batch of sixteen calls, sent the same batch again and again).
@@ -978,10 +1005,10 @@ pub fn compact_from(window: u32, max_output_tokens: Option<u32>) -> u64 {
     window - reserve - output
 }
 
-/// The summary call under way beside the run (T63).
-type Summarising<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<compact::Compacted, HarnessError>> + Send + 'a>,
->;
+/// A model call under way beside the run. In a mutex only so the run stays shareable between threads (a future is
+/// not); polled through `get_mut`, never locked.
+type Beside<'a, T> =
+    std::sync::Mutex<std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>>;
 
 /// A summary made beside the run ahead of the threshold (T63): the conversation as it was then, summarised while the
 /// run goes on. Put in at the threshold with what came since appended whole.
@@ -990,30 +1017,64 @@ struct Prepared<'a> {
     base: usize,
     /// The run's compactions then: one made since leaves this one stale.
     compactions: u32,
-    /// In a mutex only so the run stays shareable between threads (a future is not); polled through `get_mut`,
-    /// never locked.
-    work: std::sync::Mutex<Summarising<'a>>,
+    work: Beside<'a, Result<compact::Compacted, HarnessError>>,
     done: Option<Result<compact::Compacted, HarnessError>>,
 }
 
-/// `work`, with the summary being prepared beside it moved on as long as it runs (T63): the run never waits for it.
-async fn beside<T>(
-    prepared: &mut Option<Prepared<'_>>,
-    work: impl std::future::Future<Output = T>,
-) -> T {
+/// How the task list stands, asked beside the run: a model deep in its work leaves the list behind whatever Glut
+/// writes under its results, and a word of its own would pull it off that work. The same conversation goes out once
+/// more with the question at its end — the provider's cache holds the rest —, and neither enters the conversation.
+struct Standing<'a> {
+    /// The step it was asked after: a list the model wrote later is newer than the answer.
+    turn: u32,
+    /// The list it was asked about.
+    items: Vec<planning::TodoItem>,
+    work: Beside<'a, Result<crate::model::Reply, HarnessError>>,
+    done: Option<Result<crate::model::Reply, HarnessError>>,
+}
+
+/// What goes on beside the run, moved out of it while it works.
+struct Aside<'a> {
+    prepared: Option<Prepared<'a>>,
+    standing: Option<Standing<'a>>,
+}
+
+/// What `work` comes to; never, without any.
+async fn finished<T>(work: Option<&mut Beside<'_, T>>) -> T {
+    match work {
+        Some(work) => {
+            work.get_mut()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .await
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// `work`, with what goes on beside it moved on as long as it runs — a summary being prepared (T63), the question how
+/// the task list stands: the run never waits for either.
+async fn beside<T>(aside: &mut Aside<'_>, work: impl std::future::Future<Output = T>) -> T {
     let mut work = std::pin::pin!(work);
     loop {
-        match prepared.as_mut().filter(|prepared| prepared.done.is_none()) {
-            // The run's own work first: the summary moves on while it waits, never ahead of it.
-            Some(prepared) => tokio::select! {
-                biased;
-                out = &mut work => return out,
-                done = prepared
-                    .work
-                    .get_mut()
-                    .unwrap_or_else(|poison| poison.into_inner()) => prepared.done = Some(done),
-            },
-            None => return work.await,
+        let summary = aside.prepared.as_mut().filter(|it| it.done.is_none());
+        let standing = aside.standing.as_mut().filter(|it| it.done.is_none());
+        if summary.is_none() && standing.is_none() {
+            return work.await;
+        }
+        // The run's own work first: the others move on while it waits, never ahead of it.
+        tokio::select! {
+            biased;
+            out = &mut work => return out,
+            done = finished(summary.map(|it| &mut it.work)) => {
+                if let Some(it) = &mut aside.prepared {
+                    it.done = Some(done);
+                }
+            }
+            done = finished(standing.map(|it| &mut it.work)) => {
+                if let Some(it) = &mut aside.standing {
+                    it.done = Some(done);
+                }
+            }
         }
     }
 }
@@ -1372,16 +1433,16 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 sink.emit(Event::Error { message: why });
                 return FinishReason::Budget;
             }
-            self.press_for_list(sink);
+            self.follow_the_list(sink);
             self.turns += 1;
             self.take_steering(sink);
             if let Err(ending) = self.compact_if_full(sink).await {
                 return ending;
             }
             let specs = self.offer.specs.clone();
-            let mut prepared = self.prepared.take();
-            let asked = beside(&mut prepared, self.ask(&specs, sink)).await;
-            self.restore_prepared(prepared, sink);
+            let mut aside = self.take_aside();
+            let asked = beside(&mut aside, self.ask(&specs, sink)).await;
+            self.restore_aside(aside, sink);
             let calls = match asked {
                 Ok(calls) => calls,
                 Err(ending) => return ending,
@@ -1412,9 +1473,9 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                     Err(ending) => Err(ending),
                 }
             } else {
-                let mut prepared = self.prepared.take();
-                let ran = beside(&mut prepared, self.run_calls(calls, sink)).await;
-                self.restore_prepared(prepared, sink);
+                let mut aside = self.take_aside();
+                let ran = beside(&mut aside, self.run_calls(calls, sink)).await;
+                self.restore_aside(aside, sink);
                 self.count_judge(sink);
                 ran
             };
@@ -1731,6 +1792,26 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             base: prepared.base,
             replaced: compacted.replaced,
         })
+    }
+
+    /// What goes on beside the run, moved out of it for [`beside`].
+    fn take_aside(&mut self) -> Aside<'a> {
+        Aside {
+            prepared: self.prepared.take(),
+            standing: self.standing.take(),
+        }
+    }
+
+    /// What [`Self::take_aside`] moved out, back in the run: a summary to be put in at its time, an answer about the
+    /// task list at once.
+    fn restore_aside(&mut self, aside: Aside<'a>, sink: &mut dyn EventSink) {
+        self.restore_prepared(aside.prepared, sink);
+        if let Some(mut standing) = aside.standing {
+            match standing.done.take() {
+                Some(done) => self.take_standing(standing.turn, &standing.items, done, sink),
+                None => self.standing = Some(standing),
+            }
+        }
     }
 
     /// Puts the summary moved out for [`beside`] back — unless a compaction came meanwhile (the provider's "too long",
@@ -2738,12 +2819,17 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         }
         if name == planning::TODO {
             self.since_todo = 0;
+            self.changes = 0;
             self.todo_step = self.turns;
             self.pressing = Pressing::None;
+            self.unread = 0;
             self.list_settled = true;
             return output;
         }
         self.since_todo += 1;
+        if matches!(name, "write_file" | "edit_file") {
+            self.changes += 1;
+        }
         if !self.config.todos
             || !self.config.remind
             || self.updating_todos
@@ -2775,13 +2861,22 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             .is_some_and(|gate| gate.mode() == Mode::Plan)
     }
 
-    /// Glut's second word on a list left unchanged (T81): when [`REMIND_AFTER_STEPS`] more steps passed after the
-    /// reminder without `todo_write`, a message of its own before the next model call — a weaker model reads a note
-    /// at the end of a tool's output as output and passes over it. Once; after it Glut is quiet for the run, and the
-    /// end still asks about items left open.
-    fn press_for_list(&mut self, sink: &mut dyn EventSink) {
-        let Pressing::Reminded(at) = self.pressing else {
-            return;
+    /// What Glut does about a list left unchanged once its reminder went unheeded, or many files changed without a
+    /// word on it: it asks beside the run how the list stands and keeps it itself, every so many steps, until the
+    /// model writes it again. The run goes on undisturbed meanwhile.
+    fn follow_the_list(&mut self, sink: &mut dyn EventSink) {
+        let unread = self.unread >= UNREAD_MOST;
+        let beside = self.depth == 0 && !unread && !self.model.one_at_a_time();
+        let many = beside && self.changes >= MANY_CHANGES;
+        let since = |at: u32| self.turns.saturating_sub(at);
+        let due = match self.pressing {
+            Pressing::None => many,
+            // A question in the conversation needs more patience than one beside it.
+            Pressing::Reminded(at) if beside => since(at) >= SOONEST_ASKED,
+            Pressing::Reminded(at) | Pressing::Asked(at) => {
+                unread || since(at) >= REMIND_AFTER_STEPS || many && since(at) >= SOONEST_ASKED
+            }
+            Pressing::Pressed => false,
         };
         // Only right behind a step's results: never after the end's question or a Stop hook's word, which speak
         // already, and never in Plan mode, whose plan goes to the owner by `exit_plan`.
@@ -2790,10 +2885,79 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             || !behind_results
             || self.in_plan_mode()
             || !planning::open(&self.todos)
-            || self.turns.saturating_sub(at) < REMIND_AFTER_STEPS
+            || !due
         {
             return;
         }
+        if !beside {
+            return self.press_for_list(sink);
+        }
+        // One question at a time: a slow model is not asked again while it still answers.
+        if self.standing.is_none() && planning::worth_asking(&self.todos) {
+            self.pressing = Pressing::Asked(self.turns);
+            self.changes = 0;
+            self.ask_how_it_stands();
+        }
+    }
+
+    /// Asks beside the run how the task list stands: what the next model call sends, with the question at the end of
+    /// the last result. Not in a message of its own: behind a newer prompt the model's thinking of this turn is left
+    /// out (`model::api_messages`), and everything since the owner's message would be read anew, uncached, each time.
+    fn ask_how_it_stands(&mut self) {
+        let model = self.model;
+        let sees = self.config.sees_images;
+        let specs = self.offer.specs.clone();
+        let mut messages = self.messages.clone();
+        let Some(result) = messages.last_mut().and_then(|last| last.content.as_mut()) else {
+            return;
+        };
+        result.push_str("\n\n");
+        result.push_str(&planning::standing_question(&self.todos));
+        self.standing = Some(Standing {
+            turn: self.turns,
+            items: self.todos.clone(),
+            work: std::sync::Mutex::new(Box::pin(async move {
+                let sent = sendable(&messages, sees);
+                model.complete(&sent, &specs, Some(STANDING_TOKENS)).await
+            })),
+            done: None,
+        });
+    }
+
+    /// The answer how the list of `items` stood after step `turn`: kept and told as `todo_write` is, unless the model
+    /// wrote its list since. A call that failed is let go: the next one comes soon. Where nobody can read the answers,
+    /// Glut presses once as before.
+    fn take_standing(
+        &mut self,
+        turn: u32,
+        items: &[planning::TodoItem],
+        done: Result<crate::model::Reply, HarnessError>,
+        sink: &mut dyn EventSink,
+    ) {
+        let Ok(reply) = done else {
+            return;
+        };
+        self.count_summary(reply.usage, sink);
+        if self.todo_step > turn {
+            return;
+        }
+        match planning::as_it_stands(items, &reply.message) {
+            Some(items) => {
+                self.unread = 0;
+                sink.emit(Event::Todo {
+                    turn,
+                    items: items.clone(),
+                });
+                self.todos = items;
+            }
+            None => self.unread += 1,
+        }
+    }
+
+    /// Glut's second word on a list left unchanged (T81): a message of its own before the next model call — a weaker
+    /// model reads a note at the end of a tool's output as output and passes over it. Once; after it Glut is quiet
+    /// for the run, and the end still asks about items left open.
+    fn press_for_list(&mut self, sink: &mut dyn EventSink) {
         self.pressing = Pressing::Pressed;
         sink.emit(Event::Nudged {
             turn: self.turns,
@@ -6498,23 +6662,264 @@ mod tests {
         }
     }
 
-    /// T81: a list left unchanged is reminded of after six steps, by the item in progress; unheeded, six steps later
-    /// Glut presses in a message of its own, once — then it is quiet, and only the end asks about the open item.
-    #[tokio::test]
-    async fn an_unchanged_list_is_reminded_of_then_pressed_for_then_left_alone() {
-        let mut replies = echoes(20);
-        replies.push(Ok(text("stopped")));
-        let model = Script::new(replies);
+    /// A model deep in its work: it plays its replies in order as [`Script`] does, never at once, and answers Glut's
+    /// question beside the run, how its list stands, from `answers`.
+    struct Worker {
+        script: Script,
+        answers: Mutex<Vec<Result<Reply, HarnessError>>>,
+        /// The conversations and tools the question came with.
+        asked: Mutex<Vec<(Vec<Message>, Vec<String>)>>,
+        /// How many of its own steps the model is through before it answers the question.
+        slow_until: usize,
+        /// It answers one call at a time.
+        alone: bool,
+    }
+
+    impl Worker {
+        fn new(steps: usize, answers: Vec<Result<Reply, HarnessError>>) -> Self {
+            let mut replies = echoes(steps);
+            // The answer after the end's question: the run ends there.
+            replies.push(Ok(text("stopped")));
+            Worker {
+                script: Script::new(replies),
+                answers: Mutex::new(answers),
+                asked: Mutex::new(Vec::new()),
+                slow_until: 0,
+                alone: false,
+            }
+        }
+
+        fn steps_begun(&self) -> usize {
+            self.script.seen.lock().unwrap().len()
+        }
+    }
+
+    impl ChatModel for Worker {
+        async fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[ToolSpec],
+            max: Option<u32>,
+        ) -> Result<Reply, HarnessError> {
+            let last = messages.last().and_then(|m| m.content.as_deref());
+            if last.is_some_and(|text| text.contains(crate::planning::STANDING)) {
+                let offered = tools.iter().map(|spec| spec.name.clone()).collect();
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push((messages.to_vec(), offered));
+                while self.steps_begun() < self.slow_until {
+                    tokio::task::yield_now().await;
+                }
+                return self.answers.lock().unwrap().remove(0);
+            }
+            let reply = self.script.complete(messages, tools, max).await;
+            // A real call takes its time, and what goes on beside the run moves on in it.
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            reply
+        }
+
+        fn name(&self) -> &str {
+            "worker"
+        }
+
+        fn one_at_a_time(&self) -> bool {
+            self.alone
+        }
+    }
+
+    /// A run that goes on with three items, the first in progress.
+    fn three_items() -> RunConfig {
+        let item = |text: &str, status| crate::planning::TodoItem {
+            text: text.into(),
+            status,
+        };
+        RunConfig {
+            todo_list: vec![
+                item("read", crate::planning::TodoStatus::InProgress),
+                item("fix", crate::planning::TodoStatus::Pending),
+                item("test", crate::planning::TodoStatus::Pending),
+            ],
+            ..RunConfig::new("/w")
+        }
+    }
+
+    /// The lists a run told, each with its step: `x` done, `>` in progress, `_` open.
+    fn lists(events: &[Event]) -> Vec<(u32, String)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Todo { turn, items } => Some((
+                    *turn,
+                    items
+                        .iter()
+                        .map(|item| match item.status {
+                            crate::planning::TodoStatus::Done => 'x',
+                            crate::planning::TodoStatus::InProgress => '>',
+                            crate::planning::TodoStatus::Pending => '_',
+                        })
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn worked(config: &RunConfig, model: &Worker) -> Vec<Event> {
         let mut events = Vec::new();
         run(
-            &open_list(),
-            &model,
+            config,
+            model,
             &toolbox(),
             "go on",
             &mut events,
             &Cancel::new(),
         )
         .await;
+        events
+    }
+
+    /// A list the model leaves behind after the reminder is kept by Glut: it asks beside the run how the list stands,
+    /// two steps after the reminder and then every six, and neither the question nor the answer enters the conversation.
+    #[tokio::test]
+    async fn a_list_left_behind_is_kept_by_a_question_beside_the_run() {
+        let model = Worker::new(
+            21,
+            vec![
+                Ok(text("done: 1; begun: 2")),
+                Err(HarnessError::Transport("busy".into())),
+                Ok(text("Here is how it stands:\n**done: 1, 2; begun: 3**")),
+            ],
+        );
+        let events = worked(&three_items(), &model).await;
+        assert_eq!(
+            lists(&events),
+            [(8, "x>_".to_owned()), (20, "xx>".to_owned())],
+            "a call that failed changes nothing, the next one comes six steps on"
+        );
+        assert_eq!(
+            nudges(&events),
+            [NudgeKind::Reminder, NudgeKind::OpenItems],
+            "never pressed: the work goes on undisturbed"
+        );
+        let asked = model.asked.lock().unwrap();
+        let seen = model.script.seen.lock().unwrap();
+        // What the ninth call sends but for the question at its end, the same tools: the provider's cache holds it.
+        let (question, tools) = &asked[0];
+        let (last, before) = question.split_last().unwrap();
+        assert_eq!(before, &seen[8][..seen[8].len() - 1]);
+        assert_eq!(last.role, Role::Tool, "no prompt of its own");
+        let result = seen[8].last().unwrap().content.as_deref().unwrap();
+        assert!(last.content.as_deref().unwrap().starts_with(result));
+        assert_eq!(tools, &model.script.offered.lock().unwrap()[8]);
+        let listed = question.last().unwrap().content.as_deref().unwrap();
+        assert!(listed.contains("\n1. read\n2. fix\n3. test\n"), "{listed}");
+        assert!(
+            asked[1]
+                .0
+                .last()
+                .unwrap()
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("\n1. read (done)\n2. fix\n3. test\n"),
+            "the next question starts from what the last one found"
+        );
+        for message in seen.iter().flatten() {
+            let text = message.content.as_deref().unwrap_or_default();
+            assert!(!text.contains(crate::planning::STANDING), "{text}");
+            assert!(!text.contains("begun: 2"), "{text}");
+        }
+    }
+
+    /// Steps of `each` changes at once, as a model that bundles its work sends them.
+    fn bundles(steps: usize, each: usize) -> Vec<Result<Reply, HarnessError>> {
+        (0..steps)
+            .map(|step| {
+                let ids: Vec<(String, String)> = (0..each)
+                    .map(|at| {
+                        let path = format!(r#"{{"path":"{step}-{at}.rs"}}"#);
+                        (format!("b{step}-{at}"), path)
+                    })
+                    .collect();
+                let sent: Vec<(&str, &str, &str)> = ids
+                    .iter()
+                    .map(|(id, arguments)| (id.as_str(), "edit_file", arguments.as_str()))
+                    .collect();
+                Ok(calls(&sent))
+            })
+            .collect()
+    }
+
+    /// Seen in a session: thirty changes in eight steps, and the list stood still. Many changes ask at once, not the
+    /// steps they took; several items begun show as such.
+    #[tokio::test]
+    async fn many_changes_ask_how_the_list_stands_before_the_steps_do() {
+        let answers = ["done: ; begun: 1, 2", "done: 1; begun: 2, 3"];
+        let mut model = Worker::new(0, answers.map(|answer| Ok(text(answer))).into());
+        let play = |model: &mut Worker| {
+            let mut replies = bundles(4, 5);
+            replies.extend([Ok(text("done")), Ok(text("stopped"))]);
+            *model.script.replies.lock().unwrap() = replies;
+        };
+        play(&mut model);
+        let events = worked(&three_items(), &model).await;
+        assert_eq!(
+            lists(&events),
+            [(2, ">>_".to_owned()), (4, "x>>".to_owned())]
+        );
+        assert_eq!(nudges(&events), [NudgeKind::OpenItems], "nor reminded");
+
+        // One that answers a call at a time is not held up sooner for it.
+        let mut model = Worker::new(0, Vec::new());
+        model.alone = true;
+        play(&mut model);
+        let events = worked(&three_items(), &model).await;
+        assert!(model.asked.lock().unwrap().is_empty());
+        assert_eq!(nudges(&events), [NudgeKind::OpenItems]);
+    }
+
+    /// What the question beside the run used counts as the run's own; the last open item, once under way, is asked about
+    /// no more, for nothing could come of it.
+    #[tokio::test]
+    async fn a_question_beside_the_run_counts_as_its_own_and_stops_at_the_last_item() {
+        let mut answer = text("done: 1, 2; begun: 3");
+        answer.usage = crate::model::Usage {
+            input_tokens: 1_000,
+            cached_input_tokens: 900,
+            output_tokens: 7,
+        };
+        let model = Worker::new(30, vec![Ok(answer)]);
+        let events = worked(&three_items(), &model).await;
+        assert_eq!(model.asked.lock().unwrap().len(), 1);
+        assert_eq!(lists(&events), [(8, "xx>".to_owned())]);
+        let counted = events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Usage {
+                    input_tokens: 1_000,
+                    output_tokens: 7,
+                    ..
+                }
+            )
+        });
+        assert!(counted, "told as a call's usage");
+        let whole = events.iter().rev().find_map(|event| match event {
+            Event::Finished { usage, .. } => Some(*usage),
+            _ => None,
+        });
+        assert!(whole.is_some_and(|usage| usage.input_tokens >= 1_000));
+    }
+
+    /// A model on the owner's own machine answers one call at a time: a question beside the run would hold the run up.
+    #[tokio::test]
+    async fn a_model_that_answers_one_call_at_a_time_is_pressed_not_asked_beside_its_work() {
+        let mut model = Worker::new(20, Vec::new());
+        model.alone = true;
+        let events = worked(&three_items(), &model).await;
+        assert!(model.asked.lock().unwrap().is_empty());
         assert_eq!(
             nudges(&events),
             [
@@ -6523,7 +6928,116 @@ mod tests {
                 NudgeKind::OpenItems
             ]
         );
-        let seen = model.seen.lock().unwrap();
+    }
+
+    /// Nobody watches a subagent's list: it is pressed for in the subagent's own conversation, and costs no question.
+    #[tokio::test]
+    async fn a_subagent_is_pressed_for_its_list_not_asked_beside_its_work() {
+        let model = Worker::new(0, Vec::new());
+        {
+            let mut replies = model.script.replies.lock().unwrap();
+            replies.clear();
+            replies.push(Ok(calls(&[(
+                "s",
+                "task",
+                r#"{"description":"d","prompt":"look"}"#,
+            )])));
+            replies.push(Ok(calls(&[(
+                "t",
+                crate::planning::TODO,
+                r#"{"items":[{"text":"read","status":"in_progress"},{"text":"fix","status":"pending"}]}"#,
+            )])));
+            replies.extend(echoes(14));
+            replies.extend((0..3).map(|_| Ok(text("done"))));
+        }
+        let events = worked(&RunConfig::new("/w"), &model).await;
+        let of_the_subagent: Vec<NudgeKind> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Sub { event, .. } => match &**event {
+                    Event::Nudged { kind, .. } => Some(*kind),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(
+            of_the_subagent.starts_with(&[NudgeKind::Reminder, NudgeKind::Pressed]),
+            "{of_the_subagent:?}"
+        );
+        assert!(model.asked.lock().unwrap().is_empty());
+    }
+
+    /// In Plan mode the plan goes to the owner by `exit_plan`: no question about the list goes out.
+    #[tokio::test]
+    async fn in_plan_mode_nobody_is_asked_how_the_list_stands() {
+        use crate::permissions::{Gate, Mode, Nobody, RuleSet};
+        let model = Worker::new(20, Vec::new());
+        let mut tools = toolbox();
+        tools.set_gate(Arc::new(Gate::new(
+            RuleSet::default(),
+            Mode::Plan,
+            Arc::new(Nobody),
+        )));
+        let mut events = Vec::new();
+        let config = three_items();
+        run(
+            &config,
+            &model,
+            &tools,
+            "plan it",
+            &mut events,
+            &Cancel::new(),
+        )
+        .await;
+        assert!(model.asked.lock().unwrap().is_empty());
+        assert!(lists(&events).is_empty());
+    }
+
+    /// The model wrote its list while Glut's question was still out: its own word is the newer one.
+    #[tokio::test]
+    async fn an_answer_older_than_the_models_own_list_changes_nothing() {
+        let mut model = Worker::new(12, vec![Ok(text("done: 1, 2; begun: 3"))]);
+        model.slow_until = 15;
+        {
+            let mut replies = model.script.replies.lock().unwrap();
+            replies.truncate(12);
+            replies.push(Ok(calls(&[(
+                "t",
+                crate::planning::TODO,
+                r#"{"items":[{"text":"read","status":"done"},{"text":"write","status":"in_progress"}]}"#,
+            )])));
+            replies.extend(echoes(3));
+            replies.push(Ok(text("stopped")));
+        }
+        let events = worked(&three_items(), &model).await;
+        assert_eq!(model.asked.lock().unwrap().len(), 1);
+        assert_eq!(lists(&events), [(13, "x>".to_owned())]);
+    }
+
+    /// T81: a list left unchanged is reminded of after six steps, by the item in progress. A model whose answers beside
+    /// the run cannot be read, twice in a row, is pressed in a message of its own, once — then Glut is quiet, and only
+    /// the end asks about the open items.
+    #[tokio::test]
+    async fn a_model_that_cannot_say_how_its_list_stands_is_pressed_once_then_left_alone() {
+        let model = Worker::new(
+            32,
+            vec![
+                Ok(text("I am still working on it.")),
+                Ok(calls(&[("x", "echo", r#"{"text":"on"}"#)])),
+            ],
+        );
+        let events = worked(&three_items(), &model).await;
+        assert_eq!(
+            nudges(&events),
+            [
+                NudgeKind::Reminder,
+                NudgeKind::Pressed,
+                NudgeKind::OpenItems
+            ]
+        );
+        assert!(lists(&events).is_empty());
+        let seen = model.script.seen.lock().unwrap();
         let answers: Vec<String> = seen[6]
             .iter()
             .filter(|m| m.role == Role::Tool)
@@ -6533,12 +7047,12 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, a)| {
-                a.contains("[glut] Your task list has not changed for 6 steps. Is \"fix\" done?")
+                a.contains("[glut] Your task list has not changed for 6 steps. Is \"read\" done?")
             })
             .map(|(at, _)| at)
             .collect();
         assert_eq!(reminded, [5], "at the sixth step's result");
-        // The press: a message of its own after the twelfth step's result, before the thirteenth call.
+        // Asked beside the ninth step and the fifteenth, pressed before the sixteenth call.
         let pressed = |at: usize| {
             seen[at]
                 .iter()
@@ -6547,13 +7061,28 @@ mod tests {
                 .filter(|text| text.starts_with("[glut] Call todo_write now"))
                 .count()
         };
-        assert_eq!(pressed(11), 0);
-        assert_eq!(pressed(12), 1);
-        // Right behind the twelfth step's results, the last message the thirteenth call sees.
-        let last = seen[12].last().unwrap();
+        assert_eq!(pressed(14), 0);
+        assert_eq!(pressed(15), 1);
+        // Right behind the fifteenth step's results, the last message the next call sees.
+        let last = seen[15].last().unwrap();
         assert_eq!(last.role, Role::User);
-        assert_eq!(seen[12][seen[12].len() - 2].role, Role::Tool);
-        assert_eq!(pressed(20), 1, "once");
+        assert_eq!(seen[15][seen[15].len() - 2].role, Role::Tool);
+        assert_eq!(pressed(32), 1, "once");
+        assert_eq!(model.asked.lock().unwrap().len(), 2, "nor asked again");
+    }
+
+    /// `/nudge off` (`remind`): the list is the model's alone.
+    #[tokio::test]
+    async fn without_reminders_no_question_goes_out_beside_the_run() {
+        let model = Worker::new(20, Vec::new());
+        let config = RunConfig {
+            remind: false,
+            nudge: false,
+            ..three_items()
+        };
+        let events = worked(&config, &model).await;
+        assert!(model.asked.lock().unwrap().is_empty());
+        assert!(nudges(&events).is_empty() && lists(&events).is_empty());
     }
 
     /// T81: a list the model keeps after the reminder starts the count anew — reminded again only six steps on.

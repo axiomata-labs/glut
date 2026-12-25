@@ -2211,9 +2211,11 @@ impl GlutWindow {
         let own = self.own.map(|alone| drawing.own_hint(alone));
         let over = [
             drawing.live_line(&live.talk),
-            drawing.tasks(&live.kept.todos).filter(|_| {
-                !((asks || live.open_aside().is_some()) && self.low || self.shows_tasks(cx))
-            }),
+            drawing
+                .tasks(&live.kept.todos, live.meter.stale_list(&live.kept.todos))
+                .filter(|_| {
+                    !((asks || live.open_aside().is_some()) && self.low || self.shows_tasks(cx))
+                }),
             self.loop_over_field(live, cx)
                 .filter(|_| !(asks && self.low)),
             held,

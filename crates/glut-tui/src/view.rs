@@ -2404,6 +2404,11 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             format!(" {}", tr!(done_of, done = done, all = app.todos.len())),
             theme::quiet(),
         )));
+        if let Some(steps) = app.meter.stale_list(&app.todos) {
+            for row in wrap(&tr!(list_stale, n = steps), width) {
+                body.push(Line::from(Span::styled(format!(" {row}"), theme::quiet())));
+            }
+        }
         body.push(Line::default());
         body.extend(crate::plan::todo_lines(&app.todos, width + 1));
     }

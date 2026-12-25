@@ -388,7 +388,8 @@ pub struct RunConfig {
     /// On by default; off for a loop's round and a plan's run, whose ends are their own.
     pub nudge: bool,
     /// Whether the run reminds its model of its task list while it works (T73, T80): a list left unchanged, or none
-    /// written at all. The owner's `nudge` switch, but on in a loop's round and a plan's run, which work unwatched.
+    /// written at all — and asks it beside its work how the list stands where a reminder changed nothing, at the cost
+    /// of a call. The owner's `nudge` switch, but on in a loop's round and a plan's run, which work unwatched.
     pub remind: bool,
     /// The mode a run in Plan mode switches to once the owner approves its plan (`exit_plan`, Glut 2, D).
     pub build_mode: crate::permissions::Mode,
