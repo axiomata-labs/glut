@@ -51,10 +51,7 @@ pub struct Saving {
 /// When the folder or the file cannot be written, or the file is a link, a pipe, a device or another user's.
 pub fn record(path: &Path, saving: &Saving) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        make_folder(dir)?;
     }
     let mut file = open_own(
         path,
@@ -69,9 +66,17 @@ pub fn record(path: &Path, saving: &Saving) -> io::Result<()> {
     file.write_all(line.as_bytes())
 }
 
-/// The count's file opened with `options`: never through a link, never a pipe or a device that would block the run,
+/// Makes `dir` where it is missing, the owner's alone (0700).
+pub(crate) fn make_folder(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// A count's file opened with `options`: never through a link, never a pipe or a device that would block the run,
 /// only one of this user's, and kept at 0600 even when it was made looser.
-fn open_own(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+pub(crate) fn open_own(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     use rustix::fs::OFlags;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let file = options
@@ -80,9 +85,7 @@ fn open_own(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.uid() != rustix::process::getuid().as_raw() {
-        return Err(io::Error::other(
-            "the count of savings is no file of the owner's",
-        ));
+        return Err(io::Error::other("the count is no file of the owner's"));
     }
     if meta.mode() & 0o777 != 0o600 {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;

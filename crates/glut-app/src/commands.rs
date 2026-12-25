@@ -97,7 +97,7 @@ const fn command(
 }
 
 /// Every command, grouped by topic in [`Topic::ALL`]'s order, the most used first inside a topic.
-pub const COMMANDS: [Command; 74] = [
+pub const COMMANDS: [Command; 75] = [
     command(Topic::Session, "clear", "", "start a new session"),
     command(
         Topic::Session,
@@ -161,6 +161,12 @@ pub const COMMANDS: [Command; 74] = [
         "budget",
         "[usd|tokens|off]",
         "a limit for what this session may cost — /budget 2 or /budget 500k sets it, /budget off removes it",
+    ),
+    command(
+        Topic::Session,
+        "spending",
+        "[month|warn]",
+        "what every session cost this month, by model — /spending warn 20 tells you when a month comes near that sum",
     ),
     command(Topic::Session, "quit", "", "end the session"),
     command(Topic::Session, "exit", "", "end the session, as /quit does"),
@@ -819,9 +825,9 @@ pub enum Source {
 }
 
 /// The catalog's words for something to be given, never one to complete to: `[name]`, `[path]`, `[n]` …
-const PLACEHOLDERS: [&str; 14] = [
+const PLACEHOLDERS: [&str; 15] = [
     "name", "id", "path", "n", "level", "code", "text", "size", "command", "branch", "question",
-    "role", "provider", "usd",
+    "role", "provider", "usd", "month",
 ];
 
 /// The words a command takes that the catalog writes as a placeholder for another one: `/copy`'s `code` is a language's
@@ -1355,6 +1361,7 @@ mod tests {
                 "tiles",
                 "tokens",
                 "tree",
+                "warn",
                 "writable",
                 "write",
             ]

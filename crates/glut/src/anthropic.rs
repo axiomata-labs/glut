@@ -129,6 +129,7 @@ fn effort_for(model: &str, effort: Effort) -> &'static str {
 #[derive(Debug, Clone)]
 pub struct AnthropicMessages {
     endpoint: ModelEndpoint,
+    pub(crate) books: crate::model::BooksKept,
     client: reqwest::Client,
     /// The cache's one-hour life instead of five minutes (TUI T36e): every write costs twice the input price then.
     /// Shared by a clone: it is the session's choice, not the call's.
@@ -158,6 +159,7 @@ impl AnthropicMessages {
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
         Ok(AnthropicMessages {
             endpoint,
+            books: Default::default(),
             client,
             cache_hour: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             stall: STALL_LIMIT,

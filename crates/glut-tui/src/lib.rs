@@ -81,6 +81,7 @@ use glut_app::version;
 mod vi;
 mod view;
 mod words;
+use glut_app::spending;
 use glut_app::warm;
 mod watch;
 use glut_app::worktree;
@@ -100,6 +101,7 @@ pub use host::{
 };
 pub use panes::Switch;
 pub use screen::{Open, restart_in, run, standalone, standalone_switching};
+pub use spending::headless as spending_headless;
 pub use texts::force as force_language;
 
 /// The language a command starts in before any session does (`glut --help`, `glut watch`): the one `/language` kept,

@@ -29,7 +29,7 @@ const MARKER: &str = "cleaned";
 /// The lock one pass at a time holds, in `~/.glut`: two windows starting together sweep once.
 const LOCK: &str = "clean.lock";
 /// The kinds a report lists, in its order: the fixed words of `--json`.
-pub const ITEMS: [&str; 14] = [
+pub const ITEMS: [&str; 15] = [
     "snapshots",
     "journals",
     "sessions",
@@ -43,6 +43,7 @@ pub const ITEMS: [&str; 14] = [
     "plugins",
     "worktrees",
     "messages",
+    "spending",
     "other",
 ];
 /// Where Glut's worktrees lie, in `~/.glut`.
@@ -128,6 +129,7 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
         plugins,
         worktrees,
         messages(home, dry, SystemTime::now()),
+        glut::spending::clean(home, dry),
     ];
     let mut other = Tally::new("other", None);
     other.bytes = total_bytes.saturating_sub(items.iter().map(|item| item.bytes).sum());

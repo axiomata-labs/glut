@@ -65,6 +65,7 @@ pub mod session;
 pub mod sessions;
 pub mod shell;
 pub mod source;
+pub mod spending;
 pub mod spoken;
 pub mod store;
 pub mod team;

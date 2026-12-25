@@ -362,6 +362,11 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   functions as `glut plugin` (`cli::plugin`), on plugins of its own (never `plugins::owners`, which opens them anew
   after a change for the next session alone: a running session's plugin never changes) and on threads of its own; a plugin's page runs with no session (`plugins::page`/`handle`:
   it reaches nothing through Glut) and is drawn only through `text::clean`/`cut` (`glut-app`) — keep both.
+- **What an answer cost is written down in one place** (`crates/glut/src/spending.rs`, `Model::set_books`): the
+  `Model` itself counts each reply and each warm-up into `~/.glut/spending/<month>.jsonl`, whoever asked for it — never
+  a surface, or a call is counted twice or not at all. A new place that builds a `Model` for the owner's runs gives it
+  its `Books` (a plan's without prices); a host's fixed engine keeps its own. The books only tell and warn
+  (`glut_app::spending`): nothing a run may do hangs on them.
 - **Glut windows talk through Glut alone** (T83, `crates/glut-app/src/sessions.rs`): a socket per window under
   `~/.glut/sessions.d/`, the owner's user only; a sandboxed command must never reach it (`(deny network*)` — keep any
   new network allowance off Unix sockets). A message brings no rights: a model's waits for the owner unless it comes

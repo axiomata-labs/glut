@@ -225,9 +225,27 @@ impl GlutWindow {
         if look::now(cx).overview_tab == Tab::Usage {
             let checked = Prefs::load(&self.home).guide_checked;
             self.overview.guides = guides::warnings(&live.parts, &checked);
+            live.meter.read_month(&live.parts.home);
             if let Some(savings) = &live.parts.config.savings {
                 live.meter.read_lean_all(savings);
             }
+        }
+    }
+
+    /// A turn of any session ended: what the month cost is read anew where it stands, and said in the session the owner
+    /// looks at where it came near their sum — between its turns, never amid an answer.
+    pub(super) fn hear_of_month(&mut self, cx: &App) {
+        let stands = self.overview_stands(cx) != Stands::Not;
+        let Stage::Talking(live) = &mut self.stage else {
+            return;
+        };
+        if stands && look::now(cx).overview_tab == Tab::Usage {
+            live.meter.read_month(&live.parts.home);
+        }
+        if !live.busy()
+            && let Some(news) = self.month.news(&live.parts.home)
+        {
+            live.talk.aside(news, Tone::Heed);
         }
     }
 

@@ -521,6 +521,7 @@ pub struct OpenAiCompat {
     /// The hosts OpenRouter may serve it from (T90): the `provider` object every request carries; `None`: OpenRouter
     /// chooses alone.
     routing: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
+    pub(crate) books: BooksKept,
     client: reqwest::Client,
     /// [`STALL_LIMIT`]; shorter in the tests.
     stall: Duration,
@@ -548,6 +549,7 @@ impl OpenAiCompat {
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
         Ok(OpenAiCompat {
             endpoint,
+            books: Default::default(),
             routing: Default::default(),
             client,
             stall: STALL_LIMIT,
@@ -698,6 +700,9 @@ impl ChatModel for OpenAiCompat {
     }
 }
 
+/// The books a client writes its answers down in ([`Model::set_books`]), shared by its clones.
+pub(crate) type BooksKept = std::sync::Arc<std::sync::OnceLock<crate::spending::Books>>;
+
 /// A model behind whichever API its provider speaks (PV3): the OpenAI-compatible chat API, or Anthropic's own.
 #[derive(Debug, Clone)]
 pub enum Model {
@@ -727,6 +732,29 @@ impl Model {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone(),
             _ => None,
+        }
+    }
+
+    /// Writes down in `books` what every answer of this model costs from now on, whoever asks it: once, the first
+    /// books hold. A model on this machine or in its network costs nothing and is left out, unless it has a price
+    /// of the owner's: a gateway to paid ones.
+    pub fn set_books(&self, books: crate::spending::Books) {
+        if books.priced() || !self.one_at_a_time() {
+            let _ = self.books().set(books);
+        }
+    }
+
+    fn books(&self) -> &BooksKept {
+        match self {
+            Model::OpenAi(model) => &model.books,
+            Model::Anthropic(model) => &model.books,
+            Model::Responses(model) => &model.books,
+        }
+    }
+
+    fn count(&self, usage: &Usage) {
+        if let Some(books) = self.books().get() {
+            books.count(self.name(), usage);
         }
     }
 
@@ -852,11 +880,13 @@ impl ChatModel for Model {
         tools: &[ToolSpec],
         max_output_tokens: Option<u32>,
     ) -> Result<Reply, HarnessError> {
-        match self {
+        let reply = match self {
             Model::OpenAi(model) => model.complete(messages, tools, max_output_tokens).await,
             Model::Anthropic(model) => model.complete(messages, tools, max_output_tokens).await,
             Model::Responses(model) => model.complete(messages, tools, max_output_tokens).await,
-        }
+        }?;
+        self.count(&reply.usage);
+        Ok(reply)
     }
 
     async fn complete_streaming(
@@ -866,7 +896,7 @@ impl ChatModel for Model {
         max_output_tokens: Option<u32>,
         on_text: &mut (dyn FnMut(Piece<'_>) + Send),
     ) -> Result<Reply, HarnessError> {
-        match self {
+        let reply = match self {
             Model::OpenAi(model) => {
                 model
                     .complete_streaming(messages, tools, max_output_tokens, on_text)
@@ -882,15 +912,19 @@ impl ChatModel for Model {
                     .complete_streaming(messages, tools, max_output_tokens, on_text)
                     .await
             }
-        }
+        }?;
+        self.count(&reply.usage);
+        Ok(reply)
     }
 
     async fn warm(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<Usage, HarnessError> {
-        match self {
+        let usage = match self {
             Model::OpenAi(model) => model.warm(messages, tools).await,
             Model::Anthropic(model) => model.warm(messages, tools).await,
             Model::Responses(model) => model.warm(messages, tools).await,
-        }
+        }?;
+        self.count(&usage);
+        Ok(usage)
     }
 
     fn name(&self) -> &str {

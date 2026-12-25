@@ -252,6 +252,8 @@ glut::catalog! {
         meter_lean_none: &'static str,
         /// What Glut lean spared this session: `{chars}` characters, `{calls}` calls, `{share}` percent.
         meter_lean_session: &'static str,
+        /// What the month cost, every session together: `{usd}`.
+        meter_month: &'static str,
         /// What Glut lean spared over every run: `{chars}`, `{calls}`.
         meter_lean_all: &'static str,
         /// The Meter tab's heading of the turns.
@@ -624,6 +626,30 @@ glut::catalog! {
         steps_set: &'static str,
         /// `/maxsteps` with no number from 1 to `{most}`.
         steps_bad: &'static str,
+        /// `/spending`: a month's sum; `{month}`, `{usd}`, `{n}` answers.
+        spending_month: &'static str,
+        /// `/spending` for a month without an answer: `{month}`.
+        spending_none: &'static str,
+        /// `/spending`: the sum of the last month before this one; `{month}`, `{usd}`.
+        spending_before: &'static str,
+        /// `/spending`: the models past those it names; `{n}`, `{usd}`.
+        spending_more: &'static str,
+        /// `/spending`: tokens nobody knows a price for; `{n}`.
+        spending_tokens: &'static str,
+        /// `/spending`: when a warning comes and how near the month is; `{limit}`, `{percent}`.
+        spending_warns: &'static str,
+        /// `/spending` where no warning is set.
+        spending_warns_none: &'static str,
+        /// `/spending warn <usd>`: `{near}`, `{limit}`, and `{usd}` spent so far.
+        spending_warn_set: &'static str,
+        /// `/spending warn off`.
+        spending_warn_off: &'static str,
+        /// `/spending` with words it does not know: `{most}`.
+        spending_bad: &'static str,
+        /// The month comes near the owner's sum: `{usd}`, `{limit}`.
+        spending_near: &'static str,
+        /// The month passed the owner's sum: `{usd}`, `{limit}`.
+        spending_reached: &'static str,
         /// `/budget` alone: `{used}` spent of `{limit}`.
         budget_now: &'static str,
         /// `/budget` alone without a limit.

@@ -48,6 +48,7 @@ pub mod sandbox;
 pub mod setup;
 pub mod skills;
 pub mod snapshot;
+pub mod spending;
 pub mod subscription;
 mod task;
 pub mod team;

@@ -84,17 +84,17 @@ pub fn parse(rest: &str, priced: bool) -> Result<Action, Bad> {
             .map(|tokens| Action::Set(Budget::Tokens(tokens)))
             .ok_or(Bad::Usage);
     }
-    let usd = money_value(rest).ok_or(Bad::Usage)?;
+    let usd = usd_up_to(rest, MOST_USD).ok_or(Bad::Usage)?;
     if !priced {
         return Err(Bad::NoMoney);
     }
     Ok(Action::Set(Budget::Usd(usd)))
 }
 
-/// A money amount as written: `2`, `$2`, `2.50`, `2,50` — positive, finite and at most [`MOST_USD`]. A comma before
+/// A money amount as written: `2`, `$2`, `2.50`, `2,50` — positive, finite and at most `most`. A comma before
 /// exactly three digits (`0,500`, `1,000`) is refused: it may part thousands, and a limit too high is the worse
 /// mistake.
-fn money_value(word: &str) -> Option<f64> {
+pub(crate) fn usd_up_to(word: &str, most: f64) -> Option<f64> {
     let word = word.trim();
     let word = word.strip_prefix('$').unwrap_or(word).trim();
     if word.is_empty() {
@@ -114,7 +114,7 @@ fn money_value(word: &str) -> Option<f64> {
         _ => word.replace(',', ""),
     };
     let usd = number.parse::<f64>().ok()?;
-    (usd.is_finite() && usd > 0.0 && usd <= MOST_USD).then_some(usd)
+    (usd.is_finite() && usd > 0.0 && usd <= most).then_some(usd)
 }
 
 /// An amount in money as the owner reads it in a budget: `2 $`, `0,84 $` — trailing zeroes left out, at most two

@@ -1148,6 +1148,9 @@ impl Sheet<'_> {
             )
             .fact(texts.usage_written, fact(tokens(usage.output_tokens)))
             .fact(texts.usage_cost, fact(cost));
+        if let Some(usd) = self.live.meter.month {
+            facts = facts.fact(texts.usage_month, fact(glut_app::spending::shown(usd)));
+        }
         if let Some(effort) = &window.effort {
             facts = facts.fact(texts.usage_effort, fact(effort.clone()));
         }

@@ -99,7 +99,8 @@ leaves git's hooks and the like alone, and reaches the network only through Glut
 - **The footer**: the mode, the model, the context used, the cost, the branch.
 
 `/copy` puts the last answer on the clipboard, `/copy code` its last code block. `/budget 2` stops the session before it
-costs more than that, `/budget 500k` before it uses more tokens.
+costs more than that, `/budget 500k` before it uses more tokens. `/spending` shows what all sessions of the month cost
+together, and `/spending warn 20` tells you before it is more than that.
 
 `⌃X` alone shows what may follow it: a letter for each tab of the panel, and the keys for panes and the editor.
 `⌃K` lists every key, `/` every command, `/help <command>` opens its page. `/language` switches among the eight

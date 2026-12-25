@@ -16,7 +16,7 @@ use crate::texts::{fill, t};
 /// The terms the page offers, days; one set by a command stands among them.
 const TERMS: [u32; 7] = [7, 14, 30, 60, 90, 180, 365];
 /// What no term takes away, in the page's order; what else is there is counted under `other`.
-const STAYS: [&str; 8] = [
+const STAYS: [&str; 9] = [
     "images",
     "exports",
     "plugins",
@@ -24,6 +24,7 @@ const STAYS: [&str; 8] = [
     "messages",
     "arena",
     "quarantine",
+    "spending",
     "other",
 ];
 /// Those of them whose folder the owner looks into: only they can delete what lies there.
@@ -270,6 +271,7 @@ fn named(kind: &str) -> (&'static str, &'static str) {
         "exports" => (texts.storage_exports, texts.storage_exports_about),
         "quarantine" => (texts.storage_quarantine, texts.storage_quarantine_about),
         "arena" => (texts.storage_arena, texts.storage_arena_about),
+        "spending" => (texts.storage_spending, texts.storage_spending_about),
         "plugins" => (texts.plugins_title, texts.storage_plugins_about),
         "worktrees" => (texts.storage_trees, texts.storage_trees_about),
         "messages" => (texts.storage_messages, texts.storage_messages_about),

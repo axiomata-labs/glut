@@ -56,6 +56,8 @@ pub struct Meter {
     pub lean: (usize, usize, usize),
     /// What Glut lean spared on every run so far (`glut gain`): calls and characters spared, read when the tab opens.
     pub lean_all: Option<(usize, usize)>,
+    /// What this month cost, every session together, in USD: read when the tab opens; `None` where nothing did.
+    pub month: Option<f64>,
     /// The prices of each subagent on a model of its own (T37a), by its `task` call: its `Started` says them.
     sub_prices: HashMap<String, Prices>,
     /// When the session's own call under way was sent — the turn's start, or the last tool's answer before it.
@@ -331,6 +333,12 @@ impl Meter {
         }
         let last = self.turns.len() - 1;
         &mut self.turns[last]
+    }
+
+    /// Reads what this month cost so far, from the books below `home`.
+    pub fn read_month(&mut self, home: &std::path::Path) {
+        let usd = crate::spending::spent_now(home).all.usd;
+        self.month = (usd > 0.0).then_some(usd);
     }
 
     /// Reads what Glut lean spared on every run so far, from its count at `path`.

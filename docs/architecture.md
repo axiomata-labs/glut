@@ -121,6 +121,8 @@ Below are the parts of the diagram in the order they act.
   (`a && b`) is split with random marks (`output::marked`/`unmark`) so that the output of each part can be filtered.
   The end of a background job is told to the model before its next call (`Toolbox::ended_jobs`), and to the host
   (`on_job_end`), which may begin a turn for it.
+- What an answer cost is written down by the `Model` itself (`Model::set_books`, `glut::spending`): one line per answer
+  in `~/.glut/spending/<month>.jsonl`, appended to by every Glut process. `/spending` and its warning only read it.
 - **Code mode.** `codemode.rs` runs a model-written JavaScript in QuickJS, without regular expressions. Every
   `tools.<name>()` call goes back to the loop and takes the same path as a direct call.
 - **Subagents.** A `task` call starts a nested run on the parent's toolbox without `task` (one level only). Its events

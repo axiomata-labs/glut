@@ -237,7 +237,7 @@ pub struct Parts {
     pub sink: SharedSink,
     /// The owner's `contextWindow`, `prices` and `effort` of `settings.json`.
     owner_windows: HashMap<String, u32>,
-    owner_prices: HashMap<String, Prices>,
+    pub(crate) owner_prices: HashMap<String, Prices>,
     pub owner_effort: Option<Effort>,
     /// Said once at the start: skills or servers left out.
     pub notes: Vec<String>,
@@ -748,6 +748,11 @@ pub async fn engine(
     let prices = prices.filter(|_| plan.is_none());
     let model =
         Model::signed(endpoint.clone(), protocol, credential).map_err(|err| err.to_string())?;
+    model.set_books(glut::spending::Books::new(
+        &parts.home,
+        &resolved.id,
+        prices,
+    ));
     // T90: which hosts OpenRouter may serve the model from, by the owner's rule and the model's pins.
     model.set_routing(providers::routing::for_endpoint(&parts.home, &resolved.id, &endpoint).await);
     Ok((

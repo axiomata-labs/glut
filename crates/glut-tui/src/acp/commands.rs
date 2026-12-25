@@ -14,10 +14,11 @@ use crate::session::{self, Report};
 use glut_app::models;
 
 /// The commands an editor offers, in the TUI's order.
-pub const OFFERED: [&str; 20] = [
+pub const OFFERED: [&str; 21] = [
     "compact",
     "handoff",
     "export",
+    "spending",
     "folder",
     "model",
     "effort",

@@ -22,6 +22,13 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   went on with what they found; the step that sent one shows its answer, and a stop ends them, unless your next message
   follows at once. `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they
   did.
+- **`/spending`: what the month cost, every session together.** Glut writes down what each answer of a model costs —
+  a turn's, a subagent's, a summary's, `glut run`'s, a plan's at night — and `/spending` shows the month's sum, the
+  models it went to and the month before; `/spending 2026-11` shows another month. `/spending warn 20` tells you at
+  80 % of that sum and once it is reached, whichever window finds it first; it stops nothing, that is `/budget`'s. In
+  the terminal, the window and an editor, in the meter, and in the shell as `glut spending`. What a subscription pays
+  stands there in tokens; models on this machine are not counted. It stays on this machine, in `~/.glut/spending`,
+  and begins with this version.
 - **Glut hears when a background command ends.** A build or a test run it left running (`run_in_background`) says so by
   itself: a quiet line for you — which command, and how it ended — and Glut goes on with it, before its next step or,
   where nothing runs, in a turn of its own. Before, it had to ask again and again, or you had to. Not after you stopped
@@ -230,6 +237,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **What you agree to is read to its end first**: where a dialog shows more than fits — a plan's new rules, a server's
   command, a plugin's rights — its *Yes* reads *Read on* until the last line was in sight. On a card a jump by the wheel
   or the scrollbar over a piece leaves that piece unread; ↓ goes on where the reading stopped.
+- **For library users: `glut::spending`** keeps the books of what models cost by month: a `Model` given its `Books`
+  (`Model::set_books`) writes every answer down; without them nothing is written.
 - **For library users: `Toolbox::on_job_end` and `Toolbox::ended_jobs`** tell of background jobs that ended by
   themselves; a run tells its model of them before its next call, and `background::JOB_ENDED` begins a turn for one.
 - **For library users: subagents can run beside the turn.** `RunConfig::background` takes a `glut::Background`, made

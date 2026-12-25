@@ -341,6 +341,8 @@ pub struct GlutWindow {
     sides: side::Sides,
     /// How those ended that the owner has not looked at since, by their ids.
     ended: HashMap<String, panel::Ended>,
+    /// Whether the month came near the sum the owner wants to hear about.
+    month: glut_app::spending::Watch,
     /// `/bg`'s words whose sessions are still being made.
     begins: Vec<behind::Begin>,
     /// What was done to each server last, by its number.
@@ -646,6 +648,7 @@ impl GlutWindow {
             behind: Vec::new(),
             sides,
             ended: HashMap::new(),
+            month: Default::default(),
             begins: Vec::new(),
             server_acts: HashMap::new(),
             asked_again: None,
@@ -1617,6 +1620,7 @@ impl GlutWindow {
                 None => live.frees(work, well),
             }
         }
+        self.hear_of_month(cx);
         self.watch_cache(cx);
         self.save(cx);
         self.read_changes(cx);

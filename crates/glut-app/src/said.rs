@@ -46,6 +46,7 @@ pub fn answer(session: Asked, name: &str, rest: &str) -> Option<Said> {
         "folder" => folder(parts, rest),
         "maxsteps" => maxsteps(parts, rest),
         "nudge" => nudge(parts, rest),
+        "spending" => crate::spending::command(&parts.home, rest),
         "rule" => rule(rules, rest),
         "context" => context(parts, engine, used, rest),
         "gate" => Ok(gate(parts)),

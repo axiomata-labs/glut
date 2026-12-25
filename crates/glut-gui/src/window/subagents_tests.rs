@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use glut::permissions::Answer;
-use glut_app::beside::testing::{leaves_running, says, sends, session, with_shell};
+use glut_app::beside::testing::{leaves_running, pays, says, sends, session, with_shell};
 use glut_app::session::{Parts, Report};
 use gpui_kit::{TestAppContext, px, size};
 use serde_json::Value;
@@ -205,6 +205,22 @@ fn what_subagents_bring_begins_a_turn_by_itself_after_what_the_owner_is_at(
         let said = format!("{talk:?}");
         assert!(said.contains("Both are back."));
         assert!(!said.contains("[glut]"), "{said}");
+    }
+    tidy(scripted);
+}
+
+#[gpui_kit::test]
+fn the_owner_is_told_after_a_turn_that_the_month_comes_near_their_sum(cx: &mut TestAppContext) {
+    let go = vec![(0, says("One.")), (0, says("Two."))];
+    let mut scripted = Scripted::new(vec![("go", go)], cx);
+    let home = scripted.session(|live| live.parts.home.clone());
+    scripted.says("/spending warn 10");
+    pays(&home, 9);
+    let told = |live: &Live| format!("{:?}", live.talk).matches("cost $9").count();
+    for words in ["go", "on"] {
+        scripted.says(words);
+        scripted.until(|live| !live.busy());
+        assert_eq!(scripted.session(told), 1, "{words}");
     }
     tidy(scripted);
 }

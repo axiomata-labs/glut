@@ -550,6 +550,7 @@ impl GlutWindow {
             self.save_of(&id, cx);
         }
         if let Some(well) = ended {
+            self.hear_of_month(cx);
             self.save_of(&id, cx);
             let live = &mut self.behind[at].live;
             if work == Some(Work::Switching) && !well {

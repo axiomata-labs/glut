@@ -211,6 +211,31 @@ fn what_waits_goes_on_behind_the_window_but_what_needs_it(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_month_near_the_owners_sum_is_told_once_in_the_session_in_the_window(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    opened.sends("one");
+    let first = opened.shown();
+    opened.shows_another();
+    opened.sends("two");
+    let shown = opened.shown();
+    let home = opened.live(|live| live.parts.home.clone());
+    glut_app::spending::command(&home, "warn 10").unwrap();
+    glut_app::beside::testing::pays(&home, 9);
+    let told = |opened: &mut Opened, id: &str| {
+        opened.view.update(opened.visual, |view, _| {
+            let live = view.live_of(id).expect("it is kept");
+            format!("{:?}", live.talk).matches("cost $9").count()
+        })
+    };
+    opened.ends_of(&first, FinishReason::Answered);
+    assert_eq!(told(&mut opened, &shown), 0, "not amid an answer");
+    opened.ends_of(&shown, FinishReason::Answered);
+    let both = (told(&mut opened, &first), told(&mut opened, &shown));
+    assert_eq!(both, (0, 1));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[gpui_kit::test]
 fn a_message_refused_behind_the_window_waits_in_its_own_session(cx: &mut TestAppContext) {
     let mut opened = Opened::talking(cx);
     opened.sends("fix the test");

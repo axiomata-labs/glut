@@ -92,6 +92,12 @@ enum Command {
         #[command(subcommand)]
         what: glut_tui::ScheduleCommand,
     },
+    /// What every session of Glut cost this month, by model, and when you are told of it.
+    Spending {
+        /// A month such as 2026-11, warn <usd> or warn off; none: this month.
+        #[arg(value_name = "MONTH|warn")]
+        words: Vec<String>,
+    },
     /// Cleans Glut's own data in ~/.glut by the owner's terms: old snapshots, journals and sessions, and what only they
     /// held.
     Clean {
@@ -190,6 +196,7 @@ fn main() -> std::process::ExitCode {
             Some(Command::Search { words, all }) => {
                 (glut_tui::search_headless(&words, all, &cli.cwd), None)
             }
+            Some(Command::Spending { words }) => (glut_tui::spending_headless(&words), None),
             Some(Command::Schedule { what }) => (glut_tui::schedule_headless(what).await, None),
             Some(Command::Acp { setup }) => (glut_tui::acp_serve(setup).await, None),
             Some(Command::Clean {

@@ -37,6 +37,7 @@ const BUSY_PAUSE: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone)]
 pub struct ResponsesApi {
     endpoint: ModelEndpoint,
+    pub(crate) books: crate::model::BooksKept,
     client: reqwest::Client,
     /// The ChatGPT plan's sign-in; `None` for a key (or none).
     credential: Option<Credential>,
@@ -78,6 +79,7 @@ impl ResponsesApi {
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
         Ok(ResponsesApi {
             endpoint,
+            books: Default::default(),
             client,
             credential,
             stall: STALL_LIMIT,

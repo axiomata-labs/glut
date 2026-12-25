@@ -628,6 +628,7 @@ glut::catalog! {
         /// What Glut spared the model by keeping command output short.
         usage_spared: &'static str,
         usage_spared_here: &'static str,
+        usage_month: &'static str,
         usage_spared_ever: &'static str,
         /// `{n}` characters.
         usage_chars: &'static str,
@@ -1339,6 +1340,8 @@ glut::catalog! {
         storage_quarantine_about: &'static str,
         storage_arena: &'static str,
         storage_arena_about: &'static str,
+        storage_spending: &'static str,
+        storage_spending_about: &'static str,
         storage_plugins_about: &'static str,
         storage_trees: &'static str,
         storage_trees_about: &'static str,

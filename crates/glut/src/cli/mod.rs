@@ -336,6 +336,26 @@ struct FromProvider {
     windows: std::collections::BTreeMap<String, u32>,
     /// A signed-in subscription's credential (PV4): the run's bearer token at every call.
     credential: Option<crate::subscription::Credential>,
+    /// A plan pays its use: no answer costs money of its own.
+    plan: bool,
+}
+
+/// Where the answers of a model of `from` are written down below `home`, a one-off `endpoint`'s by its host.
+fn books(
+    home: &std::path::Path,
+    from: Option<(&str, bool)>,
+    endpoint: &ModelEndpoint,
+    prices: Option<crate::config::Prices>,
+) -> Option<crate::spending::Books> {
+    let (provider, plan) = match from {
+        Some((id, plan)) => (id.to_owned(), plan),
+        None => {
+            let url = reqwest::Url::parse(&endpoint.base_url).ok()?;
+            (url.host_str()?.to_owned(), false)
+        }
+    };
+    let prices = prices.filter(|_| !plan);
+    Some(crate::spending::Books::new(home, provider, prices))
 }
 
 /// The run's endpoint: a one-off `--base-url` with `GLUT_API_KEY`, else a provider of `~/.glut/providers.json` — then
@@ -429,6 +449,11 @@ async fn endpoint(
                 .get(&resolved.id)
                 .map(|entry| entry.windows.clone())
                 .unwrap_or_default(),
+            plan: providers_file
+                .providers
+                .get(&resolved.id)
+                .and_then(|entry| crate::providers::catalog::known(&entry.kind))
+                .is_some_and(|known| known.plan != crate::providers::catalog::Plan::None),
             id: resolved.id,
             protocol,
             list,
@@ -464,14 +489,14 @@ impl crate::agents::ModelSource for CliModels {
                 (None, None) => Some(self.model.as_str()),
                 (_, model) => model,
             };
-            let (mut endpoint, protocol, listed, window, credential) =
+            let (mut endpoint, protocol, listed, window, credential, paid) =
                 match (provider, &self.one_off) {
                     (None, Some((endpoint, protocol))) => {
                         let mut endpoint = endpoint.clone();
                         if let Some(model) = model {
                             model.clone_into(&mut endpoint.model);
                         }
-                        (endpoint, *protocol, None, None, None)
+                        (endpoint, *protocol, None, None, None, None)
                     }
                     _ => {
                         let id = provider.or(self.provider.as_deref());
@@ -487,7 +512,15 @@ impl crate::agents::ModelSource for CliModels {
                             .get(&endpoint.model)
                             .copied()
                             .or_else(|| info.and_then(|info| info.context_window));
-                        (endpoint, from.protocol, listed, window, from.credential)
+                        let paid = Some((from.id, from.plan));
+                        (
+                            endpoint,
+                            from.protocol,
+                            listed,
+                            window,
+                            from.credential,
+                            paid,
+                        )
                     }
                 };
             endpoint.effort = effort.or(self.effort);
@@ -500,9 +533,13 @@ impl crate::agents::ModelSource for CliModels {
                 }
                 Err(_) => None,
             };
+            let from = paid.as_ref().map(|(id, plan)| (id.as_str(), *plan));
+            let home = crate::permissions::settings::home_dir().ok();
+            let books = home.and_then(|home| books(&home, from, &endpoint, prices));
             let model =
                 Model::signed(endpoint, protocol, credential).map_err(|err| err.to_string())?;
             model.set_routing(routing);
+            books.into_iter().for_each(|books| model.set_books(books));
             Ok(crate::agents::Picked {
                 model: Arc::new(model),
                 prices,
@@ -998,10 +1035,13 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         }
         Err(_) => None,
     };
+    let paid = provider.as_ref().map(|from| (from.id.as_str(), from.plan));
+    let books = books(&home, paid, &endpoint, config.budget.prices);
     let model = match Model::signed(endpoint, protocol, credential) {
         Ok(model) => model,
         Err(err) => return fail(err.to_string()),
     };
+    books.into_iter().for_each(|books| model.set_books(books));
     // T90: which hosts OpenRouter may serve the model from.
     model.set_routing(routing);
     // MCP servers (HS5, M1–M3). `glut` has no terminal, so a project's server nobody approved is left out and said
@@ -1149,6 +1189,44 @@ fn undo(cwd: &std::path::Path, run: Option<String>, step: Option<u32>, list: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runs_books_name_its_provider_and_a_plan_has_no_price() {
+        let home = std::env::temp_dir().join(format!("glut-cli-books-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let endpoint = ModelEndpoint {
+            base_url: "https://api.example.com/v1".into(),
+            api_key: None,
+            model: "m".into(),
+            effort: None,
+            versioned: true,
+        };
+        let prices = Some(crate::config::Prices {
+            input_per_m: 1.0,
+            cached_input_per_m: None,
+            output_per_m: 1.0,
+        });
+        let usage = crate::model::Usage {
+            output_tokens: 1_000_000,
+            ..Default::default()
+        };
+        for from in [Some(("or", false)), Some(("chatgpt", true)), None] {
+            let books = books(&home, from, &endpoint, prices).expect("a host to name");
+            books.count("m", &usage);
+        }
+        let spent = crate::spending::read(&home, &crate::spending::month(chrono::Utc::now()));
+        let costs = spent.models.iter();
+        let costs = costs.map(|((provider, _), sum)| (provider.as_str(), sum.usd, sum.unpriced));
+        assert_eq!(
+            costs.collect::<Vec<_>>(),
+            [
+                ("api.example.com", 1.0, 0),
+                ("chatgpt", 0.0, 1_000_000),
+                ("or", 1.0, 0)
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn the_window_is_the_flags_then_the_one_set_in_glut_then_the_owners_then_the_lists() {

@@ -362,6 +362,8 @@ struct Live {
     /// The subagents beside its turns (#135), and what those on models of their own cost.
     beside: Option<Beside>,
     sub_prices: Mutex<SubPrices>,
+    /// Whether the month came near the sum the owner wants to hear about.
+    month: Mutex<glut_app::spending::Watch>,
     kept: Mutex<store::Session>,
     reports: mpsc::UnboundedSender<Report>,
     /// The turn under way: how to call it off, and where its end goes.
@@ -436,6 +438,7 @@ impl Live {
             held: Mutex::new(held),
             beside: Beside::of(&parts, &engine, &reports, kept.beside.clone()),
             sub_prices: Mutex::default(),
+            month: Default::default(),
             parts,
             engine: Mutex::new(engine),
             kept: Mutex::new(kept),
@@ -1676,7 +1679,16 @@ async fn run_prompt(
     {
         eprintln!("glut acp: {reason}");
     }
-    with_what_comes_back(peer, live, reason).await
+    let ended = with_what_comes_back(peer, live, reason).await;
+    let news = {
+        let month = live.month.lock();
+        let mut month = month.unwrap_or_else(|poison| poison.into_inner());
+        month.news(&live.parts.home)
+    };
+    if let Some(news) = news {
+        note(peer, live, &news, crate::transcript::Tone::Heed).await;
+    }
+    ended
 }
 
 /// One turn on `input`, the conversation kept after it: how it ended for the editor, and whether with an answer.

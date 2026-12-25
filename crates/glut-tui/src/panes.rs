@@ -724,6 +724,8 @@ pub struct Panes {
     reports: mpsc::UnboundedSender<(u64, Report)>,
     /// The next session's id.
     next_id: u64,
+    /// Whether the month came near the sum the owner wants to hear about.
+    month: crate::spending::Watch,
     building: Option<Building>,
     built: mpsc::UnboundedSender<Built>,
     taken: mpsc::UnboundedSender<Taken>,
@@ -860,6 +862,7 @@ impl Panes {
             servers,
             reports,
             next_id: 2,
+            month: Default::default(),
             building: None,
             built,
             taken,
@@ -1110,7 +1113,11 @@ impl Panes {
                 _ => {}
             }
         }
+        let ended = matches!(report, Report::Done(..));
         self.list[at].app.on_report(report);
+        if ended {
+            self.list[self.active].app.hears_of_month(&mut self.month);
+        }
         if let Some((occasion, ran)) = occasion {
             self.notice(at, &occasion, ran);
         }
@@ -4938,6 +4945,35 @@ mod tests {
         hears(&mut panes, &|panes| !panes.list[0].app.working()).await;
         assert!(panes.beside_due().is_none() && !panes.list[0].app.has_work());
         let _ = std::fs::remove_dir_all(&panes.list[0].app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn a_month_near_the_owners_sum_is_told_once_in_the_pane_they_look_at() {
+        use crate::beside::testing::pays;
+        use crate::transcript::Kind;
+        let (mut panes, _inlets) = split();
+        panes.focus(0);
+        let home = panes.active().parts.home.clone();
+        panes.active().command("spending warn 10");
+        panes.active().show_tab(crate::app::Tab::Meter);
+        pays(&home, 9);
+        let told = |panes: &Panes, at: usize| {
+            let blocks = panes.list[at].app.transcript.blocks.iter();
+            let told = blocks.filter(|block| {
+                matches!(&block.kind, Kind::Note { text, tone: crate::transcript::Tone::Heed }
+                    if text.contains("$9") && text.contains("/spending"))
+            });
+            told.count()
+        };
+        panes.active().working_for_tests();
+        panes.on_report(2, ended(glut::FinishReason::Answered));
+        assert_eq!(told(&panes, 0), 0, "not amid an answer");
+        for id in [1, 2, 1] {
+            panes.on_report(id, ended(glut::FinishReason::Answered));
+            assert_eq!((told(&panes, 0), told(&panes, 1)), (1, 0), "{id}");
+        }
+        assert_eq!(panes.active().meter.month, Some(9.0));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[tokio::test]

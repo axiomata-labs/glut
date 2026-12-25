@@ -115,6 +115,7 @@ fn used(live: &mut Live) {
     live.context_used = 148_600;
     live.meter.lean = (12, 96_000, 31_000);
     live.meter.lean_all = Some((410, 5_400_000));
+    live.meter.month = Some(23.4);
     let mut turn = Turn { live, calls: 40 };
     turn.call(
         "mcp__sentry__search_issues",

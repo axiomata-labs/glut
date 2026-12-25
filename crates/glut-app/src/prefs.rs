@@ -130,11 +130,27 @@ pub struct Prefs {
     /// The arena's check command per repository (T61, `/arena check`), by the repository's folder.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub arena_checks: std::collections::BTreeMap<String, String>,
+    /// The sum a month may come near before the owner is told, in USD (`/spending warn`); `None`: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spending_warn: Option<f64>,
+    /// What they were told of it last.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spending::lenient"
+    )]
+    pub spending_told: Option<crate::spending::Told>,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Prefs {
+    /// The sum of [`Self::spending_warn`], where it is one: the file is the owner's to write.
+    pub fn spending_limit(&self) -> Option<f64> {
+        let real = |usd: &f64| usd.is_finite() && *usd > 0.0;
+        self.spending_warn.filter(real)
+    }
+
     /// Whether Glut ever kept a preference here: no file is a first start (TUI9c).
     pub fn kept(home: &Path) -> bool {
         Self::dir(home).join(FILE).exists()
@@ -414,6 +430,33 @@ pub fn set_steps(home: &Path, steps: u32) -> Result<(), String> {
 pub fn set_update_check(home: &Path, on: bool) -> Result<(), String> {
     let mut prefs = Prefs::read(home)?;
     prefs.update_check = Some(on);
+    prefs.save(home)
+}
+
+/// Keeps the sum a month may come near before the owner is told, and what of it they know already (`/spending warn`).
+///
+/// # Errors
+///
+/// A message when the file cannot be read (it is not written over) or written.
+pub fn set_spending_warn(
+    home: &Path,
+    usd: Option<f64>,
+    told: Option<crate::spending::Told>,
+) -> Result<(), String> {
+    let mut prefs = Prefs::read(home)?;
+    prefs.spending_warn = usd;
+    prefs.spending_told = told;
+    prefs.save(home)
+}
+
+/// Keeps what the owner was told of the month's sum.
+///
+/// # Errors
+///
+/// A message when the file cannot be read (it is not written over) or written.
+pub fn set_spending_told(home: &Path, told: crate::spending::Told) -> Result<(), String> {
+    let mut prefs = Prefs::read(home)?;
+    prefs.spending_told = Some(told);
     prefs.save(home)
 }
 

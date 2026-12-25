@@ -117,6 +117,20 @@ pub fn with_shell(parts: &mut Parts) {
     parts.tools.extend(tools.expect("a shell"));
 }
 
+/// Writes an answer that cost `usd` into the books below `home`.
+pub fn pays(home: &std::path::Path, usd: u64) {
+    let prices = glut::Prices {
+        input_per_m: 0.0,
+        cached_input_per_m: None,
+        output_per_m: 1.0,
+    };
+    let usage = glut::Usage {
+        output_tokens: usd * 1_000_000,
+        ..Default::default()
+    };
+    glut::spending::Books::new(home, "openrouter", Some(prices)).count("big", &usage);
+}
+
 /// Tells the events as a session's own sink does.
 struct ToReports(mpsc::UnboundedSender<Report>);
 

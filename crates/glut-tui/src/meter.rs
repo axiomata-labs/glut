@@ -71,6 +71,10 @@ impl Lines for Meter {
             }
             None => format!("  {}", tr!(meter_no_price)),
         }));
+        if let Some(usd) = self.month {
+            let month = tr!(meter_month, usd = crate::spending::shown(usd));
+            lines.push(quiet(format!("  {month}")));
+        }
         if let Some(effort) = &window.effort {
             lines.push(quiet(format!("  {}", tr!(meter_effort, effort = effort))));
         }

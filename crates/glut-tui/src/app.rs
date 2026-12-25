@@ -4417,6 +4417,10 @@ impl App {
                 Err(reason) => self.transcript.note(reason, Tone::Fault),
             },
             "budget" => self.budget_command(rest),
+            "spending" => match crate::spending::command(&self.parts.home, rest) {
+                Ok(said) => self.tell(said),
+                Err(reason) => self.transcript.note(reason, Tone::Fault),
+            },
             "keychain" => self.keychain_command(rest),
             "sandbox" => match crate::said::sandbox(&self.parts, rest) {
                 Ok(said) => self.tell(said),
@@ -5181,6 +5185,19 @@ impl App {
         self.key_the_tab();
     }
 
+    /// A turn of any session ended, and the owner looks at this one: what the month cost is read anew where it stands,
+    /// and said where it came near their sum — between turns, never amid an answer.
+    pub fn hears_of_month(&mut self, month: &mut crate::spending::Watch) {
+        if self.shows_tab(Tab::Meter) {
+            self.meter.read_month(&self.parts.home);
+        }
+        if !self.working()
+            && let Some(news) = month.news(&self.parts.home)
+        {
+            self.transcript.note(news, Tone::Heed);
+        }
+    }
+
     /// The panel opens on `tab` or turns to it; on it already, the panel goes. The keys stay where they are — but where
     /// it has room only over the stream, it takes them, and stands for as long as it has them.
     pub fn show_tab(&mut self, tab: Tab) {
@@ -5195,10 +5212,11 @@ impl App {
         self.tab = tab;
         self.panel_scroll = 0;
         // What lean spared on every run is read once per opening, not at every frame.
-        if tab == Tab::Meter
-            && let Some(path) = &self.parts.config.savings
-        {
-            self.meter.read_lean_all(path);
+        if tab == Tab::Meter {
+            self.meter.read_month(&self.parts.home);
+            if let Some(path) = &self.parts.config.savings {
+                self.meter.read_lean_all(path);
+            }
         }
         if !self.panel_fits {
             self.focus_tab();
