@@ -171,8 +171,10 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   wrong not until the owner speaks or another is back, or a failing provider is asked for ever. `Beside::close` ends
   them; dropping it does not. A question outlives the turn where its reply is still awaited: it may be a subagent's. A
   request (#142) stays open until the subagents of whoever answers it are done (`team::Agent::goes_on`), and the owner's
-  next word there is no answer to it (`Mail::answered`). Never two books: a surface counts what they use from their
-  `Event::Usage`. A subagent is known by its number, never its call's id, which a provider gives again; what
+  next word there is no answer to it (`Mail::answered`). In an editor (`acp/mod.rs` `with_what_comes_back`, `v1 only`)
+  no turn begins outside a prompt, so the prompt stays open until they are back; none works on past `GOES_ON` once it
+  was answered. Never two books: a surface counts what they use from their `Event::Usage`, at the prices
+  `paid::SubPrices` tells. A subagent is known by its number, never its call's id, which a provider gives again; what
   `Report::Beside` tells of a closed conversation (`Beside::talk`) is dropped. Whatever takes the conversation from
   under them asks first (`App::asks_to_stop_beside`; the window's `Goes` and its dialogs name them). In the library
   every limit in time goes through `background::{time_is_up,is_time_up,time_left}`: a subagent's stands still while a

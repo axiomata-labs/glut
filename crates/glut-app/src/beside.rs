@@ -68,9 +68,12 @@ pub enum Step {
     },
 }
 
+/// How a subagent's name begins that works beside the turns, among names that are calls' ids.
+pub const KEY: char = '#';
+
 /// How the steps of subagent `number` name it.
 pub fn key(number: u64) -> String {
-    format!("#{number}")
+    format!("{KEY}{number}")
 }
 
 /// One conversation's subagents. Another conversation — `/clear`, another session, a rewind — gets another one.

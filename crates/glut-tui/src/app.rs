@@ -325,7 +325,7 @@ pub struct App {
     /// Budgeted tokens the opened session already used before this screen began (from its file).
     tokens_base: u64,
     /// The prices of the subagents on a model of their own (T37a), by their `task` call: what their calls cost.
-    sub_prices: std::collections::HashMap<String, glut::config::Prices>,
+    sub_prices: glut_app::paid::SubPrices,
     /// The prompt tokens of the last model call: how full the window is.
     pub context_used: u64,
     /// Lines the stream is scrolled up from its end; 0 follows the end.
@@ -683,7 +683,7 @@ impl App {
             usage: Usage::default(),
             cost: None,
             tokens_base: 0,
-            sub_prices: std::collections::HashMap::new(),
+            sub_prices: glut_app::paid::SubPrices::default(),
             context_used: 0,
             scroll: 0,
             stream_lines: 0,
@@ -2004,10 +2004,8 @@ impl App {
         }
         match step {
             beside::Step::Began(worker) => {
-                // The model it began with is the session's now; another chosen later sets no price for it.
-                if let Some(prices) = self.engine.prices {
-                    self.sub_prices.insert(beside::key(worker.number), prices);
-                }
+                self.sub_prices
+                    .runs_beside(worker.number, self.engine.prices);
                 self.transcript.runs_beside(&worker.task, worker.number);
             }
             beside::Step::Did { number, event } => {
@@ -2277,55 +2275,13 @@ impl App {
     /// cost shown): priced by its own model where it runs on one, else by the session's. Its tokens count, never its
     /// context — that is the subagent's, not the session's window.
     fn count_subagent(&mut self, event: &Event) {
-        let mut task = None;
-        let mut inner = event;
-        while let Event::Sub {
-            task: named,
-            event: wrapped,
-            ..
-        } = inner
-        {
-            if named.is_some() {
-                task.clone_from(named);
-            }
-            inner = wrapped;
+        let Some((call, prices)) = self.sub_prices.call(event, self.engine.prices) else {
+            return;
+        };
+        if let Some(prices) = prices {
+            *self.cost.get_or_insert(0.0) += prices.cost_usd(&call);
         }
-        match inner {
-            Event::Started { prices, .. } => {
-                if let Some(task) = task {
-                    match prices {
-                        Some(own) => {
-                            self.sub_prices.insert(task, *own);
-                        }
-                        // One beside the turns has those it began with.
-                        None if task.starts_with('#') => {}
-                        None => {
-                            self.sub_prices.remove(&task);
-                        }
-                    }
-                }
-            }
-            Event::Usage {
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                ..
-            } => {
-                let call = Usage {
-                    input_tokens: *input_tokens,
-                    cached_input_tokens: *cached_input_tokens,
-                    output_tokens: *output_tokens,
-                };
-                let prices = task
-                    .and_then(|task| self.sub_prices.get(&task).copied())
-                    .or(self.engine.prices);
-                if let Some(prices) = prices {
-                    *self.cost.get_or_insert(0.0) += prices.cost_usd(&call);
-                }
-                self.usage += call;
-            }
-            _ => {}
-        }
+        self.usage += call;
     }
 
     fn handle(&mut self, report: Report) {

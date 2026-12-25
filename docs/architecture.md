@@ -123,7 +123,9 @@ Below are the parts of the diagram in the order they act.
   `tools.<name>()` call goes back to the loop and takes the same path as a direct call.
 - **Subagents.** A `task` call starts a nested run on the parent's toolbox without `task` (one level only). Its events
   arrive wrapped as `Event::Sub { depth, task, event }`. Named agents come from `agents::Catalog` (`AGENT.md` files),
-  and their own models from `RunConfig::models` (`agents::ModelSource`).
+  and their own models from `RunConfig::models` (`agents::ModelSource`). Where the surface has a conversation that goes
+  on (`Host::beside`), one that only reads works beside the turn (`background.rs`, `glut-app`'s `beside.rs`): the call
+  returns at once, and the answer goes into the turn under way or begins one.
 - **Results.** `results::bounded` cuts a result to `MAX_TOOL_OUTPUT_CHARS` (30 000) once, as it enters the
   conversation. The whole result stays in the run's `ResultStore`, where `read_full_result` can read it. Tools never
   cut their own output.
@@ -184,7 +186,8 @@ The program `glut` (`crates/glut-tui`) is a screen over the library. Its layers,
   under a confinement. The winner's patch is checked, then applied. `bench.rs` runs fixed tasks from
   `~/.glut/arena/tasks`.
 - **Editors** (`acp/`): `glut acp` speaks the Agent Client Protocol (v1) as JSON-RPC over stdin and stdout, for Zed,
-  JetBrains, Neovim (CodeCompanion) and Emacs.
+  JetBrains, Neovim (CodeCompanion) and Emacs. No turn begins by itself in v1, so a prompt stays open until the
+  subagents its turns sent are back.
 - **Editor plugin** (`ide.rs`): Glut's own editor protocol ([`editor-protocol.md`](editor-protocol.md),
   `glut.nvim`). The plugin listens on loopback with a token in `~/.glut/ide/<port>.json`, and Glut connects to it as
   an MCP server named `ide`.

@@ -32,6 +32,7 @@ use glut_app::host::Signal;
 use glut_app::ide::{Link, Outcome, Word};
 use glut_app::looping::Loop;
 use glut_app::meter::Meter;
+use glut_app::paid::SubPrices;
 use glut_app::plan::{self, Plan};
 use glut_app::prefs::Prefs;
 use glut_app::session::{self, Before, Engine, Parts, Report};
@@ -223,7 +224,7 @@ pub struct Live {
     /// The conversation's subagents beside its turns (#135).
     beside: Option<Beside>,
     /// A subagent's own prices, by its task (T37a): its tokens are counted at them.
-    sub_prices: HashMap<String, Prices>,
+    sub_prices: SubPrices,
     /// How many times the session was handed to be kept, and the latest of them written: an older one coming later
     /// is not written over a newer.
     saves: u64,
@@ -416,7 +417,7 @@ impl Live {
             offered_plans: Vec::new(),
             ahead: None,
             beside: None,
-            sub_prices: HashMap::new(),
+            sub_prices: SubPrices::default(),
             saves: 0,
             written: Arc::new(Mutex::new(0)),
             unkept: false,
@@ -1373,48 +1374,9 @@ impl Live {
 
     /// The cost of a model call — a subagent's at its own prices where it has them, as the terminal counts it.
     fn count(&mut self, event: &Event) {
-        let mut task = None;
-        let mut inner = event;
-        while let Event::Sub {
-            task: named,
-            event: wrapped,
-            ..
-        } = inner
-        {
-            if named.is_some() {
-                task.clone_from(named);
-            }
-            inner = wrapped;
-        }
-        match inner {
-            Event::Started { prices, .. } => {
-                if let Some(task) = task {
-                    match prices {
-                        Some(own) => self.sub_prices.insert(task, *own),
-                        // One beside the turns has those it began with.
-                        None if task.starts_with('#') => None,
-                        None => self.sub_prices.remove(&task),
-                    };
-                }
-            }
-            Event::Usage {
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                ..
-            } => {
-                let call = glut::Usage {
-                    input_tokens: *input_tokens,
-                    cached_input_tokens: *cached_input_tokens,
-                    output_tokens: *output_tokens,
-                };
-                self.usage += call;
-                let prices = task
-                    .and_then(|task| self.sub_prices.get(&task).copied())
-                    .or(self.engine.prices);
-                self.kept.spend(&call, prices);
-            }
-            _ => {}
+        if let Some((call, prices)) = self.sub_prices.call(event, self.engine.prices) {
+            self.usage += call;
+            self.kept.spend(&call, prices);
         }
     }
 

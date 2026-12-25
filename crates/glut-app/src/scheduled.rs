@@ -1358,61 +1358,22 @@ async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
     }
 }
 
-/// What a run's calls cost, as the screen counts a session's (`App::count_subagent`): a subagent's priced by its
+/// What a run's calls cost, as the screen counts a session's ([`crate::paid`]): a subagent's priced by its
 /// own model where it runs on one, else by the run's.
 #[derive(Default)]
 struct Costs {
     /// The run's model's prices.
     prices: Option<glut::Prices>,
-    /// The subagents' own prices, by their task as the run labelled it.
-    sub_prices: std::collections::HashMap<String, glut::Prices>,
+    /// Those of the subagents on models of their own.
+    subagents: crate::paid::SubPrices,
     /// What was spent so far; `None` while nothing priced was.
     spent: Option<f64>,
 }
 
 impl Costs {
     fn count(&mut self, event: &Event) {
-        let mut task = None;
-        let mut inner = event;
-        while let Event::Sub {
-            task: named,
-            event: wrapped,
-            ..
-        } = inner
-        {
-            if named.is_some() {
-                task.clone_from(named);
-            }
-            inner = wrapped;
-        }
-        match inner {
-            Event::Started { prices, .. } => {
-                if let Some(task) = task {
-                    match prices {
-                        Some(own) => self.sub_prices.insert(task, *own),
-                        None => self.sub_prices.remove(&task),
-                    };
-                }
-            }
-            Event::Usage {
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                ..
-            } => {
-                let used = glut::Usage {
-                    input_tokens: *input_tokens,
-                    cached_input_tokens: *cached_input_tokens,
-                    output_tokens: *output_tokens,
-                };
-                let prices = task
-                    .and_then(|task| self.sub_prices.get(&task).copied())
-                    .or(self.prices);
-                if let Some(prices) = prices {
-                    *self.spent.get_or_insert(0.0) += prices.cost_usd(&used);
-                }
-            }
-            _ => {}
+        if let Some((used, Some(prices))) = self.subagents.call(event, self.prices) {
+            *self.spent.get_or_insert(0.0) += prices.cost_usd(&used);
         }
     }
 }
@@ -1879,7 +1840,13 @@ mod tests {
             Some(2.0),
             "without its own prices, at the run's"
         );
-        costs.sub_prices.insert("dear".into(), per_m(10.0));
+        let began = Event::Started {
+            model: "dear".into(),
+            cwd: "/w".into(),
+            tools: Vec::new(),
+            prices: Some(per_m(10.0)),
+        };
+        costs.count(&sub("dear", began));
         costs.count(&sub("dear", used(1_000_000)));
         assert_eq!(costs.spent, Some(12.0));
     }

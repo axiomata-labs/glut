@@ -17,6 +17,10 @@
 //! The owner's sessions are listed, resumed, closed and deleted from the editor ([`sessions`]); a session's title,
 //! context and cost, Glut's notes and its summaries are told as they happen — as notices and compaction updates
 //! where the editor said it reads them, as Glut's lines in the chat otherwise.
+//!
+//! #135: subagents work beside the turn here too. No turn begins by itself in v1, so a prompt is answered only once
+//! those its turns sent are back and their answers were gone on with; a stop ends them, unless the owner's next message
+//! follows it at once ([`GOES_ON`]).
 
 mod commands;
 mod files;
@@ -36,13 +40,15 @@ use glut::permissions::{Answer, AskRequest, Mode};
 use glut::planning::{TodoItem, TodoStatus};
 use glut::{Cancel, Event, FinishReason, Message};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::held::{By, Held};
 use crate::host::{Host, Launch};
 use crate::session::{self, Before, Engine, Parts, Report, TurnInput};
 use crate::store;
+use glut_app::beside::{Beside, CLOSING, Step, Worker};
+use glut_app::paid::SubPrices;
 use glut_app::spoken::{self, Spoken};
 
 /// The protocol version Glut speaks.
@@ -59,6 +65,14 @@ const MOST_IMAGES: usize = 8;
 const READ_AT_LEAST: Duration = glut_app::ask::SETTLE;
 /// How long a turn under way may take to end when the editor leaves, so its conversation is kept.
 const ENDING_GRACE: Duration = Duration::from_secs(5);
+/// v1 only: how long subagents go on after their prompt was stopped. An editor that sends the owner's next message at
+/// once stops the turn right before it, and that message is not to cost them their work.
+const GOES_ON: Duration = Duration::from_secs(2);
+/// How a prompt's turns ended, in the protocol's words.
+const END_TURN: &str = "end_turn";
+const CANCELLED: &str = "cancelled";
+/// How often a prompt that waits for subagents looks whether they are back.
+const LOOKS: Duration = Duration::from_millis(100);
 /// How many of the editor's other workspace folders one session is offered: a workspace, not a disk.
 const MOST_FOLDERS: usize = 8;
 
@@ -155,6 +169,19 @@ pub async fn serve(setup: bool) -> ExitCode {
                     live.call_off(&peer);
                 }
             }
+            // Numbered as it is read: a cancel read before it was for another one, one read after it is its own.
+            (Some(method), Some(id)) if method == "session/prompt" => {
+                let peer = Arc::clone(&peer);
+                let live = session_of(&sessions, &params);
+                let numbered = live.map(|live| (live.prompt_read(), live));
+                tokio::spawn(async move {
+                    let said = match numbered {
+                        Ok((number, live)) => prompt(&peer, &live, number, &params).await,
+                        Err(refused) => Err(refused),
+                    };
+                    peer.respond(id, said).await;
+                });
+            }
             // `initialize` in order too: what the editor reads is known before any request after it is handled.
             (Some(method), Some(id)) if method == "initialize" => {
                 let said = handle(&peer, &sessions, &method, params).await;
@@ -196,13 +223,29 @@ pub async fn serve(setup: bool) -> ExitCode {
     while open.iter().any(|live| live.busy.load(Ordering::SeqCst)) && Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // Every one is stopped before the first is waited for.
+    let subagents: Vec<_> = open
+        .iter()
+        .filter_map(|live| live.beside.as_ref())
+        .collect();
+    let ended: Vec<_> = subagents
+        .iter()
+        .map(|beside| beside.close(CLOSING))
+        .collect();
+    for ended in ended {
+        ended.await;
+    }
+    for live in &open {
+        live.keep_beside().await;
+    }
     code
 }
 
 /// The editor's side of the line: Glut's writes to it, and its answers awaited.
 #[derive(Default)]
 struct Peer {
-    out: tokio::sync::Mutex<Option<tokio::io::Stdout>>,
+    /// Where the lines go: Glut's stdout, where nothing else is set.
+    out: tokio::sync::Mutex<Option<Box<dyn AsyncWrite + Send + Unpin>>>,
     next_id: AtomicU64,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     /// What the editor said at `initialize` it can show beyond the baseline.
@@ -235,7 +278,7 @@ impl Peer {
         let mut line = message.to_string();
         line.push('\n');
         let mut out = self.out.lock().await;
-        let out = out.get_or_insert_with(tokio::io::stdout);
+        let out = out.get_or_insert_with(|| Box::new(tokio::io::stdout()));
         if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
             eprintln!("glut acp: the editor's end of the line is closed");
         }
@@ -316,13 +359,25 @@ struct Live {
     held: Mutex<Option<Held>>,
     parts: Arc<Parts>,
     engine: Mutex<Engine>,
+    /// The subagents beside its turns (#135), and what those on models of their own cost.
+    beside: Option<Beside>,
+    sub_prices: Mutex<SubPrices>,
     kept: Mutex<store::Session>,
     reports: mpsc::UnboundedSender<Report>,
-    /// The turn under way: how to call it off, whether it was before it began, and where its end goes.
+    /// The turn under way: how to call it off, and where its end goes.
     cancel: Mutex<Option<Cancel>>,
-    called_off: AtomicBool,
     done: Mutex<Option<oneshot::Sender<Ended>>>,
     busy: AtomicBool,
+    /// The editor's prompts by number, as they were read: the last one read, the one that began last, and the last one
+    /// a stop was for.
+    prompts_read: AtomicU64,
+    prompt_begun: AtomicU64,
+    called_off: AtomicU64,
+    /// The calls that sent a subagent beside the turns, by id.
+    sent: Mutex<HashMap<String, Sent>>,
+    /// Whether subagents cost or answered something since the session was last written; one write at a time.
+    unkept: AtomicBool,
+    saving: tokio::sync::Mutex<()>,
     /// The run's tool calls not answered yet, by id: a question of the gate is about one of them.
     pending: Mutex<HashMap<String, (String, String)>>,
     /// The editor's questions still open, by id: a call-off stops waiting for them.
@@ -352,7 +407,133 @@ struct Live {
     closed: tokio::sync::Notify,
 }
 
+/// How the editor sees a call that sent a subagent to work beside the turns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    /// Under way until the subagent of this number is back.
+    Works(u64),
+    /// Its subagent ended before the call's own result was told: that one says nothing any more.
+    Back,
+}
+
 impl Live {
+    /// A session of `parts`, on `kept`'s conversation; `held` against another Glut.
+    fn new(
+        parts: Parts,
+        engine: Engine,
+        kept: store::Session,
+        held: Option<Held>,
+        reports: mpsc::UnboundedSender<Report>,
+    ) -> Self {
+        let parts = Arc::new(parts);
+        let images = kept
+            .conversation
+            .iter()
+            .flat_map(|message| &message.images)
+            .count() as u32;
+        Live {
+            id: kept.id.clone(),
+            held: Mutex::new(held),
+            beside: Beside::of(&parts, &engine, &reports, kept.beside.clone()),
+            sub_prices: Mutex::default(),
+            parts,
+            engine: Mutex::new(engine),
+            kept: Mutex::new(kept),
+            reports,
+            cancel: Mutex::new(None),
+            done: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            prompts_read: AtomicU64::new(0),
+            prompt_begun: AtomicU64::new(0),
+            called_off: AtomicU64::new(0),
+            sent: Mutex::default(),
+            unkept: AtomicBool::new(false),
+            saving: tokio::sync::Mutex::default(),
+            pending: Mutex::new(HashMap::new()),
+            asking: Mutex::new(Vec::new()),
+            asks: AtomicU32::new(0),
+            images: AtomicU32::new(images),
+            streamed: AtomicBool::new(false),
+            rules: Mutex::new(Vec::new()),
+            context_used: AtomicU64::new(0),
+            offered_folders: Mutex::new(Vec::new()),
+            deleted: AtomicBool::new(false),
+            ahead: Mutex::new(None),
+            served: Mutex::new(None),
+            compacting: Mutex::new(None),
+            compactions: AtomicU32::new(0),
+            closed: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// The engine as it is now.
+    fn engine_now(&self) -> Engine {
+        self.engine
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// A prompt was read; its number.
+    fn prompt_read(&self) -> u64 {
+        self.prompts_read.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// How many subagents work beside the turns, or wait for a place.
+    fn subagents(&self) -> usize {
+        self.beside.as_ref().map_or(0, Beside::running)
+    }
+
+    /// What the editor's stop calls off from here on; called off already where one came for this prompt before.
+    fn stoppable(&self) -> Cancel {
+        let cancel = Cancel::new();
+        *self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(cancel.clone());
+        if self.called_off.load(Ordering::SeqCst) >= self.prompt_begun.load(Ordering::SeqCst) {
+            cancel.cancel();
+        }
+        cancel
+    }
+
+    /// v1 only: prompt `number` was answered while subagents work, and an editor shows none of what goes on outside of
+    /// one: they are stopped, unless another prompt begins at once. Their model is told of it with the next one.
+    fn stops_subagents_left(self: &Arc<Self>, peer: &Arc<Peer>, number: u64) {
+        if self.subagents() == 0 {
+            return;
+        }
+        let (live, peer) = (Arc::clone(self), Arc::clone(peer));
+        tokio::spawn(async move {
+            tokio::time::sleep(GOES_ON).await;
+            if let Some(beside) = &live.beside
+                && live.prompt_begun.load(Ordering::SeqCst) == number
+            {
+                beside.stop_all();
+                live.give_up_asks(&peer);
+            }
+        });
+    }
+
+    /// Keeps what subagents cost and answered since the last turn: a session opened again would else be allowed the
+    /// same money once more. A turn under way keeps it at its end, with the conversation that holds what it read.
+    async fn keep_beside(&self) {
+        let turn = self
+            .done
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_some();
+        let Some(beside) = &self.beside else { return };
+        if turn || !self.unkept.load(Ordering::SeqCst) {
+            return;
+        }
+        self.kept
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .beside = beside.kept();
+        self.save().await;
+    }
+
     /// The engine and the conversation as they are now, for a call of their own (a summary, a handoff).
     fn engine_and_conversation(&self) -> (Engine, Vec<Message>) {
         let engine = self
@@ -367,6 +548,42 @@ impl Live {
             .conversation
             .clone();
         (engine, conversation)
+    }
+
+    /// Subagent `worker` ended: whether the call that sent it is still the one the editor knows by that id — a provider
+    /// gives one again.
+    fn is_back(&self, worker: &Worker, awaited: bool) -> bool {
+        let mut sent = self
+            .sent
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if sent.get(&worker.task) != Some(&Sent::Works(worker.number)) {
+            return false;
+        }
+        let untold = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .contains_key(&worker.task);
+        if untold && !awaited {
+            sent.insert(worker.task.clone(), Sent::Back);
+        } else {
+            sent.remove(&worker.task);
+        }
+        true
+    }
+
+    /// How it stands with the subagent call `id` sent, its result being told now; `None` where it sent none.
+    fn sent_by(&self, id: &str) -> Option<Sent> {
+        let mut sent = self
+            .sent
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let stands = sent.get(id).copied();
+        if stands == Some(Sent::Back) {
+            sent.remove(id);
+        }
+        stands
     }
 
     /// What a call on `engine` cost, counted to the session's.
@@ -389,9 +606,12 @@ impl Live {
 
     /// Keeps the session as it is now, off the runtime's workers.
     async fn save(&self) {
+        // In turn, so an older state never overtakes a newer one.
+        let _saving = self.saving.lock().await;
         if self.deleted.load(Ordering::SeqCst) {
             return;
         }
+        self.unkept.store(false, Ordering::SeqCst);
         let kept = self
             .kept
             .lock()
@@ -413,6 +633,7 @@ impl Live {
     fn close(self: &Arc<Self>, peer: &Peer) {
         self.call_off(peer);
         self.closed.notify_one();
+        let subagents = self.beside.as_ref().map(|beside| beside.close(CLOSING));
         OPENING
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -424,13 +645,18 @@ impl Live {
             while live.busy.load(Ordering::SeqCst) && Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            if let Some(ended) = subagents {
+                ended.await;
+            }
+            live.keep_beside().await;
             drop(held);
         });
     }
 
     /// Calls off the turn under way — or the next to begin, when the cancel came first — and its open questions.
     fn call_off(&self, peer: &Peer) {
-        self.called_off.store(true, Ordering::SeqCst);
+        let read = self.prompts_read.load(Ordering::SeqCst);
+        self.called_off.store(read, Ordering::SeqCst);
         if let Some(cancel) = self
             .cancel
             .lock()
@@ -439,6 +665,11 @@ impl Live {
         {
             cancel.cancel();
         }
+        self.give_up_asks(peer);
+    }
+
+    /// Waits no longer for the editor's answers to the questions still open.
+    fn give_up_asks(&self, peer: &Peer) {
         for id in std::mem::take(
             &mut *self
                 .asking
@@ -642,12 +873,6 @@ async fn handle(
                 .map_err(|err| internal(&err))?
                 .map_err(|reason| (INVALID_PARAMS, reason))?;
             plain(json!({}))
-        }
-        "session/prompt" => {
-            let live = session_of(sessions, &params)?;
-            prompt(peer, &live, &params)
-                .await
-                .map(|result| (result, None))
         }
         "session/cancel" => {
             if let Ok(live) = session_of(sessions, &params) {
@@ -1136,7 +1361,11 @@ fn session_of(sessions: &Sessions, params: &Value) -> Result<Arc<Live>, (i64, St
 /// The host of an editor's session: it takes part in nothing; its questions go through the session's reports.
 struct EditorHost;
 
-impl Host for EditorHost {}
+impl Host for EditorHost {
+    fn beside(&self) -> bool {
+        true
+    }
+}
 
 /// Builds the owner's session in `cwd` — or goes on with `kept` — and starts carrying its reports to the editor.
 async fn open(
@@ -1175,37 +1404,7 @@ async fn open(
         kept.unwrap_or_else(|| store::Session::new(&cwd, &engine.provider, engine.model_name()));
     // A new one has an id of its own: nobody else can hold it.
     let held = held.or_else(|| Held::take(&parts.home, &kept.id, By::Editor).ok().flatten());
-    let images = kept
-        .conversation
-        .iter()
-        .flat_map(|message| &message.images)
-        .count() as u32;
-    let live = Arc::new(Live {
-        id: kept.id.clone(),
-        held: Mutex::new(held),
-        parts: Arc::new(parts),
-        engine: Mutex::new(engine),
-        kept: Mutex::new(kept),
-        reports,
-        cancel: Mutex::new(None),
-        called_off: AtomicBool::new(false),
-        done: Mutex::new(None),
-        busy: AtomicBool::new(false),
-        pending: Mutex::new(HashMap::new()),
-        asking: Mutex::new(Vec::new()),
-        asks: AtomicU32::new(0),
-        images: AtomicU32::new(images),
-        streamed: AtomicBool::new(false),
-        rules: Mutex::new(Vec::new()),
-        context_used: AtomicU64::new(0),
-        offered_folders: Mutex::new(Vec::new()),
-        deleted: AtomicBool::new(false),
-        ahead: Mutex::new(None),
-        served: Mutex::new(None),
-        compacting: Mutex::new(None),
-        compactions: AtomicU32::new(0),
-        closed: tokio::sync::Notify::new(),
-    });
+    let live = Arc::new(Live::new(parts, engine, kept, held, reports));
     // Where the editor offers its files, the tools read an open tab — unsaved changes too — after their own checks,
     // always; a tab with unsaved changes is not changed until the owner saved it (T64b).
     if peer.reads().file_reads {
@@ -1348,10 +1547,11 @@ async fn summary_ahead(peer: &Peer, live: &Live) {
     }
 }
 
-/// One prompt: the editor's blocks as the owner's message, the turn, and how it ended.
+/// Prompt `number`: the editor's blocks as the owner's message, the turn, and how it ended.
 async fn prompt(
     peer: &Arc<Peer>,
     live: &Arc<Live>,
+    number: u64,
     params: &Value,
 ) -> Result<Value, (i64, String)> {
     let blocks = params
@@ -1365,21 +1565,61 @@ async fn prompt(
             "a turn is already under way in this session".into(),
         ));
     }
+    live.prompt_begun.store(number, Ordering::SeqCst);
     let ran = run_prompt(peer, live, blocks).await;
     live.cancel
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .take();
     live.busy.store(false, Ordering::SeqCst);
-    ran
+    live.stops_subagents_left(peer, number);
+    ran.map(|reason| json!({"stopReason": reason}))
 }
 
-/// The turn of a prompt, the session busy with it.
+/// v1 only: the rest of a prompt whose turn ended as `reason` — until every subagent is back, and what they answered was
+/// gone on with in turns of its own. How the last one ended.
+async fn with_what_comes_back(
+    peer: &Arc<Peer>,
+    live: &Arc<Live>,
+    mut reason: &'static str,
+) -> Result<&'static str, (i64, String)> {
+    let Some(beside) = &live.beside else {
+        return Ok(reason);
+    };
+    let mut told = false;
+    while reason != CANCELLED && beside.awaits() {
+        let spent = live.budget_spent(&live.engine_now()).is_some();
+        // What they answered waits for the owner to raise the limit.
+        if spent && beside.running() == 0 {
+            break;
+        }
+        if beside.due() && !spent {
+            told = false;
+            reason = take_turn(peer, live, TurnInput::Returned).await?.0;
+            continue;
+        }
+        if !std::mem::replace(&mut told, true) {
+            let at_work = glut_app::texts::t()
+                .beside_count
+                .of(beside.running() as u64);
+            note(peer, live, &at_work, crate::transcript::Tone::Quiet).await;
+        }
+        let stop = live.stoppable();
+        tokio::select! {
+            () = stop.cancelled() => reason = CANCELLED,
+            () = tokio::time::sleep(LOOKS) => {}
+        }
+    }
+    Ok(reason)
+}
+
+/// What a prompt comes to, the session busy with it: a command's answer at once, or its turn and what comes back of it;
+/// how that ended.
 async fn run_prompt(
     peer: &Arc<Peer>,
     live: &Arc<Live>,
     blocks: Vec<Value>,
-) -> Result<Value, (i64, String)> {
+) -> Result<&'static str, (i64, String)> {
     // A command is the owner's typing alone: a lone text block — anything attached makes it a message.
     let typed = match blocks.as_slice() {
         [block] if block.get("type").and_then(Value::as_str) == Some("text") => {
@@ -1394,28 +1634,14 @@ async fn run_prompt(
     let mut guide = None;
     let (text, images) = match command {
         Some((name, rest)) => {
-            let cancel = Cancel::new();
-            *live
-                .cancel
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()) = Some(cancel.clone());
-            if live.called_off.swap(false, Ordering::SeqCst) {
-                cancel.cancel();
-            }
-            let ran = commands::run(peer, live, &name, &rest, &cancel).await;
-            // A stop during the command was its own: the next turn is not called off by it.
-            live.called_off.store(false, Ordering::SeqCst);
-            match ran {
+            let cancel = live.stoppable();
+            match commands::run(peer, live, &name, &rest, &cancel).await {
                 commands::Ran::Said(lines) => {
                     for line in lines {
                         say(peer, live, &line).await;
                     }
-                    let reason = if cancel.is_cancelled() {
-                        "cancelled"
-                    } else {
-                        "end_turn"
-                    };
-                    return Ok(json!({"stopReason": reason}));
+                    let stopped = cancel.is_cancelled();
+                    return Ok(if stopped { CANCELLED } else { END_TURN });
                 }
                 commands::Ran::Turn {
                     prompt,
@@ -1440,40 +1666,56 @@ async fn run_prompt(
     if text.trim().is_empty() && images.is_empty() {
         return Err((INVALID_PARAMS, "the prompt is empty".into()));
     }
+    let (reason, answered) = take_turn(peer, live, TurnInput::Message(text, images)).await?;
+    // An `/init` turn answered: its guide is not pointed out again until it grows (T42).
+    if let Some(path) = guide
+        && answered
+        && let Some(bytes) = glut_app::guides::size(&path)
+        && let Err(reason) =
+            crate::prefs::set_guide_checked(&live.parts.home, &path.display().to_string(), bytes)
+    {
+        eprintln!("glut acp: {reason}");
+    }
+    with_what_comes_back(peer, live, reason).await
+}
+
+/// One turn on `input`, the conversation kept after it: how it ended for the editor, and whether with an answer.
+async fn take_turn(
+    peer: &Arc<Peer>,
+    live: &Arc<Live>,
+    input: TurnInput,
+) -> Result<(&'static str, bool), (i64, String)> {
     summary_ahead(peer, live).await;
-    let cancel = Cancel::new();
     let (done, ended) = oneshot::channel();
-    *live
-        .cancel
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = Some(cancel.clone());
     *live
         .done
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = Some(done);
     // A cancel that came before the turn: it is called off as it begins.
-    if live.called_off.swap(false, Ordering::SeqCst) {
-        cancel.cancel();
-    }
+    let cancel = live.stoppable();
     live.streamed.store(false, Ordering::SeqCst);
     // The session's event log, as the TUI writes it (`glut watch`, and what was asked and allowed afterwards).
     live.parts.log.follow(&live.id);
-    live.parts.log.owner(&text);
-    let (before, engine) = {
+    let engine = live.engine_now();
+    let before = {
         let mut kept = live
             .kept
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if kept.title.is_empty() {
-            kept.title = store::title_of(&text);
+        // What subagents answered is no message of the owner's: it names no session and marks no place to go back to.
+        if let TurnInput::Message(text, _) = &input {
+            live.parts.log.owner(text);
+            if kept.title.is_empty() {
+                kept.title = store::title_of(text);
+            }
+            let at = kept.conversation.len();
+            kept.marks.push(store::Mark {
+                at: Some(at),
+                prompt: store::title_of(text),
+                run: None,
+            });
         }
-        let at = kept.conversation.len();
-        kept.marks.push(store::Mark {
-            at: Some(at),
-            prompt: store::title_of(&text),
-            run: None,
-        });
-        let before = Before {
+        Before {
             session: kept.id.clone(),
             conversation: kept.conversation.clone(),
             todos: kept.todos.clone(),
@@ -1489,21 +1731,14 @@ async fn run_prompt(
             // Set in the terminal, it holds here as well.
             budget: kept.budget,
             spent: kept.spent(),
-            // An editor's turn ends with its answer: none begins by itself there, so it waits for its subagents.
-            beside: None,
-        };
-        let engine = live
-            .engine
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        (before, engine)
+            beside: live.beside.clone(),
+        }
     };
     session::turn(
         Arc::clone(&live.parts),
         engine,
         before,
-        TurnInput::Message(text, images),
+        input,
         cancel,
         glut::Inbox::default(),
         live.reports.clone(),
@@ -1513,47 +1748,31 @@ async fn run_prompt(
         Ok(Err(reason)) => return Err((INVALID_PARAMS, reason)),
         Err(_) => return Err(internal(&"the turn ended without saying how")),
     };
-    let kept = {
+    {
         let mut kept = live
             .kept
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         kept.conversation = conversation;
-        kept.clone()
-    };
+        if let Some(beside) = &live.beside {
+            kept.beside = beside.kept();
+        }
+    }
     *live
         .ahead
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = outcome.prepared.clone();
-    let home = live.parts.home.clone();
-    let deleted = live.deleted.load(Ordering::SeqCst);
-    let saved = tokio::task::spawn_blocking(move || {
-        let mut kept = kept;
-        if deleted { Ok(()) } else { kept.save(&home) }
-    })
-    .await;
-    if let Ok(Err(reason)) = saved {
-        eprintln!("glut acp: {reason}");
-    }
-    // An `/init` turn answered: its guide is not pointed out again until it grows (T42).
-    if let Some(path) = guide
-        && outcome.reason == FinishReason::Answered
-        && let Some(bytes) = glut_app::guides::size(&path)
-        && let Err(reason) =
-            crate::prefs::set_guide_checked(&live.parts.home, &path.display().to_string(), bytes)
-    {
-        eprintln!("glut acp: {reason}");
-    }
+    live.save().await;
     titled(peer, live, true).await;
     let reason = match outcome.reason {
-        FinishReason::Answered => "end_turn",
-        FinishReason::Cancelled => "cancelled",
+        FinishReason::Answered => END_TURN,
+        FinishReason::Cancelled => CANCELLED,
         FinishReason::MaxTurns => "max_turn_requests",
         FinishReason::Budget => "max_tokens",
         // Its error was told as the model's text: the turn ended, the prompt stays in the conversation.
-        FinishReason::Failed | FinishReason::Timeout | FinishReason::Refused => "end_turn",
+        FinishReason::Failed | FinishReason::Timeout | FinishReason::Refused => END_TURN,
     };
-    Ok(json!({"stopReason": reason}))
+    Ok((reason, outcome.reason == FinishReason::Answered))
 }
 
 /// The editor's blocks as Glut's message: text as it is, a file the editor attached inside a frame it cannot close
@@ -1655,6 +1874,11 @@ async fn carry(peer: Arc<Peer>, live: Arc<Live>, mut inbox: mpsc::UnboundedRecei
                 let _ = reply.send(Err("an editor's session has no panes".into()));
             }
             Report::Done(outcome, conversation) => finished(&live, Ok((outcome, conversation))),
+            Report::Beside(talk, step) => {
+                if live.beside.as_ref().is_some_and(|it| it.talk() == talk) {
+                    beside_did(&peer, &live, step).await;
+                }
+            }
             Report::Refused { reason, .. } => finished(&live, Err(reason)),
             _ => {}
         }
@@ -1750,7 +1974,48 @@ fn finished(live: &Live, ended: Ended) {
     }
 }
 
-/// One event of the run as the editor's `session/update`s; a subagent's are its own and stay with Glut.
+/// What became of a subagent beside the turns: the call that sent it stays under way until it is back, and then holds
+/// what it answered. Its steps are its own and stay with Glut.
+async fn beside_did(peer: &Peer, live: &Live, step: Step) {
+    match step {
+        Step::Began(worker) => {
+            let prices = live.engine_now().prices;
+            live.sub_prices
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .runs_beside(worker.number, prices);
+            live.sent
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(worker.task, Sent::Works(worker.number));
+        }
+        Step::Did { event, .. } => told(peer, live, &event).await,
+        Step::Ended {
+            worker,
+            reason,
+            answer,
+            awaited,
+        } => {
+            // The call that waited has the answer as its own result.
+            if live.is_back(&worker, awaited) && !awaited {
+                let well = reason == FinishReason::Answered;
+                let said = answer.unwrap_or_else(|| tr!(agent_stopped).to_string());
+                let update = json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": worker.task,
+                    "status": if well { "completed" } else { "failed" },
+                    "content": [{"type": "content", "content": text_block(&shown(&said))}],
+                });
+                peer.update(&live.id, update).await;
+            }
+            live.unkept.store(true, Ordering::SeqCst);
+            live.keep_beside().await;
+        }
+    }
+}
+
+/// One event of the run as the editor's `session/update`s; a subagent's are its own and stay with Glut, what it costs
+/// excepted.
 async fn told(peer: &Peer, live: &Live, event: &Event) {
     let cwd = &live.parts.config.cwd;
     let update = match event {
@@ -1778,6 +2043,11 @@ async fn told(peer: &Peer, live: &Live, event: &Event) {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .insert(id.clone(), (name.clone(), arguments.clone()));
+            // An id given again is this call's from here on.
+            live.sent
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(id);
             tool_call(cwd, id, name, arguments)
         }
         Event::Permission {
@@ -1796,10 +2066,25 @@ async fn told(peer: &Peer, live: &Live, event: &Event) {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .remove(id);
+            // A subagent it sent works on beside the turn: its end is told by `beside_did`.
+            let works = match live.sent_by(id) {
+                Some(Sent::Back) => return,
+                Some(Sent::Works(number)) => live.beside.as_ref().is_some_and(|beside| {
+                    beside
+                        .at_work()
+                        .iter()
+                        .any(|worker| worker.number == number)
+                }),
+                None => false,
+            };
             json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": id,
-                "status": if *ok { "completed" } else { "failed" },
+                "status": match ok {
+                    true if works => "in_progress",
+                    true => "completed",
+                    false => "failed",
+                },
                 "content": [{"type": "content", "content": text_block(&shown(output))}],
             })
         }
@@ -1811,27 +2096,25 @@ async fn told(peer: &Peer, live: &Live, event: &Event) {
             json!({"sessionUpdate": "plan", "entries": items.iter().map(plan_entry).collect::<Vec<_>>()})
         }
         Event::ModeChanged { .. } => return mode_changed(peer, live).await,
-        Event::Usage {
-            input_tokens,
-            cached_input_tokens,
-            output_tokens,
-            ..
-        } => {
-            live.context_used.store(*input_tokens, Ordering::SeqCst);
-            let engine = live
-                .engine
+        Event::Sub { .. } | Event::Usage { .. } => {
+            // A subagent's context is its own, not the session's window.
+            if let Event::Usage { input_tokens, .. } = event {
+                live.context_used.store(*input_tokens, Ordering::SeqCst);
+            }
+            let prices = live.engine_now().prices;
+            let call = live
+                .sub_prices
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
-                .clone();
-            live.spent(
-                &engine,
-                glut::Usage {
-                    input_tokens: *input_tokens,
-                    cached_input_tokens: *cached_input_tokens,
-                    output_tokens: *output_tokens,
-                },
-            );
-            used(peer, live).await;
+                .call(event, prices);
+            if let Some((call, prices)) = call {
+                live.kept
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .spend(&call, prices);
+                live.unkept.store(true, Ordering::SeqCst);
+                used(peer, live).await;
+            }
             return;
         }
         Event::Error { .. } | Event::Nudged { .. } => {
@@ -2155,7 +2438,242 @@ fn plan_entry(item: &TodoItem) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use glut_app::beside::testing::{self, Script, says, sends};
+
     use super::*;
+
+    /// A session on a scripted model, and what the editor is told of it.
+    struct Editor {
+        peer: Arc<Peer>,
+        live: Arc<Live>,
+        lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    }
+
+    impl Editor {
+        async fn new(script: Script) -> Self {
+            let (parts, engine, reports, inbox) = testing::session(script).await;
+            let kept = store::Session::new(&parts.config.cwd, "test", "m");
+            let live = Arc::new(Live::new(parts, engine, kept, None, reports));
+            let (out, read) = tokio::io::duplex(1 << 20);
+            let peer = Arc::new(Peer {
+                out: tokio::sync::Mutex::new(Some(Box::new(out))),
+                ..Peer::default()
+            });
+            tokio::spawn(carry(Arc::clone(&peer), Arc::clone(&live), inbox));
+            Editor {
+                peer,
+                live,
+                lines: BufReader::new(read).lines(),
+            }
+        }
+
+        /// Sends a prompt as the main loop does; its answer comes later.
+        fn sends(&self, words: &str) -> tokio::task::JoinHandle<Value> {
+            let number = self.live.prompt_read();
+            let (peer, live) = (Arc::clone(&self.peer), Arc::clone(&self.live));
+            let params = json!({"prompt": [{"type": "text", "text": words}]});
+            tokio::spawn(async move { prompt(&peer, &live, number, &params).await.unwrap() })
+        }
+
+        /// The updates up to the first that `is` it, with that one.
+        async fn until(&mut self, is: impl Fn(&Value) -> bool) -> Vec<Value> {
+            let mut updates = Vec::new();
+            loop {
+                let line = tokio::time::timeout(Duration::from_secs(10), self.lines.next_line());
+                let line = line.await.unwrap_or_else(|_| panic!("{updates:?}"));
+                let line: Value = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
+                let update = line["params"]["update"].clone();
+                let found = is(&update);
+                updates.push(update);
+                if found {
+                    return updates;
+                }
+            }
+        }
+
+        fn leaves(self) {
+            let _ = std::fs::remove_dir_all(&self.live.parts.home);
+        }
+    }
+
+    /// Whether an update says that call `id` stands at `status`.
+    fn stands<'a>(id: &'a str, status: &'a str) -> impl Fn(&Value) -> bool + 'a {
+        move |update| update["toolCallId"] == id && update["status"] == status
+    }
+
+    fn holds<'a>(text: &'a str) -> impl Fn(&Value) -> bool + 'a {
+        move |update| update.to_string().contains(text)
+    }
+
+    #[tokio::test]
+    async fn a_prompt_is_answered_once_its_subagents_are_back_and_gone_on_with() {
+        let go = vec![
+            (0, sends(&["A", "B"])),
+            (0, says("Started.")),
+            (0, says("Both.")),
+        ];
+        let mut editor = Editor::new(Script::from([
+            ("go", go),
+            ("A", vec![(300, says("answer A"))]),
+            ("B", vec![(400, says("answer B"))]),
+        ]))
+        .await;
+        let answer = editor.sends("go");
+        let updates = editor.until(holds("Both.")).await;
+        assert_eq!(answer.await.unwrap()["stopReason"], END_TURN);
+        let at = |is: &dyn Fn(&Value) -> bool| updates.iter().position(is).expect("told");
+        let begun = at(&stands("t0", "in_progress"));
+        let started = at(&holds("Started."));
+        let back = at(&stands("t0", "completed"));
+        assert!(begun < started && started < back, "{updates:?}");
+        assert!(holds("answer A")(&updates[back]));
+        assert!(stands("t1", "completed")(&updates[at(&holds("answer B"))]));
+        assert_eq!(editor.live.subagents(), 0);
+        let kept = editor.live.kept.lock().unwrap().clone();
+        assert_eq!(
+            (kept.title.as_str(), kept.marks.len()),
+            ("go", 1),
+            "no message of the owner's"
+        );
+        assert_eq!(
+            kept.used_tokens,
+            Some(5 * 4),
+            "three calls of its own, one of each subagent"
+        );
+        editor.leaves();
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_subagents_unless_the_next_message_follows_at_once() {
+        let never = |words| (words, vec![(60_000, says("never"))]);
+        let go = vec![
+            (0, sends(&["A"])),
+            (0, says("Started.")),
+            (0, says("Next.")),
+        ];
+        let mut editor = Editor::new(Script::from([("go", go), never("A")])).await;
+        let answer = editor.sends("go");
+        editor.until(holds("1 agent")).await;
+        editor.live.call_off(&editor.peer);
+        assert_eq!(answer.await.unwrap()["stopReason"], CANCELLED);
+        // The next message goes before them, and they work on.
+        let answer = editor.sends("and now?");
+        editor.until(holds("Next.")).await;
+        tokio::time::sleep(GOES_ON + LOOKS).await;
+        assert_eq!(editor.live.subagents(), 1);
+        editor.live.call_off(&editor.peer);
+        assert_eq!(answer.await.unwrap()["stopReason"], CANCELLED);
+        // A command is no message that goes on with them: it is answered at once, and they go. Nor is another model,
+        // which holds the session while it is built.
+        let answer = editor.sends("/context");
+        assert_eq!(answer.await.unwrap()["stopReason"], END_TURN);
+        assert_eq!(editor.live.subagents(), 1);
+        editor.live.busy.store(true, Ordering::SeqCst);
+        editor.until(stands("t0", "failed")).await;
+        assert_eq!(editor.live.subagents(), 0, "no message followed");
+        editor.leaves();
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_for_its_own_prompt_alone() {
+        let go = vec![(60_000, says("never")), (0, says("Here."))];
+        let mut editor = Editor::new(Script::from([("go", go)])).await;
+        let answer = editor.sends("go");
+        // The first is under way, whether its turn began or not.
+        tokio::time::sleep(LOOKS).await;
+        editor.live.call_off(&editor.peer);
+        assert_eq!(answer.await.unwrap()["stopReason"], CANCELLED);
+        let answer = editor.sends("again");
+        editor.until(holds("Here.")).await;
+        assert_eq!(answer.await.unwrap()["stopReason"], END_TURN);
+        // One read while the stopped one still ends takes nothing of the stop away from it.
+        let live = &editor.live;
+        let stopped = live.prompt_read();
+        live.prompt_begun.store(stopped, Ordering::SeqCst);
+        assert!(!live.stoppable().is_cancelled());
+        live.call_off(&editor.peer);
+        let next = live.prompt_read();
+        assert!(live.stoppable().is_cancelled());
+        live.prompt_begun.store(next, Ordering::SeqCst);
+        assert!(!live.stoppable().is_cancelled());
+        editor.leaves();
+    }
+
+    #[tokio::test]
+    async fn what_a_subagent_cost_after_the_turn_is_kept() {
+        let go = vec![(0, sends(&["A"])), (0, says("Started."))];
+        let mut editor = Editor::new(Script::from([
+            ("go", go),
+            ("A", vec![(300, says("answer A"))]),
+        ]))
+        .await;
+        // Spent by the turn itself: what comes back begins no other one, which would have kept it.
+        editor.live.kept.lock().unwrap().budget = Some(glut_app::budget::Budget::Tokens(8));
+        let answer = editor.sends("go");
+        editor.until(stands("t0", "completed")).await;
+        assert_eq!(answer.await.unwrap()["stopReason"], END_TURN);
+        let kept = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let kept = store::Session::load(&editor.live.parts.home, &editor.live.id).unwrap();
+                if kept.used_tokens == Some(3 * 4) {
+                    return kept;
+                }
+                tokio::time::sleep(LOOKS).await;
+            }
+        });
+        let kept = kept.await.expect("kept without another turn");
+        assert_eq!(kept.beside.unanswered.len(), 1, "for the next one to read");
+        editor.leaves();
+    }
+
+    #[tokio::test]
+    async fn a_call_id_given_again_is_the_new_calls() {
+        let go = vec![(0, sends(&["A"])), (0, says("Started."))];
+        let mut editor = Editor::new(Script::from([
+            ("go", go),
+            ("A", vec![(60_000, says("never"))]),
+        ]))
+        .await;
+        let answer = editor.sends("go");
+        editor.until(holds("1 agent")).await;
+        let (peer, live) = (Arc::clone(&editor.peer), Arc::clone(&editor.live));
+        let call = |id: &str| Event::ToolCall {
+            turn: 3,
+            id: id.into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+        };
+        let result = |id: &str| Event::ToolResult {
+            turn: 3,
+            id: id.into(),
+            name: "read_file".into(),
+            ok: true,
+            output: "read".into(),
+            truncated: false,
+        };
+        told(&peer, &live, &call("t0")).await;
+        told(&peer, &live, &result("t0")).await;
+        editor.until(stands("t0", "completed")).await;
+        // What its subagent comes to is not that call's.
+        editor.live.call_off(&editor.peer);
+        assert_eq!(answer.await.unwrap()["stopReason"], CANCELLED);
+        let worker = live.beside.as_ref().unwrap().at_work().remove(0);
+        assert!(!live.is_back(&worker, false));
+        // Back before the result of its own call was told: that one says no more.
+        told(&peer, &live, &call("t1")).await;
+        live.sent
+            .lock()
+            .unwrap()
+            .insert("t1".into(), Sent::Works(9));
+        let quick = Worker {
+            task: "t1".into(),
+            number: 9,
+            ..worker
+        };
+        assert!(live.is_back(&quick, false));
+        assert!(live.sent_by("t1") == Some(Sent::Back) && live.sent_by("t1").is_none());
+        editor.leaves();
+    }
 
     #[test]
     fn an_edit_shows_as_a_diff_at_its_file() {

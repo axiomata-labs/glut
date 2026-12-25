@@ -18,8 +18,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   read yet, and asks; a session opened again tells its model whom it lost. Such a subagent only reads: it runs tests
   and builds, but changes no file of yours; one that is to change files works within the turn, as before. In the window
   the line stands over the field and leads to the overview's Agents tab, which stops one or all; a session you leave
-  meanwhile goes on with what comes back. An editor (`glut acp`), `glut run`, plans, loops, the arena and models on your
-  own machine wait for their subagents as they did.
+  meanwhile goes on with what comes back. In an editor (`glut acp`) the answer stays open until they are back and Glut
+  went on with what they found; the step that sent one shows its answer, and a stop ends them, unless your next message
+  follows at once. `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they
+  did.
 - **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
   viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
   kept up to date while the run works, so one ended by a time limit still has its steps.
@@ -255,6 +257,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   Linux a project with thousands of `.env` files says so instead of failing on every command.
 - **Linux: `auto` knows Glut's own temporary files** and deletes them unasked, as on macOS: the released program could not
   tell when a file was made, and asked.
+- **In an editor, the message after a stop is answered.** Whoever stopped an answer and wrote on got the next one
+  stopped as well, before it began.
+- **In an editor, what subagents use counts**: to the session's cost and its budget, as in the terminal.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 
 ## [0.3.0] — 2026-12-25

@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use glut::background::{Kept, RETURNED};
 use glut::{Event, FinishReason};
-use glut_app::beside::{self, Beside, Step};
+use glut_app::beside::{Beside, Step};
 use glut_app::session::{self, TurnInput};
 use glut_app::text::{self, Tone};
 use glut_app::tr;
@@ -91,10 +91,8 @@ impl Live {
         }
         match step {
             Step::Began(worker) => {
-                // The model it began with is the session's now; another chosen later sets no price for it.
-                if let Some(prices) = self.engine.prices {
-                    self.sub_prices.insert(beside::key(worker.number), prices);
-                }
+                self.sub_prices
+                    .runs_beside(worker.number, self.engine.prices);
                 self.talk.runs_beside(&worker.task, worker.number);
                 After::Nothing
             }
