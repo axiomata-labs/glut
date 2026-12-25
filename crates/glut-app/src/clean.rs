@@ -50,6 +50,8 @@ pub const ITEMS: [&str; 15] = [
 const TREES: &str = "worktrees";
 /// A bench task's start repository left behind (a window closed mid-task) goes after this long.
 const BENCH_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+/// A subagent's copy left behind goes after this long: the owner may still look for its work there.
+const COPY_GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// What one pass found and did, as `glut clean --json` writes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,12 +111,6 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
     let mut plugins = Tally::new("plugins", None);
     plugins.bytes = glut::clean::size_of(&installed);
     plugins.count = glut::clean::entries_in(&installed);
-    // Where sessions and helpers have files of their own: only counted, for they may hold work nobody took over. A
-    // session's goes with it, or by the owner's word.
-    let trees = glut_dir.join(TREES);
-    let mut worktrees = Tally::new("worktrees", None);
-    worktrees.bytes = glut::clean::size_of(&trees);
-    worktrees.count = glut::clean::entries_in(&trees);
     let mut items = vec![
         snapshots,
         journals,
@@ -127,7 +123,7 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
         arena,
         version,
         plugins,
-        worktrees,
+        worktrees(home, dry, SystemTime::now()),
         messages(home, dry, SystemTime::now()),
         glut::spending::clean(home, dry),
     ];
@@ -145,6 +141,24 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
         last_run,
         items,
     }
+}
+
+/// Where sessions, helpers and subagents have files of their own: only counted, for they may hold work nobody took over.
+/// A session's goes with it, or by the owner's word; a subagent's copy goes with its conversation, and one that a Glut
+/// left behind as it ended all at once — nobody can take from it any more — after [`COPY_GRACE`].
+fn worktrees(home: &Path, dry: bool, now: SystemTime) -> Tally {
+    let trees = home.join(glut::providers::DIR).join(TREES);
+    let mut tally = Tally::new("worktrees", None);
+    tally.bytes = glut::clean::size_of(&trees);
+    tally.count = glut::clean::entries_in(&trees);
+    for left in crate::worktree::unheld(home, COPY_GRACE, now) {
+        tally.freeable_bytes += left.bytes();
+        tally.freeable_count += 1;
+        if !dry {
+            let _ = left.remove();
+        }
+    }
+    tally
 }
 
 /// The arena (T61): `~/.glut/arena` counted (its results and task sets are kept), and a bench task's start repository
@@ -796,6 +810,35 @@ mod tests {
         // No command writes there: nothing of the arena's lies in a folder one could swap for a link.
         assert!(bench.starts_with(home.join(".glut")) && checks.starts_with(home.join(".glut")));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A copy a Glut left behind as it ended all at once goes after a week; one that a Glut holds never does, nor what
+    /// only looks like one.
+    #[test]
+    fn a_subagents_copy_left_behind_goes_after_a_week_and_one_in_use_never() {
+        use crate::own_copy::Copy;
+        let (home, repo) = crate::worktree::testing::repo("clean-copies");
+        std::fs::create_dir_all(&home).unwrap();
+        let made = |branch: &str| Copy::make(&home, &repo, branch).unwrap().copy.tree;
+        let (left, held, helpers) = (
+            made("glut/subagent-1"),
+            made("glut/subagent-1"),
+            made("glut/docs"),
+        );
+        assert_ne!(left.place, held.place, "each gets a place of its own");
+        drop(crate::worktree::hold(&left).expect("locked"));
+        let _held = crate::worktree::hold(&held).expect("locked");
+        let now = SystemTime::now();
+        assert_eq!(worktrees(&home, false, now).freeable_count, 0, "too young");
+        let later = now + COPY_GRACE + Duration::from_secs(60);
+        let dry = worktrees(&home, true, later);
+        assert!(dry.freeable_count == 1 && dry.freeable_bytes > 0);
+        assert!(left.place.exists(), "a dry run removes nothing");
+        assert_eq!(worktrees(&home, false, later).freeable_count, 1);
+        assert!(!left.place.exists());
+        assert!(held.place.exists() && helpers.place.exists());
+        assert_eq!(worktrees(&home, false, later).freeable_count, 0);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
     fn home(label: &str) -> PathBuf {

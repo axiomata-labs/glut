@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::model::ToolSpec;
+use crate::permissions::Rule;
 
 /// The tool's name. Reserved at depth 0 (D1): a caller's own tool of this name would be shadowed.
 pub(crate) const NAME: &str = "task";
@@ -21,44 +22,78 @@ pub(crate) fn spec(agents: &crate::agents::Catalog) -> ToolSpec {
 }
 
 /// The spec where subagents run beside the turn (#135, [`crate::background`]): the answer comes later, unless the call
-/// says `wait`.
-pub(crate) fn spec_beside(agents: &crate::agents::Catalog) -> ToolSpec {
-    let description = "Start a subagent for a self-contained piece of work. It runs in its own context — yours \
-                       stays clean — in the same folder; give it everything it needs in `prompt`, it sees nothing \
-                       else. It works beside you and only reads: it searches, reads files and runs commands, tests \
-                       and builds, but changes no file of the project and calls no MCP server. The call returns at \
-                       once, and the subagent's final answer comes to you by itself, in a message of Glut's, when it \
-                       is done. Until then go on with work that does not need it, or end your turn: never guess or \
-                       announce what it will find, never poll or sleep for it. One that has to change files or call \
-                       an MCP server gets `edits`: you wait for it. Independent parts go as several `task` calls in \
-                       one reply: they run at once.";
+/// says `wait`. `copies`: one that changes files works beside it too, in a copy of its own.
+pub(crate) fn spec_beside(agents: &crate::agents::Catalog, copies: bool) -> ToolSpec {
+    let writes = if copies {
+        WRITES_IN_A_COPY
+    } else {
+        WRITES_WITHIN
+    };
+    let description = format!(
+        "Start a subagent for a self-contained piece of work. It runs in its own context — yours stays clean — in the \
+         same folder; give it everything it needs in `prompt`, it sees nothing else. It works beside you and only \
+         reads: it searches, reads files and runs commands, tests and builds, but changes no file of the project and \
+         calls no MCP server. The call returns at once, and the subagent's final answer comes to you by itself, in a \
+         message of Glut's, when it is done. Until then go on with work that does not need it, or end your turn: \
+         never guess or announce what it will find, never poll or sleep for it. {writes} Independent parts go as \
+         several `task` calls in one reply: they run at once."
+    );
+    let flag = |description: &str| json!({"type": "boolean", "description": description});
     let mut parameters = plain_parameters();
-    parameters["properties"]["wait"] = json!({
-        "type": "boolean",
-        "description": "Only when nothing is left to do without the answer: the call then returns with it. \
-                        Default false."
-    });
-    parameters["properties"]["edits"] = json!({
-        "type": "boolean",
-        "description": "The subagent has to change files or call an MCP server: the call then returns with its \
-                        answer once it is done. Default false: it only reads."
-    });
-    described(description, parameters, agents)
+    let properties = &mut parameters["properties"];
+    properties["wait"] = flag(
+        "Only when nothing is left to do without the answer: the call then returns with it. Default false.",
+    );
+    if copies {
+        properties["edits"] = flag(
+            "The subagent has to change files: it works in a copy of the repository of its own. Default false: it \
+             only reads.",
+        );
+        properties["servers"] = flag(
+            "The subagent has to call an MCP server: the call then returns with its answer once it is done. Default \
+             false.",
+        );
+    } else {
+        properties["edits"] = flag(
+            "The subagent has to change files or call an MCP server: the call then returns with its answer once it \
+             is done. Default false: it only reads.",
+        );
+    }
+    described(&description, parameters, agents)
 }
+
+/// What the model reads of a subagent that changes files where it waits for it ...
+const WRITES_WITHIN: &str =
+    "One that has to change files or call an MCP server gets `edits`: you wait for it.";
+
+/// ... and where that one gets a copy.
+const WRITES_IN_A_COPY: &str = "\
+One that has to change files gets `edits`: it works beside you too, in a copy of the repository made for it alone as \
+your folder stands when it starts, without what git ignores and without files that hold secrets. Its message says which \
+files it changed; none of them is in your folder before you take them over with `take_work`, so give two of them no \
+file in common, and leave alone meanwhile what you gave away. One that has to call an MCP server gets `servers`: it \
+works in your folder, and you wait for it.";
 
 /// Whether a `task` call waits for its subagent's answer.
 pub(crate) fn waits(arguments: &Value) -> bool {
     says_yes(arguments, "wait").unwrap_or(false)
 }
 
-/// Whether a `task` call's subagent changes files or calls what may (an MCP server), `agent` being the one it names: its word, else what the agent's own
-/// file lets it do.
+/// Whether a `task` call's subagent changes files or calls what may (an MCP server), `agent` being the one it names:
+/// its word, else what the agent's own file lets it do.
 pub(crate) fn edits(arguments: &Value, agent: Option<&crate::agents::Agent>) -> bool {
-    says_yes(arguments, "edits").unwrap_or_else(|| {
-        agent
-            .and_then(|agent| agent.tools.as_ref())
-            .is_some_and(|rules| rules.iter().any(crate::permissions::Rule::lets_change))
-    })
+    says_yes(arguments, "edits").unwrap_or_else(|| lets(agent, Rule::lets_change))
+}
+
+/// Whether a `task` call's subagent calls an MCP server, as [`edits`] reads it.
+pub(crate) fn servers(arguments: &Value, agent: Option<&crate::agents::Agent>) -> bool {
+    says_yes(arguments, "servers").unwrap_or_else(|| lets(agent, Rule::lets_call_a_server))
+}
+
+/// Whether one of the rules in `agent`'s own file lets it do `what`.
+fn lets(agent: Option<&crate::agents::Agent>, what: fn(&Rule) -> bool) -> bool {
+    let rules = agent.and_then(|agent| agent.tools.as_ref());
+    rules.is_some_and(|rules| rules.iter().any(what))
 }
 
 /// A yes or no among a call's arguments; a model may send the word as text.
@@ -227,7 +262,7 @@ mod tests {
         );
         assert_eq!(within.parameters, plain_parameters());
 
-        let beside = spec_beside(&agents);
+        let beside = spec_beside(&agents, false);
         assert_eq!(beside.name, NAME);
         for word in ["wait", "edits"] {
             assert_eq!(beside.parameters["properties"][word]["type"], "boolean");
@@ -235,6 +270,16 @@ mod tests {
         assert!(beside.description.contains("only reads"));
         assert_eq!(beside.parameters["required"], within.parameters["required"]);
         assert!(beside.description.contains("comes to you by itself"));
+
+        // With a copy for one that writes, it is told what comes of it, and what calls a server is apart.
+        let copies = spec_beside(&agents, true);
+        for word in ["wait", "edits", "servers"] {
+            assert_eq!(copies.parameters["properties"][word]["type"], "boolean");
+        }
+        assert!(
+            copies.description.contains("`take_work`") && !beside.description.contains("take_work")
+        );
+        assert!(beside.parameters["properties"].get("servers").is_none());
 
         for (wait, waited) in [
             (json!(true), true),
@@ -263,6 +308,11 @@ mod tests {
             Some(&agent("tools: [Read, mcp__docs]\n"))
         ));
         assert!(!edits(&json!({}), Some(&agent(""))), "one with every tool");
+        assert!(servers(
+            &json!({}),
+            Some(&agent("tools: [Read, mcp__docs]\n"))
+        ));
+        assert!(servers(&json!({"servers": "true"}), None) && !servers(&json!({}), Some(&writer)));
     }
 
     #[test]

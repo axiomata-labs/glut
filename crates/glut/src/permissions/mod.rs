@@ -154,6 +154,11 @@ impl Rule {
         matches!(self.kind, RuleKind::Edit | RuleKind::Mcp)
     }
 
+    /// Whether it lets an MCP server be called.
+    pub(crate) fn lets_call_a_server(&self) -> bool {
+        self.kind == RuleKind::Mcp
+    }
+
     /// Reads a rule.
     ///
     /// # Errors
@@ -1387,25 +1392,32 @@ fn arena_host(host: &str) -> bool {
     ARENA_HOSTS.contains(&name.to_ascii_lowercase().as_str())
 }
 
+/// Each scope the owner granted for good, as they read it, and the rules it became.
+type Scopes = Vec<(String, Vec<Rule>)>;
+
 /// Judges every tool call of a run.
 pub struct Gate {
-    rules: Mutex<RuleSet>,
+    rules: Arc<Mutex<RuleSet>>,
     /// The run's mode; switched once when the owner approves a plan (`set_mode`).
-    mode: Mutex<Mode>,
+    mode: Arc<Mutex<Mode>>,
     asker: Arc<dyn Asker>,
     /// One question at a time: the proxy's connections can ask while a command runs, and two prompts in one terminal
     /// would mix their answers.
-    asking: tokio::sync::Mutex<()>,
+    asking: Arc<tokio::sync::Mutex<()>>,
     /// The whole arguments of the call the open question is about (T91), while it is open: an edit's diff in the
     /// editor needs its text, which the call's event carries cut. Never an event's, a journal's or the model's.
-    asked_arguments: Mutex<Option<serde_json::Value>>,
+    asked_arguments: Arc<Mutex<Option<serde_json::Value>>>,
     /// Why the open question is asked, in the gate's own words — for the screen alone, while it is open.
-    asked_reason: Mutex<Option<String>>,
+    asked_reason: Arc<Mutex<Option<String>>>,
     /// What a rename's open question shows (T91): each file as it would leave it, set only by
     /// [`Gate::judge_all_showing`] — never from a call's arguments, which the model writes.
-    asked_rename: Mutex<Option<serde_json::Value>>,
+    asked_rename: Arc<Mutex<Option<serde_json::Value>>>,
+    /// The copy of the folder the open question's call works in ([`Self::for_copy`]), while it is open.
+    asked_copy: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// The copy this gate judges the calls of; `None`: the session's own folder.
+    copy: Option<std::path::PathBuf>,
     /// The owner's own text for the open question's edit (T91), given beside the answer ([`Gate::answer_with_text`]).
-    owners_text: Mutex<Option<OwnersText>>,
+    owners_text: Arc<Mutex<Option<OwnersText>>>,
     /// The owner's text of an edit allowed, by the call it was given for, until the toolbox takes it
     /// ([`Gate::take_owners_text`]).
     owners_answer: Mutex<Option<(serde_json::Value, OwnersText)>>,
@@ -1413,14 +1425,14 @@ pub struct Gate {
     log: Mutex<Vec<(Option<String>, Judgement)>>,
     /// What the owner's "always" answers allowed from then on, oldest first: the scope as the owner read it and the
     /// rules it became — shown and taken back through [`Gate::granted`] and [`Gate::take_back`] (TUI T15).
-    granted: Mutex<Vec<(String, Vec<Rule>)>>,
+    granted: Arc<Mutex<Scopes>>,
     /// The `allowed-tools` lists that narrow this run (HS4 C3, HS6 K5, HS6b B3) — a command's, a skill's, or both.
     /// Every one of them must name a call, so a second narrowing can only take away from the first, never give
     /// back what it left out. Added through [`Gate::narrow`].
     narrowings: Vec<Narrowing>,
     /// A pane's role (TUI T36c): its agent's `tools`, narrowing every run of the session — its subagents' too, whose
     /// own narrowing comes on top — and changed while the session runs ([`Gate::set_role`]).
-    role: Mutex<Option<Arc<Narrowing>>>,
+    role: Arc<Mutex<Option<Arc<Narrowing>>>>,
     /// The folders beside the working one (T60c), shared with the run's tools ([`crate::Toolbox::set_gate`]).
     beside: Mutex<Folders>,
     /// The tool whose next command the gate judges as run where it stands (the shell), held weakly: it holds the gate.
@@ -1433,9 +1445,9 @@ pub struct Gate {
     /// opens it for what was judged, not for what the list says a moment later.
     keychain_given: Mutex<Vec<(String, String)>>,
     /// The second model that judges commands only the mode would ask about (T52); `None`: none, the owner is asked.
-    judge: Mutex<Option<Arc<dyn Judge>>>,
+    judge: Arc<Mutex<Option<Arc<dyn Judge>>>>,
     /// What it said, by folder and command: the same command again costs nothing.
-    opinions: Mutex<HashMap<(String, String), Opinion>>,
+    opinions: Arc<Mutex<HashMap<(String, String), Opinion>>>,
     /// When the judge last gave no answer ([`JUDGE_RESTS`]).
     judge_failed: Mutex<Option<std::time::Instant>>,
     /// An arena's model (T61, [`Gate::set_contained`]): nothing is ever asked — what would be is refused, so no model
@@ -1483,25 +1495,27 @@ struct Narrowing {
 impl Gate {
     pub fn new(rules: RuleSet, mode: Mode, asker: Arc<dyn Asker>) -> Self {
         Gate {
-            rules: Mutex::new(rules),
-            mode: Mutex::new(mode),
+            rules: Arc::new(Mutex::new(rules)),
+            mode: Arc::new(Mutex::new(mode)),
             asker,
-            asking: tokio::sync::Mutex::new(()),
-            asked_arguments: Mutex::new(None),
-            asked_reason: Mutex::new(None),
-            asked_rename: Mutex::new(None),
-            owners_text: Mutex::new(None),
+            asking: Arc::default(),
+            asked_arguments: Arc::default(),
+            asked_reason: Arc::default(),
+            asked_rename: Arc::default(),
+            asked_copy: Arc::default(),
+            copy: None,
+            owners_text: Arc::default(),
             owners_answer: Mutex::new(None),
             log: Mutex::new(Vec::new()),
-            granted: Mutex::new(Vec::new()),
+            granted: Arc::default(),
             narrowings: Vec::new(),
-            role: Mutex::new(None),
+            role: Arc::default(),
             beside: Mutex::new(Folders::default()),
             here: Mutex::new(None),
             keychain: Mutex::new(Keychain::default()),
             keychain_given: Mutex::new(Vec::new()),
-            judge: Mutex::new(None),
-            opinions: Mutex::new(HashMap::new()),
+            judge: Arc::default(),
+            opinions: Arc::default(),
             judge_failed: Mutex::new(None),
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
@@ -1514,8 +1528,34 @@ impl Gate {
         }
     }
 
-    /// What the run's snapshots hold ([`Self::set_cover`]). A subagent beside the turn (#135) only looks at them, at
-    /// the last ones while the run takes the next: what it set aside would go with the run's step.
+    /// The gate of a subagent of this one's session that works in `copy`, a copy of the folder of its own (#135): the
+    /// rules, the mode, the "always" answers, the role and the second model are the session's, as they stand at each call —
+    /// what the owner changes there holds here at once, so it never has more rights —, its questions wait in the same
+    /// row before the same owner, and the screen finds what they show where it finds the session's. Its judgements,
+    /// folders, Keychain and snapshots are its own ([`crate::Toolbox::set_gate`]), and no plugin's allowance holds.
+    pub fn for_copy(&self, copy: &std::path::Path) -> Self {
+        Gate {
+            rules: Arc::clone(&self.rules),
+            mode: Arc::clone(&self.mode),
+            asking: Arc::clone(&self.asking),
+            asked_arguments: Arc::clone(&self.asked_arguments),
+            asked_reason: Arc::clone(&self.asked_reason),
+            asked_rename: Arc::clone(&self.asked_rename),
+            asked_copy: Arc::clone(&self.asked_copy),
+            copy: Some(copy.to_path_buf()),
+            owners_text: Arc::clone(&self.owners_text),
+            granted: Arc::clone(&self.granted),
+            narrowings: self.narrowings.clone(),
+            role: Arc::clone(&self.role),
+            judge: Arc::clone(&self.judge),
+            opinions: Arc::clone(&self.opinions),
+            contained: std::sync::atomic::AtomicBool::new(self.is_contained()),
+            ..Gate::new(RuleSet::default(), Mode::default(), Arc::clone(&self.asker))
+        }
+    }
+
+    /// What the run's snapshots hold ([`Self::set_cover`]). A subagent beside the turn (#135) that only reads only looks
+    /// at them, at the last ones while the run takes the next: what it set aside would go with the run's step.
     pub(crate) fn cover(&self) -> Option<Cover> {
         let of = |cover: &Mutex<Option<Cover>>| {
             cover
@@ -1523,7 +1563,7 @@ impl Gate {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone()
         };
-        if crate::background::apart().is_some() {
+        if crate::background::only_reads() {
             return Some(of(&self.last_cover).unwrap_or_default().only_looked_at());
         }
         of(&self.cover)
@@ -1711,8 +1751,12 @@ impl Gate {
     }
 
     /// The listed program a sandboxed command would run with the Keychain, when it is shut: then the command is
-    /// asked in every mode, whatever it is, unless a rule of the owner's allows it.
+    /// asked in every mode, whatever it is, unless a rule of the owner's allows it. In a subagent's copy it never gets
+    /// it: neither a rule of the session's nor an answer there opens it.
     fn wants_keychain(&self, access: &Access) -> Option<String> {
+        if self.copy.is_some() {
+            return None;
+        }
         let Access::Bash {
             command,
             sandboxed: true,
@@ -1818,7 +1862,7 @@ impl Gate {
             here,
             cover: self.cover().unwrap_or_default(),
             since: self.began,
-            reader: crate::background::apart().and_then(|_| self.shell()),
+            reader: self.shell().filter(|_| crate::background::only_reads()),
         };
         tokio::task::spawn_blocking(move || loss::first_loss(&seen, &spared, &ground))
             .await
@@ -2157,6 +2201,7 @@ impl Gate {
         let _waits = crate::background::waits_for_owner();
         let _one_at_a_time = self.asking.lock().await;
         let _shown = Shown::set(&self.asked_rename, rename.cloned());
+        let _where = Shown::set(&self.asked_copy, self.copy.clone());
         self.asker.ask(&request).await
     }
 
@@ -2207,6 +2252,15 @@ impl Gate {
     /// diff from them.
     pub fn asked_arguments(&self) -> Option<serde_json::Value> {
         self.asked_arguments
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// The folder the open question's paths are in, where that is a subagent's copy ([`Self::for_copy`]) and not the
+    /// session's own: what the screen shows of a file is read there.
+    pub fn asked_copy(&self) -> Option<std::path::PathBuf> {
+        self.asked_copy
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
@@ -2415,6 +2469,7 @@ impl Gate {
                     // Cleared when the question ends, answered or dropped with its run.
                     let _shown = Shown::set(&self.asked_arguments, arguments.cloned());
                     let _why = Shown::set(&self.asked_reason, Some(reason.clone()));
+                    let _where = Shown::set(&self.asked_copy, self.copy.clone());
                     self.asker.ask(&request).await
                 };
                 let owners = take();
@@ -2516,7 +2571,8 @@ impl Gate {
     /// What the rules, the narrowings and the mode say of `access` before anyone is asked: a refusal by a narrowing is
     /// recorded and returned as `Err`; every other word, a refusal too, comes back to be settled.
     fn weigh(&self, tool: &str, access: &Access, target: &str) -> Result<Weighed, String> {
-        // #135: a subagent beside the turn only reads, whatever the rules and the mode let the run do.
+        // #135: a subagent beside the turn only reads, or writes in its copy alone, whatever the rules and the mode let
+        // the run do.
         if let Some(why) = crate::background::refusal(access) {
             self.record(Judgement {
                 tool: tool.to_owned(),
@@ -3525,6 +3581,92 @@ mod tests {
         assert_eq!(gate.asked_arguments(), None, "gone once answered");
         assert!(gate.judge("write_file", &edit).await.is_ok());
         assert_eq!(asker.1.lock().unwrap().pop(), Some(None));
+    }
+
+    /// Says yes for good and keeps, for each question, the copy the session's gate named while it was open.
+    #[derive(Default)]
+    struct SeesCopy(
+        std::sync::OnceLock<std::sync::Weak<Gate>>,
+        Mutex<Vec<Option<std::path::PathBuf>>>,
+    );
+
+    impl Asker for SeesCopy {
+        fn ask<'a>(&'a self, _request: &'a AskRequest) -> AnswerFuture<'a> {
+            let lead = self.0.get().and_then(std::sync::Weak::upgrade);
+            let copy = lead.and_then(|gate| gate.asked_copy());
+            self.1.lock().unwrap().push(copy);
+            Box::pin(async { Answer::AllowWithin(0) })
+        }
+    }
+
+    /// The gate over a subagent's copy never knows more or less than the session's: one mode, one set of rules, and
+    /// what the owner says for good to the one holds for the other.
+    #[tokio::test]
+    async fn a_copys_gate_is_the_sessions_and_its_questions_name_the_copy() {
+        let asker = Arc::new(SeesCopy::default());
+        let rules = RuleSet {
+            deny: vec![Rule::parse("Edit(secret.txt)").unwrap()],
+            ..RuleSet::default()
+        };
+        let lead = Arc::new(Gate::new(rules, Mode::Default, asker.clone()));
+        asker.0.set(Arc::downgrade(&lead)).unwrap();
+        let copy = lead.for_copy(std::path::Path::new("/copies/one"));
+        let run = |command: &str| Access::Bash {
+            command: command.to_owned(),
+            folder: String::new(),
+            unsandboxed: false,
+            sandboxed: true,
+        };
+        let edit = |path: &str| Access::Edit { path: path.into() };
+        let seen = || std::mem::take(&mut *asker.1.lock().unwrap());
+        assert!(copy.judge("bash", &run("make all")).await.is_ok());
+        assert_eq!(seen(), [Some("/copies/one".into())]);
+        assert_eq!(lead.asked_copy(), None, "gone once answered");
+        assert_eq!(
+            lead.granted().len(),
+            1,
+            "kept where the owner takes it back"
+        );
+        assert!(lead.judge("bash", &run("make all")).await.is_ok());
+        assert!(seen().is_empty(), "asked once for both");
+        assert!(lead.judge("bash", &run("make more")).await.is_ok());
+        assert_eq!(seen(), [None], "the session's own folder");
+
+        assert!(copy.judge("edit_file", &edit("secret.txt")).await.is_err());
+        lead.set_mode(Mode::Plan);
+        assert!(copy.judge("edit_file", &edit("a.txt")).await.is_err());
+        lead.set_mode(Mode::AcceptEdits);
+        assert!(copy.judge("edit_file", &edit("a.txt")).await.is_ok());
+        assert!(seen().is_empty());
+    }
+
+    /// A listed program runs in a subagent's copy as any command does: the Keychain stays shut to it, whatever the
+    /// session's rules or an answer say.
+    #[tokio::test]
+    async fn no_command_in_a_copy_gets_the_keychain() {
+        let asker = Arc::new(KeychainAsks(Mutex::new(Vec::new())));
+        let lead = Gate::new(
+            rules(&["Bash(gh pr *)"], &[], &[]),
+            Mode::Auto,
+            asker.clone(),
+        );
+        let copy = lead.for_copy(std::path::Path::new("/copies/one"));
+        for gate in [&lead, &copy] {
+            gate.set_keychain(Keychain::default());
+        }
+        for command in ["gh pr list", "gh repo view"] {
+            let access = Access::Bash {
+                command: command.into(),
+                folder: String::new(),
+                unsandboxed: false,
+                sandboxed: true,
+            };
+            assert!(lead.wants_keychain(&access).is_some(), "{command}");
+            assert!(copy.wants_keychain(&access).is_none(), "{command}");
+            let _ = copy.judge("bash", &access).await;
+            assert_eq!(copy.keychain_given(command), None, "{command}");
+        }
+        assert!(!asker.0.lock().unwrap().contains(&true));
     }
 
     /// Answers yes and keeps the reason the gate held while each ask was open.

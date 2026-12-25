@@ -16,12 +16,20 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   use counts to the session and its `/budget`. A subagent's time stands still while it waits for your answer. Before
   Glut or a pane closes, or `/clear`, another session or a rewind ends one, Glut says who still works and what nobody
   read yet, and asks; a session opened again tells its model whom it lost. Such a subagent only reads: it runs tests
-  and builds, but changes no file of yours; one that is to change files works within the turn, as before. In the window
-  the line stands over the field and leads to the overview's Agents tab, which stops one or all; a session you leave
-  meanwhile goes on with what comes back. In an editor (`glut acp`) the answer stays open until they are back and Glut
-  went on with what they found; the step that sent one shows its answer, and a stop ends them, unless your next message
-  follows at once. `glut run`, plans, loops, the arena and models on your own machine wait for their subagents as they
-  did.
+  and builds, but changes no file of yours. In the window the line stands over the field and leads to the overview's
+  Agents tab, which stops one or all; a session you leave meanwhile goes on with what comes back. In an editor (`glut
+  acp`) the answer stays open until they are back and Glut went on with what they found; the step that sent one shows
+  its answer, and a stop ends them, unless your next message follows at once. `glut run`, plans, loops, the arena and
+  models on your own machine wait for their subagents as they did.
+- **Subagents that change files work in the background too**, each in a copy of the repository of its own, so several
+  write at once and none gets in your way. Glut hears which files one changed and takes them over with `take_work`, as
+  it does a helper's: your mode and your rules judge every file, a snapshot is taken before, and a conflict takes
+  nothing. Its commands run in the sandbox alone, in the copy, and never read your repository; it has your mode and your
+  "always" rules, but no MCP servers, no Keychain and no folders beside. The line under the input and the Agents tab say
+  "in its own copy", and afterwards how many files are not taken yet; `/clear`, another session, a rewind and quitting
+  name such work and ask before it goes. Without a git repository or a sandbox, in `glut run`, plans, loops, an editor
+  and with models on your own machine such a subagent works within the turn, as before. What a Glut that ended all at
+  once left behind goes after seven days with `glut clean`.
 - **An answer suggested to the model's question.** Where the model ends its turn with a question, a reply stands grey in
   the empty field: `⇥` takes it, writing overwrites it, and `⏎` alone never sends it. The session's own model writes it
   beside the conversation, which holds nothing of it; it counts in the session's cost. Never for a card that asks for
@@ -263,8 +271,16 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   plans, loops, local models — nothing changes. Such a subagent only reads in the folder: it is offered no tool that
   changes a file and none of an MCP server's, and its commands run in a sandbox that keeps the project as it is but for
   what a build fills (`target`, `node_modules/.cache` …), so tests and builds work. One that has to change files or call
-  an MCP server gets `edits` and runs within the turn, as does every one where commands run in no sandbox.
+  an MCP server gets `edits` and runs within the turn, unless the host has a copy for it (below), as does every one
+  where commands run in no sandbox.
   `Tool::keeps_from_readers` is new, with an answer of its own for every tool there is.
+- **For library users: a host may give a subagent that changes files a copy of the folder.** `SubagentHost::copies` says
+  so (`false` unless a host says otherwise: nothing changes). Such a `Subagent` says `edits`, waits for its place with
+  `placed`, runs with `run_in` in an `OwnCopy` (its folder, its sandbox, its own toolbox) and ends as `Worked::end` with
+  the host's word on what it left; `fail` ends one no copy could be made for. `Gate::for_copy` is the gate for the copy:
+  the session's rules, mode and "always" answers as they stand at each call; `Gate::asked_copy` tells a screen which
+  copy an open question is about. `Toolbox::hide` now keeps a place from a command's writes too. In `glut_app`:
+  `own_copy`, `beside::Untaken`, and `team::Agent::beside` for a surface whose sessions have subagents.
 - **The word that a folder is gone reaches the model again**: a command whose folder was deleted runs in the project's,
   and the note on it was lost wherever a gate judged the command first.
 

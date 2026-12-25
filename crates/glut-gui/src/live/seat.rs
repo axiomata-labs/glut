@@ -311,6 +311,10 @@ impl Agent for Live {
         self.awaits()
     }
 
+    fn beside(&self) -> Option<&glut_app::beside::Beside> {
+        self.beside.as_ref()
+    }
+
     fn out_of_budget(&self) -> bool {
         self.awaits_in_vain()
     }

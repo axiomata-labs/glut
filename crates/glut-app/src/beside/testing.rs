@@ -1,16 +1,20 @@
 //! A session whose model answers by a script, for the tests of whoever shows subagents beside the turns.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use glut::permissions::settings::SandboxSettings;
+use glut::permissions::{Mode, Rule};
 use glut::tools::shell::{ShellOptions, shell_tools};
-use glut::{Event, EventSink, SharedSink};
+use glut::{Event, EventSink, Gate, RuleSet, SharedSink, setup, skills};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::session::{self, Engine, Parts, Report};
+use crate::session::{self, Engine, OnScreen, Parts, Report};
+use crate::{helpers, worktree};
 
 /// What a model answers to the conversation that begins with these words, each after some milliseconds.
 pub type Script = HashMap<&'static str, Vec<(u64, Value)>>;
@@ -84,8 +88,32 @@ pub fn says(text: &str) -> Value {
 
 /// A reply that gives a subagent each of `prompts`, by the calls `t0`, `t1`, ….
 pub fn sends(prompts: &[&str]) -> Value {
+    tasks(prompts, false)
+}
+
+/// [`sends`] for subagents that change files.
+pub fn sends_to_edit(prompts: &[&str]) -> Value {
+    tasks(prompts, true)
+}
+
+/// A reply that writes `text` into the file `path`.
+pub fn writes(path: &str, text: &str) -> Value {
+    let arguments = json!({"path": path, "content": text});
+    calls("write_file", &arguments.to_string())
+}
+
+/// A reply that takes over the work of subagent `number`.
+pub fn takes(number: u64) -> Value {
+    let arguments = json!({"helper": crate::beside::name_of(number)});
+    calls(helpers::TAKE, &arguments.to_string())
+}
+
+fn tasks(prompts: &[&str], edits: bool) -> Value {
     let calls = prompts.iter().enumerate().map(|(at, prompt)| {
-        let arguments = json!({"description": format!("do {prompt}"), "prompt": prompt});
+        let mut arguments = json!({"description": format!("do {prompt}"), "prompt": prompt});
+        if edits {
+            arguments["edits"] = json!(true);
+        }
         json!({"index": at, "id": format!("t{at}"), "type": "function",
                "function": {"name": "task", "arguments": arguments.to_string()}})
     });
@@ -140,15 +168,16 @@ impl EventSink for ToReports {
     }
 }
 
-/// What a session on `script` is made of, and its reports.
-pub async fn session(
-    script: Script,
-) -> (
+/// What a session is made of, and its reports.
+pub type Made = (
     Parts,
     Engine,
     mpsc::UnboundedSender<Report>,
     mpsc::UnboundedReceiver<Report>,
-) {
+);
+
+/// [`Made`] for a session on `script`.
+pub async fn session(script: Script) -> Made {
     let (mut parts, mut engine) = session::for_tests();
     engine.endpoint.base_url = server(script).await + glut::model::TESTS_MANY;
     let model = glut::Model::new(engine.endpoint.clone(), Default::default());
@@ -156,4 +185,45 @@ pub async fn session(
     let (send, heard) = mpsc::unbounded_channel();
     parts.sink = SharedSink::new(Box::new(ToReports(send.clone())));
     (parts, engine, send, heard)
+}
+
+/// Has the session of `parts`, which reports to `reports`, work in a repository of its own that `name` tells apart,
+/// where it may lead: with the tools and the sandbox of one the owner starts, in the mode `mode`, `allowed` by rules
+/// what a test is not about. The repository; it lies in [`Parts::home`]'s parent.
+pub async fn in_a_repository(
+    name: &str,
+    parts: &mut Parts,
+    reports: &mpsc::UnboundedSender<Report>,
+    mode: Mode,
+    allowed: &[&str],
+) -> PathBuf {
+    let (home, repo) = worktree::testing::repo(name);
+    std::fs::create_dir_all(&home).unwrap();
+    let (home, repo) = (home.canonicalize().unwrap(), repo.canonicalize().unwrap());
+    let rules = RuleSet {
+        allow: (allowed.iter().map(|rule| Rule::parse(rule).unwrap())).collect(),
+        ..RuleSet::default()
+    };
+    let asker = OnScreen::new(reports.clone(), Arc::clone(&parts.host));
+    let gate = Gate::new(rules, mode, Arc::new(asker));
+    let sandbox = SandboxSettings::default();
+    let tools = setup::toolbox(
+        &repo,
+        &Arc::new(skills::Catalog::default()),
+        gate,
+        Vec::new(),
+        sandbox.clone(),
+        setup::Extras::default(),
+        &mut parts.sink.clone(),
+    )
+    .await;
+    parts.tools = tools.expect("the tools of a session");
+    let take = helpers::Take::new(reports.clone());
+    parts.tools.extend([Box::new(take) as Box<dyn glut::Tool>]);
+    parts.config.cwd.clone_from(&repo);
+    parts.config.sandbox = Some(sandbox);
+    parts.config.snapshots = Some(home.join(".glut").join("snapshots"));
+    parts.home = home;
+    parts.pane_link.set_lead(true);
+    repo
 }

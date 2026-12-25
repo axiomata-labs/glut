@@ -45,6 +45,7 @@ pub mod meter;
 pub mod models;
 pub mod news;
 pub mod notify;
+pub mod own_copy;
 pub mod paid;
 pub mod pasted;
 pub mod plan;

@@ -519,7 +519,7 @@ pub const TEXTS: Texts = Texts {
     agent_stop: "Parar este agente",
     agents_stop: "Parar todos",
     subagents_show: "Mostrar",
-    ends_subagents: "Isto encerra {who}. O que ainda não está na conversa se perde.",
+    ends_subagents: "Isto encerra {who}. O que ainda não está na conversa ou não foi incorporado se perde.",
     step_called: "Chamado com",
     find_unseen: "Não aparece aqui",
     quit_busy_many: "{n} agentes ainda estão trabalhando. Se você sair agora, eles param; o que já fizeram fica nas sessões deles.",

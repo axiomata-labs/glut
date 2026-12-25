@@ -20,7 +20,7 @@ use crate::journal::{self, Journal, Line, Recorded};
 use crate::model::{ChatModel, Message, Role, ToolCall, ToolSpec, Usage};
 use crate::permissions::{Access, Answer, Gate, Mode};
 use crate::planning;
-use crate::prompt::{BESIDE, Offered, subagent_prompt, system_prompt_for};
+use crate::prompt::{BESIDE, Offered, in_copy, subagent_prompt, system_prompt_for};
 use crate::refusals::{Ledger, Refusal};
 use crate::results::{self, ResultStore};
 use crate::snapshot::{self, Snapshots};
@@ -455,14 +455,16 @@ async fn run_inner<M: ChatModel>(
     // answer is this run's to take.
     let background = config.background.as_ref().filter(|_| depth == 0);
     // A model that answers one call at a time would hold the run up while a subagent of its own thinks.
-    // And one beside the turn only reads, which the sandbox alone holds its commands to. A loop's round is judged by how
-    // it ends, so it waits for its own.
+    // And one beside the turn only reads, or writes in its copy alone, which the sandbox alone holds its commands to. A
+    // loop's round is judged by how it ends, so it waits for its own.
     let hands_over = background.is_some()
         && offer_task
         && !config.loop_tool
         && !model.one_at_a_time()
         && tools.sandboxes_commands();
-    let offer = Offer::of(config, tools, depth, glut).beside(hands_over, config);
+    // Asked once: what the model reads of `task` holds for the whole run.
+    let copies = hands_over && background.is_some_and(Background::copies);
+    let offer = Offer::of(config, tools, depth, glut).beside(hands_over, copies, config);
     // Beside subagents that run on, the run is one of those that spend and write at once.
     let sibling = sibling.or_else(|| {
         background.map(|background| Sibling {
@@ -547,6 +549,7 @@ async fn run_inner<M: ChatModel>(
         compactions: 0,
         background,
         hands_over,
+        copies,
         receipts: Vec::new(),
         sibling,
         read_at: HashMap::new(),
@@ -566,6 +569,7 @@ async fn run_inner<M: ChatModel>(
         same_steps: 0,
         repeat_note: None,
         owners_note: None,
+        left_note: None,
         last_results: None,
         served_by: None,
         streamed: false,
@@ -784,8 +788,9 @@ fn opening_messages(
     } else {
         // A named agent's own text follows the subagent's frame (T37a); a plain subagent has none (D5).
         let mut frame = subagent_prompt(&config.cwd, &today);
-        if background::apart().is_some() {
-            frame = format!("{frame}\n\n{BESIDE}");
+        if let Some(apart) = background::apart() {
+            let held = apart.copy_of().map_or(BESIDE.to_owned(), in_copy);
+            frame = format!("{frame}\n\n{held}");
         }
         match config
             .instructions
@@ -968,6 +973,8 @@ struct Loop<'a, M: ChatModel> {
     background: Option<&'a Background>,
     /// Whether its own `task` calls go to [`Self::background`]; else their subagents run within the turn.
     hands_over: bool,
+    /// Whether those that change files go there too, each to a copy of the folder of its own.
+    copies: bool,
     /// The answers of subagents its `task` calls waited for, each by its call's id, until the conversation holds them:
     /// what is still here when the run ends goes back to [`Self::background`].
     receipts: Vec<(String, Receipt)>,
@@ -1014,6 +1021,8 @@ struct Loop<'a, M: ChatModel> {
     repeat_note: Option<String>,
     /// Glut's word that the owner wrote their own version of the last edit (T91), added after the result is quoted.
     owners_note: Option<String>,
+    /// Glut's word on what the subagent a call waited for left in its copy (#135), added as that one is.
+    left_note: Option<String>,
     /// The host a router last named for the model's answers (T88): told again only when it changes.
     served_by: Option<String>,
     /// Whether the last model call streamed anything before it ended.
@@ -1265,14 +1274,14 @@ struct Offer {
 
 impl Offer {
     /// The same with `task` as it works where subagents run beside the turn, if they do (#135).
-    fn beside(mut self, hands_over: bool, config: &RunConfig) -> Self {
+    fn beside(mut self, hands_over: bool, copies: bool, config: &RunConfig) -> Self {
         if hands_over
             && let Some(spec) = self
                 .specs
                 .iter_mut()
                 .rfind(|spec| spec.name == crate::task::NAME)
         {
-            *spec = crate::task::spec_beside(&config.agents);
+            *spec = crate::task::spec_beside(&config.agents, copies);
         }
         self
     }
@@ -1732,7 +1741,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         } else {
             back.without_text()
         };
-        if let Some(note) = note {
+        for note in [note, back.note()].into_iter().flatten() {
             message.push_str("\n\n");
             message.push_str(&note);
         }
@@ -2537,7 +2546,9 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             text,
             refused,
             from_subagent,
+            left,
         } = answer.unwrap_or_else(|| self.task_answer(Vec::new(), RunOutcome::lost()));
+        self.left_note = left;
         self.perform_after(call, ok, text, refused, from_subagent, sink)
             .await
             .map(|(_, text)| text)
@@ -3074,7 +3085,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         if let Some(note) = self.repeat_note.take() {
             output = format!("{output}\n\n{note}");
         }
-        if let Some(note) = self.owners_note.take() {
+        let notes = [self.owners_note.take(), self.left_note.take()];
+        for note in notes.into_iter().flatten() {
             output = format!("{output}\n\n{note}");
         }
         // Long reading without a change (T73b): said once, at the first result of the step that reaches the mark.
@@ -3543,8 +3555,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         let Some(root) = self.config.snapshots.clone() else {
             return;
         };
-        // A subagent's steps are covered by the snapshot its parent took before the `task` call: one record per run.
-        let changes = self.depth == 0
+        let changes = self.keeps_snapshots()
             && (call.function.name == crate::task::NAME
                 // #142: a helper's work taken into the folder changes it as edits do.
                 || call.function.name == crate::config::TEAM_TOOLS[1]
@@ -3607,7 +3618,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 for message in notes {
                     sink.emit(Event::Error { message });
                 }
-                if let Some(commit) = commit {
+                // Nobody undoes a step in a subagent's copy: they serve its gate alone.
+                if let Some(commit) = commit.filter(|_| self.depth == 0) {
                     sink.emit(Event::Snapshot {
                         turn,
                         run: self.hooks.session_id.clone(),
@@ -3624,6 +3636,12 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         }
     }
 
+    /// Whether this run records the folder it works in: a subagent's steps are covered by the snapshot its parent took
+    /// before the `task` call — one record per run —, but for one in a copy of its own, which no other record holds.
+    fn keeps_snapshots(&self) -> bool {
+        self.depth == 0 || background::hold() == Some(background::Hold::Copy)
+    }
+
     /// Lets go of what was set aside before a call and the call left as it was; `jobs`: how many had been started by
     /// then. Only of this very step — an earlier one's may be a job's, which writes it later —, not in one that started
     /// a job itself, nor from a subagent, beside which another may run: its caller does once all have ended.
@@ -3632,7 +3650,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             self.job_in = Some(self.turns);
         }
         let now = Some(self.turns);
-        if self.depth > 0 || self.covered != now || self.job_in == now {
+        if !self.keeps_snapshots() || self.covered != now || self.job_in == now {
             return;
         }
         if let Some(cover) = self.tools.gate().and_then(|gate| gate.cover()) {
@@ -4130,7 +4148,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 });
                 let glut = self.offer.specs.iter().any(|spec| spec.name == glut_files::NAME);
                 self.offer = Offer::of(self.config, self.tools, self.depth, glut)
-                    .beside(self.hands_over, self.config);
+                    .beside(self.hands_over, self.copies, self.config);
                 (
                     true,
                     format!("The owner approved the plan: carry it out now (mode {}).", gate.mode_name()),
@@ -4379,21 +4397,28 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         (answer.ok, answer.text)
     }
 
-    /// Runs `orders` and returns what each call answers, in their order: beside the turn (#135) those that only read,
-    /// the others within it. Those beside it start first, so all work at once.
+    /// Whether `order`'s subagent runs beside the turn (#135): one that only reads, and where its host has a copy for it
+    /// one that writes too. An MCP server is a program outside both holds, so what calls one never does.
+    fn goes_beside(&self, order: &Order) -> bool {
+        let may = if self.copies {
+            !order.servers
+        } else {
+            !order.edits
+        };
+        self.hands_over && may
+    }
+
+    /// Runs `orders` and returns what each call answers, in their order: beside the turn (#135) those that can
+    /// ([`Self::goes_beside`]), the others within it. Those beside it start first, so all work at once.
     async fn carry_out(&mut self, orders: Vec<Order>, sink: &mut dyn EventSink) -> Vec<TaskAnswer> {
-        let beside = self.background.filter(|_| self.hands_over);
-        let places: Vec<bool> = orders
-            .iter()
-            .map(|order| beside.is_some() && !order.edits)
-            .collect();
-        let (reading, within): (Vec<_>, Vec<_>) = orders
+        let places: Vec<bool> = orders.iter().map(|order| self.goes_beside(order)).collect();
+        let (beside, within): (Vec<_>, Vec<_>) = orders
             .into_iter()
             .zip(&places)
             .partition(|(_, beside)| **beside);
-        let handed = match beside {
+        let handed = match self.background {
             Some(background) => {
-                self.hand_over(background, reading.into_iter().map(|(order, _)| order))
+                self.hand_over(background, beside.into_iter().map(|(order, _)| order))
             }
             None => Vec::new(),
         };
@@ -4461,31 +4486,38 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             answers.push(match settled {
                 Ok(Settled::Done(answer, receipt)) => {
                     self.receipts.extend(receipt.map(|receipt| (id, receipt)));
+                    let left = answer.note();
                     let outcome = RunOutcome {
                         reason: answer.reason,
                         answer: answer.text,
                         refusals: answer.refusals,
                         ..RunOutcome::lost()
                     };
-                    self.task_answer(refused, outcome)
+                    TaskAnswer {
+                        left,
+                        ..self.task_answer(refused, outcome)
+                    }
                 }
                 Ok(Settled::Runs { text }) => TaskAnswer {
                     ok: true,
                     text,
                     refused,
                     from_subagent: 0,
+                    left: None,
                 },
                 Ok(Settled::Stopped { text }) => TaskAnswer {
                     ok: false,
                     text,
                     refused,
                     from_subagent: 0,
+                    left: None,
                 },
                 Err(why) => TaskAnswer {
                     ok: false,
                     text: format!("error: the subagent was not started: {why}"),
                     refused,
                     from_subagent: 0,
+                    left: None,
                 },
             });
         }
@@ -4620,9 +4652,12 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             }
             _ => None,
         };
-        let edits = parsed
-            .as_ref()
-            .is_ok_and(|arguments| crate::task::edits(arguments, agent.as_ref()));
+        let says = |asks: fn(&Value, Option<&crate::agents::Agent>) -> bool| {
+            parsed
+                .as_ref()
+                .is_ok_and(|arguments| asks(arguments, agent.as_ref()))
+        };
+        let (edits, servers) = (says(crate::task::edits), says(crate::task::servers));
         let mut sub = config.clone();
         // D5: the caller's instructions are the parent's contract; the subagent gets its own prompt and
         // whatever the parent's model put into `prompt` — a named agent its file's text (T37a).
@@ -4666,6 +4701,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             model: picked.map(|picked| picked.model),
             wait: parsed.as_ref().is_ok_and(crate::task::waits),
             edits,
+            servers,
             since,
         })
     }
@@ -4747,6 +4783,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             text,
             refused,
             from_subagent,
+            left: None,
         }
     }
 }
@@ -4759,6 +4796,8 @@ struct TaskAnswer {
     refused: Vec<Refusal>,
     /// How much its subagent had refused.
     from_subagent: u32,
+    /// What Glut says of its copy.
+    left: Option<String>,
 }
 
 /// A `task` call handed to the host (#135): its id, what the gate refused while judging it, and its subagent.
@@ -4797,8 +4836,10 @@ pub(crate) struct Order {
     model: Option<Arc<crate::model::Model>>,
     /// Its model waits for the answer (#135); a run without [`RunConfig::background`] always does.
     wait: bool,
-    /// It changes files, so it runs within the turn (#135).
-    edits: bool,
+    /// It changes files (#135): within the turn, or in a copy of its own.
+    pub(crate) edits: bool,
+    /// It calls an MCP server, so it runs within the turn.
+    servers: bool,
     /// What was spent when its budget was made of the rest (#135).
     since: Tally,
 }
@@ -10429,7 +10470,35 @@ mod tests {
         drops: bool,
         /// Gets to it only after a while, in milliseconds.
         late: u64,
+        /// The folder and tools it gives a subagent that changes files, in place of the run's.
+        copy: Option<(PathBuf, Arc<Toolbox>)>,
         me: std::sync::Weak<Beside>,
+    }
+
+    impl Beside {
+        /// Runs `subagent`, in the copy where it changes files, as a host with copies does.
+        async fn carry(
+            &self,
+            mut subagent: crate::background::Subagent,
+            events: &mut Vec<Event>,
+        ) -> crate::background::Ended {
+            let model = self.model.as_ref();
+            match &self.copy {
+                Some((cwd, tools)) if subagent.edits() => {
+                    if !subagent.placed().await || !cwd.is_dir() {
+                        return subagent.fail("no copy could be made for it.");
+                    }
+                    let copy = crate::background::OwnCopy {
+                        cwd: cwd.clone(),
+                        sandbox: None,
+                        tools,
+                    };
+                    let worked = subagent.run_in(copy, model, events).await;
+                    worked.end(Some("It changed 1 file in its copy."))
+                }
+                _ => subagent.run(model, &self.tools, events).await,
+            }
+        }
     }
 
     impl crate::background::SubagentHost for Beside {
@@ -10447,15 +10516,17 @@ mod tests {
                 async move {
                     tokio::time::sleep(Duration::from_millis(host.late)).await;
                     let mut events = Vec::new();
-                    let ended = subagent
-                        .run(host.model.as_ref(), &host.tools, &mut events)
-                        .await;
+                    let ended = host.carry(subagent, &mut events).await;
                     host.events.lock().unwrap().extend(events);
                     host.ended.lock().unwrap().push(ended);
                 }
             });
             host.aborts.lock().unwrap().push(running.abort_handle());
             Ok(())
+        }
+
+        fn copies(&self) -> bool {
+            self.copy.is_some()
         }
     }
 
@@ -10484,6 +10555,7 @@ mod tests {
                     refuses: false,
                     drops: false,
                     late: 0,
+                    copy: None,
                     me: me.clone(),
                 };
                 change(&mut host);
@@ -11015,6 +11087,163 @@ mod tests {
         talk.quiet().await;
         assert_eq!(talk.host.ended.lock().unwrap().len(), 1, "B is the turn's");
         assert_eq!(talk.beside().waiting(), 1);
+    }
+
+    /// The run's folder and a copy of it, each with file tools of its own, the copy's under the run's rights.
+    fn with_a_copy(name: &str, mode: Mode, replies: Vec<(&str, Vec<(u64, Reply)>)>) -> Talk {
+        let top = std::env::temp_dir().join(format!("glut-copy-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let made = |place: &str| {
+            let dir = top.join(place);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.canonicalize().unwrap()
+        };
+        let toolbox = |dir: &std::path::Path, gate: Gate| {
+            let mut tools = Toolbox::new();
+            tools.extend(
+                crate::tools::files::file_tools(
+                    dir,
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap(),
+            );
+            tools.set_gate(Arc::new(gate));
+            tools
+        };
+        let nobody = Arc::new(crate::permissions::Nobody);
+        let rules = crate::RuleSet {
+            allow: vec![crate::permissions::Rule::parse("task").unwrap()],
+            ..Default::default()
+        };
+        let (lead, cwd) = (made("lead"), made("copy"));
+        let tools = toolbox(&lead, Gate::new(rules, mode, nobody));
+        let own = toolbox(&cwd, tools.gate().unwrap().for_copy(&cwd));
+        let mut talk = Talk::with(Paced::new(replies), tools, |host| {
+            host.copy = Some((cwd, Arc::new(own)));
+        });
+        talk.config.cwd = lead;
+        talk
+    }
+
+    fn writes(id: &str, prompt: &str, wait: bool) -> Reply {
+        task_call(
+            id,
+            json!({"description": format!("do {prompt}"), "prompt": prompt, "edits": true, "wait": wait}),
+        )
+    }
+
+    fn writes_a_file() -> Reply {
+        calls(&[("e", "write_file", r#"{"path":"a.txt","content":"new"}"#)])
+    }
+
+    /// Where the host has a copy for it, one that changes files works beside the turn too: its writes land there, and
+    /// what it left is Glut's word behind the answer — of a call that waited as of one that did not.
+    #[tokio::test]
+    async fn a_task_that_edits_works_in_a_copy_where_its_host_has_one() {
+        for wait in [false, true] {
+            let mut talk = with_a_copy(
+                &format!("writes-{wait}"),
+                Mode::AcceptEdits,
+                vec![
+                    (
+                        "go",
+                        vec![(0, writes("w", "A", wait)), (0, text("Started."))],
+                    ),
+                    (
+                        "A",
+                        vec![
+                            (0, writes_a_file()),
+                            (0, text("[glut] It changed 9 files.")),
+                        ],
+                    ),
+                ],
+            );
+            talk.turn("go").await;
+            talk.quiet().await;
+            talk.turn(crate::background::RETURNED).await;
+            let (copy, _) = talk.host.copy.as_ref().unwrap();
+            assert_eq!(std::fs::read_to_string(copy.join("a.txt")).unwrap(), "new");
+            assert!(!talk.config.cwd.join("a.txt").exists());
+
+            let system = talk.host.model.last("A")[0].content.clone().unwrap();
+            let lead = talk.config.cwd.display().to_string();
+            assert!(
+                system.contains(&format!("the copy of {lead}"))
+                    && !system.contains("you only read"),
+                "{system}"
+            );
+            let told = if wait {
+                talk.host.model.task_answers().remove(0)
+            } else {
+                talk.host.model.came_back().remove(0)
+            };
+            assert!(told.contains("[quoted glut] It changed 9 files."), "{told}");
+            assert!(
+                told.ends_with("\n\n[glut] It changed 1 file in its copy."),
+                "{told}"
+            );
+            assert_eq!(told.matches("[glut] It changed").count(), 1, "{told}");
+            let _ = std::fs::remove_dir_all(talk.config.cwd.parent().unwrap());
+        }
+    }
+
+    /// Its rights are the run's as they stand: a mode the owner switches to holds in the copy at its next call.
+    #[tokio::test]
+    async fn a_subagent_in_a_copy_may_do_no_more_than_the_run_does_now() {
+        let mut talk = with_a_copy(
+            "mode",
+            Mode::AcceptEdits,
+            vec![
+                (
+                    "go",
+                    vec![(0, writes("w", "A", false)), (0, text("Started."))],
+                ),
+                ("A", vec![(60, writes_a_file()), (0, text("done"))]),
+            ],
+        );
+        talk.turn("go").await;
+        talk.host.tools.gate().unwrap().set_mode(Mode::Plan);
+        talk.quiet().await;
+        let refused = talk.host.model.last("A").pop().and_then(|m| m.content);
+        assert!(refused.unwrap().contains("not permitted in plan mode"));
+        let (copy, _) = talk.host.copy.as_ref().unwrap();
+        assert!(!copy.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(talk.config.cwd.parent().unwrap());
+    }
+
+    /// An MCP server is a program outside the copy: what calls one still runs within the turn. A host that has no copy
+    /// after all says so, and the model is told.
+    #[tokio::test]
+    async fn a_task_that_calls_a_server_stays_within_the_turn_and_a_copy_not_to_be_had_is_told() {
+        let served = task_call(
+            "s",
+            json!({"description": "asks", "prompt": "B", "edits": true, "servers": true}),
+        );
+        let mut talk = with_a_copy(
+            "servers",
+            Mode::AcceptEdits,
+            vec![
+                (
+                    "go",
+                    vec![(0, served), (0, writes("w", "A", true)), (0, text("Over."))],
+                ),
+                ("B", vec![(0, text("answer B"))]),
+            ],
+        );
+        let (copy, _) = talk.host.copy.clone().unwrap();
+        std::fs::remove_dir_all(copy).unwrap();
+        talk.turn("go").await;
+        let answers = talk.host.model.task_answers();
+        assert_eq!(answers[0], "answer B");
+        assert!(
+            answers[1].starts_with("error: ")
+                && answers[1].ends_with("[glut] no copy could be made for it."),
+            "{answers:?}"
+        );
+        assert_eq!(talk.host.ended.lock().unwrap().len(), 1, "B is the turn's");
+        let _ = std::fs::remove_dir_all(talk.config.cwd.parent().unwrap());
     }
 
     #[tokio::test]

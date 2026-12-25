@@ -1052,6 +1052,14 @@ glut::catalog! {
         beside_none: &'static str,
         /// Answers of subagents that no turn read yet, in a list of what would be lost.
         beside_unread: Plural,
+        /// What a subagent changed in a copy of its own, by files, beside its name.
+        beside_untaken: Plural,
+        /// The same where the files could not be counted.
+        beside_untaken_some: &'static str,
+        /// Beside a subagent that changes files, not in the session's folder.
+        beside_in_copy: &'static str,
+        /// The same of some among several at work.
+        beside_in_copies: Plural,
         /// A background job ended by itself: `{id}`, `{ending}` (`exit code 0`), `{command}`.
         job_ended: &'static str,
         /// Before a conversation goes that subagents work for: `{who}` lists them. Its yes, and what that means.

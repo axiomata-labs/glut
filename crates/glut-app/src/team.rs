@@ -20,7 +20,7 @@ use glut::team::{Note, NoteKind, Profile, State};
 use tokio::sync::mpsc;
 
 pub use begin::{Background, Place, Told, apart, parse_background, told};
-pub use helpers::{Building, Copy, Helper, Look, Making, Queued, Take, Taken};
+pub use helpers::{Building, Helper, Making, Queued, Take, Taken};
 pub use send::{Send, To, Unsent, parse_send};
 
 use crate::beside;
@@ -77,6 +77,10 @@ pub trait Agent {
     /// A turn follows by itself: subagents beside its turns work, or what they answered waits (#135).
     fn goes_on(&self) -> bool {
         false
+    }
+    /// Its subagents beside its turns, where it has any (#135): what they changed in copies is taken from there.
+    fn beside(&self) -> Option<&beside::Beside> {
+        None
     }
     /// None does, though they work or answered: the session's budget is spent.
     fn out_of_budget(&self) -> bool {

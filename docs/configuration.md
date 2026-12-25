@@ -854,7 +854,7 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 | `layouts/` | Pane layouts per project folder, offered by `glut -c` |
 | `projects.json` | Projects pinned or hidden in `/projects` |
 | `models/` | Model lists of the providers (`glut models refresh`) |
-| `worktrees/` | Git worktrees Glut made for panes |
+| `worktrees/` | Git worktrees Glut made for panes, and the copies helpers and subagents work in |
 | `arena/` | Arena results, task sets, the models' copies and the folders a bench starts from |
 | `quarantine/` | Files the Linux sandbox moved out of a project; counted, never removed |
 | `sandbox/` | Placeholders that cover secret files for commands |

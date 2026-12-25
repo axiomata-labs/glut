@@ -3,6 +3,9 @@
 //! steps going where the turn's go. What came back while no turn runs begins one by itself ([`Beside::due_at`],
 //! [`crate::session::TurnInput::Returned`]), where the surface is free for it: no word of the owner's.
 //!
+//! One that changes files works in a copy of the repository of its own, where the session can have one ([`copies`]);
+//! what it left there waits for its model's `take_work` ([`Beside::untaken`]).
+//!
 //! What they spend reaches the surface as the turn's own does, through their events, and is counted there: nothing of
 //! it is told a second time.
 
@@ -16,12 +19,19 @@ use glut::{Background, Cancel, EndedJob, Event, EventSink, FinishReason, Message
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use self::copies::{Copies, Folder};
+use crate::own_copy::Copy;
 use crate::session::{Engine, Parts, Report};
 use crate::{text, texts};
 
+mod copies;
+#[cfg(test)]
+mod copies_tests;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod testing;
+
+pub use copies::Untaken;
 
 /// How long the turn that answers begin waits after the last came back: those that end together go together.
 const GATHER: Duration = Duration::from_millis(600);
@@ -54,6 +64,8 @@ pub struct Worker {
     pub since: Instant,
     /// It has begun: until then it waits for one of the places.
     pub works: bool,
+    /// It changes files, in a copy of the repository of its own.
+    pub in_copy: bool,
 }
 
 /// What became of a subagent, for the screen ([`Report::Beside`]).
@@ -63,6 +75,8 @@ pub enum Step {
     /// What subagent `number` did: an [`Event::Sub`], whose `task` is [`key`]'s — no call's id.
     Did {
         number: u64,
+        /// In a copy of its own: the paths of its files are no files of the session's.
+        in_copy: bool,
         event: Event,
     },
     /// `awaited`: its call waited for it, so the turn has the answer.
@@ -85,6 +99,27 @@ pub fn key(number: u64) -> String {
     format!("{KEY}{number}")
 }
 
+/// How what a subagent changed in its copy is called, before its number.
+const WORK: &str = "subagent-";
+
+/// What `take_work` calls the work of subagent `number`.
+pub fn name_of(number: u64) -> String {
+    format!("{WORK}{number}")
+}
+
+/// The subagent whose work `name` is; `None`: it names none.
+pub fn numbered(name: &str) -> Option<u64> {
+    let number = name.strip_prefix(WORK)?.parse().ok()?;
+    // Written one way only: `subagent-03` is another name.
+    (name_of(number) == name).then_some(number)
+}
+
+/// Whether `name` is kept for subagents' work: a helper called so could not be told from one.
+pub fn is_reserved(name: &str) -> bool {
+    let rest = name.strip_prefix(WORK);
+    rest.is_some_and(|rest| rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// One conversation's subagents. Another conversation — `/clear`, another session, a rewind — gets another one.
 #[derive(Clone)]
 pub struct Beside {
@@ -98,6 +133,8 @@ struct Hands {
     talk: u64,
     parts: Arc<Parts>,
     reports: mpsc::UnboundedSender<Report>,
+    /// Whether copies can be made of it.
+    folder: Folder,
     state: Mutex<State>,
 }
 
@@ -105,6 +142,7 @@ struct State {
     /// The last turn's: one that begins now answers on it.
     engine: Engine,
     at_work: BTreeMap<u64, Hand>,
+    copies: Copies,
     /// When the last one came back.
     back: Option<Instant>,
     /// Nothing begins by itself until the owner speaks or another one is back: the last turn went wrong, or the owner
@@ -144,7 +182,7 @@ impl Beside {
         reports: mpsc::UnboundedSender<Report>,
         kept: Kept,
     ) -> Self {
-        let hands = Hands::new(parts, engine, reports, false);
+        let hands = Hands::new(parts, engine, reports, Folder::default(), false);
         let host: Arc<dyn SubagentHost> = Arc::clone(&hands) as _;
         let background = Background::reopened(host, kept);
         // What runs already was started in another conversation, which this one knows nothing of.
@@ -204,8 +242,11 @@ impl Beside {
     }
 
     /// For the run of a turn on `engine`.
-    pub(crate) fn for_turn(&self, engine: &Engine) -> Background {
+    pub(crate) async fn for_turn(&self, engine: &Engine) -> Background {
         self.hands.state().engine = engine.clone();
+        if self.hands.may_give_copies() {
+            self.hands.folder.look(&self.hands.parts).await;
+        }
         self.background.clone()
     }
 
@@ -254,12 +295,16 @@ impl Beside {
         self.background.waiting()
     }
 
-    /// What goes with the conversation if it closes now, in the owner's words: who works, by name, and how many answers
-    /// nobody read yet; `None` for nothing.
+    /// What goes with the conversation if it closes now, in the owner's words: who works, by name, whose work in a copy
+    /// nobody took over yet, and how many answers nobody read; `None` for nothing.
     pub fn named(&self) -> Option<String> {
-        let at_work = self.at_work();
+        let untaken = self.untaken();
+        let mut at_work = self.at_work();
+        // One that ends just now stands in both.
+        at_work.retain(|worker| untaken.iter().all(|left| left.number != worker.number));
         let name = |worker: &Worker| text::cut(&text::clean(&worker.label), NAME_COLUMNS);
         let mut names: Vec<String> = at_work.iter().map(name).collect();
+        names.extend(untaken.iter().map(Untaken::named));
         let unread = self.unread() as u64;
         if unread > 0 {
             names.push(texts::t().beside_unread.of(unread));
@@ -275,6 +320,69 @@ impl Beside {
             .values()
             .map(|hand| hand.worker.clone())
             .collect()
+    }
+
+    /// What subagents changed in copies of their own and nobody took over yet, the first started first.
+    pub fn untaken(&self) -> Vec<Untaken> {
+        self.hands.state().copies.untaken().cloned().collect()
+    }
+
+    /// What the owner reads of subagent `number`'s copy beside how it stands: that it works in one, or what is still to
+    /// be taken from it; `None` where it has none.
+    pub fn copy_said(&self, number: u64) -> Option<String> {
+        let state = self.hands.state();
+        let left = state.copies.untaken().find(|left| left.number == number);
+        let works = || {
+            state
+                .at_work
+                .get(&number)
+                .filter(|hand| hand.worker.in_copy)
+        };
+        left.map(Untaken::said)
+            .or_else(|| works().map(|_| tr!(beside_in_copy).to_owned()))
+    }
+
+    /// [`Self::copy_said`] of all together, for a line that says how many work; `None` where there is no copy.
+    pub fn copies_said(&self) -> Option<String> {
+        let state = self.hands.state();
+        let at_work = state.at_work.len();
+        let in_copies = state.at_work.values().filter(|hand| hand.worker.in_copy);
+        let mut said = match (in_copies.count(), at_work) {
+            (0, _) => Vec::new(),
+            (1, 1) => vec![tr!(beside_in_copy).to_owned()],
+            (n, _) => vec![texts::t().beside_in_copies.of(n as u64)],
+        };
+        let files: Vec<Option<usize>> = state.copies.untaken().map(|left| left.files).collect();
+        if !files.is_empty() {
+            said.push(copies::files_said(files.into_iter().sum()));
+        }
+        (!said.is_empty()).then(|| said.join(" · "))
+    }
+
+    /// The copy subagent `number` left its work in.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none to take from, for the model.
+    pub(crate) fn work_of(&self, number: u64) -> Result<Copy, String> {
+        let state = self.hands.state();
+        if let Some(copy) = state.copies.of(number) {
+            return Ok(copy.clone());
+        }
+        let name = name_of(number);
+        Err(if state.at_work.contains_key(&number) {
+            format!("{name} is still working: take its work once it has answered")
+        } else {
+            format!(
+                "there is no copy of {name}'s to take from: it changed nothing or only read, its work was taken \
+                 already, or its copy went as the session was closed. Send a subagent anew if its work is missing"
+            )
+        })
+    }
+
+    /// The work of subagent `number` was taken: its copy goes, for it works no further.
+    pub(crate) fn taken(&self, number: u64) {
+        self.hands.state().copies.taken(number);
     }
 
     /// Calls off subagent `number`; its model is told with the next turn. `false`: it ended already.
@@ -298,14 +406,19 @@ impl Beside {
         self.background.kept()
     }
 
-    /// The conversation closes: every one is called off, and none of them is heard any more. The future ends once their
-    /// commands did, or after `most`.
+    /// The conversation closes: every one is called off, none of them is heard any more, and their copies go. The future
+    /// ends once their commands did and the copies are gone, or after `most`.
     pub fn close(&self, most: Duration) -> impl Future<Output = ()> + Send + use<> {
-        let hands: Vec<Hand> = {
+        let (hands, copies): (Vec<Hand>, _) = {
             let mut state = self.hands.state();
             state.over = true;
-            std::mem::take(&mut state.at_work).into_values().collect()
+            let hands = std::mem::take(&mut state.at_work);
+            (
+                hands.into_values().collect(),
+                std::mem::take(&mut state.copies),
+            )
         };
+        let copies = copies.go();
         for hand in &hands {
             hand.cancel.cancel();
         }
@@ -314,6 +427,7 @@ impl Beside {
                 for hand in hands {
                     let _ = hand.task.await;
                 }
+                copies.await;
             };
             let _ = tokio::time::timeout(most, ended).await;
         }
@@ -321,17 +435,20 @@ impl Beside {
 
     /// The subagents of `conversation`, which goes on from an earlier place of this one (a rewind): those at work are
     /// called off, since what they were asked may be gone. Their model is told of those whose call still stands, and what
-    /// these answered already waits for the owner's next message.
+    /// these answered already waits for the owner's next message; what they left in copies can still be taken.
     pub fn rewound(&self, conversation: &[Message]) -> Beside {
         let kept = within(&self.kept(), conversation);
+        let copies = std::mem::take(&mut self.hands.state().copies).within(conversation);
         // Nobody waits for their commands to end here: a stop reaches them at once.
         drop(self.close(Duration::ZERO));
         let hands = Hands::new(
             Arc::clone(&self.hands.parts),
             self.hands.state().engine.clone(),
             self.hands.reports.clone(),
+            self.hands.folder.clone(),
             true,
         );
+        hands.state().copies = copies;
         let host: Arc<dyn SubagentHost> = Arc::clone(&hands) as _;
         Beside {
             background: self.background.rewound(host, kept),
@@ -367,6 +484,7 @@ impl Hands {
         parts: Arc<Parts>,
         engine: Engine,
         reports: mpsc::UnboundedSender<Report>,
+        folder: Folder,
         rests: bool,
     ) -> Arc<Self> {
         static TALKS: AtomicU64 = AtomicU64::new(0);
@@ -375,9 +493,11 @@ impl Hands {
             talk: TALKS.fetch_add(1, Ordering::Relaxed),
             parts,
             reports,
+            folder,
             state: Mutex::new(State {
                 engine,
                 at_work: BTreeMap::new(),
+                copies: Copies::default(),
                 back: None,
                 rests,
                 by_jobs: 0,
@@ -412,6 +532,10 @@ impl Hands {
 }
 
 impl SubagentHost for Hands {
+    fn copies(&self) -> bool {
+        self.gives_copies()
+    }
+
     fn start(&self, subagent: Subagent) -> Result<(), String> {
         let closing = || "the session is closing: no subagent starts any more".to_owned();
         let me = self.me.upgrade().ok_or_else(closing)?;
@@ -427,7 +551,9 @@ impl SubagentHost for Hands {
             agent: subagent.agent().map(str::to_owned),
             since: Instant::now(),
             works: false,
+            in_copy: subagent.edits(),
         };
+        let in_copy = worker.in_copy;
         let cancel = subagent.cancel();
         let engine = state.engine.clone();
         let number = worker.number;
@@ -441,12 +567,16 @@ impl SubagentHost for Hands {
         let task = tokio::spawn(async move {
             let mut told = Told {
                 number,
+                in_copy,
                 hands: Arc::clone(&me),
                 began: false,
             };
-            let ended = subagent
-                .run(engine.model.as_ref(), &me.parts.tools, &mut told)
-                .await;
+            let ended = if in_copy {
+                me.run_in_a_copy(subagent, &engine, &mut told).await
+            } else {
+                let (model, tools) = (engine.model.as_ref(), &me.parts.tools);
+                subagent.run(model, tools, &mut told).await
+            };
             end.well(ended);
         });
         self.tells(Step::Began(worker.clone()));
@@ -511,6 +641,7 @@ impl Drop for End {
 struct Told {
     hands: Arc<Hands>,
     number: u64,
+    in_copy: bool,
     began: bool,
 }
 
@@ -538,6 +669,7 @@ impl EventSink for Told {
         };
         self.hands.tells(Step::Did {
             number: self.number,
+            in_copy: self.in_copy,
             event,
         });
     }
@@ -548,6 +680,7 @@ mod tests {
     use std::collections::HashMap;
 
     use glut::RunOutcome;
+    use glut::permissions::Mode;
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::testing::{Script, leaves_running, says, sends};
@@ -555,16 +688,18 @@ mod tests {
     use crate::session::{self, Before, TurnInput};
 
     /// A session on `script`.
-    struct Talk {
-        parts: Arc<Parts>,
+    pub(super) struct Talk {
+        pub(super) parts: Arc<Parts>,
         engine: Engine,
-        beside: Beside,
+        pub(super) beside: Beside,
         send: mpsc::UnboundedSender<Report>,
         heard: UnboundedReceiver<Report>,
-        conversation: Vec<Message>,
-        steps: Vec<Step>,
+        pub(super) conversation: Vec<Message>,
+        pub(super) steps: Vec<Step>,
         /// How many usages the subagents told.
         paid: usize,
+        /// Who asked the owner, who says yes to everything.
+        pub(super) asked: Vec<Option<String>>,
     }
 
     impl Talk {
@@ -573,8 +708,21 @@ mod tests {
         }
 
         async fn with(script: Script, change: impl FnOnce(&mut Parts)) -> Self {
-            let (mut parts, engine, send, heard) = testing::session(script).await;
-            change(&mut parts);
+            let mut made = testing::session(script).await;
+            change(&mut made.0);
+            Self::of(made)
+        }
+
+        /// A session that may lead, in a repository of its own ([`testing::in_a_repository`]).
+        pub(super) async fn in_a_repository(name: &str, script: Script) -> Self {
+            let mut made = testing::session(script).await;
+            let (mode, allowed) = (Mode::AcceptEdits, ["task", "Bash"]);
+            testing::in_a_repository(name, &mut made.0, &made.2, mode, &allowed).await;
+            Self::of(made)
+        }
+
+        pub(super) fn of(made: testing::Made) -> Self {
+            let (parts, engine, send, heard) = made;
             let parts = Arc::new(parts);
             let beside = Beside::new(
                 Arc::clone(&parts),
@@ -591,10 +739,11 @@ mod tests {
                 conversation: Vec::new(),
                 steps: Vec::new(),
                 paid: 0,
+                asked: Vec::new(),
             }
         }
 
-        async fn turn(&mut self, prompt: &str) -> RunOutcome {
+        pub(super) async fn turn(&mut self, prompt: &str) -> RunOutcome {
             self.begins(TurnInput::Message(prompt.into(), Vec::new()))
                 .await
         }
@@ -647,12 +796,16 @@ mod tests {
                     assert_eq!(talk, self.beside.talk());
                     self.steps.push(step);
                 }
+                Report::Ask(request, reply) => {
+                    self.asked.push(request.from);
+                    let _ = reply.send(glut::permissions::Answer::Allow);
+                }
                 _ => {}
             }
         }
 
         /// Until `done`, for a few seconds at most.
-        async fn until(&mut self, done: impl Fn(&Self) -> bool) {
+        pub(super) async fn until(&mut self, done: impl Fn(&Self) -> bool) {
             let began = Instant::now();
             while !done(self) {
                 assert!(
@@ -667,7 +820,7 @@ mod tests {
             }
         }
 
-        fn ended(&self) -> Vec<(u64, FinishReason)> {
+        pub(super) fn ended(&self) -> Vec<(u64, FinishReason)> {
             let ended = self.steps.iter().filter_map(|step| match step {
                 Step::Ended { worker, reason, .. } => Some((worker.number, *reason)),
                 _ => None,

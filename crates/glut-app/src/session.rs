@@ -159,11 +159,21 @@ impl EventSink for ToScreen {
 
 /// Asks the owner on the screen — and wherever else the host asks: the question goes to the app, the answer comes
 /// back; a screen that is gone refuses.
-struct OnScreen {
+pub(crate) struct OnScreen {
     reports: mpsc::UnboundedSender<Report>,
     host: Arc<dyn Host>,
     /// How many of the gate's questions are open now.
     open: AtomicUsize,
+}
+
+impl OnScreen {
+    pub(crate) fn new(reports: mpsc::UnboundedSender<Report>, host: Arc<dyn Host>) -> Self {
+        OnScreen {
+            reports,
+            host,
+            open: AtomicUsize::new(0),
+        }
+    }
 }
 
 impl Asker for OnScreen {
@@ -391,11 +401,7 @@ pub async fn build(
             .trusts(&cwd, &home);
     }
     let trusted = options.trusted;
-    let asker = OnScreen {
-        reports: reports.clone(),
-        host: Arc::clone(&host),
-        open: AtomicUsize::new(0),
-    };
+    let asker = OnScreen::new(reports.clone(), Arc::clone(&host));
     let built = build_gate(&home, &cwd, options, Arc::new(asker)).map_err(|err| err.to_string())?;
     built.gate.hand_on(&launch.granted);
     // A session starts in build (the owner's wish): `ask` becomes it — also an `ask` the settings name, which the
@@ -890,7 +896,7 @@ pub fn keep_window(home: &Path, engine: &Engine, tokens: u32) -> Result<(), Stri
 }
 
 /// The web search with the providers' keys from the environment, as `glut` has it.
-fn web_search() -> glut::tools::search::WebSearch {
+pub(crate) fn web_search() -> glut::tools::search::WebSearch {
     use glut::tools::search::{SearchKeys, Unlimited, WebSearch};
     let key = |name: &str| {
         std::env::var(name)
@@ -990,7 +996,10 @@ pub fn turn(
         // A loop's round ends as its loop says, never asked to go on (T73); nor is a turn while an answer it asked
         // for is still to come — that answer starts the next turn (#142).
         config.nudge = nudge && parts.loop_link.left().is_none() && !parts.pane_link.awaits();
-        config.background = beside.as_ref().map(|beside| beside.for_turn(&engine));
+        config.background = match &beside {
+            Some(beside) => Some(beside.for_turn(&engine).await),
+            None => None,
+        };
         config.remind = remind;
         config.diagnostics = lsp;
         config.todo_list = todos;

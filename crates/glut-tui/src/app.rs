@@ -316,7 +316,7 @@ pub struct App {
     /// The turn under way: its cancel.
     running: Option<Cancel>,
     /// The conversation's subagents beside its turns (#135); `None` where the host wants a turn to end with its own.
-    beside: Option<Beside>,
+    pub(crate) beside: Option<Beside>,
     pub ask: Option<OpenAsk>,
     /// A server's question while its tool runs (T67): its card stands where the gate's would.
     pub form: Option<crate::form::OpenForm>,
@@ -1828,6 +1828,16 @@ impl App {
         self.beside.as_ref()?.named()
     }
 
+    /// What the owner reads of the copy a subagent beside the turns works in, or left work in ([`Beside::copy_said`]).
+    pub fn copy_said(&self, number: u64) -> Option<String> {
+        self.beside.as_ref()?.copy_said(number)
+    }
+
+    /// The same of all of them together ([`Beside::copies_said`]).
+    pub fn copies_said(&self) -> Option<String> {
+        self.beside.as_ref()?.copies_said()
+    }
+
     /// Whether something would be lost with this session: its work, or what its subagents found.
     pub fn would_lose(&self) -> bool {
         self.working() || self.beside_named().is_some()
@@ -2013,8 +2023,15 @@ impl App {
                     .runs_beside(worker.number, self.engine.prices);
                 self.transcript.runs_beside(&worker.task, worker.number);
             }
-            beside::Step::Did { number, event } => {
-                self.editor_follows(&event);
+            beside::Step::Did {
+                number,
+                in_copy,
+                event,
+            } => {
+                // What it writes in a copy is no file of this folder yet.
+                if !in_copy {
+                    self.editor_follows(&event);
+                }
                 self.count_subagent(&event);
                 self.watch.take(&event);
                 self.meter.take(&event, self.engine.prices);

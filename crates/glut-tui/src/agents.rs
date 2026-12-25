@@ -182,11 +182,13 @@ fn stopped_why(answer: &str) -> Option<String> {
 
 /// The tab's rows at `width` for at most `room` rows (T69): a subagent that runs as a card — its task and state on
 /// the frame, glowing; what it does now inside; its model, calls, tokens and time below —, one that ended as a quiet
-/// line of how it ended and what it spent. `chosen` is marked; the list starts late enough for it to be seen. Each
-/// line comes with its entry's place in `list`, for a click to find (T71).
+/// line of how it ended and what it spent. `chosen` is marked; the list starts late enough for it to be seen. `copy`
+/// says of one beside the turns, by its number, what there is to say of its copy. Each line comes with its entry's
+/// place in `list`, for a click to find (T71).
 pub fn overview_lines(
     list: &[(Vec<usize>, &Agent)],
     chosen: Option<usize>,
+    copy: &dyn Fn(u64) -> Option<String>,
     width: usize,
     room: usize,
 ) -> Vec<(usize, Line<'static>)> {
@@ -210,6 +212,8 @@ pub fn overview_lines(
             tokens = crate::meter::tokens(agent.input_tokens + agent.output_tokens),
             model = model
         );
+        let copy = agent.beside.and_then(copy);
+        let copy = copy.map(|said| format!("{said} · ")).unwrap_or_default();
         if agent.state == ToolState::Running {
             let live = if agent.live.is_empty() {
                 tr!(agent_starting).to_owned()
@@ -221,7 +225,7 @@ pub fn overview_lines(
                 state: tr!(agent_running),
                 live: &live,
                 live_style: theme::quiet(),
-                stats: &format!("{spent}{ran}"),
+                stats: &format!("{copy}{spent}{ran}"),
                 style: theme::glow(),
                 picked,
             };
@@ -259,7 +263,10 @@ pub fn overview_lines(
             Span::styled(if picked { "▸" } else { " " }, theme::glow()),
             Span::raw(indent.clone()),
             Span::styled(format!("{mark} "), mark_style),
-            Span::styled(cut(&format!("{task} · {end} · {spent}{ran}"), room), style),
+            Span::styled(
+                cut(&format!("{task} · {end} · {copy}{spent}{ran}"), room),
+                style,
+            ),
         ])]);
     }
     // From the chosen one back, as many entries as fit; then on from the first one shown.
@@ -586,7 +593,7 @@ mod tests {
         let list = overview(&stream);
         let tasks: Vec<&str> = list.iter().map(|(_, agent)| agent.task.as_str()).collect();
         assert_eq!(tasks, ["third", "second", "first"]);
-        let rows = overview_lines(&list, Some(2), 40, 100)
+        let rows = overview_lines(&list, Some(2), &|_| None, 40, 100)
             .into_iter()
             .map(|(_, line)| line)
             .collect::<Vec<_>>();
@@ -607,13 +614,13 @@ mod tests {
             "the card fills the width: {text:?}"
         );
         // Little room: the chosen one is still shown.
-        let rows = overview_lines(&list, Some(2), 40, 1)
+        let rows = overview_lines(&list, Some(2), &|_| None, 40, 1)
             .into_iter()
             .map(|(_, line)| line)
             .collect::<Vec<_>>();
         assert!(rows[0].to_string().contains("first"), "{rows:?}");
         // A running card chosen with less room than it needs shows its top row.
-        let rows = overview_lines(&list, Some(0), 40, 1)
+        let rows = overview_lines(&list, Some(0), &|_| None, 40, 1)
             .into_iter()
             .map(|(_, line)| line)
             .collect::<Vec<_>>();

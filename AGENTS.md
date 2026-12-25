@@ -153,17 +153,34 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `task`, rules then mode; headless an unanswered ask refuses it). A declaration alone never allows, the
   subagent gets the parent's toolbox minus `task` (one level only), and its events arrive wrapped as
   `Event::Sub { depth, event }` — sinks must recurse (`Notes`, `Readable`) or they drop them.
-- **A subagent beside the turn only reads** (#135, `background.rs` `apart`, `refusal`, `withholds`): two would else
-  write in one folder at once, and no snapshot tells their changes apart. Held four times, keep all: the tools that
-  change files are not offered (`Toolbox::offers`), the gate refuses them before any rule (`weigh`), a toolbox without
-  a gate too (`call_reporting`, `rename`), and its commands run under `Policy::reading` (`Sandboxing::On { reads }`),
-  never outside the sandbox nor as a direct program. What a build fills is `sandbox/built.rs`, never where a held name
-  leads. Where commands run in no sandbox (`Toolbox::sandboxes_commands`) none works beside the turn, and one with
-  `edits` runs within it. Its loss check sees the last snapshot, sets nothing aside, and asks nothing about a file its
-  sandbox keeps from it (`Tool::keeps_from_readers`). An MCP server is a program outside the sandbox, so none is called
-  there whatever it says of itself (`readOnlyHint`), and an agent whose file names one runs within the turn. It sees and
-  stops its own background jobs alone (`Job::is_ours`). Left as they are: the owner's hooks, a language server's own
-  files, and a host's own tool judged as `Access::Other`.
+- **A subagent beside the turn only reads, or writes in a copy of its own** (#135, `background.rs` `apart`, `hold`,
+  `refusal`, `withholds`): two would else write in one folder at once, and no snapshot tells their changes apart. That
+  it runs beside the turn (`apart`) and what holds it (`hold`: `Reads` or `Copy`) are two things; ask for the one meant.
+  One that only reads is held four times, keep all: the tools that change files are not offered (`Toolbox::offers`), the
+  gate refuses them before any rule (`weigh`), a toolbox without a gate too (`call_reporting`, `rename`), and its
+  commands run under `Policy::reading` (`Sandboxing::On { reads }`), never outside the sandbox nor as a direct program.
+  What a build fills is `sandbox/built.rs`, never where a held name leads. Where commands run in no sandbox
+  (`Toolbox::sandboxes_commands`) none works beside the turn, and one with `edits` runs within it. Its loss check sees
+  the last snapshot, sets nothing aside, and asks nothing about a file its sandbox keeps from it
+  (`Tool::keeps_from_readers`). An MCP server is a program outside the sandbox, so none is called there whatever it says
+  of itself (`readOnlyHint`), and an agent whose file names one runs within the turn. It sees and stops its own
+  background jobs alone (`Job::is_ours`). Left as they are: the owner's hooks, a language server's own files, and a
+  host's own tool judged as `Access::Other`.
+- **A subagent's copy gives it no right its session has not** (#135, `crates/glut-app/src/beside/copies.rs`, the copy
+  itself a helper's: `own_copy.rs`): only where `SubagentHost::copies` says so — a session that may lead, in a git
+  repository Glut copies, its commands in the sandbox, no loop —, else one with `edits` runs within the turn; the folder
+  is looked at once per conversation, since `task`'s description hangs on it and the provider's cache with that. Its
+  gate is the session's own (`Gate::for_copy`: mode, rules, "always", role and the row of questions shared, never
+  copied), its toolbox is built for the copy alone: no server, plugin, Keychain, folder beside, memory or screen's tool,
+  and `Hold::Copy` refuses the sandbox's escape and direct programs. The session's repository is hidden from its
+  commands for reads and writes (`Toolbox::hide`), from what else runs there by `deny_read`. What an open question shows
+  is read in the copy (`ask::folder`), never by the same path in the session's folder; the paths it writes are none of
+  the session's (`Step::Did`'s `in_copy`). Its work comes over by `take_work` alone, as `subagent-<number>` (a name no
+  helper may have), once: then the copy goes. What is not taken is named wherever the conversation could go
+  (`Beside::named`) — a new way to drop a conversation goes through `close` or `rewound`. File names it chose reach the
+  model through `plain` (cleaned, cut, unforged). A copy is held by a lock (`worktree::hold`); one nobody holds was left
+  by a Glut that ended at once, and `glut clean` removes it after a week — a helper's has no such file and is never
+  removed so.
 - **A turn on what subagents brought is no word of the owner's** (#135, `crates/glut-app/src/beside.rs`,
   `TurnInput::Returned`): only a surface whose `Host::beside` says so has a `Beside` per conversation, and it begins
   that turn where `Beside::due_at` says when and nothing goes before it (`App::beside_due`, the window's

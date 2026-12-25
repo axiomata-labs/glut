@@ -519,7 +519,7 @@ pub const TEXTS: Texts = Texts {
     agent_stop: "このエージェントを停止",
     agents_stop: "すべて停止",
     subagents_show: "表示",
-    ends_subagents: "{who} が終了します。まだ会話に入っていないものは失われます。",
+    ends_subagents: "{who} が終了します。まだ会話に入っていないもの、取り込んでいないものは失われます。",
     step_called: "呼び出し内容",
     find_unseen: "ここには表示されません",
     quit_busy_many: "{n} 件のエージェントがまだ作業中です。いま終了すると止まります。ここまでの作業はそれぞれのセッションに残ります。",

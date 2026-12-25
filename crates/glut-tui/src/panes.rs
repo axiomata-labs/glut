@@ -620,6 +620,10 @@ impl Agent for Pane {
         self.app.goes_on()
     }
 
+    fn beside(&self) -> Option<&crate::beside::Beside> {
+        self.app.beside.as_ref()
+    }
+
     fn out_of_budget(&self) -> bool {
         self.app.out_of_budget()
     }
@@ -4503,10 +4507,13 @@ fn numbers(numbers: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod copies_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::team::{Copy, Helper, MOST_CHAIN, MOST_TELLS};
+    use crate::team::{Helper, MOST_CHAIN, MOST_TELLS};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+    use glut_app::own_copy::Copy;
     use tokio::sync::oneshot;
 
     fn app() -> (App, mpsc::UnboundedReceiver<Report>) {

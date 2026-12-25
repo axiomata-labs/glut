@@ -1,10 +1,13 @@
 //! Subagents beside the turns in a real window of GPUI's, on a model that answers by a script: they outlive the turn,
 //! what they bring begins one by itself — in the window and behind it —, and the owner stops one, or all.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use glut::permissions::Answer;
-use glut_app::beside::testing::{leaves_running, pays, says, sends, session, with_shell};
+use glut::permissions::{Answer, Mode};
+use glut_app::beside::testing::{
+    Made, in_a_repository, leaves_running, pays, says, sends, session, with_shell,
+};
 use glut_app::session::{Parts, Report};
 use gpui_kit::{TestAppContext, px, size};
 use serde_json::Value;
@@ -22,9 +25,9 @@ use crate::panel::State;
 use crate::talk::{CallState, Talk};
 
 /// The window's session on a script, and what it reports.
-struct Scripted<'a> {
-    opened: Opened<'a>,
-    id: String,
+pub(super) struct Scripted<'a> {
+    pub(super) opened: Opened<'a>,
+    pub(super) id: String,
     heard: UnboundedReceiver<Report>,
 }
 
@@ -43,8 +46,29 @@ impl<'a> Scripted<'a> {
     ) -> Scripted<'a> {
         let opened = Opened::talking(cx);
         let script = script.into_iter().collect();
-        let (mut parts, engine, reports, heard) = opened.makes(session(script));
-        change(&mut parts);
+        let mut made = opened.makes(session(script));
+        change(&mut made.0);
+        Self::of(opened, made)
+    }
+
+    /// A session that may lead, in a repository of its own ([`in_a_repository`]), and that repository.
+    pub(super) fn leading(
+        name: &str,
+        mode: Mode,
+        script: Vec<(&'static str, Vec<(u64, Value)>)>,
+        cx: &'a mut TestAppContext,
+    ) -> (Scripted<'a>, PathBuf) {
+        let opened = Opened::talking(cx);
+        let script = script.into_iter().collect();
+        let (made, repo) = opened.makes(async {
+            let mut made = session(script).await;
+            let repo = in_a_repository(name, &mut made.0, &made.2, mode, &["task"]).await;
+            (made, repo)
+        });
+        (Self::of(opened, made), repo)
+    }
+
+    fn of(opened: Opened<'a>, (parts, engine, reports, heard): Made) -> Scripted<'a> {
         let (_unused, inbox) = tokio::sync::mpsc::unbounded_channel();
         let inbox = std::sync::Arc::new(tokio::sync::Mutex::new(inbox));
         let folder = parts.config.cwd.clone();
@@ -64,7 +88,7 @@ impl<'a> Scripted<'a> {
         Scripted { opened, id, heard }
     }
 
-    fn says(&mut self, words: &str) {
+    pub(super) fn says(&mut self, words: &str) {
         self.opened.view.update(self.opened.visual, |view, cx| {
             view.deliver(words.into(), Vec::new(), How::Now, cx);
         });
@@ -83,7 +107,7 @@ impl<'a> Scripted<'a> {
     }
 
     /// Lets time pass until `done` holds of the session, for a few seconds at most.
-    fn until(&mut self, done: impl Fn(&Live) -> bool) {
+    pub(super) fn until(&mut self, done: impl Fn(&Live) -> bool) {
         let began = Instant::now();
         while !self.session(&done) {
             assert!(began.elapsed() < Duration::from_secs(10), "nothing came");
@@ -91,7 +115,7 @@ impl<'a> Scripted<'a> {
         }
     }
 
-    fn lasts(&mut self, time: Duration) {
+    pub(super) fn lasts(&mut self, time: Duration) {
         let began = Instant::now();
         while began.elapsed() < time {
             self.passes();
@@ -99,21 +123,21 @@ impl<'a> Scripted<'a> {
     }
 
     /// The session, in the window or behind it.
-    fn session<T>(&mut self, asks: impl FnOnce(&Live) -> T) -> T {
+    pub(super) fn session<T>(&mut self, asks: impl FnOnce(&Live) -> T) -> T {
         self.window(|view, id| {
             let live = view.each_live().find(|live| live.kept.id == id);
             asks(live.expect("it runs"))
         })
     }
 
-    fn window<T>(&mut self, asks: impl FnOnce(&GlutWindow, &str) -> T) -> T {
+    pub(super) fn window<T>(&mut self, asks: impl FnOnce(&GlutWindow, &str) -> T) -> T {
         let id = &self.id;
         self.opened
             .view
             .read_with(self.opened.visual, |view, _| asks(view, id))
     }
 
-    fn draws(&mut self, what: &'static str) -> bool {
+    pub(super) fn draws(&mut self, what: &'static str) -> bool {
         self.opened.visual.run_until_parked();
         self.opened.visual.debug_bounds(what).is_some()
     }

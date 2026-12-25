@@ -519,7 +519,7 @@ pub const TEXTS: Texts = Texts {
     agent_stop: "Diesen Agenten anhalten",
     agents_stop: "Alle anhalten",
     subagents_show: "Zeigen",
-    ends_subagents: "Das beendet {who}. Was noch nicht im Gespräch steht, ist verloren.",
+    ends_subagents: "Das beendet {who}. Was noch nicht im Gespräch steht oder nicht übernommen ist, ist verloren.",
     step_called: "Aufgerufen mit",
     find_unseen: "Hier nicht zu sehen",
     quit_busy_many: "{n} Agenten arbeiten noch. Beendest du Glut jetzt, halten sie an. Was sie bis dahin getan haben, bleibt in ihren Sessions.",

@@ -2,6 +2,7 @@
 //! anything answers it, which plain key answers what, the head and tail of a long target, the gate's reason in one
 //! bounded line, and the change an edit would make — for the terminal, an editor's session and the window alike.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use axiomata_files::{FilesError, LinkPolicy, MAX_READ_BYTES, Root};
@@ -176,9 +177,15 @@ pub fn names(args: &Value, target: &str) -> bool {
         .is_some_and(|path| path.trim().trim_start_matches("./") == target)
 }
 
+/// The folder the paths of the open question are in: the session's, or the copy its subagent works in (#135).
+pub fn folder(parts: &Parts) -> PathBuf {
+    let copy = parts.tools.gate().and_then(|gate| gate.asked_copy());
+    copy.unwrap_or_else(|| parts.config.cwd.clone())
+}
+
 /// The change an asked `edit_file` or `write_file` would make (T64c): the call found by its tool and its path — the
 /// gate's whole arguments while the question is open, else exactly one of `earlier` (calls of the turn, as their
-/// events carried them) —, the file read as `edit_file` reads it (inside the working folder, through its guard,
+/// events carried them) —, the file read as `edit_file` reads it (inside the call's [`folder`], through its guard,
 /// never through a link, no larger than a read may be, held back by no read rule), the new text made by the tool's
 /// own rule. `None` wherever any of that does not hold: nothing is shown rather than something else.
 pub fn proposed(
@@ -210,7 +217,7 @@ pub fn proposed(
     if held || request.target.starts_with('/') || request.target.starts_with('~') {
         return None;
     }
-    let root = Root::dir(&parts.config.cwd, LinkPolicy::Contained).ok()?;
+    let root = Root::dir(&folder(parts), LinkPolicy::Contained).ok()?;
     let text = |field: &str| args.get(field).and_then(Value::as_str).map(str::to_owned);
     let old = match axiomata_files::read_text(&root, &request.target, MAX_READ_BYTES) {
         Ok(file) => Some(file.content),

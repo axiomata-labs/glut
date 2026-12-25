@@ -105,17 +105,19 @@ impl GlutWindow {
         cx.notify();
     }
 
-    /// Over the field while subagents work beside the turns: how many, whether one needs the owner, and the key that
-    /// shows them — not where they stand in sight already.
+    /// Over the field while subagents work beside the turns: how many, which of them in copies and what is still to be
+    /// taken from those, whether one needs the owner, and the key that shows them — not where they stand in sight
+    /// already.
     pub(super) fn subagents_over(&self, live: &Live, cx: &mut Context<Self>) -> Option<AnyElement> {
         let count = live.subagents();
-        if count == 0 || self.shows_agents(cx) {
+        let at_work = (count > 0).then(|| glut_app::texts::t().beside_count.of(count as u64));
+        let says: Vec<String> = at_work.into_iter().chain(live.copies_said()).collect();
+        if says.is_empty() || self.shows_agents(cx) {
             return None;
         }
         let Palette { quiet, warning, .. } = Palette::of(cx);
         let asks = live.asks.first().and_then(|open| open.gate());
         let needs = asks.is_some_and(|gate| gate.request.from.is_some());
-        let says = glut_app::texts::t().beside_count.of(count as u64);
         let shows = Key::new("subagents-show", t().subagents_show)
             .quiet()
             .small()
@@ -130,7 +132,7 @@ impl GlutWindow {
                 .text_xs()
                 .text_color(quiet)
                 .child(Icon::new(IconName::Bot).small())
-                .child(SharedString::from(says))
+                .child(SharedString::from(says.join(" · ")))
                 .when(needs, |line| {
                     line.child(div().text_color(warning).child(tr!(beside_needs)))
                 })

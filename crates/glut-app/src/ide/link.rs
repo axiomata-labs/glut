@@ -183,7 +183,7 @@ impl Link {
             Some(from) => format!("{} · {}", text::clean(from), text::clean(&request.target)),
             None => text::clean(&request.target),
         };
-        let full = parts.config.cwd.join(&request.target);
+        let full = ask::folder(parts).join(&request.target);
         let (reports, runtime) = (reports.clone(), bridge.runtime.clone());
         runtime.spawn(async move {
             let outcome = bridge
@@ -208,6 +208,7 @@ impl Link {
         };
         let base = self.next_id(session);
         let ids: Vec<String> = (1..=files.len()).map(|at| format!("{base}-{at}")).collect();
+        let folder = ask::folder(parts);
         self.open.push(OpenDiff {
             question,
             ids: ids.clone(),
@@ -218,7 +219,7 @@ impl Link {
         });
         for (id, (path, old, new)) in ids.into_iter().zip(files) {
             let title = format!("rename · {}", text::clean(&path));
-            let full = parts.config.cwd.join(&path);
+            let full = folder.join(&path);
             let (bridge, reports) = (Arc::clone(&bridge), reports.clone());
             let runtime = bridge.runtime.clone();
             runtime.spawn(async move {

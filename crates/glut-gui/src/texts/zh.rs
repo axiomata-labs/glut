@@ -519,7 +519,7 @@ pub const TEXTS: Texts = Texts {
     agent_stop: "停止此代理",
     agents_stop: "全部停止",
     subagents_show: "显示",
-    ends_subagents: "这会结束 {who}。尚未进入对话的内容将丢失。",
+    ends_subagents: "这会结束 {who}。尚未进入对话或尚未采用的内容将丢失。",
     step_called: "调用内容",
     find_unseen: "此处不显示",
     quit_busy_many: "{n} 个代理还在工作。现在退出，它们会停下；到目前为止完成的内容会保留在各自的会话中。",

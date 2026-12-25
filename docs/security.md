@@ -425,6 +425,21 @@ that stands in no commit and that no snapshot holds (a large one, one below `tar
 
 The copies, their stores and the folders a bench starts from lie in `~/.glut/arena`, where no command writes.
 
+## Subagents that change files beside the turn
+
+In the terminal and the window a subagent that changes files works while you go on, in a full copy of the repository of
+its own, as a helper in a copy does. It never has more rights than the session that sent it: its gate is the session's —
+the same mode, rules and "always" answers as they stand at each call, its questions named after it — narrowed by its
+agent's tools. It gets no MCP server, no Keychain, no folder beside, no plugin, no memory, no helper and no subagent of
+its own. Its commands run in the sandbox alone: none leaves it, whatever you would answer, and none reads or writes your
+repository. Where there is no sandbox there is no copy, and it works within the turn.
+
+Nothing gets from a copy into your folder but by `take_work`, which its model calls: the patch is made and checked as an
+arena's winner is, every file is judged as an edit of your folder by your mode and your rules, all or none, and your
+folder is in the snapshots first. A conflict, or a commit made meanwhile, takes nothing. The copies lie in
+`~/.glut/worktrees` and go with the conversation; what nobody took over is named before. Names of files a subagent chose
+are cleaned and quoted before the model or you read them.
+
 ## Snapshots and undo
 
 Before every step that may change files, Glut records the working folder in a shadow git store under

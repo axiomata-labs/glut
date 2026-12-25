@@ -30,6 +30,8 @@ mod changes_tests;
 #[cfg(test)]
 mod command_tests;
 mod commands;
+#[cfg(test)]
+mod copies_tests;
 mod editor;
 #[cfg(test)]
 mod editor_tests;

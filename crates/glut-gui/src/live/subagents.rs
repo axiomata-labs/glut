@@ -25,6 +25,16 @@ impl Live {
         self.beside.as_ref()?.named()
     }
 
+    /// What the owner reads of the copy subagent `number` works in, or left work in ([`Beside::copy_said`]).
+    pub fn copy_said(&self, number: u64) -> Option<String> {
+        self.beside.as_ref()?.copy_said(number)
+    }
+
+    /// The same of all of them together ([`Beside::copies_said`]).
+    pub fn copies_said(&self) -> Option<String> {
+        self.beside.as_ref()?.copies_said()
+    }
+
     /// Whether a turn follows by itself: they work, or what they answered waits — and the budget lets one begin.
     pub fn awaits(&self) -> bool {
         self.beside.as_ref().is_some_and(Beside::awaits) && self.budget_over().is_none()
@@ -97,7 +107,7 @@ impl Live {
                 self.talk.runs_beside(&worker.task, worker.number);
                 After::Nothing
             }
-            Step::Did { number, event } => {
+            Step::Did { number, event, .. } => {
                 self.count(&event);
                 self.meter.take(&event, self.engine.prices);
                 self.watch.take(&event);

@@ -54,7 +54,7 @@ mod task;
 pub mod team;
 pub mod tools;
 
-pub use background::{Background, Subagent, SubagentHost};
+pub use background::{Background, OwnCopy, Subagent, SubagentHost, Worked};
 pub use config::{
     Budget, Compaction, Effort, Inbox, LOOP_TOOL, ModelEndpoint, PANE_TOOLS, Prices, RefusalLimits,
     RunConfig, TEAM_TOOLS,

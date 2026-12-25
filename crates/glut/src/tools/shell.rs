@@ -592,7 +592,12 @@ impl Session {
                 if reads {
                     policy = policy.reading();
                 }
-                policy.read_denied.extend(self.confinement.hidden());
+                let hidden = self.confinement.hidden();
+                // Nor written: an `allowWrite` of the owner's may hold them. Where Glut's home lies in the repository
+                // the copy does too, and must stay writable.
+                let shut = hidden.iter().filter(|place| !self.root.starts_with(place));
+                policy.write_denied.extend(shut.cloned());
+                policy.read_denied.extend(hidden);
                 if !online {
                     policy.proxy_port = None;
                 }
@@ -1746,7 +1751,7 @@ impl Tool for Bash {
                 .is_none()
                 .then(|| self.0.keychain.listed_in(&args.command))
                 .flatten();
-            let reads = crate::background::apart().is_some();
+            let reads = crate::background::only_reads();
             let sandbox = if args.dangerously_disable_sandbox {
                 Sandboxing::Off
             } else {
@@ -1767,9 +1772,9 @@ impl Tool for Bash {
                 .timeout_secs
                 .map_or(DEFAULT_TIMEOUT, Duration::from_secs)
                 .clamp(Duration::from_secs(1), MAX_TIMEOUT);
-            // Such a program runs outside the sandbox, which alone holds one that only reads.
+            // Such a program runs outside the sandbox, which alone holds a subagent beside the turn.
             if let Sandboxing::On { gate, .. } = &sandbox
-                && !reads
+                && crate::background::hold().is_none()
                 && let Some((program, words)) = self.0.direct_call(&args.command, gate.as_deref())
             {
                 return self.0.run_direct(program, &words, limit, &stop).await;
@@ -2081,6 +2086,56 @@ mod tests {
         std::os::unix::fs::symlink(&dir, &home).unwrap();
         let (ok, swapped) = bash(&tools, "echo x > \"$TMPDIR/../../../escaped\"").await;
         assert!(!ok && swapped.contains("no longer the folder"), "{swapped}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy's commands neither read nor change what is hidden from them, not even where the owner's settings open it.
+    #[tokio::test]
+    async fn what_is_hidden_is_not_written_either_whatever_the_settings_open() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let name = format!("glut-shell-hidden-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, root) = (dir.join("repo"), dir.join("copy"));
+        for folder in [&repo, &root] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let (dir, repo, root) = (
+            dir.canonicalize().unwrap(),
+            repo.canonicalize().unwrap(),
+            root.canonicalize().unwrap(),
+        );
+        std::fs::write(repo.join("a.txt"), "the lead's").unwrap();
+        let confinement = crate::sandbox::Confinement::default();
+        let options = ShellOptions {
+            shell: PathBuf::from("/bin/bash"),
+            profile: false,
+            ambient: std::env::vars_os()
+                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
+                .collect(),
+            sandbox: Some(crate::permissions::settings::SandboxSettings {
+                allow_write: vec![repo.clone()],
+                ..Default::default()
+            }),
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: confinement.clone(),
+        };
+        let mut tools = Toolbox::new();
+        tools.extend(shell_tools(&root, options).unwrap());
+        confinement.hide(vec![repo.clone()]);
+        let text = "cat ../repo/a.txt || echo READ-REFUSED; echo x > ../repo/a.txt || echo WRITE-REFUSED; \
+                    echo x > ../repo/b.txt || echo NEW-REFUSED; echo mine > own.txt && cat own.txt";
+        let (_, said) = bash(&tools, text).await;
+        for part in ["READ-REFUSED", "WRITE-REFUSED", "NEW-REFUSED", "mine"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("the lead's"), "{said}");
+        let kept = std::fs::read_to_string(repo.join("a.txt")).unwrap();
+        assert_eq!(kept, "the lead's");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

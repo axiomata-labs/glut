@@ -238,8 +238,8 @@ impl Toolbox {
         }
     }
 
-    /// Keeps `hidden` from every command's reads, the box unconfined otherwise (#142: a helper's copy hides its lead's
-    /// repository).
+    /// Keeps `hidden` from every command, which neither reads nor changes it, the box unconfined otherwise (#142: a
+    /// helper's copy hides its lead's repository).
     pub fn hide(&self, hidden: Vec<std::path::PathBuf>) {
         self.confinement.hide(hidden);
     }

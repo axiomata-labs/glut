@@ -9,26 +9,29 @@
 //!
 //! Such a subagent only reads in the folders, or two would write in them at once: no tool that changes a file, and its
 //! commands in a sandbox that holds the project as it is but for what a build fills ([`refusal`],
-//! [`crate::sandbox::Policy::reading`]). One that has to change files (`edits`) runs within the turn, which waits for
-//! it, as does every one where commands run in no sandbox. What else was safe only because a subagent ended with its
-//! turn is kept apart: the folder its commands stand in, its connections, its judgements.
+//! [`crate::sandbox::Policy::reading`]). One that has to change files (`edits`) works beside the turn too where its host
+//! gives it a copy of the folder of its own ([`SubagentHost::copies`], [`Subagent::run_in`]): there it writes, and what
+//! it wrote is the host's to keep until the run's model takes it. Else it runs within the turn, which waits for it, as
+//! does every one where commands run in no sandbox. What else was safe only because a subagent ended with its turn is
+//! kept apart for both: the folder its commands stand in, its connections, its judgements.
 //!
 //! Who runs is the host's to know, never read out of the conversation: any text in it may be a model's.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, Semaphore, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::Instant;
 
 use crate::config::Prices;
 use crate::event::{EventSink, FinishReason};
 use crate::model::{ChatModel, Message, Role, Usage};
 use crate::permissions::Access;
+use crate::permissions::settings::SandboxSettings;
 use crate::planning;
 use crate::run::{Cancel, Group, Order, RunOutcome, Tally, run_apart};
 use crate::tools::{EndedJob, Toolbox};
@@ -61,6 +64,14 @@ pub trait SubagentHost: Send + Sync {
     ///
     /// It cannot be started; the text answers the model's call.
     fn start(&self, subagent: Subagent) -> Result<(), String>;
+
+    /// Whether it runs a subagent that changes files ([`Subagent::edits`]) in a copy of the run's folder of its own
+    /// ([`Subagent::run_in`]), and its model can take over what was made there. Else — the default — it is handed none:
+    /// they run within the turn. Asked as each run begins; what it answers stands in the `task` tool's description, so
+    /// one that changes its mind within a conversation pays for the provider's cache anew.
+    fn copies(&self) -> bool {
+        false
+    }
 }
 
 /// The subagents running beside one conversation, and the answers its model has not seen yet. A host makes one for a
@@ -276,6 +287,11 @@ impl Background {
         Spent { usage, cost_usd }
     }
 
+    /// Whether the host gives a subagent that changes files a copy of its own.
+    pub(crate) fn copies(&self) -> bool {
+        self.host.copies()
+    }
+
     /// How many were started since the owner's last turn, within a turn too.
     pub(crate) fn started(&self) -> u32 {
         self.shared.book().started
@@ -351,6 +367,7 @@ impl Background {
                     .places
                     .get_or_init(|| Arc::new(Semaphore::new(parallel.max(1) as usize))),
             ),
+            place: None,
             order,
             cancel: cancel.clone(),
             turn,
@@ -382,8 +399,20 @@ pub struct Subagent {
     order: Order,
     errand: Errand,
     places: Arc<Semaphore>,
+    /// Its place among those at work, once it has one.
+    place: Option<OwnedSemaphorePermit>,
     cancel: Cancel,
     turn: u32,
+}
+
+/// A copy of the run's folder a host made for one subagent ([`Subagent::run_in`]).
+pub struct OwnCopy<'a> {
+    /// Where the subagent works: the place in the copy the run's folder has in what was copied.
+    pub cwd: PathBuf,
+    /// How the owner's hooks and the language servers run there.
+    pub sandbox: Option<SandboxSettings>,
+    /// Tools that reach the copy alone, under a gate that lets it do no more than the run ([`crate::Gate::for_copy`]).
+    pub tools: &'a Toolbox,
 }
 
 impl Subagent {
@@ -419,6 +448,26 @@ impl Subagent {
         self.cancel.clone()
     }
 
+    /// Whether it changes files: only ever so where its host [`SubagentHost::copies`], and then to be run in a copy
+    /// ([`Self::run_in`]) — run beside the turn's own folder ([`Self::run`]) it could only read there.
+    pub fn edits(&self) -> bool {
+        self.order.edits
+    }
+
+    /// Waits for a place among those working at once, for a host that has something to make ready first; `false`: it was
+    /// called off meanwhile. [`Self::run`] waits by itself.
+    pub async fn placed(&mut self) -> bool {
+        if self.place.is_none() {
+            self.place = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => None,
+                // Never closed: the semaphore lives as long as the conversation.
+                place = Arc::clone(&self.places).acquire_owned() => place.ok(),
+            };
+        }
+        self.place.is_some()
+    }
+
     /// Runs it to its end, once a place among those working at once is free: with its parent's `model` — unless its
     /// agent has one of its own — and `tools`, judged, asked about and narrowed as a subagent within a run, its events
     /// in `sink` as [`crate::Event::Sub`]. Its time counts from its own start and is not cut to the run's.
@@ -434,47 +483,104 @@ impl Subagent {
         tools: &Toolbox,
         sink: &mut dyn EventSink,
     ) -> Ended {
-        let Subagent {
-            mut order,
-            mut errand,
-            places,
-            cancel,
-            turn,
-        } = self;
-        let place = tokio::select! {
-            // Never closed: the semaphore lives as long as the conversation.
-            place = places.acquire_owned() => place.ok(),
-            () = cancel.cancelled() => None,
-        };
-        let outcome = if place.is_some() {
-            order.config.timeout = order.config.subagent_timeout;
-            let shared = Arc::clone(&errand.shared);
-            let apart = Arc::clone(&errand.apart);
-            run_apart(
-                &order,
-                &apart,
-                &shared.group,
-                model,
-                tools,
-                turn,
-                sink,
-                &cancel,
-            )
-            .await
-        } else {
-            RunOutcome {
+        self.work(model, tools, sink).await.end(None)
+    }
+
+    /// [`Self::run`] in a copy of the run's folder, where it changes files: with the copy's tools, all else its
+    /// order's — budget, steps, time, instructions, what its agent may call. Its end is told once the host said what it
+    /// left there ([`Worked::end`]).
+    pub async fn run_in<M: ChatModel>(
+        mut self,
+        copy: OwnCopy<'_>,
+        model: &M,
+        sink: &mut dyn EventSink,
+    ) -> Worked {
+        let config = &mut self.order.config;
+        let lead = std::mem::replace(&mut config.cwd, copy.cwd);
+        config.sandbox = copy.sandbox;
+        // They serve one folder: the run's would end and start anew at every question.
+        config.servers = crate::diagnostics::LanguageServers::default();
+        // Set once: `self` goes with its only run.
+        let _ = self.errand.apart.copy_of.set(lead);
+        self.work(model, copy.tools, sink).await
+    }
+
+    /// It could not be run, for `why`, which its model is told: a host that has no copy for it after all.
+    pub fn fail(self, why: &str) -> Ended {
+        self.worked(RunOutcome::lost()).end(Some(why))
+    }
+
+    /// Its run, its end not told yet.
+    async fn work<M: ChatModel>(
+        mut self,
+        model: &M,
+        tools: &Toolbox,
+        sink: &mut dyn EventSink,
+    ) -> Worked {
+        if !self.placed().await {
+            return self.worked(RunOutcome {
                 reason: FinishReason::Cancelled,
                 ..RunOutcome::lost()
-            }
+            });
+        }
+        self.order.config.timeout = self.order.config.subagent_timeout;
+        let outcome = run_apart(
+            &self.order,
+            &self.errand.apart,
+            &self.errand.shared.group,
+            model,
+            tools,
+            self.turn,
+            sink,
+            &self.cancel,
+        )
+        .await;
+        self.worked(outcome)
+    }
+
+    fn worked(self, outcome: RunOutcome) -> Worked {
+        Worked {
+            label: self.order.label.clone(),
+            prices: self.order.config.budget.prices,
+            errand: self.errand,
+            outcome,
+            _place: self.place,
+        }
+    }
+}
+
+/// A subagent whose run is over and whose model does not know it yet. Dropped, it ends as one that failed.
+pub struct Worked {
+    errand: Errand,
+    outcome: RunOutcome,
+    label: String,
+    prices: Option<Prices>,
+    /// Kept until its end is told: what its host still looks at counts as its work.
+    _place: Option<OwnedSemaphorePermit>,
+}
+
+impl Worked {
+    /// What it answered and spent.
+    pub fn outcome(&self) -> &RunOutcome {
+        &self.outcome
+    }
+
+    /// Tells its end; `left`: Glut's own words behind the answer — what it left in its copy and how that is taken over.
+    /// They reach the model as a `[glut]` line, so nothing of a model's stands in them but names the host made plain
+    /// ([`crate::planning::unforged`]).
+    pub fn end(mut self, left: Option<&str>) -> Ended {
+        let answer = Answer {
+            left: left.map(str::to_owned),
+            ..Answer::of(&self.outcome)
         };
-        let awaited = errand.end(Answer::of(&outcome), Tally::default());
-        let started = &errand.apart.started;
+        let awaited = self.errand.end(answer, Tally::default());
+        let started = &self.errand.apart.started;
         Ended {
             number: started.number,
             id: started.id.clone(),
-            label: order.label.clone(),
-            prices: order.config.budget.prices,
-            outcome,
+            label: self.label,
+            prices: self.prices,
+            outcome: self.outcome,
             awaited,
         }
     }
@@ -505,6 +611,8 @@ pub(crate) struct Answer {
     pub(crate) reason: FinishReason,
     pub(crate) text: Option<String>,
     pub(crate) refusals: u32,
+    /// What Glut says behind it ([`Worked::end`]).
+    left: Option<String>,
 }
 
 impl Answer {
@@ -513,7 +621,13 @@ impl Answer {
             reason: outcome.reason,
             text: outcome.answer.clone(),
             refusals: outcome.refusals,
+            left: None,
         }
+    }
+
+    /// Glut's line behind the answer, where it has one to say.
+    pub(crate) fn note(&self) -> Option<String> {
+        self.left.as_ref().map(|left| format!("[glut] {left}"))
     }
 }
 
@@ -809,6 +923,11 @@ impl Returned {
         self.answer.as_ref().map_or(0, |answer| answer.refusals)
     }
 
+    /// Glut's line behind the answer ([`Answer::note`]): one that failed may have left something too.
+    pub(crate) fn note(&self) -> Option<String> {
+        self.answer.as_ref()?.note()
+    }
+
     /// Its answer's text; `None`: it has none ([`Self::without_text`]).
     pub(crate) fn text(&self) -> Option<&str> {
         let answer = self.answer.as_ref()?;
@@ -873,6 +992,7 @@ impl Returned {
                 reason: FinishReason::Answered,
                 text: Some(text.to_owned()),
                 refusals: 0,
+                left: None,
             }),
         }
     }
@@ -902,6 +1022,8 @@ pub(crate) struct Apart {
     /// No call waits for it: the run goes on beside it, or ended.
     loose: AtomicBool,
     ended: AtomicBool,
+    /// The run's folder, once it works in a copy of it ([`Subagent::run_in`]).
+    copy_of: OnceLock<PathBuf>,
     /// Where its last command left the shell; `None` before the first: the run's folder.
     folder: Mutex<Option<PathBuf>>,
     /// What it spent so far.
@@ -996,6 +1118,7 @@ impl Apart {
             label,
             loose: AtomicBool::new(loose),
             ended: AtomicBool::new(false),
+            copy_of: OnceLock::new(),
             folder: Mutex::default(),
             spent: Mutex::default(),
             waits: Mutex::default(),
@@ -1037,6 +1160,11 @@ impl Apart {
         self.ended.load(Ordering::SeqCst)
     }
 
+    /// The run's folder, where it works in a copy of it.
+    pub(crate) fn copy_of(&self) -> Option<&Path> {
+        self.copy_of.get().map(PathBuf::as_path)
+    }
+
     /// The folder its commands stand in.
     pub(crate) fn folder(&self) -> MutexGuard<'_, Option<PathBuf>> {
         self.folder.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1053,38 +1181,78 @@ pub(crate) fn apart() -> Option<Arc<Apart>> {
     APART.try_with(Arc::clone).ok()
 }
 
-/// Whether a tool judged as `access` is none for a subagent beside the turn: it only ever changes files, or nothing
-/// keeps it from doing so. It is not offered such a one.
+/// What a subagent beside the turn may touch: the one thing that tells one in the run's folder from one in a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// It works in the run's own folders, where the run writes: it only reads.
+    Reads,
+    /// It works in a copy of its own ([`Subagent::run_in`]): it writes there, and nothing beyond it.
+    Copy,
+}
+
+/// What the current future is held to; `None` for the run itself and for a subagent within it, held to what the run is.
+pub(crate) fn hold() -> Option<Hold> {
+    let in_copy = apart()?.copy_of().is_some();
+    Some(if in_copy { Hold::Copy } else { Hold::Reads })
+}
+
+/// Whether the current future is a subagent that only reads in the run's folders.
+pub(crate) fn only_reads() -> bool {
+    hold() == Some(Hold::Reads)
+}
+
+/// Whether a tool judged as `access` is none for a subagent beside the turn: it only ever does what that one may not.
+/// It is not offered such a one; a command is judged by itself.
 pub(crate) fn withholds(access: &Access) -> bool {
-    apart().is_some() && (changes(access) || matches!(access, Access::Mcp { .. }))
+    !matches!(access, Access::Bash { .. }) && refusal(access).is_some()
 }
 
-fn changes(access: &Access) -> bool {
-    matches!(
-        access,
-        Access::Edit { .. } | Access::Memory { .. } | Access::GlutFile { .. }
-    )
-}
-
-/// Why the current future may not do `access`, in the words its model gets: a subagent beside the turn only reads, and
-/// what holds its commands to that is the sandbox.
+/// Why the current future may not do `access`, in the words its model gets: a subagent beside the turn only reads, or
+/// writes in its copy alone, and what holds its commands to that is the sandbox.
 pub(crate) fn refusal(access: &Access) -> Option<&'static str> {
-    apart()?;
+    match hold()? {
+        Hold::Reads => refused_a_reader(access),
+        Hold::Copy => refused_in_a_copy(access),
+    }
+}
+
+fn refused_a_reader(access: &Access) -> Option<&'static str> {
     match access {
-        access if changes(access) => Some(
+        Access::Edit { .. } | Access::Memory { .. } | Access::GlutFile { .. } => Some(
             "this subagent works beside the agent that sent it and only reads. Leave the file as it is and say in \
              your answer what has to change: file, place and the new text",
         ),
         // The server is a program outside the sandbox, and its own word that a tool only reads is no hold on it.
         Access::Mcp { .. } => Some(
             "this subagent works beside the agent that sent it and only reads, and nothing holds an MCP server to \
-             that. Say in your answer which call has to be made: that agent can make it, or a subagent with `edits`",
+             that. Say in your answer which call has to be made: that agent can make it, or a subagent it waits for",
         ),
         Access::Bash {
             sandboxed: false, ..
         } => Some(
             "this subagent works beside the agent that sent it and only reads: its commands run in the sandbox alone. \
              Say in your answer which command has to run outside it",
+        ),
+        _ => None,
+    }
+}
+
+fn refused_in_a_copy(access: &Access) -> Option<&'static str> {
+    match access {
+        // They lie outside the copy: `take_work` would not bring them, and nobody would judge them.
+        Access::Memory { .. } | Access::GlutFile { .. } => Some(
+            "this subagent works in a copy of the project and changes nothing outside it. Say in your answer what has \
+             to be kept, and the agent that sent you can do it",
+        ),
+        Access::Mcp { .. } => Some(
+            "this subagent works in a copy of the project, and an MCP server is a program outside it. Say in your \
+             answer which call has to be made: the agent that sent you can make it, or a subagent it waits for",
+        ),
+        Access::Bash {
+            sandboxed: false, ..
+        } => Some(
+            "this subagent works in a copy of the project: its commands run in the sandbox alone. Say in your answer \
+             which command has to run outside it",
         ),
         _ => None,
     }

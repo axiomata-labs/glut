@@ -321,8 +321,8 @@ impl Confinement {
             Some(Confined { home, hidden });
     }
 
-    /// Keeps `hidden` from every later command's reads, the folder unconfined otherwise (#142). Added to, never taken
-    /// back.
+    /// Keeps `hidden` from every later command, which neither reads nor changes it, the folder unconfined otherwise
+    /// (#142). Added to, never taken back.
     pub fn hide(&self, hidden: Vec<PathBuf>) {
         let hidden = hidden
             .into_iter()
@@ -333,7 +333,7 @@ impl Confinement {
             .extend(hidden);
     }
 
-    /// What every command may not read beside its sandbox's own rules.
+    /// What every command may neither read nor change beside its sandbox's own rules.
     pub fn hidden(&self) -> Vec<PathBuf> {
         self.1
             .lock()

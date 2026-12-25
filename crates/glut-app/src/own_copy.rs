@@ -1,0 +1,175 @@
+//! A copy of the repository that one agent works in, the same for a lead's helper (#142) and for a subagent that
+//! changes files beside the turn (#135): how it is made and what it hides, and what taking its work over would bring.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use crate::helpers::Preview;
+use crate::worktree::{self, Tree};
+
+/// An agent's own copy of the repository.
+#[derive(Debug, Clone)]
+pub struct Copy {
+    pub tree: Tree,
+    /// The tree id its work is measured from.
+    pub start: String,
+    /// The lead's repository's `HEAD` when the copy was made: a take is laid only on the base it was made from.
+    pub head: String,
+}
+
+/// A copy just made.
+pub struct Made {
+    pub copy: Copy,
+    /// What the commands in it may not read: the lead's repository.
+    pub hidden: Vec<PathBuf>,
+    /// What it leaves out of the lead's folder, for the lead to know.
+    pub left_out: Vec<String>,
+}
+
+impl Copy {
+    /// A copy of the repository `cwd` lies in, below `home` on a branch named like `branch`, mirrored from the lead's
+    /// folder as an arena's model's is. Blocks: git runs.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be made: nothing of it is left.
+    pub fn make(home: &Path, cwd: &Path, branch: &str) -> Result<Made, String> {
+        let repo = worktree::repo_of(cwd)?.ok_or("this folder is no git repository")?;
+        let tree = {
+            // Two made at once would find the same place free.
+            static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+            let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+            // One left behind — by a Glut that ended all at once — keeps its place: this one gets another.
+            let branch = worktree::free(home, &repo, branch);
+            worktree::clone_for_arena(home, &repo, &branch)?
+        };
+        let mirrored = worktree::mirror(&tree)
+            .and_then(|mirrored| Ok((mirrored, worktree::head(&tree.repo)?)));
+        let (mirrored, head) = mirrored.inspect_err(|_| {
+            let _ = worktree::remove(&tree, true);
+        })?;
+        // The copy lies outside the lead's repository: that repository's `.env` and keys are no secrets of the copy's
+        // folder, so the commands in it read none of it (as an arena's model's).
+        let common = &tree.repo.common;
+        let mut hidden = vec![tree.repo.top.clone(), common.clone()];
+        hidden.extend(
+            common
+                .parent()
+                .filter(|_| common.ends_with(".git"))
+                .map(Path::to_path_buf),
+        );
+        Ok(Made {
+            copy: Copy {
+                start: mirrored.start,
+                head,
+                tree,
+            },
+            hidden,
+            left_out: mirrored.left_out,
+        })
+    }
+}
+
+/// What taking an agent's work would bring, to be read beside the surface.
+pub struct Look {
+    pub(crate) name: String,
+    /// `None`: it works in the lead's folder, and there is nothing to bring.
+    pub(crate) copy: Option<Copy>,
+    /// The lead's folder.
+    pub(crate) cwd: PathBuf,
+}
+
+impl Look {
+    /// The copy's tree now and the files changed since the last take, as paths in the lead's folder — a file outside
+    /// that folder (a lead in a subfolder of the repository), or one whose name the screen shows other than git writes
+    /// it, is none it may take. Blocks: git runs.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing may be taken.
+    pub fn run(self) -> Result<Preview, String> {
+        let Some(copy) = self.copy else {
+            return Ok(Preview::default());
+        };
+        let now = worktree::snapshot(&copy.tree)?;
+        if now == copy.start {
+            return Ok(Preview {
+                now: Some(now),
+                start: Some(copy.start),
+                ..Preview::default()
+            });
+        }
+        let taking = worktree::taking(&copy.tree, &copy.start, Some(&now))?;
+        if taking.unclean {
+            return Err(format!(
+                "{} wrote a file whose name holds characters no rule could judge as written: nothing is taken",
+                self.name
+            ));
+        }
+        let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+        let (cwd, top) = (real(&self.cwd), real(&copy.tree.repo.top));
+        let inside = |path: &String| -> Result<String, String> {
+            top.join(path)
+                .strip_prefix(&cwd)
+                .map(|inside| inside.display().to_string())
+                .map_err(|_| {
+                    format!("{path} lies outside your folder: take it from the repository's top")
+                })
+        };
+        let all = |paths: &[String]| paths.iter().map(inside).collect::<Result<Vec<_>, _>>();
+        Ok(Preview {
+            files: all(&taking.files)?,
+            executable: all(&taking.executable)?,
+            now: Some(now),
+            start: Some(copy.start),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::testing::repo;
+
+    #[test]
+    fn a_copy_begins_as_the_folder_stands_and_hides_the_repository() {
+        let (home, repo) = repo("own-copy");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(repo.join("a.txt"), "two, not committed\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        let made = Copy::make(&home, &repo, "glut/subagent-1").unwrap();
+        let place = &made.copy.tree.place;
+        for file in ["a.txt", "new.txt"] {
+            let (own, theirs) = (place.join(file), repo.join(file));
+            assert_eq!(std::fs::read(own).unwrap(), std::fs::read(theirs).unwrap());
+        }
+        let top = repo.canonicalize().unwrap();
+        assert!(made.hidden.contains(&top) && made.hidden.contains(&top.join(".git")));
+        let look = |copy: &Copy| {
+            let look = Look {
+                name: "subagent-1".into(),
+                copy: Some(copy.clone()),
+                cwd: repo.clone(),
+            };
+            look.run().unwrap().files
+        };
+        assert!(look(&made.copy).is_empty(), "nothing is its own yet");
+        std::fs::write(place.join("a.txt"), "three\n").unwrap();
+        assert_eq!(look(&made.copy), ["a.txt"]);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    fn a_folder_without_a_repository_has_no_copy_and_nothing_is_left_of_the_try() {
+        let root = std::env::temp_dir().join(format!("glut-own-copy-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, folder) = (root.join("home"), root.join("folder"));
+        for dir in [&home, &folder] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let refused = Copy::make(&home, &folder, "glut/subagent-1").err();
+        assert_eq!(refused.as_deref(), Some("this folder is no git repository"));
+        assert!(!home.join(".glut").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -9,11 +9,12 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
@@ -1008,6 +1009,63 @@ fn store_of(place: &Path) -> PathBuf {
     place.with_file_name(name)
 }
 
+/// The file in a copy's store that says it is a subagent's (#135): locked for as long as a Glut keeps the copy.
+const SUBAGENTS: &str = "glut-subagent";
+
+/// Marks `tree`, a copy made for a subagent, as this program's until the file is dropped: one that nobody holds any
+/// more was left behind by a Glut that ended all at once ([`unheld`]). `None` where no lock can be kept: then
+/// nothing takes it for one.
+pub fn hold(tree: &Tree) -> Option<File> {
+    let file = crate::held::open(&store_of(&tree.place).join(SUBAGENTS), true)?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// A copy of a subagent's that no Glut holds any more: nobody can take over what lies in it.
+pub struct Unheld {
+    place: PathBuf,
+    /// Held meanwhile, for two passes over the same.
+    _held: File,
+}
+
+impl Unheld {
+    pub fn bytes(&self) -> u64 {
+        glut::clean::size_of(&self.place) + glut::clean::size_of(&store_of(&self.place))
+    }
+
+    /// Removes it, and Glut's store of it.
+    ///
+    /// # Errors
+    ///
+    /// What could not be removed.
+    pub fn remove(self) -> Result<(), String> {
+        // The store last: it says what the folder is, should this end halfway.
+        for folder in [self.place.clone(), store_of(&self.place)] {
+            remove_writable(&folder).map_err(|err| format!("{}: {err}", folder.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// The copies below `home` that subagents left behind ([`hold`]), those younger than `grace` left alone.
+pub fn unheld(home: &Path, grace: Duration, now: SystemTime) -> Vec<Unheld> {
+    let entries = std::fs::read_dir(home.join(DIR));
+    let stores = entries.into_iter().flatten().flatten().filter(|entry| {
+        // A link leads elsewhere: nothing there is Glut's.
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+    });
+    stores
+        .filter_map(|store| {
+            let name = store.file_name().into_string().ok()?;
+            let place = store.path().with_file_name(name.strip_suffix(".store")?);
+            let held = crate::held::open(&store.path().join(SUBAGENTS), false)?;
+            let made = held.metadata().and_then(|meta| meta.modified()).ok()?;
+            let old = now.duration_since(made).is_ok_and(|age| age >= grace);
+            (old && held.try_lock().is_ok()).then_some(Unheld { place, _held: held })
+        })
+        .collect()
+}
+
 /// `dir` removed with everything in it, its folders made writable first where a tool left them read-only (Go's module
 /// cache) — links never followed, so nothing outside it changes.
 fn remove_writable(dir: &Path) -> std::io::Result<()> {
@@ -1938,6 +1996,39 @@ pub fn head(repo: &Repo) -> Result<String, String> {
     )
 }
 
+/// Every changed, deleted and new file of `repo` that git does not ignore, as git wrote their names: a name's leading
+/// space or bytes no UTF-8 holds stay as they are.
+fn not_committed(repo: &Pin) -> Result<Vec<Vec<u8>>, String> {
+    let changed = git_bytes(repo, &["diff", "--name-only", "-z", "--no-renames", "HEAD"])?;
+    let untracked = git_bytes(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let paths = [changed, untracked].concat();
+    let paths = paths.split(|byte| *byte == 0);
+    Ok(paths
+        .filter(|path| !path.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// Whether a copy of `repo` could be given what stands in it now ([`mirror`]) and would hold `cwd`: a folder git keeps
+/// nothing of is in no copy. Blocks: git runs.
+pub fn mirrors(repo: &Repo, cwd: &Path) -> bool {
+    let kept = || {
+        let args = [
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+        ];
+        git_in(cwd, &args).is_ok_and(|files| !files.is_empty())
+    };
+    let top = cwd.canonicalize().is_ok_and(|cwd| cwd == repo.top);
+    head(repo).is_ok()
+        && (top || kept())
+        && not_committed(&repo.pin()).is_ok_and(|paths| paths.len() <= MIRROR_FILES)
+}
+
 /// Gives an arena's new worktree (T61) the owner's folder as it is now: every changed, deleted and new file git does
 /// not ignore, so each model starts from what the owner sees, not from the last commit. A `.env` or key file, a link,
 /// a folder (a submodule), a file over [`MIRROR_FILE_BYTES`] or past [`MIRROR_BYTES`] in all stays out and is
@@ -1951,24 +2042,14 @@ pub fn mirror(tree: &Tree) -> Result<Mirrored, String> {
     let repo = tree.repo.pin();
     checked(&repo)?;
     checked(&tree.pin())?;
-    // Read as git wrote them: a name's leading space or bytes no UTF-8 holds stay as they are.
-    let changed = git_bytes(
-        &repo,
-        &["diff", "--name-only", "-z", "--no-renames", "HEAD"],
-    )?;
-    let untracked = git_bytes(&repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let paths: Vec<&[u8]> = changed
-        .split(|byte| *byte == 0)
-        .chain(untracked.split(|byte| *byte == 0))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let paths = not_committed(&repo)?;
     if paths.len() > MIRROR_FILES {
         return Err(tr!(mirror_too_many, n = paths.len(), most = MIRROR_FILES));
     }
     let mut copied = 0;
     let mut bytes = 0;
     let mut left_out = Vec::new();
-    for path in paths {
+    for path in &paths {
         let Ok(path) = std::str::from_utf8(path) else {
             left_out.push(crate::text::clean(&String::from_utf8_lossy(path)));
             continue;
@@ -2593,6 +2674,26 @@ mod tests {
 
     fn pinned(dir: &Path) -> Repo {
         repo_of(dir).unwrap().unwrap()
+    }
+
+    /// A subagent is promised a copy only where one can be made: else it would be sent and never start.
+    #[test]
+    fn a_folder_no_copy_would_hold_or_too_full_for_one_is_none_to_mirror() {
+        let (home, top) = repo("mirrors");
+        let mirrors = |folder: &Path| super::mirrors(&pinned(&top), folder);
+        commit(&top, ".gitignore", "out/\n");
+        let (kept, ignored) = (top.join("src"), top.join("out"));
+        for folder in [&kept, &ignored] {
+            std::fs::create_dir_all(folder).unwrap();
+            assert!(!mirrors(folder), "nothing in it yet");
+            std::fs::write(folder.join("new.txt"), "x").unwrap();
+        }
+        assert!(mirrors(&top) && mirrors(&kept) && !mirrors(&ignored));
+        for number in 0..=MIRROR_FILES {
+            std::fs::write(kept.join(format!("{number}.txt")), "").unwrap();
+        }
+        assert!(!mirrors(&top) && !mirrors(&kept));
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
     /// T61: an arena's clone has a git folder of its own — what a model does to its refs, its stash or its objects

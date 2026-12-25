@@ -1099,18 +1099,17 @@ fn waiting_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 /// header, the keys' row, the line itself and three of the stream.
 const LIVE_ROOM: u16 = 6;
 
-/// The subagents at work beside the turns (#135), quietly under the input: how many, whether one of them asks, and
-/// where they are seen. `None` while none works.
+/// The subagents at work beside the turns (#135), quietly under the input: how many, which of them in copies and what
+/// is still to be taken from those, whether one of them asks, and where they are seen. `None` while there is none.
 fn beside_line(app: &App, width: usize) -> Option<Line<'static>> {
     let at_work = app.at_work_beside().len();
-    if at_work == 0 {
+    let count = (at_work > 0).then(|| crate::texts::t().beside_count.of(at_work as u64));
+    let said: Vec<String> = count.into_iter().chain(app.copies_said()).collect();
+    if said.is_empty() {
         return None;
     }
     let quiet = theme::quiet();
-    let mut spans = vec![Span::styled(
-        format!("  ⬡ {}", crate::texts::t().beside_count.of(at_work as u64)),
-        quiet,
-    )];
+    let mut spans = vec![Span::styled(format!("  ⬡ {}", said.join(" · ")), quiet)];
     if app.subagent_asks() {
         spans.push(Span::styled(" · ", quiet));
         spans.push(Span::styled(tr!(beside_needs), theme::glow()));
@@ -2293,9 +2292,9 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         } else {
             let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 3);
-            for (at, line) in
-                crate::agents::overview_lines(&list, app.agents_chosen(), width + 2, room)
-            {
+            let copy = |number| app.copy_said(number);
+            let chosen = app.agents_chosen();
+            for (at, line) in crate::agents::overview_lines(&list, chosen, &copy, width + 2, room) {
                 spots.push((lines.len(), crate::agents::Row::Sub(list[at].0.clone())));
                 lines.push(line);
             }

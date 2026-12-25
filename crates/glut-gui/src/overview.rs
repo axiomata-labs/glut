@@ -692,6 +692,7 @@ impl Sheet<'_> {
             .filter(|_| call.state == CallState::Running)
             .and_then(|inner| doing(inner, texts));
         let mut said = vec![does.unwrap_or_else(|| state.to_owned())];
+        said.extend(call.beside.and_then(|number| self.live.copy_said(number)));
         said.extend(agent_facts(call, None, texts));
         said.join(" · ")
     }

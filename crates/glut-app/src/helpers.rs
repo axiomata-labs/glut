@@ -2,7 +2,8 @@
 //! session the owner started. A lead starts agents of its own in the background, each with a first task that is a
 //! request (its answer comes back as one, the TUI's `requests`); a helper works in the lead's folder or in a copy of
 //! the repository of its own, whose work `take_work` brings over as the arena's winner is taken — checked,
-//! uncommitted, every file judged by the gate as the edit it is.
+//! uncommitted, every file judged by the gate as the edit it is. What a subagent beside the turn changed in a copy
+//! (`beside`) comes over the same way, by the name `subagent-<number>`.
 //!
 //! The tools only hand the call to the screen (the TUI's `Panes`), which judges what the gate left: who may lead,
 //! the mode, the role, how many agents run.
@@ -91,6 +92,11 @@ pub fn parsed(value: &Value) -> Result<Vec<Asked>, String> {
                 "a helper's name is lower case letters, digits and -, a letter first, at most 32, not plan, here, \
                  tree or as: {}",
                 glut::permissions::printable(&name)
+            ));
+        }
+        if crate::beside::is_reserved(&name) {
+            return Err(format!(
+                "{name} names a subagent's work: call the helper something else"
             ));
         }
         if asked.iter().any(|other| other.name == name) {
@@ -313,12 +319,17 @@ impl Tool for Take {
                           what changed here meanwhile takes nothing and says so — then sort it out with the helper. \
                           A second take brings what changed since the first. A helper in your folder changed your \
                           files already: there is nothing to take, `close` alone ends it. Take only once it has \
-                          answered: not while it works."
+                          answered: not while it works. A subagent that changed files in a copy (`task` with \
+                          `edits`, where that says so) left them there: take them the same way by the name its end \
+                          tells you, `subagent-<number>` — once, for its copy goes with it."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "helper": {"type": "string", "description": "The helper's name."},
+                    "helper": {
+                        "type": "string",
+                        "description": "The helper's name, or `subagent-<number>`."
+                    },
                     "close": {"type": "boolean", "description": "End the helper afterwards."}
                 },
                 "required": ["helper"]
@@ -404,6 +415,7 @@ mod tests {
             json!({"helpers": [{"name": "2", "task": "x"}]}),
             json!({"helpers": [{"name": "plan", "task": "x"}]}),
             json!({"helpers": [{"name": "Docs", "task": "x"}]}),
+            json!({"helpers": [{"name": "subagent-3", "task": "x"}]}),
             json!({"helpers": [{"name": "a", "task": ""}]}),
             json!({"helpers": [{"name": "a", "task": "x"}, {"name": "a", "task": "y"}]}),
             json!({"helpers": [{"name": "a", "task": "x", "place": "elsewhere"}]}),
@@ -427,6 +439,10 @@ mod tests {
         assert_eq!(
             take_parsed(&json!({"helper": "docs", "close": true})).unwrap(),
             ("docs".into(), true)
+        );
+        assert_eq!(
+            take_parsed(&json!({"helper": "subagent-3"})).unwrap().0,
+            crate::beside::name_of(3)
         );
         assert!(take_parsed(&json!({"helper": "../x"})).is_err());
         assert!(matches!(

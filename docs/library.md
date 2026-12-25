@@ -110,6 +110,10 @@ a host most often sets:
   each of them (`results: None` keeps relocated results in memory).
 - `subagents`, `agents`, `models`: whether `task` is offered, the named agents (`agents::Catalog`), and what builds an
   agent's own model (`agents::Models`).
+- `background`: a `Background` around a `SubagentHost` of yours lets subagents run beside the turn. They only read,
+  unless your host has a copy of the folder for each that changes files (`SubagentHost::copies`, off by default). Run
+  such a `Subagent` with `run_in` and an `OwnCopy` — the copy's folder, its toolbox under `Gate::for_copy`, its
+  sandbox settings — and end it with a word on what it left there (`Worked::end`).
 - `codemode`, `mcp_behind_code`, `todos`, `diagnostics`, `servers`, `classifier`, `masks`, `inbox`.
 - `pane_tools`, `loop_tool`: offer the screen's own tools (`tell`, `who`, `end_loop`) that the host has added to the toolbox.
 

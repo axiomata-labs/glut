@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 
 use glut::Mode;
+use glut_app::own_copy::Copy;
 use glut_app::session::{self, Report};
 use glut_app::store::Session;
-use glut_app::team::{Copy, Helper};
+use glut_app::team::Helper;
 use glut_app::worktree::testing::repo;
 use glut_app::worktree::{Repo, Tree};
 use gpui_kit::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, px, size};

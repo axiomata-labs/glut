@@ -144,6 +144,19 @@ You work beside the agent that sent you, which goes on meanwhile, so you only re
 tests and builds as you need them. The project's files stay as they are; only the folders a build fills can be written. \
 What has to change belongs in your answer: file, place and the new text.";
 
+/// The same for one that writes in a copy of its own, made of the folder `lead` works in.
+pub(crate) fn in_copy(lead: &Path) -> String {
+    format!(
+        "You work beside the agent that sent you, which goes on meanwhile, in a copy of its repository made for you \
+         alone: your working folder is the copy of {}, so a path in that folder is the same place below yours. Change \
+         files here as the task needs, and check what you did. The agent that sent you takes your changes over as \
+         files, by itself and later: commit nothing, and never try to write in its folder. Glut tells it which files \
+         you changed; your answer says what you did and what is still open. What git ignores (installed packages, \
+         build folders) and files with secrets are not in the copy.",
+        lead.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -448,7 +448,9 @@ pub struct RunConfig {
     ///
     /// A subagent beside the turn only reads in the run's folders: it is offered and allowed no tool that changes a
     /// file, none of an MCP server's, and its commands run in a sandbox that keeps the project as it is. A tool of the
-    /// host's own judged as [`crate::Access::Other`] is the host's to hold to that.
+    /// host's own judged as [`crate::Access::Other`] is the host's to hold to that. One that is to change files runs
+    /// within the turn, unless the host has a copy of the folder for it
+    /// ([`SubagentHost::copies`](crate::background::SubagentHost::copies)): then it works there, beside the turn.
     pub background: Option<crate::background::Background>,
 }
 

@@ -12,9 +12,11 @@ use glut::team::NoteKind;
 use super::{
     Agents, BACKGROUND_ASKED, MOST_CHAIN, More, Silence, Standing, Team, at, deliver_model,
 };
-use crate::helpers::{Asked, Preview};
+use crate::beside;
+use crate::helpers::Asked;
 use crate::host::{EngineChoice, Launch, Servers};
 use crate::mail::Why;
+use crate::own_copy::{Copy, Look};
 use crate::requests::Back;
 use crate::roles;
 use crate::session::{self, Parts};
@@ -39,16 +41,6 @@ pub struct Helper {
     pub id: u64,
     pub lead: u64,
     pub copy: Option<Copy>,
-}
-
-/// A helper's own copy of the repository.
-#[derive(Debug, Clone)]
-pub struct Copy {
-    pub tree: Tree,
-    /// The tree id its work is measured from.
-    pub start: String,
-    /// The lead's repository's `HEAD` when the copy was made: a take is laid only on the base it was made from.
-    pub head: String,
 }
 
 /// A helper to be made, all read from its lead: [`Making::make`] does the slow part.
@@ -97,12 +89,13 @@ impl Making {
             return Err((Box::new(self.queued), reason));
         }
         let made = if self.queued.asked.copy {
-            self.copy().map(Some)
+            let branch = format!("glut/helper-{}", self.queued.asked.name);
+            Copy::make(&self.home, &self.cwd, &branch).map(Some)
         } else {
             Ok(None)
         };
         let (copy, hidden, left_out) = match made {
-            Ok(Some((copy, hidden, left_out))) => (Some(copy), hidden, left_out),
+            Ok(Some(made)) => (Some(made.copy), made.hidden, made.left_out),
             Ok(None) => (None, Vec::new(), Vec::new()),
             Err(reason) => return Err((Box::new(self.queued), reason)),
         };
@@ -120,41 +113,6 @@ impl Making {
             left_out,
         };
         Ok((self.launch, building))
-    }
-
-    /// The copy, mirrored from the lead's folder as an arena's model's is; what is hidden from its commands and what it
-    /// leaves out.
-    fn copy(&self) -> Result<(Copy, Vec<PathBuf>, Vec<String>), String> {
-        let repo = worktree::repo_of(&self.cwd)?.ok_or("this folder is no git repository")?;
-        // One left behind — by a Glut that ended all at once — keeps its place: this one gets another.
-        let branch = format!("glut/helper-{}", self.queued.asked.name);
-        let branch = worktree::free(&self.home, &repo, &branch);
-        let tree = worktree::clone_for_arena(&self.home, &repo, &branch)?;
-        let mirrored = worktree::mirror(&tree)
-            .and_then(|mirrored| Ok((mirrored, worktree::head(&tree.repo)?)));
-        let (mirrored, head) = match mirrored {
-            Ok(mirrored) => mirrored,
-            Err(reason) => {
-                let _ = worktree::remove(&tree, true);
-                return Err(reason);
-            }
-        };
-        // The copy lies outside the lead's repository: that repository's `.env` and keys are no secrets of the copy's
-        // folder, so the helper's commands read none of it (as an arena's model's).
-        let common = &tree.repo.common;
-        let mut hidden = vec![tree.repo.top.clone(), common.clone()];
-        hidden.extend(
-            common
-                .parent()
-                .filter(|_| common.ends_with(".git"))
-                .map(std::path::Path::to_path_buf),
-        );
-        let copy = Copy {
-            start: mirrored.start,
-            head,
-            tree,
-        };
-        Ok((copy, hidden, mirrored.left_out))
     }
 }
 
@@ -185,65 +143,19 @@ impl Building {
     }
 }
 
-/// What taking a helper's work would bring, to be read beside the surface.
-pub struct Look {
-    name: String,
-    copy: Option<Copy>,
-    /// The lead's folder.
-    cwd: PathBuf,
+/// Whose work is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// A helper's, by its session.
+    Helper(u64),
+    /// One of the lead's own subagents', by its number (#135): it works no further, so its copy goes with the take.
+    Subagent(u64),
 }
 
-impl Look {
-    /// The copy's tree now and the files changed since the last take, as paths in the lead's folder — a file outside
-    /// that folder (a lead in a subfolder of the repository), or one whose name the screen shows other than git writes
-    /// it, is none it may take. Blocks: git runs.
-    ///
-    /// # Errors
-    ///
-    /// Why nothing may be taken.
-    pub fn run(self) -> Result<Preview, String> {
-        let Some(copy) = self.copy else {
-            return Ok(Preview::default());
-        };
-        let now = worktree::snapshot(&copy.tree)?;
-        if now == copy.start {
-            return Ok(Preview {
-                now: Some(now),
-                start: Some(copy.start),
-                ..Preview::default()
-            });
-        }
-        let taking = worktree::taking(&copy.tree, &copy.start, Some(&now))?;
-        if taking.unclean {
-            return Err(format!(
-                "{} wrote a file whose name holds characters no rule could judge as written: nothing is taken",
-                self.name
-            ));
-        }
-        let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
-        let (cwd, top) = (real(&self.cwd), real(&copy.tree.repo.top));
-        let inside = |path: &String| -> Result<String, String> {
-            top.join(path)
-                .strip_prefix(&cwd)
-                .map(|inside| inside.display().to_string())
-                .map_err(|_| {
-                    format!("{path} lies outside your folder: take it from the repository's top")
-                })
-        };
-        let all = |paths: &[String]| paths.iter().map(inside).collect::<Result<Vec<_>, _>>();
-        Ok(Preview {
-            files: all(&taking.files)?,
-            executable: all(&taking.executable)?,
-            now: Some(now),
-            start: Some(copy.start),
-        })
-    }
-}
-
-/// A helper's work to be taken, past the gate's judgement of every file, beside the surface.
+/// A helper's work, or a subagent's, to be taken past the gate's judgement of every file, beside the surface.
 pub struct Take {
     lead: u64,
-    helper: u64,
+    whose: Whose,
     name: String,
     close: bool,
     /// Its copy, and the tree id the gate was shown.
@@ -253,7 +165,7 @@ pub struct Take {
 /// What became of it.
 pub struct Taken {
     lead: u64,
-    helper: u64,
+    whose: Whose,
     name: String,
     close: bool,
     /// The tree id its work is measured from now on.
@@ -265,7 +177,7 @@ pub struct Taken {
 }
 
 impl Take {
-    /// The helper's work into the lead's folder, uncommitted, as an arena's winner is taken: the bytes checked are the
+    /// The work into the lead's folder, uncommitted, as an arena's winner is taken: the bytes checked are the
     /// bytes applied; a conflict or a moved base takes nothing. Blocks: git runs.
     ///
     /// # Errors
@@ -274,14 +186,14 @@ impl Take {
     pub fn run(self) -> Result<Taken, String> {
         let Take {
             lead,
-            helper,
+            whose,
             name,
             close,
             from,
         } = self;
         let mut taken = Taken {
             lead,
-            helper,
+            whose,
             close,
             start: None,
             took: false,
@@ -295,7 +207,15 @@ impl Take {
         if now == copy.start {
             taken.said = format!("{} changed nothing since the last take", taken.name);
         } else {
-            let taking = worktree::apply(&copy.tree, &copy.start, &now, &copy.head)?;
+            let taking = worktree::apply(&copy.tree, &copy.start, &now, &copy.head);
+            let taking = taking.map_err(|reason| match whose {
+                Whose::Helper(_) => reason,
+                Whose::Subagent(_) => format!(
+                    "{reason} — {} works no further: send a subagent anew from the files as they are now, or make \
+                     its changes yourself",
+                    taken.name
+                ),
+            })?;
             taken.took = true;
             taken.said = format!(
                 "took {} changed file(s) of {} into your folder, not committed — look at them with `git diff`",
@@ -588,13 +508,30 @@ impl Team {
         Ok(helper)
     }
 
-    /// What taking helper `name`'s work would bring its lead; plan mode takes none.
+    /// Whose work `name` is, of the lead of session `lead`, and the copy it is in: a helper's, or one of the lead's own
+    /// subagents'.
+    fn work_of(
+        &self,
+        agents: &Agents,
+        lead: u64,
+        name: &str,
+    ) -> Result<(Whose, Option<Copy>), String> {
+        let Some(number) = beside::numbered(name) else {
+            let helper = self.helper_of(agents, lead, name)?;
+            return Ok((Whose::Helper(helper.id), helper.copy.clone()));
+        };
+        let lead = &agents[at(agents, lead).ok_or("this pane is closed")?];
+        let subagents = lead.beside().ok_or("this session has no subagents")?;
+        Ok((Whose::Subagent(number), Some(subagents.work_of(number)?)))
+    }
+
+    /// What taking the work of `name`, a helper or a subagent, would bring its lead; plan mode takes none.
     ///
     /// # Errors
     ///
     /// Why nothing may be taken now.
     pub fn looks(&self, agents: &Agents, lead: u64, name: &str) -> Result<Look, String> {
-        let helper = self.helper_of(agents, lead, name)?;
+        let (_, copy) = self.work_of(agents, lead, name)?;
         let lead = &agents[at(agents, lead).ok_or("this pane is closed")?];
         if lead.mode() == Mode::Plan {
             return Err(
@@ -603,13 +540,13 @@ impl Team {
         }
         Ok(Look {
             name: name.to_owned(),
-            copy: helper.copy.clone(),
+            copy,
             cwd: lead.cwd().to_path_buf(),
         })
     }
 
-    /// A lead's `take_work` (Q15) of helper `name`: exactly the span `shown`..`now` the gate was shown; then, if asked,
-    /// the helper ends (`close`).
+    /// A lead's `take_work` (Q15) of the work of `name`: exactly the span `shown`..`now` the gate was shown; then, if
+    /// asked, the helper ends (`close`).
     ///
     /// # Errors
     ///
@@ -623,8 +560,8 @@ impl Team {
         now: Option<String>,
         shown: Option<&str>,
     ) -> Result<Take, String> {
-        let helper = self.helper_of(agents, lead, name)?;
-        let from = match &helper.copy {
+        let (whose, copy) = self.work_of(agents, lead, name)?;
+        let from = match copy {
             None => None,
             Some(copy) => {
                 let now = now.ok_or("nothing was shown to take")?;
@@ -633,14 +570,15 @@ impl Team {
                         "{name}'s work was taken meanwhile: call take_work again"
                     ));
                 }
-                Some((copy.clone(), now))
+                Some((copy, now))
             }
         };
         Ok(Take {
             lead,
-            helper: helper.id,
+            whose,
             name: name.to_owned(),
-            close,
+            // A subagent's copy goes with its work, whatever was asked.
+            close: close && matches!(whose, Whose::Helper(_)),
             from,
         })
     }
@@ -656,7 +594,7 @@ impl Team {
     ) -> (Result<String, String>, Option<u64>) {
         let Taken {
             lead,
-            helper: id,
+            whose,
             name,
             close,
             start,
@@ -664,6 +602,14 @@ impl Team {
             more,
             mut said,
         } = taken;
+        let id = match whose {
+            Whose::Helper(id) => id,
+            Whose::Subagent(number) => {
+                let lead = at(agents, lead).and_then(|at| agents[at].beside());
+                lead.inspect(|subagents| subagents.taken(number));
+                return (Ok(format!("{said}; its copy is gone")), None);
+            }
+        };
         let helper = self.helpers.iter_mut().find(|helper| helper.id == id);
         if let (Some(start), Some(copy)) = (start, helper.and_then(|helper| helper.copy.as_mut())) {
             copy.start = start;

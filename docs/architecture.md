@@ -129,7 +129,10 @@ Below are the parts of the diagram in the order they act.
   arrive wrapped as `Event::Sub { depth, task, event }`. Named agents come from `agents::Catalog` (`AGENT.md` files),
   and their own models from `RunConfig::models` (`agents::ModelSource`). Where the surface has a conversation that goes
   on (`Host::beside`), one that only reads works beside the turn (`background.rs`, `glut-app`'s `beside.rs`): the call
-  returns at once, and the answer goes into the turn under way or begins one.
+  returns at once, and the answer goes into the turn under way or begins one. One that changes files does too where the
+  host has a copy of the repository for it (`SubagentHost::copies`, `beside/copies.rs`; the copy itself is a helper's,
+  `own_copy.rs`): it runs there with tools of its own under the session's gate, and its model brings the work over with
+  `take_work`.
 - **Results.** `results::bounded` cuts a result to `MAX_TOOL_OUTPUT_CHARS` (30 000) once, as it enters the
   conversation. The whole result stays in the run's `ResultStore`, where `read_full_result` can read it. Tools never
   cut their own output.
