@@ -295,13 +295,8 @@ async fn without_snapshots_a_file_nothing_holds_is_asked_about() {
     let work = auto.dir.join("work");
     // Older than the session.
     let session = std::time::SystemTime::now();
-    assert!(
-        session
-            > std::fs::metadata(work.join("data"))
-                .unwrap()
-                .created()
-                .unwrap()
-    );
+    let data = work.join("data");
+    assert!(session > super::loss::born(&data, &data.metadata().unwrap()).unwrap());
     let later = Gate {
         began: session,
         ..Gate::new(RuleSet::default(), Mode::Auto, auto.asker.clone())

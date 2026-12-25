@@ -1820,6 +1820,20 @@ usos e renomeações",
             "Um plano e o registro das suas execuções removidos; as sessões dele ficam",
         ),
         (
+            "Take the throwaway container Glut runs in for the fence: commands run without Glut's sandbox, and what \
+             would be asked about a command or a changed file runs unasked. Deny and ask rules still refuse. Only in a \
+             Linux container, never on the machine itself",
+            "Toma como barreira o contêiner descartável em que o Glut roda: os comandos rodam sem a sandbox do Glut, e o \
+             que seria perguntado sobre um comando ou um arquivo alterado roda sem pergunta. As regras deny e ask \
+             continuam recusando. Só em um contêiner Linux, nunca na própria máquina",
+        ),
+        (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "Grava a execução neste arquivo como trajetória ATIF, o formato que os benchmarks no Harbor leem; os passos \
+             feitos até o momento aparecem nele a cada poucos segundos",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "Não inicia nenhum servidor de linguagem: sem erros após uma edição, sem a ferramenta `lsp` (`\"lsp\": \

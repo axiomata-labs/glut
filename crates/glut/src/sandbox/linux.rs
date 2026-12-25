@@ -214,7 +214,8 @@ fn filter() -> Result<Vec<super::seccomp::Instruction>, String> {
     Ok(program)
 }
 
-/// The helper inside the sandbox: `[--check <root>]… [--relay <port> <socket>] -- <program> <args…>`.
+/// The helper inside the sandbox:
+/// `[--check <root>]… [--closed <file>]… [--relay <port> <socket>] -- <program> <args…>`.
 fn helper(args: &[OsString]) -> i32 {
     match start(args) {
         Ok(status) => status
@@ -229,11 +230,16 @@ fn helper(args: &[OsString]) -> i32 {
 
 fn start(mut args: &[OsString]) -> Result<std::process::ExitStatus, String> {
     let mut checked = Vec::new();
+    let mut closed = Vec::new();
     let mut relay = None;
     let command = loop {
         match args {
             [flag, root, more @ ..] if flag == "--check" => {
                 checked.push(PathBuf::from(root));
+                args = more;
+            }
+            [flag, file, more @ ..] if flag == "--closed" => {
+                closed.push(PathBuf::from(file));
                 args = more;
             }
             [flag, port, socket, more @ ..] if flag == "--relay" => {
@@ -251,7 +257,7 @@ fn start(mut args: &[OsString]) -> Result<std::process::ExitStatus, String> {
     let [program, rest @ ..] = command else {
         return Err("no command to run".into());
     };
-    every_env_covered(&checked)?;
+    every_env_covered(&checked, closed)?;
     // Bound before the command starts, so its first connection finds the relay.
     let listener = relay
         .as_ref()
@@ -302,10 +308,11 @@ fn start(mut args: &[OsString]) -> Result<std::process::ExitStatus, String> {
     reap_until(child.id())
 }
 
-/// Whether every `.env` file below `roots` is closed in here, as the mounts were meant to make it: a folder renamed
-/// between Glut's search and bubblewrap's mounts would leave one open under its new name. What reads as a regular file
-/// is open; a cover refuses the read, and its stand-in where none could be made is a device.
-fn every_env_covered(roots: &[PathBuf]) -> Result<(), String> {
+/// Whether every `.env` file below `roots`, and what links of that name lead to (`closed`), is closed in here, as the
+/// mounts were meant to make it: a folder renamed between Glut's search and bubblewrap's mounts would leave one open
+/// under its new name. What reads as a regular file is open; a cover refuses the read, and its stand-in where none
+/// could be made is a device.
+fn every_env_covered(roots: &[PathBuf], mut closed: Vec<PathBuf>) -> Result<(), String> {
     for root in roots {
         let found = super::scan::search(root, &[], &[]);
         if !found.complete {
@@ -315,16 +322,17 @@ fn every_env_covered(roots: &[PathBuf]) -> Result<(), String> {
                 super::scan::MAX_ENTRIES
             ));
         }
-        for file in &found.env_files {
-            if std::fs::File::open(file)
-                .and_then(|open| open.metadata())
-                .is_ok_and(|meta| meta.is_file())
-            {
-                return Err(format!(
-                    "{} is readable in the sandbox (a folder moved as it started): the command did not run",
-                    file.display()
-                ));
-            }
+        closed.extend(found.env_files);
+    }
+    for file in closed {
+        if std::fs::File::open(&file)
+            .and_then(|open| open.metadata())
+            .is_ok_and(|meta| meta.is_file())
+        {
+            return Err(format!(
+                "{} is readable in the sandbox (a folder moved as it started): the command did not run",
+                file.display()
+            ));
         }
     }
     Ok(())

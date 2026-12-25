@@ -166,6 +166,10 @@ pub fn arguments(
         args.push("--check".into());
         args.push(root.into());
     }
+    for file in policy.linked_secrets(found) {
+        args.push("--closed".into());
+        args.push(file.into());
+    }
     if let (Some(socket), Some(port)) = (relay, policy.proxy_port) {
         args.push("--relay".into());
         args.push(port.to_string().into());
@@ -176,22 +180,61 @@ pub fn arguments(
     args
 }
 
+/// Where `path` is mounted: itself; or, to be covered, what it leads to where it is a link, since bubblewrap mounts over
+/// none (it would start no command at all). The links among the held names come with their targets
+/// ([`Policy::linked_names`]), and to write through one would open what it names.
+fn place(path: &Path, mount: Mount) -> Option<PathBuf> {
+    if !path.is_symlink() {
+        return Some(path.to_path_buf());
+    }
+    (mount == Mount::Hide)
+        .then(|| path.canonicalize().ok())
+        .flatten()
+}
+
+/// Whether `launcher` is a link to a program that is many at once (busybox): covering that would take the shell's own
+/// commands along. A link to a program of its own (`crontab` to `cronie-crontab`) is none.
+fn is_one_of_many(launcher: &Path) -> bool {
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    launcher.is_symlink()
+        && launcher.canonicalize().is_ok_and(|real| {
+            !name(&real)
+                .unwrap_or_default()
+                .contains(&name(launcher).unwrap_or_default())
+        })
+}
+
 /// Every path the policy and the search name, ordered so a folder comes before what lies in it: bubblewrap mounts in
 /// order, and a later mount over a folder would cover what was mounted inside it.
 fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     let mut mounts: BTreeMap<PathBuf, Mount> = BTreeMap::new();
     let mut name = |path: &Path, mount: Mount| {
-        let entry = mounts.entry(path.to_path_buf()).or_insert(mount);
+        let Some(place) = place(path, mount) else {
+            return;
+        };
+        let entry = mounts.entry(place).or_insert(mount);
         *entry = (*entry).max(mount);
     };
-    for path in policy
-        .roots()
-        .chain(&policy.writable)
-        .chain(&policy.git_dirs)
-        .chain(&policy.writable_files)
-        .chain(&found.git_dirs)
-    {
+    // Where the command only reads, the folders a build fills are bound over the folder holding them.
+    let own = if policy.reads {
+        Mount::Read
+    } else {
+        Mount::Write
+    };
+    let folders = policy.roots().chain(&policy.git_dirs);
+    for path in folders.chain(&found.git_dirs) {
+        name(path, own);
+    }
+    for path in policy.writable.iter().chain(&policy.writable_files) {
         name(path, Mount::Write);
+    }
+    if policy.reads {
+        for path in &found.built {
+            name(path, Mount::Write);
+        }
     }
     for path in &policy.write_denied {
         name(path, Mount::Read);
@@ -199,12 +242,15 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     for (path, guard) in &found.guarded {
         // A git folder and the folders holding others stay writable: only bound, so they cannot be moved — unless
         // the owner keeps every git folder read-only.
-        let write = guard.writable && !policy.git_read_only;
+        let write = guard.writable && !policy.git_read_only && !policy.reads;
         // A `HEAD` is written by renaming another file over it, which none mounted by itself takes.
         if write && path.is_file() {
             continue;
         }
         name(path, if write { Mount::Write } else { Mount::Read });
+    }
+    for path in policy.linked_names(found) {
+        name(path, Mount::Read);
     }
     if policy.git_read_only {
         for path in policy.git_dirs.iter().chain(&found.git_dirs) {
@@ -214,12 +260,15 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     for path in &policy.notes {
         name(path, Mount::Write);
     }
-    for path in policy.read_denied.iter().chain(&found.env_files) {
+    let secrets = policy.read_denied.iter().chain(&found.env_files);
+    for path in secrets.chain(policy.linked_secrets(found)) {
         name(path, Mount::Hide);
     }
     // What hands a job to the system to run later, outside the sandbox: covered, as macOS refuses `launchctl`.
-    for program in LAUNCHERS {
-        name(Path::new(program), Mount::Hide);
+    for program in LAUNCHERS.map(Path::new) {
+        if !is_one_of_many(program) {
+            name(program, Mount::Hide);
+        }
     }
     // A working folder inside a hidden one (a Studio worktree in `~/.axiomata/worktrees`) is read and written again:
     // its own mount comes after the cover, the folder sorting after the one holding it.
@@ -229,7 +278,7 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
             .iter()
             .any(|hidden| hidden != root && root.starts_with(hidden))
         {
-            mounts.insert(root.clone(), Mount::Write);
+            mounts.insert(root.clone(), own);
         }
     }
     mounts

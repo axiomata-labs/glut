@@ -1856,6 +1856,20 @@ usi e rinomine",
             "Un piano e il registro delle sue esecuzioni rimossi; le sue sessioni restano",
         ),
         (
+            "Take the throwaway container Glut runs in for the fence: commands run without Glut's sandbox, and what \
+             would be asked about a command or a changed file runs unasked. Deny and ask rules still refuse. Only in a \
+             Linux container, never on the machine itself",
+            "Prende il container usa e getta in cui gira Glut come barriera: i comandi vengono eseguiti senza la sandbox \
+             di Glut, e ciò che verrebbe chiesto per un comando o un file modificato viene eseguito senza domande. Le \
+             regole deny e ask continuano a rifiutare. Solo in un container Linux, mai sulla macchina stessa",
+        ),
+        (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "Scrive l'esecuzione in questo file come traiettoria ATIF, il formato letto dai benchmark su Harbor; i passi \
+             fatti finora vi compaiono ogni pochi secondi",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "Non avvia alcun server di linguaggio: niente errori dopo una modifica, niente strumento `lsp` (`\"lsp\": \

@@ -647,6 +647,16 @@ enum Said {
     Silent,
 }
 
+/// Where a command runs, as far as its paths are weighed.
+struct Ground<'a> {
+    /// The folder it stands in, from the working folder's top.
+    folder: &'a str,
+    /// The working folder's full path, where it is known.
+    root: Option<&'a std::path::Path>,
+    /// The folders beside it (T60c).
+    beside: &'a Folders,
+}
+
 impl RuleSet {
     /// These rules with only the allow rules that may give a command the Keychain (T74b, [`Rule::gives_keychain`]).
     fn owners(&self) -> RuleSet {
@@ -672,19 +682,21 @@ impl RuleSet {
     /// What the rules say about `access` of `tool`.
     #[cfg(test)]
     fn verdict(&self, tool: &str, access: &Access) -> Said {
-        self.verdict_with(tool, access, true, &Folders::default())
+        self.verdict_with(tool, access, true, &Folders::default(), None)
     }
 
     /// [`Self::verdict`]; `readers_free`: a part of a command that only reads needs no rule of its own — not for an
     /// `allowed-tools` narrowing, which names every part it lets through.
     ///
-    /// `beside`: the folders beside the working one (T60c), where a command writes and reads as inside it.
+    /// `beside`: the folders beside the working one (T60c), where a command writes and reads as inside it. `root`: the
+    /// working folder itself, where it is known — a command may name a file in it by its full path.
     fn verdict_with(
         &self,
         tool: &str,
         access: &Access,
         readers_free: bool,
         beside: &Folders,
+        root: Option<&std::path::Path>,
     ) -> Said {
         match access {
             Access::Bash {
@@ -703,10 +715,13 @@ impl RuleSet {
                 let said = self.command_verdict(
                     tool,
                     &analyze(command),
-                    folder,
+                    &Ground {
+                        folder,
+                        root,
+                        beside,
+                    },
                     readers_free && *sandboxed,
                     held,
-                    beside,
                 );
                 match said {
                     // Outside the sandbox the operating system holds nothing back: only a deny stays a deny, everything
@@ -748,11 +763,15 @@ impl RuleSet {
         &self,
         tool: &str,
         analysis: &Analysis,
-        folder: &str,
+        ground: &Ground<'_>,
         readers_free: bool,
         held: bool,
-        beside: &Folders,
     ) -> Said {
+        let Ground {
+            folder,
+            root,
+            beside,
+        } = *ground;
         let candidates = analysis.deny_candidates();
         let matching = |rules: &[Rule]| {
             rules
@@ -767,6 +786,9 @@ impl RuleSet {
             return Said::Verdict(Verdict::Deny, format!("rule {rule}"));
         }
         let mut written_inside = Vec::new();
+        // A file it cannot place is said only once every other was held against the rules: one write out of the folder
+        // must not hide the next.
+        let (mut asked, mut unplaced) = (None, None);
         for target in &analysis.writes {
             if names_protected(target) {
                 return Said::Verdict(
@@ -779,16 +801,31 @@ impl RuleSet {
             let in_beside = beside.rule_path(target).filter(|_| !target.contains('$'));
             let inside_beside = in_beside.is_some();
             let path = in_beside.unwrap_or_else(|| normal_path(&format!("{folder}/{target}")));
-            if !inside_beside
+            // A full path into the working folder is held against its rules too, but allowed by none of them: where
+            // it leads, links and all, only the file tools look.
+            let by_full_path = root
+                .filter(|_| !inside_beside && target.starts_with('/'))
+                .and_then(|root| Some((normal_path(target), normal_path(root.to_str()?))))
+                .and_then(|(target, root)| {
+                    let inside = std::path::Path::new(&target).strip_prefix(root).ok()?;
+                    Some(inside.to_str()?.to_owned())
+                });
+            let outside = !inside_beside
                 && (target.starts_with(['/', '~'])
                     || target.contains('$')
-                    || path.starts_with(".."))
-            {
-                return Said::Unsure(format!(
-                    "the command writes {}, outside the working folder",
-                    named(target)
-                ));
+                    || path.starts_with(".."));
+            if outside {
+                unplaced.get_or_insert_with(|| {
+                    format!(
+                        "the command writes {}, outside the working folder",
+                        named(target)
+                    )
+                });
+                if by_full_path.is_none() {
+                    continue;
+                }
             }
+            let path = by_full_path.unwrap_or(path);
             let edit = Access::Edit { path: path.clone() };
             if let Some(rule) = self
                 .deny
@@ -805,15 +842,21 @@ impl RuleSet {
                 .iter()
                 .find(|rule| rule.matches_path("write_file", &edit))
             {
-                return Said::Verdict(
-                    Verdict::Ask,
-                    format!("rule {} (the command writes {path})", rule.text),
-                );
+                asked.get_or_insert_with(|| {
+                    format!("rule {} (the command writes {path})", rule.text)
+                });
             }
             written_inside.push(edit);
         }
+        if let Some(why) = asked {
+            return Said::Verdict(Verdict::Ask, why);
+        }
         if let Some(rule) = matching(&self.ask) {
             return Said::Verdict(Verdict::Ask, format!("rule {rule}"));
+        }
+        // After the ask rules: `auto` lets a command it is unsure of run, never one a rule asks about.
+        if let Some(why) = unplaced {
+            return Said::Unsure(why);
         }
         // A `cd` in the same command moves where its relative writes land, past what was just checked.
         let moves = analysis.parts.iter().any(|part| {
@@ -1401,6 +1444,8 @@ pub struct Gate {
     /// Its commands write their own folder alone ([`crate::sandbox::Confinement`]): a heavy one that reaches no further
     /// ([`kinds::reaches_out`]) runs.
     confined: std::sync::atomic::AtomicBool,
+    /// The run lies in a container the owner named as the fence ([`Gate::set_in_container`]).
+    in_container: std::sync::atomic::AtomicBool,
     /// The run's snapshots taken before the step at hand ([`Gate::set_cover`]): what a deletion in `auto` is held
     /// against ([`loss::first_loss`]). `None`: nothing is known to be recorded.
     cover: Mutex<Option<Cover>>,
@@ -1460,6 +1505,7 @@ impl Gate {
             judge_failed: Mutex::new(None),
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
+            in_container: std::sync::atomic::AtomicBool::new(false),
             cover: Mutex::new(None),
             last_cover: Mutex::new(None),
             began: std::time::SystemTime::now(),
@@ -1737,6 +1783,13 @@ impl Gate {
                     })
             })
             .collect()
+    }
+
+    /// The working folder, where the shell stands in its `folder`; `None` without a shell tied to the gate.
+    fn working_folder(&self, folder: &str) -> Option<std::path::PathBuf> {
+        let deep = std::path::Path::new(folder).components().count();
+        let here = self.stands_in()?;
+        here.ancestors().nth(deep).map(std::path::Path::to_path_buf)
     }
 
     /// Whether everything the deleting commands of `command` take can be brought back; the error names what not, for
@@ -2029,6 +2082,31 @@ impl Gate {
         }
     }
 
+    /// Makes this gate a run's in a throwaway container the owner named as the fence (`glut run --container`, only
+    /// after [`crate::sandbox::container::check`]): what would be asked about a command or a change of a file runs
+    /// unasked, since what it may do ends with the container. All else that asks — Glut's own files, the memory, a
+    /// server's tool — reaches past that and is refused as in any run nobody sits at, and so is what one of the
+    /// owner's ask rules names: a rule is their word on just that call. Never taken back.
+    pub(crate) fn set_in_container(&self) {
+        let mut rules = self
+            .rules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let asked = std::mem::take(&mut rules.ask);
+        rules.deny.extend(asked);
+        self.in_container
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn is_in_container(&self) -> bool {
+        self.in_container.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the container the run lies in holds what `access` may do ([`Self::set_in_container`]).
+    fn held_by_container(&self, access: &Access) -> bool {
+        self.is_in_container() && matches!(access, Access::Bash { .. } | Access::Edit { .. })
+    }
+
     fn is_confined(&self) -> bool {
         self.confined.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -2289,6 +2367,10 @@ impl Gate {
         let allowed = match verdict {
             Verdict::Allow => true,
             Verdict::Deny => false,
+            Verdict::Ask if self.held_by_container(access) => {
+                reason = format!("{BY_CONTAINER} ({reason})");
+                true
+            }
             Verdict::Ask if !self.present() => {
                 reason = format!("{} ({reason})", self.nobody());
                 false
@@ -2515,6 +2597,10 @@ impl Gate {
         let plugin_rules = plugin()
             .map(|id| self.plugin_rules(&id))
             .unwrap_or_default();
+        let root = match access {
+            Access::Bash { folder, .. } => self.working_folder(folder),
+            _ => None,
+        };
         let said = {
             let held = self
                 .rules
@@ -2534,9 +2620,9 @@ impl Gate {
             if keychain.is_some() {
                 rules
                     .owners()
-                    .verdict_with(tool, access, true, &self.beside())
+                    .verdict_with(tool, access, true, &self.beside(), root.as_deref())
             } else {
-                rules.verdict_with(tool, access, true, &self.beside())
+                rules.verdict_with(tool, access, true, &self.beside(), root.as_deref())
             }
         };
         let mode = format!("mode {}", self.mode_name());
@@ -2673,6 +2759,8 @@ impl Gate {
         }
         let asked = if !weighed.iter().any(|(_, said)| said.verdict == Verdict::Ask) {
             None
+        } else if accesses.iter().all(|access| self.held_by_container(access)) {
+            Some((true, BY_CONTAINER.to_owned()))
         } else if !self.present() {
             Some((false, self.nobody().to_owned()))
         } else {
@@ -2875,6 +2963,8 @@ pub const JUDGED_READING: &str = "judged to only read by";
 pub const ASKED_IN_AUTO: &str = ": asked even in auto mode";
 /// Why something runs in `auto` that no rule names.
 const BY_AUTO: &str = "mode auto";
+/// Why something runs that would be asked anywhere else ([`Gate::set_in_container`]).
+const BY_CONTAINER: &str = "the container is the fence";
 /// How a deletion `auto` runs unasked is recorded ([`loss::first_loss`] found nothing).
 const BROUGHT_BACK: &str = "and undo or a build brings it back";
 
@@ -2964,7 +3054,12 @@ impl BuiltGate {
                 "the project's own .glut/ hooks are not run: only ~/.glut/settings.json hooks run",
             );
         }
-        if !self.sandbox.enabled {
+        if self.gate.is_in_container() {
+            notes.push(
+                "--container: commands run without Glut's sandbox, and what the mode would ask about runs unasked — \
+                 all that lies in this container is within their reach, the model's key and mounted folders too",
+            );
+        } else if !self.sandbox.enabled {
             notes.push("commands run without a sandbox: only the permission rules hold them");
         } else if let Some(why) = crate::sandbox::unavailable() {
             // Why, and what helps (T59: Linux has more ways to lack one) — the same for the whole process.
@@ -3197,7 +3292,7 @@ fn restrict_allows(rules: &[Rule], tool: &str, access: &Access) -> bool {
         deny: Vec::new(),
     };
     matches!(
-        only.verdict_with(tool, access, false, &Folders::default()),
+        only.verdict_with(tool, access, false, &Folders::default(), None),
         Said::Verdict(Verdict::Allow, _)
     )
 }
@@ -4804,6 +4899,168 @@ mod tests {
         let open = Gate::new(RuleSet::default(), Mode::Auto, asker.clone());
         assert!(open.judge("bash", &bash("rm -rf build")).await.is_ok());
         assert_eq!(*asker.1.lock().unwrap(), 1, "another gate still asks");
+    }
+
+    /// `glut run --container`: the container holds what a command or a change of a file does, so neither is asked;
+    /// whatever reaches past it, a rule of the owner's and a mode that asks nothing refuse as before.
+    #[tokio::test]
+    async fn in_a_container_commands_and_edits_run_unasked_and_nothing_else() {
+        let rules = || RuleSet {
+            ask: vec![Rule::parse("Bash(git push:*)").unwrap()],
+            deny: vec![Rule::parse("Bash(shutdown:*)").unwrap()],
+            ..RuleSet::default()
+        };
+        let command = |text: &str| Access::Bash {
+            command: text.into(),
+            folder: String::new(),
+            unsandboxed: false,
+            sandboxed: false,
+        };
+        let edit = Access::Edit {
+            path: "src/main.rs".into(),
+        };
+        let mcp = Access::Mcp {
+            server: "mail".into(),
+            tool: "send".into(),
+        };
+        let page = Access::Network {
+            host: "example.com".into(),
+        };
+        let runs = [
+            "sh test.sh",
+            "apt-get install -y jq && rm -rf /var/lib/apt",
+            "eval \"$CMD\"",
+        ];
+        let gate = Gate::new(rules(), Mode::Auto, Arc::new(Nobody));
+        for text in runs {
+            let refused = gate.judge("bash", &command(text)).await.unwrap_err();
+            assert!(refused.contains("no one to ask"), "{text}: {refused}");
+        }
+        gate.take_log();
+
+        gate.set_in_container();
+        for text in runs {
+            let judged = gate.judge("bash", &command(text)).await;
+            assert!(judged.is_ok(), "{text}: {judged:?}");
+        }
+        assert!(
+            gate.take_log()
+                .iter()
+                .all(|judged| judged.reason.starts_with(BY_CONTAINER)),
+            "the record says why"
+        );
+        for refused in ["git push origin main", "shutdown now", "ls; git push"] {
+            let judged = gate.judge("bash", &command(refused)).await.unwrap_err();
+            assert!(judged.contains("rule Bash("), "{refused}: {judged}");
+        }
+        assert!(!gate.can_ask(), "still nobody there");
+        assert_eq!(gate.ask_owner("exit_plan", "plan").await, Answer::Deny);
+        for reaches_past in [
+            Access::GlutFile {
+                change: "settings.json".into(),
+            },
+            Access::Memory {
+                change: "notes.md".into(),
+            },
+        ] {
+            let judged = gate.judge("glut_file", &reaches_past).await;
+            assert!(judged.is_err(), "{reaches_past:?}");
+        }
+
+        // Another mode keeps its word: `default` asks, so it runs; `plan` and `dont_ask` ask nothing.
+        for (mode, allowed) in [
+            (Mode::Default, true),
+            (Mode::Plan, false),
+            (Mode::DontAsk, false),
+        ] {
+            let gate = Gate::new(rules(), mode, Arc::new(Nobody));
+            gate.set_in_container();
+            let ran = gate.judge("bash", &command("sh test.sh")).await;
+            assert_eq!(ran.is_ok(), allowed, "{mode:?}");
+            assert_eq!(
+                gate.judge("edit_file", &edit).await.is_ok(),
+                allowed,
+                "{mode:?}"
+            );
+            let renamed = gate
+                .judge_all("lsp", std::slice::from_ref(&edit), "a → b")
+                .await;
+            assert_eq!(renamed.is_ok(), allowed, "{mode:?}");
+            // What reaches past the container is the mode's to say, never the flag's.
+            for (tool, access) in [("mcp__mail__send", &mcp), ("web_fetch", &page)] {
+                assert!(gate.judge(tool, access).await.is_err(), "{mode:?}: {tool}");
+            }
+        }
+    }
+
+    /// A write the rules cannot place must not hide the next one, and a full path into the working folder is held
+    /// against its rules — allowed by none.
+    #[test]
+    fn every_file_a_command_writes_is_held_against_the_rules() {
+        let rules = RuleSet {
+            allow: vec![
+                Rule::parse("Bash(echo:*)").unwrap(),
+                Rule::parse("Edit").unwrap(),
+            ],
+            ask: vec![
+                Rule::parse("Edit(docs/**)").unwrap(),
+                Rule::parse("Bash(npm test:*)").unwrap(),
+            ],
+            deny: vec![Rule::parse("Edit(src/**)").unwrap()],
+        };
+        let root = std::path::Path::new("/work");
+        let said = |command: &str, folder: &str| {
+            let access = Access::Bash {
+                command: command.into(),
+                folder: folder.into(),
+                unsandboxed: false,
+                sandboxed: false,
+            };
+            rules.verdict_with("bash", &access, true, &Folders::default(), Some(root))
+        };
+        for denied in [
+            "echo a > /work/src/x",
+            "echo a > /work/docs/../src/x",
+            "echo a > /tmp/a > src/x",
+            "echo a > \"$OUT\" > .vscode/tasks.json",
+            "echo a > docs/x > src/x",
+        ] {
+            assert!(
+                matches!(said(denied, ""), Said::Verdict(Verdict::Deny, _)),
+                "{denied}: {:?}",
+                said(denied, "")
+            );
+        }
+        for asked in [
+            "echo a > /work/docs/x",
+            "echo a > /tmp/a > docs/x",
+            "npm test > /tmp/x",
+        ] {
+            assert!(
+                matches!(said(asked, ""), Said::Verdict(Verdict::Ask, _)),
+                "{asked}: {:?}",
+                said(asked, "")
+            );
+        }
+        for unsure in [
+            "echo a > /work/x",
+            "echo a > /tmp/a > x",
+            "echo a > /workshop/src/x",
+        ] {
+            assert!(
+                matches!(said(unsure, ""), Said::Unsure(_)),
+                "{unsure}: {:?}",
+                said(unsure, "")
+            );
+        }
+        assert!(matches!(
+            said("echo a > x", ""),
+            Said::Verdict(Verdict::Allow, _)
+        ));
+        assert!(matches!(
+            said("echo a > ../src/x", "docs"),
+            Said::Verdict(Verdict::Deny, _)
+        ));
     }
 
     /// T61: a confined arena's model runs a heavy command its own folder holds, never one that reaches past it, and

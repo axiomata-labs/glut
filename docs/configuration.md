@@ -907,7 +907,8 @@ Variables used only by Glut's own tests: `GLUT_TEST_HELPER`, `GLUT_LIVE_BASE_URL
 ### glut run
 
 `glut run [OPTIONS] [PROMPT]` runs one prompt headless and writes its events as JSON lines on stdout. An ask is
-refused, so name what the run may do with `--allow` or `--permission-mode`.
+refused, so name what the run may do with `--allow` or `--permission-mode` — or, in a throwaway container, with
+`--container` ([what that gives up](security.md#a-container-as-the-fence)).
 
 | Option | Meaning |
 |---|---|
@@ -924,6 +925,8 @@ refused, so name what the run may do with `--allow` or `--permission-mode`.
 | `--context-window <n>` | The model's window, over all other sources |
 | `--max-tokens <n>`, `--max-usd <n>` | End the run once it has used this many tokens or USD |
 | `--permission-mode <mode>` | `default`, `accept_edits`, `plan`, `dont_ask` or `auto` |
+| `--container` | The Linux container around Glut is the fence: commands run without Glut's sandbox and unasked |
+| `--trajectory <file>` | Also write the run as an ATIF trajectory, the format benchmarks on Harbor read |
 | `--allow`, `--ask`, `--deny <rule>` | Rules for this run (repeatable) |
 | `--classifier <choice>` | `off`, `session` or `<provider> <model>` |
 | `--no-auto-compact`, `--no-mask`, `--no-lsp` | Turn compaction, masking or language servers off |

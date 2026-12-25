@@ -1834,6 +1834,20 @@ definiciones, usos y renombres",
             "Un plan y su registro de ejecuciones eliminados; sus sesiones se quedan",
         ),
         (
+            "Take the throwaway container Glut runs in for the fence: commands run without Glut's sandbox, and what \
+             would be asked about a command or a changed file runs unasked. Deny and ask rules still refuse. Only in a \
+             Linux container, never on the machine itself",
+            "Toma como barrera el contenedor desechable en el que corre Glut: los comandos se ejecutan sin el sandbox de \
+             Glut, y lo que se preguntaría sobre un comando o un archivo modificado se ejecuta sin preguntar. Las reglas \
+             deny y ask siguen rechazando. Solo en un contenedor Linux, nunca en la propia máquina",
+        ),
+        (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "Escribe la ejecución en este archivo como trayectoria ATIF, el formato que leen los benchmarks en Harbor; los \
+             pasos hechos hasta el momento aparecen en él cada pocos segundos",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "No inicia ningún servidor de lenguaje: sin errores tras una edición, sin la herramienta `lsp` (`\"lsp\": \

@@ -314,13 +314,12 @@ mod tests {
     }
 
     fn scratch() -> std::path::PathBuf {
+        // Counted, not by the clock: two tests that start together read the same time.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "glut-lean-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         dir.join("lean.jsonl")
     }

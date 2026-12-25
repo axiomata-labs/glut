@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Added
 
+- **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
+  viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
+  kept up to date while the run works, so one ended by a time limit still has its steps.
+- **`glut run --container`**: in a throwaway Linux container — a CI job, a benchmark's task — the container is the
+  fence. Commands run without Glut's sandbox, and what would be asked about a command or a changed file runs unasked;
+  web pages, servers' tools and subagents stay refused unless the mode or a rule allows them. Glut starts nothing by it
+  on the machine itself, in Toolbx or Distrobox, or where a container engine can be reached. What it gives up is in
+  [docs/security.md](docs/security.md#a-container-as-the-fence).
 - **The first frame of Glut's window** (`glut-gui`, built from source for now): pick a project, or name a folder
   (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool
   call under its answer with how it ended, and a pill at the window's foot with what the terminal's footer says for a
@@ -215,6 +223,17 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **A command that writes several files is held against your edit rules file by file**: a write Glut could not place
+  (`> /tmp/a > src/x`) hid the ones behind it, a full path into the working folder was not compared at all, and in
+  `auto` such a command could pass one of your ask rules. Deny and ask rules now hold for each.
+- **A linked `.env` keeps its keys from commands.** Where `.env` is a link to a file of another name, macOS let a command
+  read that file, and so did Linux where it lies outside the project. What such a link leads to is now closed as the
+  `.env` itself, in the project and in your home folder; and no command writes what a linked `.claude`, `.vscode` or
+  another protected name leads to.
+- **Linux: commands start again in a project with such a link**, and on systems where `crontab` is one (Alpine). bubblewrap
+  mounts over no link, so Glut's sandbox started nothing there.
+- **Linux: `auto` knows Glut's own temporary files** and deletes them unasked, as on macOS: the released program could not
+  tell when a file was made, and asked.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 
 ## [0.3.0] — 2026-12-25

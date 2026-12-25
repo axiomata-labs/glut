@@ -95,10 +95,17 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   change goes through `read_denied`, `write_denied` or the search, never through a path rule of its own, or a moved
   folder leaves it behind. A folder git takes for a repository by its shape (`HEAD`, `objects`, `refs`) counts as a git
   folder whatever its name (`scan::is_git_folder`); in a folder a tool fills only two levels are searched, a new one
-  whole (`look_for_repositories`).
+  whole (`look_for_repositories`). A link among the held names is held where it leads, with every
+  link on the way (`sandbox/links.rs`, `Policy::linked_names`, `linked_secrets`): path rules judge the real path, and
+  bubblewrap mounts over no link — it starts nothing at all. A `.env` link a command made holds nothing (it would close
+  a source to every later command), a git folder's is written as one, and what a removed one led to stays closed.
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
+- **`glut run --container` takes a container for the fence** (`sandbox/container.rs` `check`, `Gate::set_in_container`):
+  a flag of `glut run` alone, never a setting, a surface's switch or a guess of Glut's; `check` comes before anything
+  else and refuses the machine itself, Toolbx/Distrobox and a reachable engine. Only commands and file changes run
+  unasked by it, and it picks no mode (`auto` would let MCP and the web through) — never widen either.
 - **A command reads no other program's environment** (`Policy::profile`, macOS): three rules only together close it
   (`process-info-pidinfo` denied but for the same sandbox, `kern.procargs` denied) — without the exception programs abort
   asking about themselves. A place that holds a sign-in goes into `HOME_SECRETS`, unless a usual build ends where it

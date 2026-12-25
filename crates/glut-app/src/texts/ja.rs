@@ -1744,6 +1744,20 @@ pub const TEXTS: Texts = Texts {
             "プランと実行の記録を削除します。セッションは残ります",
         ),
         (
+            "Take the throwaway container Glut runs in for the fence: commands run without Glut's sandbox, and what \
+             would be asked about a command or a changed file runs unasked. Deny and ask rules still refuse. Only in a \
+             Linux container, never on the machine itself",
+            "Glut が動いている使い捨てコンテナを防壁とみなします: コマンドは Glut のサンドボックスなしで動き、コマンドやファイルの変更\
+             について尋ねるはずのことは尋ねずに実行します。deny と ask の規則は引き続き拒否します。Linux コンテナの中だけで、\
+             マシンそのものでは決して働きません",
+        ),
+        (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "実行を ATIF トラジェクトリとしてこのファイルに書き出します。Harbor のベンチマークが読む形式で、\
+             それまでのステップが数秒ごとに書き込まれます",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "言語サーバーを起動しません: 編集後のエラーも `lsp` ツールもありません (~/.glut/settings.json の `\"lsp\": false`)",
