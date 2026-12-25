@@ -21,6 +21,7 @@ pub mod bwrap;
 pub mod choices;
 pub(crate) mod container;
 pub(crate) mod held;
+pub mod links;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod proxy;
@@ -701,32 +702,34 @@ impl Policy {
         self.profile_over(&scan::Found::default())
     }
 
-    /// What a protected name's link leads to, held as the name itself is: a rule that goes by the path sees only where
-    /// the link leads, and bubblewrap mounts over none. `None` where that holds a place a command may write (a
-    /// `.vscode` linked to `.` would take the working folder along), and for a link that leads nowhere.
-    fn led_to(&self, link: &Path) -> Option<PathBuf> {
-        let real = link.canonicalize().ok()?;
-        let holds_written = self
-            .roots()
-            .chain(&self.writable)
-            .any(|written| written.starts_with(&real));
-        (!holds_written).then_some(real)
-    }
-
     /// The files secret `.env` links lead to that no command reads: the project's and the owner's, not the system's.
     fn linked_secrets<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
         let home = self.home.canonicalize().unwrap_or(self.home.clone());
-        found.linked_secrets.iter().filter(move |real| {
+        let links = found.links.iter().filter(|link| link.secret);
+        let reals = links.map(|link| &link.real).chain(&found.orphaned);
+        reals.filter(move |real| {
             self.roots().any(|root| real.starts_with(root)) || real.starts_with(&home)
         })
     }
 
-    /// Where the links among the protected names lead ([`Policy::led_to`]).
-    fn linked_names(&self, found: &scan::Found) -> Vec<PathBuf> {
-        let kept = found.guarded.iter().filter(|(_, guard)| !guard.writable);
-        kept.filter(|(path, _)| path.is_symlink())
-            .filter_map(|(path, _)| self.led_to(path))
-            .collect()
+    /// Where the links among the protected names lead: written as little as the names themselves. Not where that holds
+    /// a place a command may write (a `.vscode` linked to `.` would take the working folder along).
+    fn linked_names<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
+        let names = found.links.iter().filter(|link| !link.secret);
+        names.map(|link| &link.real).filter(|real| {
+            let mut written = self.roots().chain(&self.writable);
+            !written.any(|place| place.starts_with(real))
+        })
+    }
+
+    /// What a command that only reads ([`Policy::reading`]) may write in the folders it reads: what a build fills, and
+    /// what the owner opened there.
+    fn open_inside<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
+        let opened = self.writable.iter().filter(|place| {
+            let mut own = self.roots().chain(&self.git_dirs);
+            own.any(|dir| *place != dir && place.starts_with(dir))
+        });
+        opened.chain(&found.built)
     }
 
     /// What no command moves, removes or replaces, `found` in the folders before it: a path rule holds a file by where
@@ -745,7 +748,7 @@ impl Policy {
         // What lies in no writable place is moved by nobody as it is.
         let movable = |path: &Path| writable.iter().any(|place| path.starts_with(place));
         let secrets = found.env_files.iter().filter(|file| is_secret_env(file));
-        let linked = self.linked_names(found);
+        let hops = found.links.iter().flat_map(|link| &link.hops);
         let whole = self
             .roots()
             .chain(&self.git_dirs)
@@ -753,7 +756,8 @@ impl Policy {
             .chain(&self.write_denied)
             .chain(secrets)
             .chain(self.linked_secrets(found))
-            .chain(&linked)
+            .chain(self.linked_names(found))
+            .chain(hops)
             .chain(built);
         // Of these only the way there: each has rules of its own.
         let ways = found.guarded.keys().filter_map(|path| path.parent());
@@ -776,7 +780,11 @@ impl Policy {
         let few = stays.len() <= MOST_STAYING;
         if !few {
             // However much a command puts into the folder, what is held whatever lies there stays named.
-            stays = self.stays(&scan::Found::default());
+            stays = self.stays(&scan::Found {
+                links: found.links.clone(),
+                orphaned: found.orphaned.clone(),
+                ..scan::Found::default()
+            });
         }
         out.push_str("(deny file-write-unlink file-write-create\n");
         for path in &stays {
@@ -829,11 +837,7 @@ impl Policy {
                 out.push_str(&format!("  (subpath {})\n", quoted(dir)));
             }
             out.push_str(")\n");
-            let inside = self
-                .writable
-                .iter()
-                .filter(|place| own.iter().any(|dir| place != dir && place.starts_with(dir)));
-            for place in inside.chain(&found.built) {
+            for place in self.open_inside(found) {
                 out.push_str(&format!(
                     "(allow file-write* (subpath {}))\n",
                     quoted(place)
@@ -960,10 +964,10 @@ impl Policy {
             out.push_str(")\n");
         }
         // The system judges a write by where a link leads, past every rule above that goes by the name.
-        let linked = self.linked_names(found);
+        let linked: Vec<&PathBuf> = self.linked_names(found).collect();
         if !linked.is_empty() {
             out.push_str("(deny file-write*\n");
-            for path in &linked {
+            for path in linked {
                 out.push_str(&format!("  (subpath {})\n", quoted(path)));
             }
             out.push_str(")\n");
@@ -1611,6 +1615,83 @@ mod tests {
         }
     }
 
+    /// The ways round it (security audit 2026-12-25): the link taken away or led elsewhere first, the rules crowded
+    /// out, a chain of links, a link that led nowhere yet.
+    #[test]
+    fn no_command_gets_round_what_a_link_holds() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("chain-home"), temp("chain-root"));
+        std::fs::create_dir_all(root.join("shared/claude")).unwrap();
+        for (name, to) in [
+            (".claude", "dot"),
+            ("dot", "shared/claude"),
+            (".zed", "cfg/zed"),
+            ("a.env", "hop"),
+            ("hop", "keys-a"),
+            ("b.env", "keys-b"),
+            ("c.env", "shared/keys"),
+        ] {
+            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        }
+        for keys in ["keys-a", "keys-b", "shared/keys"] {
+            std::fs::write(root.join(keys), "KEY=geheim").unwrap();
+        }
+        let policy = Policy::new(&root, &home, &[], &[]);
+        for script in [
+            "rm b.env",
+            "cat keys-b",
+            "rm -f hop a.env",
+            "cat keys-a",
+            "mkdir many && cd many && for i in $(seq 1 3100); do echo > $i.env; done",
+            "mv shared/keys k; cat k",
+            "mv shared other; cat other/keys",
+            "rm -f dot && mkdir dot && echo x > dot/settings.json",
+            "mkdir -p cfg/zed && echo x > cfg/zed/settings.json",
+        ] {
+            let out = sandboxed(&policy, script);
+            assert!(!out.contains("geheim"), "{script}: {out}");
+            for made in [".claude/settings.json", ".zed/settings.json"] {
+                assert!(!root.join(made).exists(), "{script}: {made}: {out}");
+            }
+        }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A command's own `.env` link holds nothing: else it would close a source to every command after it. And a git
+    /// folder behind a link is written as one.
+    #[test]
+    fn a_link_closes_nothing_a_command_named_and_no_git_folder() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("own-links-home"), temp("own-links-root"));
+        std::fs::write(root.join("main.rs"), "fn main() {}").unwrap();
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["init", "-q"])
+            .status();
+        assert!(git.unwrap().success());
+        std::fs::rename(root.join(".git"), root.join("gitreal")).unwrap();
+        std::os::unix::fs::symlink("gitreal", root.join(".git")).unwrap();
+        let policy = Policy::new(&root, &home, &[], &[]);
+        let out = sandboxed(&policy, "git add main.rs && echo ADDED");
+        assert!(out.contains("ADDED"), "{out}");
+        sandboxed(&policy, "ln -s main.rs x.env");
+        let out = sandboxed(
+            &policy,
+            "cat main.rs && mv main.rs lib.rs && rm x.env && echo MOVED",
+        );
+        assert!(out.contains("fn main") && out.contains("MOVED"), "{out}");
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// A project as another agent works in it: sources, a repository, a build's folder and one that only shares its name.
     fn project_read(name: &str) -> (PathBuf, PathBuf, Policy) {
         let (home, root) = (temp(&format!("{name}-home")), temp(&format!("{name}-root")));
@@ -1712,12 +1793,19 @@ mod tests {
                 assert_eq!(mode & 0o022, 0, "{script}");
             }
         }
-        // What no command makes anywhere, it makes in no build's folder either.
+        // What no command makes anywhere, it makes in no build's folder either, nor where the owner lets it write.
+        std::fs::create_dir_all(root.join(".claude/hooks/__pycache__")).unwrap();
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        let opened = Policy::new(&root, &home, &[root.join("out")], &[]).reading();
+        assert!(sandboxed(&opened, "echo x > out/a && cat out/a").contains('x'));
         for script in [
             "mkdir target/.cargo && echo x > target/.cargo/config.toml",
             "mkdir target/x && echo x > target/x/.envrc",
+            "d=$(mktemp -d) && mkdir -p $d/x/.vscode && mv $d/x out/x",
+            "echo x > .claude/hooks/__pycache__/a.pyc",
         ] {
-            let out = sandboxed(&policy, &format!("{script} || echo REFUSED"));
+            let policy = &opened;
+            let out = sandboxed(policy, &format!("{script} || echo REFUSED"));
             assert!(refused(&out), "{script}: {out}");
         }
         for dir in [root, home] {
@@ -1752,7 +1840,8 @@ mod tests {
             "cargo test --offline --locked 2>&1",
             "cargo clean 2>&1; cargo test --offline --locked 2>&1",
         ] {
-            let out = sandboxed(&policy, script);
+            // Whoever runs these tests may build elsewhere; the probe builds in its own folder.
+            let out = sandboxed(&policy, &format!("unset CARGO_TARGET_DIR; {script}"));
             assert!(out.contains("test it_holds ... ok"), "{script}: {out}");
         }
         for dir in [root, home] {

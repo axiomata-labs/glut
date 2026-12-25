@@ -209,7 +209,10 @@ the working folder a command there sees the size and the time of such a file, wh
 a word of it. That goes by where the file lies: a project you let commands write in (`sandbox.allowWrite`) can be moved
 elsewhere by one, and its `.env` read there. A folder you add with `/folder` is held like the working one.
 Where such a name is a link, what it leads to is held as well: the keys behind a linked `.env` (in the project or your
-home folder, not a system file), the folder behind a linked `.claude`.
+home folder, not a system file), the folder behind a linked `.claude`. A `.env` link a command made itself closes
+nothing: it only names a file the command could read anyway. On Linux a command can remove such a link, since nothing
+can be mounted over one; the keys behind it stay closed until you quit Glut, and after that only where they lie under a
+name of their own (`.env`, `.env.*`, `*.env`) or where you deny them with a Read rule.
 You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
 covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 

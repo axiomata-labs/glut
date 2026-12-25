@@ -166,6 +166,10 @@ pub fn arguments(
         args.push("--check".into());
         args.push(root.into());
     }
+    for file in policy.linked_secrets(found) {
+        args.push("--closed".into());
+        args.push(file.into());
+    }
     if let (Some(socket), Some(port)) = (relay, policy.proxy_port) {
         args.push("--relay".into());
         args.push(port.to_string().into());
@@ -176,16 +180,15 @@ pub fn arguments(
     args
 }
 
-/// Where `path` is mounted: itself, or what it leads to where it is a link, since bubblewrap mounts over none (it
-/// would start no command at all). The link stays what [`super::scan::Watch::settle`] judges after the command.
-/// `None` for a link that must not be followed: to be written (what it names would become writable), or leading to a
-/// folder that holds one a command may write (a `.vscode` linked to `.` would take the working folder along).
-fn place(policy: &Policy, path: &Path, mount: Mount) -> Option<PathBuf> {
+/// Where `path` is mounted: itself; or, to be covered, what it leads to where it is a link, since bubblewrap mounts over
+/// none (it would start no command at all). The links among the held names come with their targets
+/// ([`Policy::linked_names`]), and to write through one would open what it names.
+fn place(path: &Path, mount: Mount) -> Option<PathBuf> {
     if !path.is_symlink() {
         return Some(path.to_path_buf());
     }
-    (mount != Mount::Write)
-        .then(|| policy.led_to(path))
+    (mount == Mount::Hide)
+        .then(|| path.canonicalize().ok())
         .flatten()
 }
 
@@ -209,7 +212,7 @@ fn is_one_of_many(launcher: &Path) -> bool {
 fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     let mut mounts: BTreeMap<PathBuf, Mount> = BTreeMap::new();
     let mut name = |path: &Path, mount: Mount| {
-        let Some(place) = place(policy, path, mount) else {
+        let Some(place) = place(path, mount) else {
             return;
         };
         let entry = mounts.entry(place).or_insert(mount);
@@ -245,6 +248,9 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
             continue;
         }
         name(path, if write { Mount::Write } else { Mount::Read });
+    }
+    for path in policy.linked_names(found) {
+        name(path, Mount::Read);
     }
     if policy.git_read_only {
         for path in policy.git_dirs.iter().chain(&found.git_dirs) {
