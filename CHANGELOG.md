@@ -44,13 +44,18 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   your next message.
 - **Glut's model is told when a subagent is worth it**, where they work in the background: for what takes much reading
   for a short answer, a search over many files or a long check. Small things it does itself.
+- **A file named by its full path works at once.** Many models write `/home/me/app/src/a.rs` where Glut's file tools take
+  `src/a.rs`; Glut refused, and the call came again, a whole new file sometimes written twice. A full path into the
+  working folder now counts as the relative one. Rules, questions and snapshots see that one, and outside the folder
+  nothing changed.
 - **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
   viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
   kept up to date while the run works, so one ended by a time limit still has its steps.
 - **`glut run --container`**: in a throwaway Linux container — a CI job, a benchmark's task — the container is the
   fence. Commands run without Glut's sandbox, and what would be asked about a command or a changed file runs unasked;
   web pages, servers' tools and subagents stay refused unless the mode or a rule allows them. Glut starts nothing by it
-  on the machine itself, in Toolbx or Distrobox, or where a container engine can be reached. What it gives up is in
+  on the machine itself, in Toolbx or Distrobox, or where a container engine can be reached. The model is told that
+  nobody answers there and how to start a service that must outlive the run. What the flag gives up is in
   [docs/security.md](docs/security.md#a-container-as-the-fence).
 - **The first frame of Glut's window** (`glut-gui`, built from source for now): pick a project, or name a folder
   (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool
