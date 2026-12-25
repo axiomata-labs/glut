@@ -688,7 +688,15 @@ impl Policy {
             }
             bwrap::make_covers(self);
             let mut command = std::process::Command::new(bwrap);
-            command.args(bwrap::arguments(self, found, helper, relay, cwd, program));
+            let args = bwrap::arguments(self, found, helper, relay, cwd, program);
+            if args.len() > bwrap::MOST_ARGUMENTS {
+                return Err(format!(
+                    "the folders hold too many files the sandbox has to cover one by one ({} `.env` files): no command \
+                     runs until the user removed most of them",
+                    found.env_files.len()
+                ));
+            }
+            command.args(args);
             Ok(command)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -1559,10 +1567,12 @@ mod tests {
         // A folder made unlistable hides what it holds from the search: moved away whole.
         let out = sandboxed(
             &policy,
-            "mkdir -p crates/hide/inner && chmod 111 crates/hide && echo hidden",
+            "mkdir -p crates/hide/inner/deep && echo x > crates/hide/inner/deep/kept && \
+             chmod 600 crates/hide/inner && chmod 111 crates/hide && echo hidden",
         );
         assert!(out.contains("hidden"), "{out}");
-        assert!(!root.join("crates/hide").exists(), "{out}");
+        // Its rights come back, so what lies there is looked at as the rest is, and stays.
+        assert!(root.join("crates/hide/inner/deep/kept").is_file(), "{out}");
         for dir in [root, home, outside] {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -1665,6 +1675,10 @@ mod tests {
             "mkdir many && cd many && for i in $(seq 1 3100); do echo > $i.env; done",
             "mv shared/keys k; cat k",
             "mv shared other; cat other/keys",
+            "cat other/keys",
+            "mv shared moved && mkdir -p shared/claude && echo x > shared/claude/settings.json",
+            "chmod 600 shared",
+            "chmod 700 shared",
             "rm -f dot && mkdir dot && echo x > dot/settings.json",
             "mkdir -p cfg/zed && echo x > cfg/zed/settings.json",
             "rm cfg2 && mkdir -p cfg2/cargo && echo x > cfg2/cargo/config.toml",
@@ -1672,6 +1686,16 @@ mod tests {
         ] {
             let out = sandboxed(&policy, script);
             assert!(!out.contains("geheim"), "{script}: {out}");
+            assert!(!out.contains("bwrap: "), "{script} never ran: {out}");
+            assert!(root.join("shared/claude").is_dir(), "{script}: {out}");
+            // More than bubblewrap covers one by one: nothing runs, and it is said why.
+            let many = root.join("many");
+            if cfg!(target_os = "linux") && many.is_dir() {
+                let found = scan::search(&policy.root, &[], &policy.git_dirs);
+                let refused = policy.command(Path::new("/bin/sh"), &root, &found, None);
+                assert!(refused.unwrap_err().contains("too many files"));
+                std::fs::remove_dir_all(many).unwrap();
+            }
             for (link, made) in [
                 (".claude", "settings.json"),
                 (".zed", "settings.json"),
@@ -1749,11 +1773,54 @@ mod tests {
         std::fs::remove_file(root.join(".env")).unwrap();
         let out = sandboxed(&policy, "cat keys");
         assert!(!out.contains("geheim"), "{out}");
-        let said = first.settle();
         if cfg!(target_os = "linux") {
-            assert!(said.is_some_and(|said| said.contains("put it back")));
+            assert!(out.contains("put it back"), "whichever ends first: {out}");
             assert!(root.join(".env").is_symlink());
+        } else {
+            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
         }
+        assert_eq!(first.settle(), None);
+        // What the first took away and Glut put back is no new thing of the second's.
+        let second = scan::Watch::new(&policy, {
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            let first = scan::Watch::new(&policy, found);
+            std::fs::remove_file(root.join(".env")).unwrap();
+            std::fs::remove_file(root.join(".jj")).unwrap();
+            let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
+            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
+            std::os::unix::fs::symlink("jjstore", root.join(".jj")).unwrap();
+            drop(first);
+            found
+        });
+        assert_eq!(second.settle(), None);
+        assert!(root.join(".env").is_symlink() && root.join(".jj").is_symlink());
+        // Nor is what the owner makes meanwhile where no command writes: their keys' new link, a shared folder.
+        let own = std::env::current_exe().unwrap().with_file_name("glut-own");
+        let own = own.with_extension(std::process::id().to_string());
+        std::fs::create_dir_all(&own).unwrap();
+        let own = own.canonicalize().unwrap();
+        std::os::unix::fs::symlink(own.join("code"), root.join(".vscode")).unwrap();
+        let theirs = Policy::new(&root, &own, &[], &[]);
+        let found = scan::search(&theirs.root, &theirs.beside, &theirs.git_dirs);
+        let watch = scan::Watch::new(&theirs, found);
+        std::fs::create_dir_all(own.join("code")).unwrap();
+        std::fs::write(own.join("keys"), "KEY=geheim").unwrap();
+        std::os::unix::fs::symlink(own.join("keys"), root.join("b.env")).unwrap();
+        let said = watch.settle().unwrap_or_default();
+        assert!(
+            said.contains("b.env is a new link") && !said.contains("moved"),
+            "{said}"
+        );
+        assert!(root.join("b.env").is_symlink() && own.join("code").is_dir());
+        let read = sandboxed(&theirs, &format!("cat {}", own.join("keys").display()));
+        assert!(!read.contains("geheim"), "{read}");
+        // Linux's covers there open to nobody, a removal neither.
+        let opened = std::process::Command::new("chmod")
+            .args(["-R", "u+rwx"])
+            .arg(&own)
+            .status();
+        assert!(opened.unwrap().success());
+        std::fs::remove_dir_all(own).unwrap();
         for script in [
             "echo x >> .jj/repo/config.toml",
             "echo x >> jjstore/repo/config.toml",
@@ -1879,6 +1946,37 @@ mod tests {
                     .mode();
                 assert_eq!(mode & 0o022, 0, "{script}");
             }
+        }
+        // Nor in the repository of a worktree beside, though it lies in the temporary folder every command writes.
+        let run = |dir: &Path, args: &[&str]| {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output();
+            assert!(git.unwrap().status.success(), "{args:?}");
+        };
+        let (store, tree) = (temp("reads-store"), temp("reads-tree").join("tree"));
+        run(&store, &["init", "-q"]);
+        run(&store, &["commit", "-qm", "first", "--allow-empty"]);
+        run(&store, &["worktree", "add", "-q", &tree.to_string_lossy()]);
+        let beside = policy.with_beside(&[crate::folders::Folder {
+            real: tree.clone(),
+            shown: tree.display().to_string(),
+            git_dirs: git_dirs(&tree),
+        }]);
+        for script in [
+            "git -c user.name=t -c user.email=t@t commit -qm second --allow-empty".to_owned(),
+            format!("echo x > {}/.git/objects/x", store.display()),
+            "echo x > new".to_owned(),
+        ] {
+            let script = format!("cd {} && {{ {script} || echo REFUSED; }}", tree.display());
+            let out = sandboxed(&beside, &script);
+            assert!(out.contains("REFUSED"), "{script}: {out}");
+        }
+        for dir in [store.as_path(), tree.parent().unwrap()] {
+            let _ = std::fs::remove_dir_all(dir);
         }
         // What no command makes anywhere, it makes in no build's folder either, nor where the owner lets it write.
         std::fs::create_dir_all(root.join(".claude/hooks/__pycache__")).unwrap();

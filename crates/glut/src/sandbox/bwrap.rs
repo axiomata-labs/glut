@@ -87,6 +87,9 @@ enum Mount {
     Hide,
 }
 
+/// The most arguments bubblewrap takes (its `MAX_ARGS` is 9000), a rest left for the command's own.
+pub const MOST_ARGUMENTS: usize = 8_900;
+
 /// The arguments for `bwrap` running `program` under `policy`, before the program's own: everything up to and
 /// including the helper's `--` ([`HELPER_FLAG`]). `relay` is the bridge to the proxy outside (`port`, its socket),
 /// `None` when the command reaches no network.
@@ -282,13 +285,20 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
             mounts.insert(root.clone(), own);
         }
     }
-    // A link itself is put back after the command (`links::put_back`): the folder it lies in stays where it is. Only
-    // where the command writes at all, or the mount would open what lies over it.
-    for hop in found.held_links().flat_map(|link| &link.hops) {
-        let folder = hop.path.parent().unwrap_or(&hop.path);
-        let over = folder.ancestors().find_map(|above| mounts.get(above));
-        if over == Some(&Mount::Write) && folder.is_dir() {
-            mounts.insert(folder.to_path_buf(), Mount::Write);
+    // A link itself is put back after the command (`links::put_back`). Every folder on the way to it and to where it
+    // leads stays where it is: moved, it would take the keys along to a name nobody holds, and leave its own to
+    // another. Only where the command writes at all, or the mount would open what lies over it. (The price: a rename
+    // out of such a folder crosses a mount, so `mv` copies and `git mv` refuses.)
+    for link in found.held_links() {
+        let places = link.hops.iter().map(|hop| &hop.path).chain([&link.real]);
+        for place in places {
+            let way: Vec<&Path> = place.ancestors().skip(1).collect();
+            for folder in way.into_iter().rev() {
+                let over = folder.ancestors().find_map(|above| mounts.get(above));
+                if over == Some(&Mount::Write) && folder.is_dir() {
+                    mounts.insert(folder.to_path_buf(), Mount::Write);
+                }
+            }
         }
     }
     mounts

@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -21,7 +22,7 @@ pub struct Link {
     pub hops: Vec<Hop>,
     /// Where it leads in the end, whether anything lies there or not.
     pub real: PathBuf,
-    /// Something lies there.
+    /// Something lies there, or nobody can tell: a folder on the way lets no one in.
     pub there: bool,
     /// It is a secret `.env`; otherwise a protected name.
     pub secret: bool,
@@ -51,7 +52,10 @@ impl Link {
             }
             let next = real.join(&part);
             let Ok(target) = std::fs::read_link(&next) else {
-                there = there && std::fs::symlink_metadata(&next).is_ok();
+                let gone = |err: std::io::Error| {
+                    matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                };
+                there = there && !std::fs::symlink_metadata(&next).is_err_and(gone);
                 real = next;
                 continue;
             };
@@ -84,52 +88,83 @@ fn parts(path: &Path) -> VecDeque<OsString> {
         .collect()
 }
 
-/// What of `after` the command between the two searches made that no command may leave: a `.env` link to a file whose
-/// own name says nothing (it would close `src/main.rs` to every later command), and what a protected name led to where
-/// nothing lay before. A name that was there already is the owner's: on macOS no command changes it, on Linux it was
-/// put back.
-pub(super) fn made(before: &super::scan::Found, after: &super::scan::Found) -> Vec<PathBuf> {
+/// The links `found` holds, each hop's place with what it names; its own word counts before an earlier command's.
+pub(super) fn hops(found: &super::scan::Found) -> BTreeMap<&Path, &Path> {
+    let links = found.under_way.iter().chain(&found.links);
+    links
+        .flat_map(|link| &link.hops)
+        .map(|hop| (hop.path.as_path(), hop.target.as_path()))
+        .collect()
+}
+
+/// What appeared among the links between the two searches that cannot stay, and what to say of what does.
+#[derive(Debug, Default)]
+pub(super) struct New {
+    /// New `.env` links to a file commands write whose own name says nothing: each would close `src/main.rs` to every
+    /// later command.
+    pub links: Vec<PathBuf>,
+    /// What a protected name led to where nothing lay before, made by the command: on Linux, where nothing can be
+    /// mounted over a file that is not there.
+    pub made: Vec<PathBuf>,
+    pub notes: Vec<String>,
+}
+
+/// Compares the links of the two searches. A name that was there before, or that a command under way was started over,
+/// is the owner's. `written`: whether commands write at a place — what lies elsewhere is the owner's as well, so a link
+/// there may be theirs, made meanwhile, and only is told of where it closes something: in the owner's `home`.
+pub(super) fn new(
+    before: &super::scan::Found,
+    after: &super::scan::Found,
+    written: impl Fn(&Path) -> bool,
+    home: &Path,
+) -> New {
     let known: BTreeMap<&Path, &Link> = before
-        .links
-        .iter()
+        .held_links()
         .map(|link| (link.name.as_path(), link))
         .collect();
     let held = |real: &Path| {
         before
-            .links
-            .iter()
+            .held_links()
             .any(|link| link.secret && link.real == real)
     };
-    let mut made = Vec::new();
+    let mut new = New::default();
     for link in &after.links {
-        match known.get(link.name.as_path()) {
-            Some(then) if !link.secret && !then.there && link.there => made.push(link.real.clone()),
-            Some(_) => {}
-            None if link.secret && !held(&link.real) && !before.env_files.contains(&link.name) => {
-                made.push(link.name.clone());
+        let there = known.get(link.name.as_path());
+        if let Some(then) = there {
+            let made = !link.secret && !then.there && link.there && link.real == then.real;
+            if made && cfg!(target_os = "linux") && written(&link.real) {
+                new.made.push(link.real.clone());
             }
-            None => {}
+            continue;
+        }
+        let was_file = before.env_files.contains(&link.name);
+        if !link.secret || was_file || held(&link.real) || !written(&link.name) {
+            continue;
+        }
+        if written(&link.real) {
+            new.links.push(link.name.clone());
+        } else if link.real.starts_with(home) {
+            new.notes.push(format!(
+                "[the sandbox: {} is a new link; no command reads {} from now on, where it leads]\n",
+                link.name.display(),
+                link.real.display()
+            ));
         }
     }
-    made
+    new
 }
 
-/// Puts back each link of `links` a command changed, in a place it may write (`written`); what lies there instead goes
-/// to `quarantine`. Returns what to say of each. Glut does this outside the sandbox: every folder on the way is opened
+/// Puts back each link `before` held that a command changed, in a place it may write (`written`); what lies there
+/// instead goes to `quarantine`. Returns what to say of each. Glut does this outside the sandbox: every folder on the way is opened
 /// without following a link, and nothing is written but the link itself.
 #[cfg(target_os = "linux")]
 pub(super) fn put_back(
-    links: &[Link],
+    before: &super::scan::Found,
     written: impl Fn(&Path) -> bool,
     quarantine: &Path,
 ) -> Vec<String> {
-    let hops: BTreeMap<&Path, &Path> = links
-        .iter()
-        .flat_map(|link| &link.hops)
-        .map(|hop| (hop.path.as_path(), hop.target.as_path()))
-        .collect();
     let mut notes = Vec::new();
-    for (at, (path, target)) in hops.into_iter().enumerate() {
+    for (at, (path, target)) in hops(before).into_iter().enumerate() {
         if !written(path) || std::fs::read_link(path).is_ok_and(|now| now == target) {
             continue;
         }
@@ -177,14 +212,14 @@ fn running() -> MutexGuard<'static, Option<Running>> {
 pub(super) struct UnderWay(u64);
 
 impl UnderWay {
-    pub(super) fn over(links: &[Link]) -> Option<Self> {
+    pub(super) fn over(links: Vec<Link>) -> Option<Self> {
         if links.is_empty() {
             return None;
         }
         let mut running = running();
         let running = running.get_or_insert_default();
         running.last += 1;
-        running.links.insert(running.last, links.to_vec());
+        running.links.insert(running.last, links);
         Some(UnderWay(running.last))
     }
 

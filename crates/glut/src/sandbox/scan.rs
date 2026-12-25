@@ -177,6 +177,20 @@ pub fn appeared(before: &Found, after: &Found) -> Vec<PathBuf> {
         .values()
         .map(|guard| (guard.id.device, guard.id.inode))
         .collect();
+    // A held link is the owner's as it was: on macOS no command changes one, on Linux Glut put it back
+    // ([`links::put_back`]) — one that still names something else could not be. What shows behind one is held where it
+    // leads.
+    let held = links::hops(before);
+    let theirs = |path: &Path, now: &Guard| {
+        let as_it_was = |target: &&Path| {
+            !cfg!(target_os = "linux") || now.id.target.as_deref() == Some(*target)
+        };
+        held.get(path).is_some_and(as_it_was)
+            || path
+                .ancestors()
+                .skip(1)
+                .any(|above| held.contains_key(above))
+    };
     let mut new: Vec<PathBuf> = after
         .guarded
         .iter()
@@ -186,6 +200,7 @@ pub fn appeared(before: &Found, after: &Found) -> Vec<PathBuf> {
             Some(then) => then.id.target.is_some() && then.id != now.id,
             None => true,
         })
+        .filter(|(path, now)| !theirs(path, now))
         .filter(|(path, now)| {
             before.guarded.contains_key(*path) || !known.contains(&(now.id.device, now.id.inode))
         })
@@ -274,11 +289,11 @@ pub struct Watch {
     root: PathBuf,
     beside: Vec<PathBuf>,
     git_dirs: Vec<PathBuf>,
+    home: PathBuf,
     quarantine: PathBuf,
     /// All a command that only reads writes ([`super::Policy::reading`]): what appears elsewhere is another's.
     only_in: Option<Vec<PathBuf>>,
     /// The folders a command writes in.
-    #[cfg(target_os = "linux")]
     places: Vec<PathBuf>,
     /// The links it was started over, for those that start beside it.
     links: Option<UnderWay>,
@@ -299,15 +314,15 @@ impl Watch {
             super::watcher::Watcher::start(rules, folders, policy.quarantine.join(held_name()))
         };
         Watch {
-            links: UnderWay::over(&before.links),
+            links: UnderWay::over(before.held_links().cloned().collect()),
             before: Some(before),
             #[cfg(target_os = "linux")]
             watcher,
             root: policy.root.clone(),
             beside: policy.beside.clone(),
             git_dirs: policy.git_dirs.clone(),
+            home: policy.home.clone(),
             quarantine: policy.quarantine.clone(),
-            #[cfg(target_os = "linux")]
             places: policy.roots().chain(&policy.writable).cloned().collect(),
             only_in,
         }
@@ -327,32 +342,30 @@ impl Watch {
         }
         let held = self.quarantine.join(held_name());
         #[cfg(target_os = "linux")]
-        notes.extend(links::put_back(
-            &before.links,
-            |path| {
-                let mut places = self.places.iter();
-                places.any(|place| path.starts_with(place)) && may_write(&self.only_in, path)
-            },
-            &held,
-        ));
-        let after = search_since(&self.root, &self.beside, &self.git_dirs, Some(&before));
+        notes.extend(links::put_back(&before, |path| self.written(path), &held));
+        let look = || search_since(&self.root, &self.beside, &self.git_dirs, Some(&before));
+        let mut after = look();
+        // A folder the command let nobody into hides what it holds (security audit 2026-11-04): its owner's rights
+        // come back, and what lies there is looked at as the rest.
+        let closed = |after: &Found| -> Vec<PathBuf> {
+            let new = after.unreadable.iter();
+            new.filter(|dir| !before.unreadable.contains(dir) && may_write(&self.only_in, dir))
+                .cloned()
+                .collect()
+        };
+        let hidden = closed(&after);
+        if !hidden.is_empty() {
+            hidden.iter().for_each(|dir| open_up(dir));
+            after = look();
+        }
         // As they are again: whoever starts now finds them by its own search.
         self.links = None;
         let mut made = appeared(&before, &after);
-        made.extend(links::made(&before, &after));
-        // A folder the command made unlistable hides what it holds: moved away whole (security audit 2026-11-04),
-        // its owner's rights given back first — a folder without them cannot change its parent.
-        for dir in after
-            .unreadable
-            .iter()
-            .filter(|dir| !before.unreadable.contains(dir) && may_write(&self.only_in, dir))
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
-                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-            }
-            made.push(dir.clone());
-        }
+        let new = links::new(&before, &after, |path| self.written(path), &self.home);
+        notes.extend(new.notes);
+        made.extend(new.made);
+        // Closed again meanwhile, by what the command left running: away with it whole.
+        made.extend(closed(&after));
         made.retain(|path| may_write(&self.only_in, path));
         // macOS: Seatbelt keeps commands out of every git folder's own parts, so what changes there came from
         // outside — the owner's `git worktree add` in another pane — and stays. A new `.git` itself is still the
@@ -384,7 +397,53 @@ impl Watch {
                 });
             }
         }
+        for (path, moved) in quarantine(&new.links, &held) {
+            notes.push_str(&match moved {
+                Ok(to) => format!(
+                    "[the sandbox: the new link {} would close the file it leads to for every command; Glut moved it \
+                     to {}. Only the user may put it back]\n",
+                    path.display(),
+                    to.display()
+                ),
+                Err(err) => format!(
+                    "[the sandbox: the new link {} closes the file it leads to for every command; Glut could not move \
+                     it away ({err})]\n",
+                    path.display()
+                ),
+            });
+        }
         (!notes.is_empty()).then_some(notes)
+    }
+
+    /// Whether the command writes at `path`.
+    fn written(&self, path: &Path) -> bool {
+        self.places.iter().any(|place| path.starts_with(place)) && may_write(&self.only_in, path)
+    }
+}
+
+/// Gives the owner of `dir` back the rights to look into it and into every folder below it a command closed.
+fn open_up(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut seen = 0usize;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        let mode = meta.permissions().mode();
+        if meta.is_dir() && mode & 0o700 != 0o700 {
+            let open = std::fs::Permissions::from_mode(mode | 0o700);
+            let _ = std::fs::set_permissions(&dir, open);
+        }
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(entry.path());
+            }
+        }
     }
 }
 
@@ -481,7 +540,11 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, see
     let mut pending = std::collections::VecDeque::from([(top.to_path_buf(), false)]);
     while let Some((dir, filled)) = pending.pop_front() {
         found.folders.push(dir.clone());
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        // One that shows its names but lets nobody at what lies there (`chmod 600`) hides as much.
+        let entries = std::fs::read_dir(&dir)
+            .ok()
+            .filter(|_| std::fs::symlink_metadata(dir.join(".")).is_ok());
+        let Some(entries) = entries else {
             found.unreadable.push(dir.clone());
             continue;
         };
@@ -683,6 +746,8 @@ pub struct Rules {
     /// The guarded paths the sandbox mounted as they were (all but links): the command cannot make them anew, so
     /// what appears there came from outside — the owner's own tools.
     mounted: std::collections::HashSet<PathBuf>,
+    /// The held links and what each names: one that appears so was put back after another command.
+    links: std::collections::HashMap<PathBuf, PathBuf>,
 }
 
 impl Rules {
@@ -707,6 +772,10 @@ impl Rules {
                 .iter()
                 .filter(|(_, guard)| guard.id.target.is_none())
                 .map(|(path, _)| path.clone())
+                .collect(),
+            links: links::hops(found)
+                .into_iter()
+                .map(|(path, target)| (path.to_path_buf(), target.to_path_buf()))
                 .collect(),
         }
     }
@@ -757,7 +826,9 @@ impl Rules {
     /// Whether `path` is no new thing of the command's: a guarded path the sandbox mounted (what appears there is the
     /// owner's), or one the search found under whatever name it has now (never followed).
     pub fn knows(&self, path: &Path) -> bool {
+        let put_back = |target: &PathBuf| std::fs::read_link(path).is_ok_and(|now| now == *target);
         self.mounted.contains(path)
+            || self.links.get(path).is_some_and(put_back)
             || std::fs::symlink_metadata(path)
                 .is_ok_and(|meta| self.known.contains(&(meta.dev(), meta.ino())))
     }
@@ -901,8 +972,8 @@ mod tests {
         std::fs::write(root.join(".vscode/tasks.json"), "").unwrap();
         let after = search(&root, &[], &[root.join(".git")]);
         let new = appeared(&before, &after);
-        // Replaced under the same name: the sandbox had it mounted, so the owner did it (`git config`), and it stays;
-        // a link, which the sandbox cannot mount, replaced is another one.
+        // Replaced under the same name: the sandbox had it mounted, so the owner did it (`git config`), and it stays.
+        // So does a link that leads elsewhere now on macOS, where no command changes one; on Linux Glut had put it back.
         std::fs::remove_file(root.join(".git/config")).unwrap();
         std::fs::write(root.join(".git/config"), "[core]").unwrap();
         std::os::unix::fs::symlink("/a", root.join(".envrc")).unwrap();
@@ -915,7 +986,11 @@ mod tests {
                 .all(|path| path != &root.join(".git/config"))
         );
         let replaced = appeared(&linked, &search(&root, &[], &[root.join(".git")]));
-        assert_eq!(replaced, vec![root.join(".envrc")]);
+        assert_eq!(
+            replaced.is_empty(),
+            cfg!(target_os = "macos"),
+            "{replaced:?}"
+        );
         std::fs::remove_file(root.join(".envrc")).unwrap();
         assert_eq!(
             new,
