@@ -20,7 +20,7 @@ use crate::journal::{self, Journal, Line, Recorded};
 use crate::model::{ChatModel, Message, Role, ToolCall, ToolSpec, Usage};
 use crate::permissions::{Access, Answer, Gate, Mode};
 use crate::planning;
-use crate::prompt::{BESIDE, subagent_prompt, system_prompt};
+use crate::prompt::{BESIDE, Offered, subagent_prompt, system_prompt_for};
 use crate::refusals::{Ledger, Refusal};
 use crate::results::{self, ResultStore};
 use crate::snapshot::{self, Snapshots};
@@ -573,11 +573,12 @@ async fn run_inner<M: ChatModel>(
         reading_told: false,
     };
     let mut resumed_calls = Vec::new();
-    let offers_code = run
-        .offer
-        .specs
-        .iter()
-        .any(|spec| spec.name == crate::lsp::NAME);
+    let specs = &run.offer.specs;
+    let offered = Offered {
+        todos: config.todos,
+        code: specs.iter().any(|spec| spec.name == crate::lsp::NAME),
+        subagents: hands_over,
+    };
     match opening {
         Opening::Fresh { earlier, prompt } => {
             run.messages = opening_messages(
@@ -587,7 +588,7 @@ async fn run_inner<M: ChatModel>(
                 prompt,
                 depth,
                 &tools.folders().prompt(),
-                offers_code,
+                offered,
             );
             if depth == 0
                 && let Some(spec) = &config.journal
@@ -613,7 +614,7 @@ async fn run_inner<M: ChatModel>(
                     "",
                     depth,
                     &tools.folders().prompt(),
-                    offers_code,
+                    offered,
                 )
                 .remove(0),
             ];
@@ -774,18 +775,12 @@ fn opening_messages(
     prompt: &str,
     depth: u32,
     beside: &str,
-    code: bool,
+    offered: Offered,
 ) -> Vec<Message> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let system = if depth == 0 {
-        system_prompt(
-            &config.cwd,
-            &today,
-            model,
-            config.instructions.as_deref(),
-            config.todos,
-            code,
-        )
+        let instructions = config.instructions.as_deref();
+        system_prompt_for(&config.cwd, &today, model, instructions, offered)
     } else {
         // A named agent's own text follows the subagent's frame (T37a); a plain subagent has none (D5).
         let mut frame = subagent_prompt(&config.cwd, &today);
@@ -5574,7 +5569,7 @@ mod tests {
             "second",
             0,
             "",
-            false,
+            Offered::default(),
         );
         assert_eq!(messages.len(), 4);
         assert!(messages.iter().all(|message| !message.has_reasoning()));

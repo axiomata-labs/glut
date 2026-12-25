@@ -43,6 +43,24 @@ const TOOLS_TODOS: &str = "
 in_progress when you start it and done the moment it is done — the owner watches the list live. Make the items \
 the steps you will really take one after another; what you do in one go, mark done together once it is.";
 
+/// The subagents' part of [`TOOLS`], only where they work beside the turn (#135): there one costs the owner no waiting,
+/// so it is worth sending far earlier than where the turn stands still for it.
+const TOOLS_SUBAGENTS: &str = "
+- Where much has to be read for a short answer, send a subagent with task instead of reading it all yourself: a \
+search over many files, research on the web, a long check such as the whole test suite. The owner can talk to you \
+meanwhile. What takes you only a few calls, do yourself, and never do again what you gave away.";
+
+/// What a run offers beyond the file tools, as far as the prompt says how to use it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Offered {
+    /// `todo_write`.
+    pub todos: bool,
+    /// `lsp` (T62).
+    pub code: bool,
+    /// Subagents that work beside the turn (#135).
+    pub subagents: bool,
+}
+
 /// How to work (T73, grilled with the owner): guidance to weigh, the same for every model — the tokens are paid once
 /// per cached session, and quality comes before them.
 const WORKING: &str = "## How to work
@@ -71,12 +89,33 @@ pub fn system_prompt(
     todos: bool,
     code: bool,
 ) -> String {
+    let offered = Offered {
+        todos,
+        code,
+        subagents: false,
+    };
+    system_prompt_for(cwd, date, model, instructions, offered)
+}
+
+/// [`system_prompt`] for a run that offers `offered`.
+pub(crate) fn system_prompt_for(
+    cwd: &Path,
+    date: &str,
+    model: &str,
+    instructions: Option<&str>,
+    offered: Offered,
+) -> String {
     let mut prompt = format!(
         "{BASE}\nYou run in Glut, Axiomata's own agent harness, on the model {model}.\n\
-         Working folder: {}\nToday: {date}\n\n{RULES}{RULE_LANGUAGE}\n\n{TOOLS}{}{}\n\n{WORKING}",
+         Working folder: {}\nToday: {date}\n\n{RULES}{RULE_LANGUAGE}\n\n{TOOLS}{}{}{}\n\n{WORKING}",
         cwd.display(),
-        if code { TOOLS_LSP } else { "" },
-        if todos { TOOLS_TODOS } else { "" }
+        if offered.code { TOOLS_LSP } else { "" },
+        if offered.subagents {
+            TOOLS_SUBAGENTS
+        } else {
+            ""
+        },
+        if offered.todos { TOOLS_TODOS } else { "" }
     );
     if let Some(extra) = instructions.map(str::trim).filter(|text| !text.is_empty()) {
         prompt.push_str("\n\n");
@@ -152,17 +191,26 @@ mod tests {
 
     #[test]
     fn each_offered_tool_adds_its_line_to_the_tools_alone() {
-        let tools = |todos, code| {
-            let prompt = system_prompt(Path::new("/w"), "d", "m", None, todos, code);
+        let tools = |todos, code, subagents| {
+            let offered = Offered {
+                todos,
+                code,
+                subagents,
+            };
+            let prompt = system_prompt_for(Path::new("/w"), "d", "m", None, offered);
             let start = prompt.find("## Tools").unwrap();
             let end = prompt.find("\n\n## How to work").unwrap();
             prompt[start..end].to_owned()
         };
-        assert_eq!(tools(false, true), format!("{TOOLS}{TOOLS_LSP}"));
-        assert_eq!(tools(true, false), format!("{TOOLS}{TOOLS_TODOS}"));
+        assert_eq!(tools(false, true, false), format!("{TOOLS}{TOOLS_LSP}"));
+        assert_eq!(tools(true, false, false), format!("{TOOLS}{TOOLS_TODOS}"));
         assert_eq!(
-            tools(true, true),
-            format!("{TOOLS}{TOOLS_LSP}{TOOLS_TODOS}")
+            tools(false, false, true),
+            format!("{TOOLS}{TOOLS_SUBAGENTS}")
+        );
+        assert_eq!(
+            tools(true, true, true),
+            format!("{TOOLS}{TOOLS_LSP}{TOOLS_SUBAGENTS}{TOOLS_TODOS}")
         );
     }
 
@@ -176,16 +224,15 @@ mod tests {
 
     #[test]
     fn the_prompt_stays_within_its_bounds() {
-        // Some 800 tokens since T86 (the owner's bound is ~5k with the tools): a guard against growing into a page.
-        let prompt = system_prompt(
-            Path::new("/w"),
-            "d",
-            "deepseek/deepseek-v4.1-flash",
-            None,
-            true,
-            true,
-        );
-        assert!(prompt.len() < 3_800, "{}", prompt.len());
+        // Some 900 tokens since #135 (the owner's bound is ~5k with the tools): a guard against growing into a page.
+        let all = Offered {
+            todos: true,
+            code: true,
+            subagents: true,
+        };
+        let model = "deepseek/deepseek-v4.1-flash";
+        let prompt = system_prompt_for(Path::new("/w"), "d", model, None, all);
+        assert!(prompt.len() < 4_200, "{}", prompt.len());
     }
 
     #[test]

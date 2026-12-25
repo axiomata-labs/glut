@@ -183,6 +183,9 @@ The program `glut` (`crates/glut-tui`) is a screen over the library. Its layers,
   `/resume`, plus the pane layout kept for the next start.
 - **Windows** (`sessions.rs`, `tell.rs`): one owner-only Unix socket per window under `~/.glut/sessions.d/`. `/send`
   and the `tell` tool use these sockets.
+- **A session at rest** (`warm.rs`, `suggest.rs`): its provider's cache is read again so it lives (`/cache`), its older
+  part summarised once that cache ran out (`/cache compact on`), and a reply to the model's question asked for, which
+  stands in the empty field until `⇥` takes it (`/suggest`). All three end as a turn begins.
 - **Loops** (`looping.rs`): `/loop` repeats a task in a background agent, whose model is offered `end_loop`.
 - **Plans** (`schedule.rs`, `scheduled.rs`, `runs.rs`): timed runs while Glut is closed (a LaunchAgent on macOS, a
   systemd user timer on Linux) and the Runs tab.

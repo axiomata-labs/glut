@@ -42,6 +42,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   where nothing runs, in a turn of its own. Before, it had to ask again and again, or you had to. Not after you stopped
   it: then it waits for your next message, as it does after ten such turns in a row. In an editor it learns of it with
   your next message.
+- **Glut's model is told when a subagent is worth it**, where they work in the background: for what takes much reading
+  for a short answer, a search over many files or a long check. Small things it does itself.
 - **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
   viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
   kept up to date while the run works, so one ended by a time limit still has its steps.
