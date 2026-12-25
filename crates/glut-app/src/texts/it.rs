@@ -1864,6 +1864,12 @@ usi e rinomine",
              regole deny e ask continuano a rifiutare. Solo in un container Linux, mai sulla macchina stessa",
         ),
         (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "Scrive l'esecuzione in questo file come traiettoria ATIF, il formato letto dai benchmark su Harbor; i passi \
+             fatti finora vi compaiono ogni pochi secondi",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "Non avvia alcun server di linguaggio: niente errori dopo una modifica, niente strumento `lsp` (`\"lsp\": \

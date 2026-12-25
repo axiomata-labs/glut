@@ -926,6 +926,7 @@ refused, so name what the run may do with `--allow` or `--permission-mode` — o
 | `--max-tokens <n>`, `--max-usd <n>` | End the run once it has used this many tokens or USD |
 | `--permission-mode <mode>` | `default`, `accept_edits`, `plan`, `dont_ask` or `auto` |
 | `--container` | The Linux container around Glut is the fence: commands run without Glut's sandbox and unasked |
+| `--trajectory <file>` | Also write the run as an ATIF trajectory, the format benchmarks on Harbor read |
 | `--allow`, `--ask`, `--deny <rule>` | Rules for this run (repeatable) |
 | `--classifier <choice>` | `off`, `session` or `<provider> <model>` |
 | `--no-auto-compact`, `--no-mask`, `--no-lsp` | Turn compaction, masking or language servers off |

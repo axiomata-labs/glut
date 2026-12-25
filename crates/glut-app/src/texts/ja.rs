@@ -1752,6 +1752,12 @@ pub const TEXTS: Texts = Texts {
              マシンそのものでは決して働きません",
         ),
         (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "実行を ATIF トラジェクトリとしてこのファイルに書き出します。Harbor のベンチマークが読む形式で、\
+             それまでのステップが数秒ごとに書き込まれます",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "言語サーバーを起動しません: 編集後のエラーも `lsp` ツールもありません (~/.glut/settings.json の `\"lsp\": false`)",

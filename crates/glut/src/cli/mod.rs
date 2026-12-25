@@ -21,6 +21,7 @@ pub mod models;
 pub mod plugin;
 pub mod providers;
 pub mod sandbox;
+mod trajectory;
 pub mod trust;
 
 use crate::commands::{PermissionsView, Registry};
@@ -210,6 +211,11 @@ pub struct RunArgs {
     #[arg(long)]
     #[serde(default)]
     container: bool,
+    /// Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are in
+    /// it every few seconds.
+    #[arg(long, value_name = "FILE")]
+    #[serde(default)]
+    trajectory: Option<PathBuf>,
     /// A rule the run allows, in Claude Code's format (`Bash(cargo test:*)`, `Edit(src/**)`); repeatable.
     #[arg(long)]
     allow: Vec<String>,
@@ -640,6 +646,7 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         max_usd,
         permission_mode,
         container,
+        trajectory,
         allow,
         ask,
         deny,
@@ -836,7 +843,14 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
     let catalog = Arc::new(catalog.with_glut_own());
     // Every event through one shared sink: the loop writes to it, and the `skill` tool reports from inside a call
     // (HS6, K1.2).
-    let mut sink = SharedSink::new(Box::new(JsonLines));
+    let mut sink = SharedSink::new(match trajectory {
+        Some(path) => {
+            let asked = prompt.as_deref().or(skill.as_deref());
+            let asked = asked.filter(|_| resumed.is_none());
+            Box::new(trajectory::Recorded::new(JsonLines, path, asked))
+        }
+        None => Box::new(JsonLines),
+    });
     let options = GateOptions {
         mode,
         allow,

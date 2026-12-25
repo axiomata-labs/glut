@@ -1629,6 +1629,11 @@ pub const TEXTS: Texts = Texts {
              deny 和 ask 规则仍然拒绝。只在 Linux 容器中有效，绝不在机器本身上",
         ),
         (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "把运行以 ATIF 轨迹的形式写入此文件，这是 Harbor 上的基准测试读取的格式；已完成的步骤每隔几秒就会写入",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "不启动任何语言服务器：编辑后不报错，没有 `lsp` 工具（~/.glut/settings.json 中的 `\"lsp\": false`）",

@@ -1843,6 +1843,12 @@ einen",
              lehnen weiter ab. Nur in einem Linux-Container, nie auf dem Rechner selbst",
         ),
         (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "Schreibt den Lauf als ATIF-Protokoll in diese Datei, das Format, das Vergleichstests auf Harbor lesen; die \
+             bisherigen Schritte stehen alle paar Sekunden darin",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "Startet keinen Language Server: keine Fehler nach dem Bearbeiten, kein Werkzeug `lsp` (`\"lsp\": false` \

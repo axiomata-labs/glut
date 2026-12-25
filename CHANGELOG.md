@@ -7,6 +7,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Added
 
+- **`glut run --trajectory <file>`** writes the run as an ATIF trajectory, the format benchmarks on Harbor and their
+  viewers read: every step with its thinking, calls, results and tokens, a subagent's inside its parent's. The file is
+  kept up to date while the run works, so one ended by a time limit still has its steps.
 - **`glut run --container`**: in a throwaway Linux container — a CI job, a benchmark's task — the container is the
   fence. Commands run without Glut's sandbox, and what would be asked about a command or a changed file runs unasked;
   web pages, servers' tools and subagents stay refused unless the mode or a rule allows them. Glut starts nothing by it

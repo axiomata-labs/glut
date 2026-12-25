@@ -1879,6 +1879,12 @@ code",
              deny et ask refusent toujours. Seulement dans un conteneur Linux, jamais sur la machine elle-même",
         ),
         (
+            "Write the run to this file as an ATIF trajectory, the format benchmarks on Harbor read; its steps so far are \
+             in it every few seconds",
+            "Écrit l'exécution dans ce fichier sous forme de trajectoire ATIF, le format que lisent les bancs d'essai sur \
+             Harbor ; les étapes déjà faites y figurent toutes les quelques secondes",
+        ),
+        (
             "Start no language server: no errors after an edit, no `lsp` tool (`\"lsp\": false` in \
              ~/.glut/settings.json)",
             "Ne démarre aucun serveur de langage : pas d'erreurs après une modification, pas d'outil `lsp` (`\"lsp\": \
