@@ -112,6 +112,13 @@ fn only_reads(call: &ToolCall) -> bool {
 /// more often for it.
 const REMIND_AFTER_STEPS: u32 = 6;
 
+/// Changes of files without a word on the list after which Glut asks beside the run how it stands, whatever steps they
+/// took: a model that bundles its calls writes half its work in two steps, and the owner sees a list stand still.
+const MANY_CHANGES: u32 = 8;
+
+/// The fewest steps between Glut's reminder, or its last question beside the run, and the next one.
+const SOONEST_ASKED: u32 = 2;
+
 /// The room for the answer how the list stands: a line of numbers, and what a model thinks before it.
 const STANDING_TOKENS: u32 = 4_000;
 
@@ -129,8 +136,8 @@ enum Pressing {
     None,
     /// Reminded by a note on a result, in this step.
     Reminded(u32),
-    /// Asked beside the run how the list stands, in this step: again every [`REMIND_AFTER_STEPS`] steps, until the
-    /// model writes its list itself.
+    /// Asked beside the run how the list stands, in this step: again every [`REMIND_AFTER_STEPS`] steps, or after
+    /// [`MANY_CHANGES`], until the model writes its list itself.
     Asked(u32),
     /// Pressed in a message of its own: quiet from here.
     Pressed,
@@ -507,6 +514,7 @@ async fn run_inner<M: ChatModel>(
         read_at: HashMap::new(),
         paid_usd: 0.0,
         since_todo: 0,
+        changes: 0,
         todo_step: 0,
         pressing: Pressing::None,
         unread: 0,
@@ -921,6 +929,8 @@ struct Loop<'a, M: ChatModel> {
     paid_usd: f64,
     /// Tool calls answered since the last `todo_write` (T80): the count before the request for a list.
     since_todo: u32,
+    /// Calls that change a file since the last `todo_write` or Glut's last question beside the run.
+    changes: u32,
     /// The step of the last `todo_write`, 0 before any (T81): the reminder's count is in steps from it.
     todo_step: u32,
     /// How far Glut went to have the list kept since its last `todo_write` (T81): reminded once by a note on a
@@ -2809,6 +2819,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         }
         if name == planning::TODO {
             self.since_todo = 0;
+            self.changes = 0;
             self.todo_step = self.turns;
             self.pressing = Pressing::None;
             self.unread = 0;
@@ -2816,6 +2827,9 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             return output;
         }
         self.since_todo += 1;
+        if matches!(name, "write_file" | "edit_file") {
+            self.changes += 1;
+        }
         if !self.config.todos
             || !self.config.remind
             || self.updating_todos
@@ -2847,16 +2861,22 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             .is_some_and(|gate| gate.mode() == Mode::Plan)
     }
 
-    /// What Glut does about a list left unchanged once its reminder went unheeded for [`REMIND_AFTER_STEPS`] more
-    /// steps: it asks beside the run how the list stands and keeps it itself, every so many steps, until the model
-    /// writes it again. The run goes on undisturbed meanwhile.
+    /// What Glut does about a list left unchanged once its reminder went unheeded, or many files changed without a
+    /// word on it: it asks beside the run how the list stands and keeps it itself, every so many steps, until the
+    /// model writes it again. The run goes on undisturbed meanwhile.
     fn follow_the_list(&mut self, sink: &mut dyn EventSink) {
         let unread = self.unread >= UNREAD_MOST;
+        let beside = self.depth == 0 && !unread && !self.model.one_at_a_time();
+        let many = beside && self.changes >= MANY_CHANGES;
+        let since = |at: u32| self.turns.saturating_sub(at);
         let due = match self.pressing {
+            Pressing::None => many,
+            // A question in the conversation needs more patience than one beside it.
+            Pressing::Reminded(at) if beside => since(at) >= SOONEST_ASKED,
             Pressing::Reminded(at) | Pressing::Asked(at) => {
-                unread || self.turns.saturating_sub(at) >= REMIND_AFTER_STEPS
+                unread || since(at) >= REMIND_AFTER_STEPS || many && since(at) >= SOONEST_ASKED
             }
-            Pressing::None | Pressing::Pressed => false,
+            Pressing::Pressed => false,
         };
         // Only right behind a step's results: never after the end's question or a Stop hook's word, which speak
         // already, and never in Plan mode, whose plan goes to the owner by `exit_plan`.
@@ -2869,12 +2889,13 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         {
             return;
         }
-        if self.depth > 0 || unread || self.model.one_at_a_time() {
+        if !beside {
             return self.press_for_list(sink);
         }
         // One question at a time: a slow model is not asked again while it still answers.
         if self.standing.is_none() && planning::worth_asking(&self.todos) {
             self.pressing = Pressing::Asked(self.turns);
+            self.changes = 0;
             self.ask_how_it_stands();
         }
     }
@@ -6761,21 +6782,21 @@ mod tests {
     }
 
     /// A list the model leaves behind after the reminder is kept by Glut: it asks beside the run how the list stands,
-    /// every six steps, and neither the question nor the answer enters the conversation.
+    /// two steps after the reminder and then every six, and neither the question nor the answer enters the conversation.
     #[tokio::test]
     async fn a_list_left_behind_is_kept_by_a_question_beside_the_run() {
         let model = Worker::new(
-            26,
+            21,
             vec![
-                Ok(text("done: 1; now: 2")),
+                Ok(text("done: 1; begun: 2")),
                 Err(HarnessError::Transport("busy".into())),
-                Ok(text("Here is how it stands:\n**done: 1, 2; now: 3**")),
+                Ok(text("Here is how it stands:\n**done: 1, 2; begun: 3**")),
             ],
         );
         let events = worked(&three_items(), &model).await;
         assert_eq!(
             lists(&events),
-            [(12, "x>_".to_owned()), (24, "xx>".to_owned())],
+            [(8, "x>_".to_owned()), (20, "xx>".to_owned())],
             "a call that failed changes nothing, the next one comes six steps on"
         );
         assert_eq!(
@@ -6785,19 +6806,16 @@ mod tests {
         );
         let asked = model.asked.lock().unwrap();
         let seen = model.script.seen.lock().unwrap();
-        // What the thirteenth call sends but for the question at its end, the same tools: the provider's cache holds it.
+        // What the ninth call sends but for the question at its end, the same tools: the provider's cache holds it.
         let (question, tools) = &asked[0];
         let (last, before) = question.split_last().unwrap();
-        assert_eq!(before, &seen[12][..seen[12].len() - 1]);
+        assert_eq!(before, &seen[8][..seen[8].len() - 1]);
         assert_eq!(last.role, Role::Tool, "no prompt of its own");
-        let result = seen[12].last().unwrap().content.as_deref().unwrap();
+        let result = seen[8].last().unwrap().content.as_deref().unwrap();
         assert!(last.content.as_deref().unwrap().starts_with(result));
-        assert_eq!(tools, &model.script.offered.lock().unwrap()[12]);
+        assert_eq!(tools, &model.script.offered.lock().unwrap()[8]);
         let listed = question.last().unwrap().content.as_deref().unwrap();
-        assert!(
-            listed.contains("\n1. read (in progress)\n2. fix\n3. test\n"),
-            "{listed}"
-        );
+        assert!(listed.contains("\n1. read\n2. fix\n3. test\n"), "{listed}");
         assert!(
             asked[1]
                 .0
@@ -6806,21 +6824,68 @@ mod tests {
                 .content
                 .as_deref()
                 .unwrap()
-                .contains("\n1. read (done)\n2. fix (in progress)\n3. test\n"),
+                .contains("\n1. read (done)\n2. fix\n3. test\n"),
             "the next question starts from what the last one found"
         );
         for message in seen.iter().flatten() {
             let text = message.content.as_deref().unwrap_or_default();
             assert!(!text.contains(crate::planning::STANDING), "{text}");
-            assert!(!text.contains("now: 2"), "{text}");
+            assert!(!text.contains("begun: 2"), "{text}");
         }
+    }
+
+    /// Steps of `each` changes at once, as a model that bundles its work sends them.
+    fn bundles(steps: usize, each: usize) -> Vec<Result<Reply, HarnessError>> {
+        (0..steps)
+            .map(|step| {
+                let ids: Vec<(String, String)> = (0..each)
+                    .map(|at| {
+                        let path = format!(r#"{{"path":"{step}-{at}.rs"}}"#);
+                        (format!("b{step}-{at}"), path)
+                    })
+                    .collect();
+                let sent: Vec<(&str, &str, &str)> = ids
+                    .iter()
+                    .map(|(id, arguments)| (id.as_str(), "edit_file", arguments.as_str()))
+                    .collect();
+                Ok(calls(&sent))
+            })
+            .collect()
+    }
+
+    /// Seen in a session: thirty changes in eight steps, and the list stood still. Many changes ask at once, not the
+    /// steps they took; several items begun show as such.
+    #[tokio::test]
+    async fn many_changes_ask_how_the_list_stands_before_the_steps_do() {
+        let answers = ["done: ; begun: 1, 2", "done: 1; begun: 2, 3"];
+        let mut model = Worker::new(0, answers.map(|answer| Ok(text(answer))).into());
+        let play = |model: &mut Worker| {
+            let mut replies = bundles(4, 5);
+            replies.extend([Ok(text("done")), Ok(text("stopped"))]);
+            *model.script.replies.lock().unwrap() = replies;
+        };
+        play(&mut model);
+        let events = worked(&three_items(), &model).await;
+        assert_eq!(
+            lists(&events),
+            [(2, ">>_".to_owned()), (4, "x>>".to_owned())]
+        );
+        assert_eq!(nudges(&events), [NudgeKind::OpenItems], "nor reminded");
+
+        // One that answers a call at a time is not held up sooner for it.
+        let mut model = Worker::new(0, Vec::new());
+        model.alone = true;
+        play(&mut model);
+        let events = worked(&three_items(), &model).await;
+        assert!(model.asked.lock().unwrap().is_empty());
+        assert_eq!(nudges(&events), [NudgeKind::OpenItems]);
     }
 
     /// What the question beside the run used counts as the run's own; the last open item, once under way, is asked about
     /// no more, for nothing could come of it.
     #[tokio::test]
     async fn a_question_beside_the_run_counts_as_its_own_and_stops_at_the_last_item() {
-        let mut answer = text("done: 1, 2; now: 3");
+        let mut answer = text("done: 1, 2; begun: 3");
         answer.usage = crate::model::Usage {
             input_tokens: 1_000,
             cached_input_tokens: 900,
@@ -6829,7 +6894,7 @@ mod tests {
         let model = Worker::new(30, vec![Ok(answer)]);
         let events = worked(&three_items(), &model).await;
         assert_eq!(model.asked.lock().unwrap().len(), 1);
-        assert_eq!(lists(&events), [(12, "xx>".to_owned())]);
+        assert_eq!(lists(&events), [(8, "xx>".to_owned())]);
         let counted = events.iter().any(|event| {
             matches!(
                 event,
@@ -6932,7 +6997,7 @@ mod tests {
     /// The model wrote its list while Glut's question was still out: its own word is the newer one.
     #[tokio::test]
     async fn an_answer_older_than_the_models_own_list_changes_nothing() {
-        let mut model = Worker::new(12, vec![Ok(text("done: 1, 2; now: 3"))]);
+        let mut model = Worker::new(12, vec![Ok(text("done: 1, 2; begun: 3"))]);
         model.slow_until = 15;
         {
             let mut replies = model.script.replies.lock().unwrap();
@@ -6987,7 +7052,7 @@ mod tests {
             .map(|(at, _)| at)
             .collect();
         assert_eq!(reminded, [5], "at the sixth step's result");
-        // Asked beside the thirteenth step and the nineteenth, pressed before the twentieth call.
+        // Asked beside the ninth step and the fifteenth, pressed before the sixteenth call.
         let pressed = |at: usize| {
             seen[at]
                 .iter()
@@ -6996,12 +7061,12 @@ mod tests {
                 .filter(|text| text.starts_with("[glut] Call todo_write now"))
                 .count()
         };
-        assert_eq!(pressed(18), 0);
-        assert_eq!(pressed(19), 1);
-        // Right behind the nineteenth step's results, the last message the next call sees.
-        let last = seen[19].last().unwrap();
+        assert_eq!(pressed(14), 0);
+        assert_eq!(pressed(15), 1);
+        // Right behind the fifteenth step's results, the last message the next call sees.
+        let last = seen[15].last().unwrap();
         assert_eq!(last.role, Role::User);
-        assert_eq!(seen[19][seen[19].len() - 2].role, Role::Tool);
+        assert_eq!(seen[15][seen[15].len() - 2].role, Role::Tool);
         assert_eq!(pressed(32), 1, "once");
         assert_eq!(model.asked.lock().unwrap().len(), 2, "nor asked again");
     }

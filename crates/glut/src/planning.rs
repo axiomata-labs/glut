@@ -314,8 +314,9 @@ pub(crate) fn worth_asking(items: &[TodoItem]) -> bool {
 pub(crate) const STANDING: &str = "[glut] Stop here for one question; the next step waits until you answered. How does \
                                    your task list stand?";
 
-/// What Glut asks beside the run when the model leaves its list behind: which items are done by now, and which it is
-/// on. Numbers alone come back, so an answer changes where the items stand and never what they say.
+/// What Glut asks beside the run when the model leaves its list behind: which items are done by now, and which are
+/// begun. Numbers alone come back, so an answer changes where the items stand and never what they say. The list goes
+/// out without what it held to be under way: told so, a model only said it again (measured on a kept run).
 pub(crate) fn standing_question(items: &[TodoItem]) -> String {
     let listed: String = items
         .iter()
@@ -323,25 +324,26 @@ pub(crate) fn standing_question(items: &[TodoItem]) -> String {
         .map(|(at, item)| {
             let stands = match item.status {
                 TodoStatus::Done => " (done)",
-                TodoStatus::InProgress => " (in progress)",
-                TodoStatus::Pending => "",
+                TodoStatus::InProgress | TodoStatus::Pending => "",
             };
             format!("\n{}. {}{stands}", at + 1, item.text)
         })
         .collect();
     format!(
-        "{STANDING} The owner follows it live, and it has fallen behind.{listed}\n\nSay from what the conversation \
-         shows which items are done by now and which one you are on. An item is done only when nothing of it is left, \
-         its tests included. Your next message is the answer and nothing else, with no tool call: one line of numbers \
-         in this form\ndone: 1, 2; now: 3"
+        "{STANDING} The owner follows it live, and it has fallen behind.{listed}\n\nGo through the items one by one \
+         and look in the conversation for what you did about each since. An item is done when nothing of it is left, \
+         its tests included; begun when you changed something for it and are not through. Several can be begun at \
+         once. Your next message is the answer and nothing else, with no tool call: one line of numbers in this \
+         form\ndone: 1, 2; begun: 3, 5"
     )
 }
 
 /// `items` as the `answer` to [`standing_question`] says they stand; `None` when it cannot be read: no such line, or
-/// a number no item has. What was done stays done, one item at most is under way, and the last open one is never
-/// closed this way: that the work is over is the model's to say, or its run would end unasked about what is left.
+/// a number no item has. What was done stays done, every item begun is under way — a model that bundles its work is on
+/// several at once —, and the last open one is never closed this way: that the work is over is the model's to say, or
+/// its run would end unasked about what is left.
 pub(crate) fn as_it_stands(items: &[TodoItem], answer: &Message) -> Option<Vec<TodoItem>> {
-    let (done, now) = said_in_numbers(items, answer.content.as_deref().unwrap_or_default())
+    let (done, begun) = said_in_numbers(items, answer.content.as_deref().unwrap_or_default())
         .or_else(|| sent_as_a_list(items, answer))?;
     let mut stands = items.to_vec();
     for (at, item) in stands.iter_mut().enumerate() {
@@ -356,27 +358,30 @@ pub(crate) fn as_it_stands(items: &[TodoItem], answer: &Message) -> Option<Vec<T
         stands[last].status = TodoStatus::InProgress;
         return Some(stands);
     }
-    if let Some(now) = now
+    if begun
         .iter()
-        .find(|at| stands[**at].status != TodoStatus::Done)
+        .any(|at| stands[*at].status != TodoStatus::Done)
     {
-        for item in &mut stands {
-            if item.status == TodoStatus::InProgress {
-                item.status = TodoStatus::Pending;
+        for (at, item) in stands.iter_mut().enumerate() {
+            if item.status != TodoStatus::Done {
+                item.status = if begun.contains(&at) {
+                    TodoStatus::InProgress
+                } else {
+                    TodoStatus::Pending
+                };
             }
         }
-        stands[*now].status = TodoStatus::InProgress;
     }
     Some(stands)
 }
 
-/// The items done and the one under way by the last line of `text` that says so.
+/// The items done and the ones begun by the last line of `text` that says so.
 fn said_in_numbers(items: &[TodoItem], text: &str) -> Option<(Vec<usize>, Vec<usize>)> {
     text.lines().rev().find_map(|line| {
         let line = line.to_ascii_lowercase();
         let (_, after) = line.split_once("done:")?;
-        let (done, now) = after.split_once("now:")?;
-        Some((numbers(done, items.len())?, numbers(now, items.len())?))
+        let (done, begun) = after.split_once("begun:")?;
+        Some((numbers(done, items.len())?, numbers(begun, items.len())?))
     })
 }
 
@@ -672,31 +677,43 @@ mod tests {
         let is = |answer: &str, wanted: &[TodoStatus]| {
             assert_eq!(stands(answer), Some(list(wanted)), "{answer}");
         };
-        is("done: 1, 2; now: 3", &[Done, Done, InProgress, Pending]);
-        is("DONE: 1 2 NOW: 4.", &[Done, Done, Pending, InProgress]);
+        is("done: 1, 2; begun: 3", &[Done, Done, InProgress, Pending]);
+        is("DONE: 1 2 BEGUN: 4.", &[Done, Done, Pending, InProgress]);
         is(
-            "done: 1; now: 2\nNo:\n`done: 1, 3; now: 2`",
+            "done: 1; begun: 2\nNo:\n`done: 1, 3; begun: 2`",
             &[Done, InProgress, Done, Pending],
         );
+        // A model that bundles its work is on several at once, and one it has left is open again.
+        is(
+            "done: 1; begun: 2, 4",
+            &[Done, InProgress, Pending, InProgress],
+        );
+        is(
+            "done: ; begun: 3-4",
+            &[Done, Pending, InProgress, InProgress],
+        );
         // Done stays done, and a word that names nothing under way leaves what was.
-        is("done: none; now: 1", &[Done, InProgress, Pending, Pending]);
-        is("done: 1; now: -", &[Done, InProgress, Pending, Pending]);
-        is("done: 1, 2; now: none", &[Done, Done, Pending, Pending]);
+        is(
+            "done: none; begun: 1",
+            &[Done, InProgress, Pending, Pending],
+        );
+        is("done: 1; begun: -", &[Done, InProgress, Pending, Pending]);
+        is("done: 1, 2; begun: none", &[Done, Done, Pending, Pending]);
         // That everything is done is the model's to say with its list, or its run would end unasked.
         is(
-            "done: 1, 2, 3, 4; now: none",
+            "done: 1, 2, 3, 4; begun: none",
             &[Done, Done, Done, InProgress],
         );
-        is("done: 1-3; now: 4", &[Done, Done, Done, InProgress]);
-        is("done: 1 – 2; now: 3", &[Done, Done, InProgress, Pending]);
+        is("done: 1-3; begun: 4", &[Done, Done, Done, InProgress]);
+        is("done: 1 – 2; begun: 3", &[Done, Done, InProgress, Pending]);
         // No line, half of one, or an item there is none of: not read at all.
         for unread in [
             "",
             "I am on it",
             "done: 1, 2",
-            "done: 1, 9; now: 2",
-            "done: 1-9; now: 2",
-            "done: 0; now: 1",
+            "done: 1, 9; begun: 2",
+            "done: 1-9; begun: 2",
+            "done: 0; begun: 1",
         ] {
             assert_eq!(stands(unread), None, "{unread}");
         }
