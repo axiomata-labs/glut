@@ -905,6 +905,10 @@ pub struct Before {
     pub rules: Vec<String>,
     /// Whether the language servers serve the turn (T62: `/lsp`, else the settings).
     pub lsp: bool,
+    /// The session's budget (`/budget`), counted from its start.
+    pub budget: Option<crate::budget::Budget>,
+    /// What the session spent so far: its cost and its budgeted tokens from the start.
+    pub spent: crate::budget::Spent,
 }
 
 /// Runs one turn in the background: `prompt` after `conversation` on `engine`, every step to the screen, the end as
@@ -927,6 +931,8 @@ pub fn turn(
         steps,
         rules,
         lsp,
+        budget: session_budget,
+        spent,
     } = before;
     let kept = conversation.clone();
     let host = Arc::clone(&parts.host);
@@ -955,15 +961,15 @@ pub fn turn(
         config.diagnostics = lsp;
         config.todo_list = todos;
         config.max_turns = steps;
-        // A loop's round stops at what its loop may still spend, not only once it is over.
-        if let Some(left) = parts.loop_link.left() {
-            let budget = &mut config.budget;
-            if let Some(tokens) = left.tokens {
-                budget.max_tokens = Some(budget.max_tokens.map_or(tokens, |max| max.min(tokens)));
-            }
-            budget.max_usd = Some(budget.max_usd.map_or(left.usd, |max| max.min(left.usd)));
-            budget.prices = budget.prices.or(engine.prices);
-        }
+        // A loop's round stops at what its loop may still spend, not only once it is over; the session's own
+        // budget (`/budget`) counts from its start, so what is left of it goes in beside the owner's and the loop's.
+        crate::budget::tighten_run(
+            &mut config.budget,
+            session_budget,
+            spent,
+            parts.loop_link.left(),
+            engine.prices,
+        );
         // The whole texts of long results stay with the session (T54): a later turn reads them on, `/export full`
         // writes them out. A host that keeps them elsewhere (an Axiomata chat) has set its own folder already.
         if config.results.is_none() {

@@ -223,6 +223,23 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **`/plugins add <owner/repo>`** in the terminal fetches a plugin and shows its offer; the Plugins tab lists the tools
   each plugin offers the model.
 - **`glut schedule stop`**, `/schedule stop` and `s` in the Runs tab end a plan's run under way.
+- **`/copy` in the terminal** puts the model's last answer on the clipboard as Markdown, as it wrote it — never the
+  thinking, a tool's output or a note of Glut's; `/copy code` takes only its last code block, the fence lines off. A
+  fence may be `~~~`, more than three backticks or one indented in a list, and one never closed runs to the answer's
+  end. With no answer yet, or no code block in the last one, Glut says so and the clipboard stays as it was, and it
+  copies while a turn runs.
+- **`/budget` in the terminal** sets a limit for what a session may cost — `/budget 2` (or `$2`, `2.50`, `2,50`; a
+  comma before exactly three digits such as `0,500` is refused) in money, `/budget 500k` or `/budget 5M` in tokens on
+  a subscription or a model without a price, `/budget off` removes it. The limit counts the session's cost from its
+  start (the footer shows it beside the cost, `$0.84 / $2`); reached, Glut stops before the model's next call (the
+  last call may go a little over), says how much it was, answers a waiting request as unfinished and holds any other
+  message for the owner, and goes on after `/budget <more>` and ⏎; without a higher limit the next message stays in
+  the input. A limit set while a turn runs applies from the next message, and a turn the limit ended goes on with ⏎
+  even once the limit is raised or gone; a spent budget keeps the cache from being kept warm. The smallest of the
+  session's, a loop's and the owner's settings' holds; subagents, `/compact` and `/btw` count as far as they are in
+  the session's cost; the limit is kept with the session and survives `/resume`, also in Glut's window and in
+  an editor, while `/clear` and a fork from `/rewind` start without one. A loop, a helper or a background agent the
+  session starts gets what is left of the limit as its own.
 
 ### Changed
 

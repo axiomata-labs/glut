@@ -97,7 +97,7 @@ const fn command(
 }
 
 /// Every command, grouped by topic in [`Topic::ALL`]'s order, the most used first inside a topic.
-pub const COMMANDS: [Command; 72] = [
+pub const COMMANDS: [Command; 74] = [
     command(Topic::Session, "clear", "", "start a new session"),
     command(
         Topic::Session,
@@ -149,6 +149,18 @@ pub const COMMANDS: [Command; 72] = [
         "[md|html|jsonl|copy] [full] [path]",
         "write the session out to read or share: Markdown, one HTML file or JSON lines, into ~/.glut/exports or a \
          path; copy puts the Markdown on the clipboard; full adds the whole results and the system prompt",
+    ),
+    command(
+        Topic::Session,
+        "copy",
+        "[code]",
+        "put the last answer on the clipboard as Markdown, as the model wrote it — code: only its last code block",
+    ),
+    command(
+        Topic::Session,
+        "budget",
+        "[usd|tokens|off]",
+        "a limit for what this session may cost — /budget 2 or /budget 500k sets it, /budget off removes it",
     ),
     command(Topic::Session, "quit", "", "end the session"),
     command(Topic::Session, "exit", "", "end the session, as /quit does"),
@@ -806,10 +818,14 @@ pub enum Source {
 }
 
 /// The catalog's words for something to be given, never one to complete to: `[name]`, `[path]`, `[n]` …
-const PLACEHOLDERS: [&str; 13] = [
+const PLACEHOLDERS: [&str; 14] = [
     "name", "id", "path", "n", "level", "code", "text", "size", "command", "branch", "question",
-    "role", "provider",
+    "role", "provider", "usd",
 ];
+
+/// The words a command takes that the catalog writes as a placeholder for another one: `/copy`'s `code` is a language's
+/// code in `/language`, and a word of its own here.
+const LITERAL_WORDS: [(&str, &[&str]); 1] = [("copy", &["code"])];
 
 /// Where the values for the argument after `before` come from, for command `name`.
 fn source(name: &str, before: &[&str]) -> Option<Source> {
@@ -980,6 +996,15 @@ pub fn offer(text: &str, values: impl Fn(Source) -> Vec<String>, empty_too: bool
     if let Some(source) = source(name, &before) {
         words.extend(values(source));
     }
+    // A word of the command's own that the catalog's placeholders hold as another command's placeholder.
+    words.extend(
+        LITERAL_WORDS
+            .iter()
+            .filter(|(command, _)| *command == name)
+            .flat_map(|(_, words)| words.iter())
+            .filter(|word| !before.contains(*word))
+            .map(|word| (*word).to_owned()),
+    );
     let begun = start.to_lowercase();
     let mut seen = std::collections::HashSet::new();
     words.retain(|word| {
@@ -1232,6 +1257,23 @@ mod tests {
     }
 
     #[test]
+    fn copy_offers_the_code_word_a_languages_placeholder_holds() {
+        assert_eq!(ghost("/copy ", known).as_deref(), Some("[code]"));
+        assert_eq!(
+            completion("/copy co", known),
+            Some(("co".to_owned(), "code".to_owned())),
+            "code is the word, not a placeholder it gives"
+        );
+        assert_eq!(
+            offer("/copy ", known, true).unwrap().words,
+            ["code"],
+            "⇥ after the command offers it"
+        );
+        assert_eq!(ghost("/copy code", known), None, "the word is whole");
+        assert_eq!(ghost("/copy x", known), None);
+    }
+
+    #[test]
     fn every_word_in_the_catalogs_arguments_is_a_placeholder_or_a_word_to_complete_to() {
         // A new placeholder (`[mode]`) missing from PLACEHOLDERS would be offered as the word "mode": named here, a
         // change of the catalog has to say which it is.
@@ -1406,6 +1448,7 @@ mod tests {
             [
                 "clear",
                 "compact",
+                "copy",
                 "context",
                 "close",
                 "classifier",

@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use glut::Message;
 use serde::{Deserialize, Serialize};
 
+use crate::budget::Spent;
 use crate::held::{By, Held};
 use crate::marks::Marks;
 use crate::projects;
@@ -45,6 +46,12 @@ pub struct Session {
     pub model: String,
     #[serde(default)]
     pub cost: Option<f64>,
+    /// The session's budget (`/budget`), kept with it and back after `/resume`; `/clear` starts without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::Budget>,
+    /// Budgeted tokens the session used from its start, for a token budget continued after `/resume`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_tokens: Option<u64>,
     pub conversation: Vec<Message>,
     /// Where each of the owner's messages began, for rewinding to before it (T11, TUI4a).
     #[serde(default)]
@@ -123,12 +130,31 @@ impl Session {
             provider: provider.to_owned(),
             model: model.to_owned(),
             cost: None,
+            budget: None,
+            used_tokens: None,
             conversation: Vec::new(),
             marks: Vec::new(),
             parent: None,
             todos: Vec::new(),
             window: None,
             branch_files: None,
+        }
+    }
+
+    /// What the session spent so far, as its budget counts it.
+    pub fn spent(&self) -> Spent {
+        Spent {
+            usd: self.cost,
+            tokens: self.used_tokens.unwrap_or(0),
+        }
+    }
+
+    /// Counts `usage` to what the session spent: its tokens, and its money where the model's prices are known.
+    pub fn spend(&mut self, usage: &glut::Usage, prices: Option<glut::Prices>) {
+        let tokens = self.used_tokens.get_or_insert(0);
+        *tokens = tokens.saturating_add(usage.budgeted_tokens());
+        if let Some(prices) = prices {
+            *self.cost.get_or_insert(0.0) += prices.cost_usd(usage);
         }
     }
 
@@ -486,6 +512,77 @@ mod tests {
             assert!(!own.path.exists());
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_kept_session_carries_its_budget_and_an_older_file_without_one_still_loads() {
+        let home = home();
+        // A session saved before `/budget` existed has neither `budget` nor `usedTokens` in its file.
+        let mut session = Session::new(Path::new("/w"), "p", "m");
+        session.conversation = vec![glut::Message::user("hello")];
+        let mut old = serde_json::to_value(&session).unwrap();
+        assert!(old.get("budget").is_none() && old.get("usedTokens").is_none());
+        old.as_object_mut().unwrap().remove("budget");
+        old.as_object_mut().unwrap().remove("usedTokens");
+        let dir = Session::dir(&home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{}.json", session.id)),
+            serde_json::to_string(&old).unwrap(),
+        )
+        .unwrap();
+        let loaded = Session::load(&home, &session.id).unwrap();
+        assert_eq!(loaded.budget, None);
+        assert_eq!(loaded.used_tokens, None);
+
+        // A session with a limit keeps it, and its used tokens, as `/resume` reads them again.
+        session.budget = Some(crate::budget::Budget::Usd(2.5));
+        session.used_tokens = Some(120_000);
+        session.save(&home).unwrap();
+        let kept = Session::load(&home, &session.id).unwrap();
+        assert_eq!(kept.budget, Some(crate::budget::Budget::Usd(2.5)));
+        assert_eq!(kept.used_tokens, Some(120_000));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn what_a_session_spends_counts_against_its_budget_and_the_rest_is_what_is_left() {
+        use crate::budget::Budget;
+        let mut session = Session::new(Path::new("/w"), "p", "m");
+        let usage = glut::Usage {
+            input_tokens: 1_000_000,
+            cached_input_tokens: 400_000,
+            output_tokens: 100_000,
+        };
+        session.spend(&usage, None);
+        assert_eq!(
+            (session.spent().usd, session.spent().tokens),
+            (None, 700_000),
+            "a plan's use: tokens alone, cache reads left out"
+        );
+        let prices = glut::Prices {
+            input_per_m: 1.0,
+            output_per_m: 2.0,
+            cached_input_per_m: Some(0.0),
+        };
+        session.spend(&usage, Some(prices));
+        assert_eq!(session.spent().tokens, 1_400_000);
+        let Budget::Usd(left) = Budget::Usd(2.0).left(session.spent()) else {
+            panic!("money stays money");
+        };
+        assert!((left - 1.2).abs() < 1e-9, "{left}");
+        assert_eq!(
+            Budget::Tokens(2_000_000).left(session.spent()),
+            Budget::Tokens(600_000)
+        );
+        // Never less than nothing: such a limit is reached before the first call.
+        let none = Budget::Tokens(5).left(session.spent());
+        assert_eq!(none, Budget::Tokens(0));
+        assert!(crate::budget::reached(
+            none,
+            crate::budget::Spent::default(),
+            false
+        ));
     }
 
     #[test]

@@ -656,6 +656,8 @@ struct Building {
     arena: Option<usize>,
     /// What the owner had it begin with, in the background.
     task: Option<String>,
+    /// The limit it may spend (`/budget`): what is left of the session's that starts it, as its cost stands apart.
+    budget: Option<glut_app::budget::Budget>,
     reports: mpsc::UnboundedSender<Report>,
 }
 
@@ -1309,8 +1311,10 @@ impl Panes {
         self.next_id += 1;
         let (reports, inlet) = mpsc::unbounded_channel();
         forward(id, inlet, self.reports.clone());
+        let budget = self.list[self.at(helper.queued.lead)].app.budget_left();
         let asked = &helper.queued.asked;
         self.building = Some(Building {
+            budget,
             id,
             number,
             resume: false,
@@ -2176,7 +2180,12 @@ impl Panes {
         app.tell(tr!(pane_starts, n = number));
         let (reports, inlet) = mpsc::unbounded_channel();
         forward(id, inlet, self.reports.clone());
+        // A pane the owner splits off is a session of its own; an agent in the background works for this one.
+        let budget = background
+            .as_ref()
+            .and_then(|_| self.list[self.active].app.budget_left());
         self.building = Some(Building {
+            budget,
             id,
             number,
             resume,
@@ -2285,6 +2294,7 @@ impl Panes {
         app.disguise = disguise;
         // A worktree's pane belongs to the window's project (T44): `/projects` there marks and leaves that one.
         app.project = self.cwd.clone();
+        app.session.budget = building.budget;
         if let Some(helper) = &self.helper_building
             && helper.id == building.id
         {
@@ -2907,6 +2917,7 @@ impl Panes {
         let (reports, inlet) = mpsc::unbounded_channel();
         forward(id, inlet, self.reports.clone());
         self.building = Some(Building {
+            budget: self.list[from].app.budget_left(),
             id,
             number,
             resume: false,
@@ -4440,6 +4451,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 2,
             number: 2,
@@ -4546,6 +4558,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 2,
             number: 2,
@@ -4610,6 +4623,7 @@ mod tests {
     fn add(panes: &mut Panes, number: u8) {
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: u64::from(number),
             number,
@@ -4697,6 +4711,7 @@ mod tests {
         // it is not.
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 3,
             number: 3,
@@ -5091,6 +5106,7 @@ mod tests {
         press(&mut panes, KeyCode::Char('0'), KeyModifiers::NONE);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 7,
             number: 2,
@@ -5121,6 +5137,7 @@ mod tests {
         panes.active().input.insert_text("half a thought");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 2,
             number: 2,
@@ -6110,6 +6127,7 @@ mod tests {
         assert_eq!(launch.gate.mode, Some(Mode::AcceptEdits), "its lead's");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 9,
             number: 3,
@@ -6203,6 +6221,7 @@ mod tests {
             let id = panes.next_id;
             panes.next_id += 1;
             panes.building = Some(Building {
+                budget: None,
                 looping: None,
                 id,
                 number: 3,
@@ -6832,6 +6851,7 @@ mod tests {
         for n in 2..=BACKGROUND_ASKED {
             let (sender, _) = mpsc::unbounded_channel();
             panes.building = Some(Building {
+                budget: None,
                 looping: None,
                 id: 10 + n as u64,
                 number: 10 + n as u8,
@@ -6898,6 +6918,7 @@ mod tests {
         let (mut panes, _inlets) = with_background("critic");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 3,
             number: 3,
@@ -6960,6 +6981,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: Some((asked, Vec::new())),
             id: 2,
             number: 2,
@@ -7221,6 +7243,53 @@ mod tests {
         assert!(notes(&panes.list[0].app).last().unwrap().contains("/loop"));
     }
 
+    /// Their cost stands in sessions of their own: without a limit of theirs, a session's budget would end at the first
+    /// loop or helper it starts.
+    #[tokio::test]
+    async fn what_a_session_starts_may_spend_what_is_left_of_its_budget() {
+        use glut_app::budget::Budget;
+        let host = Arc::new(crate::Standalone) as Arc<dyn Host>;
+        let started = |request: Request| {
+            let (mut panes, _inlets) = with_background("critic");
+            let app = &mut panes.list[0].app;
+            app.session.budget = Some(Budget::Usd(2.0));
+            app.cost = Some(0.5);
+            app.pane_request = Some(request);
+            panes.settle(&host);
+            let building = panes.building.as_ref().expect("one is being built");
+            assert!(building.background.is_some());
+            building.budget
+        };
+        let looping = crate::looping::Asked {
+            every: Duration::from_secs(600),
+            fresh: false,
+            role: None,
+            notify: false,
+            task: "check the build".into(),
+        };
+        assert_eq!(started(Request::LoopStart(looping)), Some(Budget::Usd(1.5)));
+
+        let (mut panes, _inlets) = with_background("critic");
+        let (sender, _) = mpsc::unbounded_channel();
+        panes.building = Some(Building {
+            budget: Some(Budget::Usd(1.5)),
+            looping: None,
+            id: 9,
+            number: 3,
+            resume: false,
+            tree: None,
+            role: None,
+            background: Some("docs".into()),
+            restore: None,
+            reports: sender,
+            arena: None,
+            task: None,
+        });
+        panes.on_built(Ok(session::for_tests()));
+        let built = panes.list.iter().find(|pane| pane.id == 9).unwrap();
+        assert_eq!(built.app.session.budget, Some(Budget::Usd(1.5)));
+    }
+
     #[tokio::test]
     async fn a_background_agent_ends_by_its_name_and_the_keys_stay() {
         let host = Arc::new(crate::Standalone) as Arc<dyn Host>;
@@ -7242,6 +7311,7 @@ mod tests {
         let (mut panes, _inlets) = split();
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 3,
             number: 3,
@@ -7283,6 +7353,7 @@ mod tests {
         panes.cwd = dir.clone();
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 3,
             number: 3,
@@ -7297,6 +7368,7 @@ mod tests {
         });
         panes.on_built(Ok(session::for_tests()));
         panes.building = Some(Building {
+            budget: None,
             looping: None,
             id: 4,
             number: 4,
@@ -7331,6 +7403,7 @@ mod tests {
             let kept = back.restoring.as_ref().unwrap().layout.panes[at].clone();
             back.restoring.as_mut().unwrap().building = Some(at);
             back.building = Some(Building {
+                budget: None,
                 looping: None,
                 id: next_id,
                 number: u8::try_from(at + 1).unwrap(),

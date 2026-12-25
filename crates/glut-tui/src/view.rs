@@ -1969,7 +1969,13 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
     if let Some(rate) = rate {
         segments.push(Segment::hued(rate, theme::c().code, 2));
     }
-    if let Some(cost) = app.cost {
+    // `/budget`: the session's limit beside the cost it counts — `0.84 $ / 2 $`, or tokens on a subscription.
+    let budget = app.session.budget;
+    let budget_replaces_cost =
+        matches!(budget, Some(glut_app::budget::Budget::Usd(_))) && app.budget_footer().is_some();
+    if let Some(text) = app.budget_footer().filter(|_| budget_replaces_cost) {
+        segments.push(Segment::hued(text, theme::c().code, 2));
+    } else if let Some(cost) = app.cost {
         segments.push(Segment::hued(glut::lang::usd(cost, 4), theme::c().code, 2));
     } else if let Some(known) = app.engine.plan {
         // A subscription's use is the plan's (PV4): its name where money would stand.
@@ -1978,6 +1984,9 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
             theme::c().code,
             2,
         ));
+    }
+    if let Some(text) = app.budget_footer().filter(|_| !budget_replaces_cost) {
+        segments.push(Segment::hued(text, theme::c().code, 2));
     }
     // A switch kept for the turn's end (T73b).
     if let Some(after) = &app.switch_after {

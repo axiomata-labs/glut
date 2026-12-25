@@ -61,6 +61,16 @@ pub const TEXTS: Texts = Texts {
              ou num caminho; copy põe o Markdown na área de transferência; full inclui os resultados inteiros e o \
              prompt do sistema",
         ),
+        (
+            "copy",
+            "pôr a última resposta na área de transferência como Markdown, tal como o modelo a escreveu — code: só o \
+             último bloco de código",
+        ),
+        (
+            "budget",
+            "um limite para o que esta sessão pode custar — /budget 2 ou /budget 500k define um, /budget off \
+             tira-o",
+        ),
         ("quit", "encerrar a sessão"),
         ("exit", "encerrar a sessão, como /quit"),
         (
@@ -505,6 +515,8 @@ pub const TEXTS: Texts = Texts {
         ("compact", "resumir a conversa"),
         ("handoff", "passar o trabalho a outra sessão"),
         ("export", "guardar a sessão num ficheiro"),
+        ("copy", "copiar a última resposta"),
+        ("budget", "um limite para esta sessão"),
         ("quit", "terminar a sessão"),
         ("exit", "terminar a sessão"),
         ("model", "escolher um modelo"),
@@ -999,6 +1011,18 @@ pub const TEXTS: Texts = Texts {
     steps_now: "um turno dá no máximo {n} passos — /maxsteps <n> muda isso",
     steps_set: "um turno dá a partir de agora no máximo {n} passos",
     steps_bad: "/maxsteps recebe um número de 1 a {most}",
+    budget_now: "orçamento: {used} de {limit} gasto — /budget <mais> aumenta, /budget off tira",
+    budget_none: "sem orçamento para esta sessão — /budget 2 ou /budget 500k define um, /budget off tira-o",
+    budget_set: "o orçamento da sessão é {limit}",
+    budget_next_message: "vale a partir da próxima mensagem",
+    budget_removed: "o orçamento da sessão está desligado",
+    budget_bad: "/budget recebe um valor como 2, $2, 2.50, 500k ou 5M, ou off",
+    budget_no_money: "aqui o dinheiro não é contado (um plano ou um modelo sem preços conhecidos) — /budget 500k ou \
+                      /budget 5M define um limite de tokens",
+    budget_uncounted_limit: "o orçamento da sessão é {limit} — aqui o dinheiro não é contado; /budget 500k ou /budget \
+                             5M define um limite de tokens",
+    budget_spent: "o orçamento da sessão de {limit} acabou — /budget <mais>, depois ⏎ continua de onde parou",
+    budget_stopped_old: "o turno parou no antigo limite de {limit} — ⏎ continua de onde parou",
     update_now: "procurar uma vez por dia um Glut mais novo: {state} — /update on ou off",
     update_on: "O Glut procura uma vez por dia em glut-ai.com uma versão mais nova, e de onde vêm os teus plugins as \
                 deles, e mostra-as no rodapé",
@@ -2278,6 +2302,10 @@ usos e renomeações",
     export_empty: "ainda nada para exportar: o primeiro turno não terminou",
     export_exists: "{path} já existe — indique outro arquivo",
     export_unknown: "nenhuma sessão, execução ou arquivo {what}",
+    copy_no_answer: "ainda nada para copiar: o modelo não respondeu",
+    copy_no_code: "a última resposta não tem nenhum bloco de código",
+    copy_usage: "/copy recebe nada ou code: nada põe a última resposta na área de transferência como Markdown, code só \
+                 o último bloco de código",
     paths_title: "{folder} — ⇥ completa, ⏎ escolhe, esc fecha",
     paths_more: "… mais {n}, continue digitando",
     found_more: "+{count} mais",

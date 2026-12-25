@@ -69,4 +69,106 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_budget_page_shows_the_footer_as_glut_writes_it() {
+        for lang in Lang::ALL {
+            glut::lang::set_for_thread(Some(lang));
+            let shown = format!("{} / {}", glut::lang::usd(0.84, 2), glut::lang::usd(2.0, 0));
+            // Glut's no-break space reads as the manual's ordinary space.
+            let shown = shown.replace('\u{a0}', " ");
+            let text = page_in(lang, "budget");
+            assert!(
+                text.contains(&format!("`{shown}`")),
+                "{}: {shown}",
+                lang.code()
+            );
+        }
+        glut::lang::set_for_thread(None);
+    }
+
+    #[test]
+    fn the_budget_page_names_more_and_speaks_to_the_reader_in_each_language() {
+        let pages = [
+            (
+                Lang::En,
+                "<more>",
+                "your settings",
+                "A fork",
+                "next message",
+            ),
+            (
+                Lang::De,
+                "<mehr>",
+                "deinen Einstellungen",
+                "Abzweigung",
+                "nächsten Nachricht",
+            ),
+            (
+                Lang::Fr,
+                "<plus>",
+                "tes réglages",
+                "bifurcation",
+                "message suivant",
+            ),
+            (
+                Lang::It,
+                "<più>",
+                "tue impostazioni",
+                "diramazione",
+                "messaggio successivo",
+            ),
+            (
+                Lang::Es,
+                "<más>",
+                "tus ajustes",
+                "bifurcación",
+                "siguiente mensaje",
+            ),
+            (Lang::Zh, "<更多>", "你的设置", "分叉", "下一条消息"),
+            (
+                Lang::Ja,
+                "<もっと>",
+                "あなたの設定",
+                "分岐",
+                "次のメッセージ",
+            ),
+            (
+                Lang::Pt,
+                "<mais>",
+                "tuas definições",
+                "ramificação",
+                "próxima mensagem",
+            ),
+        ];
+        for (lang, more, settings, fork, next) in pages {
+            let text = page_in(lang, "budget");
+            assert!(
+                text.contains(&format!("/budget {more}")),
+                "{}: {more}",
+                lang.code()
+            );
+            assert!(text.contains(settings), "{}: {settings}", lang.code());
+            assert!(text.contains(fork), "{}: {fork}", lang.code());
+            assert!(text.contains(next), "{}: {next}", lang.code());
+            if lang != Lang::En {
+                assert!(
+                    !text.contains("/budget <more>"),
+                    "{} still says <more>",
+                    lang.code()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_copy_page_uses_the_words_its_language_keeps() {
+        let it = page_in(Lang::It, "copy");
+        assert!(it.contains("strumento") && !it.contains("attrezzo"));
+        let pt = page_in(Lang::Pt, "copy");
+        assert!(pt.contains("do Glut") && pt.contains("o Glut"));
+        assert!(!pt.contains("da Glut") && !pt.contains("a Glut"));
+        let de = page_in(Lang::De, "copy");
+        assert!(de.contains("die ihn einrahmen") && !de.contains("mit den Zäunen"));
+    }
 }

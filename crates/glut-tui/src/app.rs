@@ -319,6 +319,8 @@ pub struct App {
     pub form: Option<crate::form::OpenForm>,
     pub usage: Usage,
     pub cost: Option<f64>,
+    /// Budgeted tokens the opened session already used before this screen began (from its file).
+    tokens_base: u64,
     /// The prices of the subagents on a model of their own (T37a), by their `task` call: what their calls cost.
     sub_prices: std::collections::HashMap<String, glut::config::Prices>,
     /// The prompt tokens of the last model call: how full the window is.
@@ -350,6 +352,9 @@ pub struct App {
     /// The last turn ended at the step limit (T73b), or Glut ended it for a model repeating itself (T88): ⏎ on the
     /// empty input goes on.
     go_on: bool,
+    /// The session's limit when the turn under way began (`/budget`): a turn it ended goes on with ⏎, even once the
+    /// limit is raised or gone.
+    turn_budget: Option<glut_app::budget::Budget>,
     /// The host a router last named for the answers (T88): a change is said in the transcript.
     served: Option<String>,
     /// The turn running now was ended by Glut for a model repeating itself (T88): its ⏎ goes on.
@@ -672,6 +677,7 @@ impl App {
             form: None,
             usage: Usage::default(),
             cost: None,
+            tokens_base: 0,
             sub_prices: std::collections::HashMap::new(),
             context_used: 0,
             scroll: 0,
@@ -687,6 +693,7 @@ impl App {
             key_answer: None,
             key_switch: None,
             go_on: false,
+            turn_budget: None,
             served: None,
             repeat_ended: false,
             switch_after: None,
@@ -816,6 +823,7 @@ impl App {
         self.session.provider.clone_from(&self.engine.provider);
         self.engine.model_name().clone_into(&mut self.session.model);
         self.session.cost = self.cost;
+        self.session.used_tokens = Some(self.budget_spent_now().tokens);
         self.parts.host.kept(&self.conversation);
         if !self.parts.keep_sessions {
             return;
@@ -830,6 +838,14 @@ impl App {
         if let Err(reason) = self.session.save(&self.parts.home) {
             self.transcript
                 .note(tr!(session_unkept, reason = reason), Tone::Fault);
+        }
+    }
+
+    /// Keeps what a paid call beside the turns used, or a session opened again would be allowed it once more. While a
+    /// turn holds the conversation, its end keeps it.
+    fn keep_spent(&mut self) {
+        if !self.working() {
+            self.keep();
         }
     }
 
@@ -858,7 +874,10 @@ impl App {
         // A host that keeps its sessions itself has no file another Glut could open.
         let copied = self.parts.keep_sessions && !self.hold_session(&session.id);
         if copied {
+            // The copy costs from nothing, so what is left of the limit is its limit.
+            let left = session.budget.map(|limit| limit.left(session.spent()));
             session = session.copy();
+            session.budget = left;
             self.hold_session(&session.id);
         }
         self.forget_warm();
@@ -898,6 +917,7 @@ impl App {
         self.plan = crate::plan::Plan::of_kept(&session.conversation);
         self.cost = session.cost;
         self.usage = Usage::default();
+        self.tokens_base = session.used_tokens.unwrap_or(0);
         self.meter = crate::meter::Meter::default();
         self.review = crate::review::Review::default();
         self.context_used = 0;
@@ -1149,6 +1169,38 @@ impl App {
             Ok(said) => self.tell(said),
             Err(reason) => self.transcript.note(reason, Tone::Fault),
         }
+    }
+
+    /// `/copy`: the last answer onto the clipboard as Markdown, as the model wrote it — or, with `code`, only its
+    /// last code block, the fence lines taken off. Never the thinking, a tool's output or a note of Glut's, and
+    /// nothing of it goes into the conversation.
+    fn copy_command(&mut self, rest: &str) {
+        let Some(answer) = self.last_answer() else {
+            return self.transcript.note(tr!(copy_no_answer), Tone::Quiet);
+        };
+        let text = match rest {
+            "" => answer,
+            "code" => match glut_app::markdown::last_code_block(&answer) {
+                Some(code) => code,
+                None => return self.transcript.note(tr!(copy_no_code), Tone::Quiet),
+            },
+            _ => return self.transcript.note(tr!(copy_usage), Tone::Fault),
+        };
+        self.copy_text(&text);
+    }
+
+    /// The model's last answer, as it wrote it: the stream's last block that is one and holds anything.
+    fn last_answer(&self) -> Option<String> {
+        self.transcript
+            .blocks
+            .iter()
+            .rev()
+            .find_map(|block| match &block.kind {
+                crate::transcript::Kind::Answer { text, .. } if !text.trim().is_empty() => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
     }
 
     /// What an export became, said where it stays.
@@ -1443,7 +1495,10 @@ impl App {
             return self.transcript.note(reason, Tone::Fault);
         }
         if fresh {
+            // The owner's limit is the loop's, not one round's: a new conversation goes on in what is left of it.
+            let left = self.budget_left();
             self.command("clear");
+            self.session.budget = left;
         }
         match task.strip_prefix('/') {
             Some(command) => self.command(command),
@@ -1454,6 +1509,16 @@ impl App {
     /// What follows a turn that ended (`answered`: it ended answered): the host's first message after a resume, else
     /// another model's waiting message, else the next queued one.
     fn after_turn(&mut self, answered: bool) {
+        // A session at its budget (`/budget`) sends nothing more until the owner raises it: like a turn that did not
+        // answer, an asker of a request hears so and the rest waits for the owner, shown; the host's first message
+        // stays for when the limit lets it go.
+        if self.budget_reached() {
+            let steps = self.mail.after_turn(false, &Sender::of(&self.parts));
+            for step in steps {
+                self.step(step);
+            }
+            return;
+        }
         // The host's first message follows a cut-off turn however it ended — unless that turn had it already: a
         // session nobody watches must not stand idle with its work unsent.
         if let Some(first) = self.after_resume.take()
@@ -1545,6 +1610,104 @@ impl App {
     /// Whether Glut asks the model once to go on (T73): what `/nudge` kept, else the owner's settings.
     fn nudges(&self) -> bool {
         crate::said::nudges(&self.parts)
+    }
+
+    /// What the session spent so far for its budget: its cost from the start and its budgeted tokens.
+    pub fn budget_spent_now(&self) -> glut_app::budget::Spent {
+        glut_app::budget::Spent {
+            usd: self.cost,
+            tokens: self
+                .tokens_base
+                .saturating_add(self.usage.budgeted_tokens()),
+        }
+    }
+
+    /// What is left of the session's budget: the limit of a helper or a background agent it starts, whose cost stands
+    /// in a session of its own.
+    pub fn budget_left(&self) -> Option<glut_app::budget::Budget> {
+        let spent = self.budget_spent_now();
+        self.session.budget.map(|limit| limit.left(spent))
+    }
+
+    /// Whether this model's prices are known, so money counts here.
+    pub fn budget_priced(&self) -> bool {
+        self.engine.plan.is_none() && self.engine.prices.is_some()
+    }
+
+    /// Whether the session's budget (`/budget`) is reached.
+    pub fn budget_reached(&self) -> bool {
+        self.session.budget.is_some_and(|limit| {
+            glut_app::budget::reached(limit, self.budget_spent_now(), self.budget_priced())
+        })
+    }
+
+    /// The budget as the footer shows it: what is spent of the session's limit; `None` without a limit, or for money
+    /// where this model's prices are unknown.
+    pub fn budget_footer(&self) -> Option<String> {
+        let limit = self.session.budget?;
+        glut_app::budget::shown(limit, self.budget_spent_now(), self.budget_priced())
+    }
+
+    /// Stops a paid call or message when the session's budget is reached, saying so; `true` when it stopped.
+    fn budget_stops(&mut self) -> bool {
+        let Some(limit) = self.session.budget else {
+            return false;
+        };
+        if !glut_app::budget::reached(limit, self.budget_spent_now(), self.budget_priced()) {
+            return false;
+        }
+        self.transcript.note(
+            tr!(budget_spent, limit = limit.shown()).to_string(),
+            Tone::Heed,
+        );
+        true
+    }
+
+    /// `/budget` (limit for this session): alone the limit and what of it is spent, `<usd|tokens>` sets one, `off`
+    /// removes it.
+    fn budget_command(&mut self, rest: &str) {
+        let priced = self.budget_priced();
+        let spent = self.budget_spent_now();
+        match glut_app::budget::parse(rest, priced) {
+            Ok(glut_app::budget::Action::Show) => {
+                let said = match self.session.budget {
+                    None => tr!(budget_none).to_string(),
+                    Some(limit) => match glut_app::budget::now(limit, spent, priced) {
+                        Some((used, limit)) => {
+                            tr!(budget_now, used = used, limit = limit).to_string()
+                        }
+                        None => tr!(budget_uncounted_limit, limit = limit.shown()).to_string(),
+                    },
+                };
+                self.tell(said);
+            }
+            Ok(glut_app::budget::Action::Set(limit)) => {
+                self.session.budget = Some(limit);
+                if !self.working() {
+                    self.keep();
+                }
+                let mut said = tr!(budget_set, limit = limit.shown()).to_string();
+                if self.working() {
+                    said.push_str(&format!(" ({})", tr!(budget_next_message)));
+                }
+                self.say(said);
+            }
+            Ok(glut_app::budget::Action::Off) => {
+                self.session.budget = None;
+                if !self.working() {
+                    self.keep();
+                }
+                self.say(tr!(budget_removed).to_string());
+            }
+            Err(glut_app::budget::Bad::Usage) => {
+                self.transcript
+                    .note(tr!(budget_bad).to_string(), Tone::Fault);
+            }
+            Err(glut_app::budget::Bad::NoMoney) => {
+                self.transcript
+                    .note(tr!(budget_no_money).to_string(), Tone::Fault);
+            }
+        }
     }
 
     /// A quiet line in the stream that stays, where a toast would pass: what happened to a pane (T36a).
@@ -1665,6 +1828,7 @@ impl App {
         let cancel = Cancel::new();
         self.running = Some(cancel.clone());
         self.busy = Some(Busy::Turn);
+        self.turn_budget = self.session.budget;
         // T75: the live line starts empty — not with the last turn's tokens and tool until this run's `Started`.
         self.live = crate::live::Live::default();
         let inbox = glut::Inbox::default();
@@ -1693,6 +1857,8 @@ impl App {
                 steps: self.steps_now(),
                 rules: self.rules.clone(),
                 lsp: crate::said::lsp_on(&self.parts),
+                budget: self.session.budget,
+                spent: self.budget_spent_now(),
             },
             session::TurnInput::Message(prompt, images),
             cancel,
@@ -1707,6 +1873,8 @@ impl App {
         if self.working() {
             return;
         }
+        // At a spent budget too: the run ends before its first call then, its conversation back, and ⏎ goes on once
+        // the limit is higher.
         self.go_on = false;
         // A run taken up again answers no request: none started it.
         self.mail.answering = None;
@@ -1717,6 +1885,7 @@ impl App {
         let cancel = Cancel::new();
         self.running = Some(cancel.clone());
         self.busy = Some(Busy::Turn);
+        self.turn_budget = self.session.budget;
         // T75: the live line starts empty — not with the last turn's tokens and tool until this run's `Started`.
         self.live = crate::live::Live::default();
         let inbox = glut::Inbox::default();
@@ -1733,6 +1902,8 @@ impl App {
                 steps: self.steps_now(),
                 rules: self.rules.clone(),
                 lsp: crate::said::lsp_on(&self.parts),
+                budget: self.session.budget,
+                spent: self.budget_spent_now(),
             },
             session::TurnInput::Resume(run),
             cancel,
@@ -1784,6 +1955,10 @@ impl App {
         {
             return self.summary_ahead(ahead.conversation, ahead.base);
         }
+        // A paid call, before a message the budget (`/budget`) holds back anyway.
+        if self.budget_reached() {
+            return;
+        }
         self.prepared_for = Some(length);
         let keep = glut::compact::KEEP_RECENT_TOKENS.min(from / 2);
         let abort = session::prepare(
@@ -1822,7 +1997,7 @@ impl App {
             || preparing.made.base != base
             || !preparing.made.fits(&self.session.id, &self.conversation)
         {
-            return;
+            return self.keep_spent();
         }
         self.summary_ahead(compacted.conversation, base);
     }
@@ -2206,8 +2381,16 @@ impl App {
                 // Ended by Glut at its limit or for a model repeating itself (T88): the owner's ⏎ is the word to go
                 // on. Never after the refusal ledger's end — those calls were the owner's or the sandbox's no.
                 let repeated = std::mem::take(&mut self.repeat_ended);
+                let spent = self.budget_spent_now();
+                let priced = self.budget_priced();
+                let turn_budget = self.turn_budget;
+                let budget_hit = outcome.reason == FinishReason::Budget
+                    && (self.budget_reached()
+                        || turn_budget
+                            .is_some_and(|limit| glut_app::budget::reached(limit, spent, priced)));
                 self.go_on = outcome.reason == FinishReason::MaxTurns
-                    || outcome.reason == FinishReason::Refused && repeated;
+                    || outcome.reason == FinishReason::Refused && repeated
+                    || budget_hit;
                 match outcome.reason {
                     FinishReason::Answered => {}
                     FinishReason::Cancelled => self.transcript.note(tr!(stopped), Tone::Quiet),
@@ -2219,6 +2402,19 @@ impl App {
                         tr!(turn_ended_go_on, reason = reason(FinishReason::Refused)),
                         Tone::Fault,
                     ),
+                    FinishReason::Budget if budget_hit && self.budget_reached() => {
+                        let limit = self
+                            .session
+                            .budget
+                            .map_or_else(String::new, |limit| limit.shown());
+                        self.transcript
+                            .note(tr!(budget_spent, limit = limit), Tone::Heed);
+                    }
+                    FinishReason::Budget if budget_hit => {
+                        let limit = turn_budget.map_or_else(String::new, |limit| limit.shown());
+                        self.transcript
+                            .note(tr!(budget_stopped_old, limit = limit), Tone::Heed);
+                    }
                     other => self
                         .transcript
                         .note(tr!(turn_ended, reason = reason(other)), Tone::Fault),
@@ -2269,6 +2465,7 @@ impl App {
                             *self.cost.get_or_insert(0.0) += prices.cost_usd(&usage);
                         }
                         self.usage += usage;
+                        self.keep_spent();
                         self.transcript.note(
                             tr!(handoff_written, path = session::shown_folder(&path)),
                             Tone::Fine,
@@ -2332,6 +2529,7 @@ impl App {
                     self.warm_until = Some(Instant::now() + crate::warm::LIFE);
                 }
                 self.spent(usage);
+                self.keep_spent();
             }
             Report::Warmed(Err(reason)) => {
                 self.keeper = None;
@@ -3106,10 +3304,13 @@ impl App {
             KeyCode::Char('r') if ctrl => self.open_review(crate::review::Scope::Turn),
             KeyCode::Enter if shift || alt => self.input.newline(),
             KeyCode::Char('j') if ctrl => self.input.newline(),
-            // At the step limit, ⏎ on the empty input goes on where the turn stopped (T73b).
+            // At the step limit, ⏎ on the empty input goes on where the turn stopped (T73b); at the session's
+            // budget only once a higher limit lets it.
             KeyCode::Enter if self.go_on && self.input.is_empty() && !self.working() => {
-                self.go_on = false;
-                self.send(GO_ON.to_owned());
+                if !self.budget_stops() {
+                    self.go_on = false;
+                    self.send(GO_ON.to_owned());
+                }
             }
             KeyCode::Enter => {
                 self.submit();
@@ -3486,6 +3687,9 @@ impl App {
             if self.working() {
                 return self.say(tr!(images_wait));
             }
+            if self.budget_stops() {
+                return;
+            }
             // Numbered now, on from the whole conversation.
             let first = self.first_to_send();
             self.input.renumber(first);
@@ -3527,6 +3731,7 @@ impl App {
         // the stream — before what waits in the queue (after a turn the owner stopped).
         if self.input.is_empty()
             && self.mail.is_settled()
+            && !self.budget_reached()
             && let Some(next) = self.mail.let_in(None)
         {
             self.owner_spoke = true;
@@ -3539,7 +3744,13 @@ impl App {
                     .renote(next.note, format!("{shown}\n— {}", tr!(held_let_in)), tone);
             return self.send(next.message);
         }
+        if !self.input.is_empty() && self.budget_stops() {
+            return;
+        }
         if self.input.is_empty() && !self.queue.is_empty() {
+            if self.budget_stops() {
+                return;
+            }
             let next = self.queue.remove(0);
             return self.send(next);
         }
@@ -3796,6 +4007,7 @@ impl App {
                 // A new session counts from nothing.
                 self.cost = None;
                 self.usage = Usage::default();
+                self.tokens_base = 0;
                 self.meter = crate::meter::Meter::default();
                 self.review = crate::review::Review::default();
                 self.session = self.new_session();
@@ -4015,6 +4227,7 @@ impl App {
             "ide" => self.ide_command(rest),
             "folder" => self.folder_command(rest),
             "export" => self.export_command(rest),
+            "copy" => self.copy_command(rest),
             "links" => match crate::links::Links::parse(rest) {
                 Some(links) => {
                     crate::links::set(Some(links));
@@ -4045,6 +4258,7 @@ impl App {
                 Ok(said) => self.say(said),
                 Err(reason) => self.transcript.note(reason, Tone::Fault),
             },
+            "budget" => self.budget_command(rest),
             "keychain" => self.keychain_command(rest),
             "sandbox" => match crate::said::sandbox(&self.parts, rest) {
                 Ok(said) => self.tell(said),
@@ -5528,6 +5742,9 @@ impl App {
 
     /// Whether the host refuses a paid call outside a turn, said in the stream.
     fn refused_spend(&mut self) -> bool {
+        if self.budget_stops() {
+            return true;
+        }
         match self.parts.host.may_spend() {
             Ok(()) => false,
             Err(reason) => {
@@ -6533,6 +6750,7 @@ impl App {
             }
             self.usage += usage;
             self.spent(usage);
+            self.keep_spent();
         }
     }
 
@@ -7033,8 +7251,9 @@ impl App {
         {
             self.warm_until = Some(Instant::now() + life);
         }
+        let keeps = answered && !self.budget_reached();
         self.keeper = None;
-        if let Some(warm) = warm.filter(|_| answered) {
+        if let Some(warm) = warm.filter(|_| keeps) {
             self.keeper = crate::warm::rest(
                 self.cache_mode,
                 &self.parts,
@@ -13207,6 +13426,129 @@ pub(crate) mod tests {
         assert!(app.quit);
     }
 
+    /// The last answer of a session whose stream holds every kind a `/copy` must leave out: the owner's words, a
+    /// tool's output, a thought and a note of Glut's.
+    fn answered_app() -> (App, mpsc::UnboundedReceiver<Report>, &'static str) {
+        let (mut app, reports) = app();
+        app.transcript
+            .push(crate::transcript::Kind::Owner("write it".into()));
+        app.transcript.push(crate::transcript::Kind::Tool {
+            id: "t1".into(),
+            name: "write_file".into(),
+            target: "a.rs".into(),
+            state: crate::transcript::ToolState::Done,
+            gate: None,
+            edit: None,
+            output: "wrote a.rs".into(),
+            unfolded: false,
+            depth: 0,
+        });
+        app.transcript.push(crate::transcript::Kind::Thinking {
+            text: "I read the file first.".into(),
+            streaming: false,
+            flipped: false,
+        });
+        let answer = "Here it is:\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\nDone — run `cargo test`.";
+        app.transcript.push(crate::transcript::Kind::Answer {
+            text: answer.into(),
+            streaming: false,
+        });
+        app.transcript.note("a note of Glut's", Tone::Quiet);
+        (app, reports, answer)
+    }
+
+    #[test]
+    fn copy_puts_the_last_answer_on_the_clipboard_as_the_model_wrote_it() {
+        let (mut app, _reports, answer) = answered_app();
+        typed(&mut app, "/copy");
+        let said = format!("copied {} characters", answer.chars().count());
+        assert_eq!(
+            app.toast(),
+            Some(said.as_str()),
+            "the answer's whole text, and neither the thought nor the tool's output went along"
+        );
+        // Nothing of it is the model's to hear: no turn, no message of the conversation.
+        assert!(!app.working(), "a command starts no turn");
+        assert!(app.conversation.is_empty(), "no word reached the model");
+    }
+
+    #[test]
+    fn copy_code_takes_only_the_last_block_without_its_fences() {
+        let (mut app, _reports, _answer) = answered_app();
+        let code = "fn main() {\n    println!(\"hi\");\n}";
+        typed(&mut app, "/copy code");
+        let said = format!("copied {} characters", code.chars().count());
+        assert_eq!(
+            app.toast(),
+            Some(said.as_str()),
+            "the block alone, no fence line"
+        );
+        // A second answer whose block is fenced with tildes: the last block of the last answer.
+        app.transcript.push(crate::transcript::Kind::Answer {
+            text: "Both ways:\n\n```sh\nfirst\n```\n\nAnd:\n\n~~~\nsecond\n~~~".into(),
+            streaming: false,
+        });
+        typed(&mut app, "/copy code");
+        assert_eq!(app.toast(), Some("copied 6 characters"), "second");
+    }
+
+    #[test]
+    fn copy_says_what_it_lacks_and_leaves_the_clipboard_as_it_was() {
+        let (mut app, _reports) = app();
+        typed(&mut app, "/copy");
+        assert!(
+            last_note(&app).contains("nothing to copy"),
+            "{}",
+            last_note(&app)
+        );
+        assert!(app.toast().is_none(), "nothing was copied");
+        typed(&mut app, "/copy code");
+        assert!(
+            last_note(&app).contains("nothing to copy"),
+            "{}",
+            last_note(&app)
+        );
+        // An answer with no code in it.
+        app.transcript.push(crate::transcript::Kind::Answer {
+            text: "All done, and no code at all.".into(),
+            streaming: false,
+        });
+        typed(&mut app, "/copy code");
+        assert!(
+            last_note(&app).contains("no code block"),
+            "{}",
+            last_note(&app)
+        );
+        assert!(app.toast().is_none(), "nothing was copied");
+        // A word `/copy` does not take, said with what it takes.
+        typed(&mut app, "/copy everything");
+        assert!(
+            last_note(&app).contains("/copy takes nothing or code"),
+            "{}",
+            last_note(&app)
+        );
+        assert!(app.toast().is_none(), "nothing was copied");
+    }
+
+    #[test]
+    fn copy_works_while_glut_still_works_and_takes_the_answer_streaming() {
+        let (mut app, _reports, _answer) = answered_app();
+        app.working_for_tests();
+        let text = "as it still streams";
+        app.transcript.push(crate::transcript::Kind::Answer {
+            text: text.into(),
+            streaming: true,
+        });
+        typed(&mut app, "/copy");
+        let said = format!("copied {} characters", text.chars().count());
+        assert_eq!(
+            app.toast(),
+            Some(said.as_str()),
+            "the last answer, as far as the model wrote it"
+        );
+        assert!(app.working(), "the turn went on undisturbed");
+    }
+
     #[test]
     fn a_slash_lists_the_commands_and_tab_or_enter_takes_the_chosen_one() {
         let (mut app, _reports) = app();
@@ -13225,6 +13567,7 @@ pub(crate) mod tests {
             [
                 "clear",
                 "compact",
+                "copy",
                 "context",
                 "close",
                 "classifier",
@@ -13276,6 +13619,532 @@ pub(crate) mod tests {
         app.go_on = true;
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.working() && !app.go_on, "the empty ⏎ went on");
+    }
+
+    fn priced() -> glut::Prices {
+        glut::Prices {
+            input_per_m: 1.0,
+            cached_input_per_m: None,
+            output_per_m: 1.0,
+        }
+    }
+
+    #[test]
+    fn budget_sets_reads_and_removes_a_sessions_limit() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        typed(&mut app, "/budget 2");
+        assert_eq!(app.session.budget, Some(glut_app::budget::Budget::Usd(2.0)));
+        for word in ["$2.50", "2,50"] {
+            typed(&mut app, &format!("/budget {word}"));
+            assert_eq!(
+                app.session.budget,
+                Some(glut_app::budget::Budget::Usd(2.5)),
+                "{word}"
+            );
+        }
+        typed(&mut app, "/budget 500k");
+        assert_eq!(
+            app.session.budget,
+            Some(glut_app::budget::Budget::Tokens(500_000))
+        );
+        typed(&mut app, "/budget 5M");
+        assert_eq!(
+            app.session.budget,
+            Some(glut_app::budget::Budget::Tokens(5_000_000))
+        );
+        app.cost = Some(0.84);
+        app.usage = Usage {
+            input_tokens: 1_000,
+            cached_input_tokens: 200,
+            output_tokens: 50,
+        };
+        // Tokens count without cache reads: 1000 - 200 + 50.
+        typed(&mut app, "/budget");
+        let said = text_of(&app);
+        assert!(said.contains("850") && said.contains("5M"), "{said}");
+        typed(&mut app, "/budget 2");
+        typed(&mut app, "/budget");
+        let said = text_of(&app);
+        assert!(said.contains("$0.84") && said.contains("$2"), "{said}");
+        typed(&mut app, "/budget off");
+        assert_eq!(app.session.budget, None);
+
+        // Money is not counted on a model or plan without known prices: it says so and names the token form.
+        app.engine.prices = None;
+        typed(&mut app, "/budget 2");
+        assert_eq!(app.session.budget, None);
+        let said = text_of(&app);
+        assert!(
+            said.contains("not counted") && said.contains("500k"),
+            "{said}"
+        );
+        typed(&mut app, "/budget 500k");
+        assert_eq!(
+            app.session.budget,
+            Some(glut_app::budget::Budget::Tokens(500_000))
+        );
+        typed(&mut app, "/budget nope");
+        assert_eq!(
+            app.session.budget,
+            Some(glut_app::budget::Budget::Tokens(500_000)),
+            "a word it does not take leaves the limit"
+        );
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn the_footer_shows_the_limit_beside_the_cost() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        app.cost = Some(0.84);
+        app.usage = Usage {
+            input_tokens: 120_000,
+            cached_input_tokens: 0,
+            output_tokens: 0,
+        };
+        typed(&mut app, "/budget 2");
+        let screen = wide_screen(&mut app);
+        assert!(screen.contains("$0.84 / $2"), "{screen}");
+        typed(&mut app, "/budget 1M");
+        let screen = wide_screen(&mut app);
+        assert!(screen.contains("120k / 1M"), "{screen}");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn a_message_stays_in_the_input_when_the_budget_is_spent() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        typed(&mut app, "/budget 2");
+        // A limit under what was already spent blocks the next message too.
+        app.cost = Some(3.0);
+        type_text(&mut app, "hello");
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.input.text(), "hello", "nothing written is lost");
+        assert!(!app.working());
+        let said = text_of(&app);
+        assert!(
+            said.contains("budget") && said.contains("/budget <more>"),
+            "{said}"
+        );
+        // A side question is a paid call too and is refused before it goes out.
+        let asked = crate::btw::Asked {
+            model: Arc::clone(&app.engine.model),
+            prices: app.engine.prices,
+            sees_images: None,
+            conversation: Vec::new(),
+            tools: None,
+            under_way: None,
+        };
+        app.ask_aside(asked, None, "what is it?".into());
+        assert!(app.side.is_none(), "no side question at a spent budget");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn at_the_budget_enter_goes_on_only_after_a_higher_limit() {
+        let (mut first, _reports) = app();
+        first.engine.prices = Some(priced());
+        first.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+        first.cost = Some(2.0);
+        first.go_on = true;
+        first.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!first.working() && first.go_on, "the budget holds it back");
+        assert!(text_of(&first).contains("/budget <more>"));
+        typed(&mut first, "/budget 5");
+        first.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            first.working() && !first.go_on,
+            "with more budget ⏎ goes on"
+        );
+        first.stop_turn();
+        let _ = std::fs::remove_dir_all(&first.parts.home);
+
+        // A turn ended at the session's budget is one ⏎ goes on from, as at the step limit.
+        let (mut second, _reports2) = app();
+        second.engine.prices = Some(priced());
+        second.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+        second.send("go".into());
+        second.cost = Some(2.0);
+        second.on_report(Report::Done(
+            RunOutcome {
+                reason: FinishReason::Budget,
+                answer: None,
+                turns: 1,
+                usage: Usage::default(),
+                refusals: 0,
+                warm: None,
+                prepared: None,
+            },
+            Vec::new(),
+        ));
+        assert!(second.go_on, "at the session's budget ⏎ goes on");
+        assert!(text_of(&second).contains("/budget <more>"));
+        let _ = std::fs::remove_dir_all(&second.parts.home);
+    }
+
+    #[tokio::test]
+    async fn a_turn_ended_at_the_sessions_limit_goes_on_with_enter_after_a_higher_or_removed_limit()
+    {
+        let (mut raised, _reports) = app();
+        raised.engine.prices = Some(priced());
+        raised.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+        raised.send("go".into());
+        assert!(raised.working());
+        assert_eq!(
+            raised.turn_budget,
+            Some(glut_app::budget::Budget::Usd(2.0)),
+            "the limit the turn began with"
+        );
+        // The owner raises the limit while the turn runs; the run still ends at the old one.
+        typed(&mut raised, "/budget 5");
+        assert_eq!(
+            raised.session.budget,
+            Some(glut_app::budget::Budget::Usd(5.0))
+        );
+        raised.cost = Some(2.02);
+        raised.on_report(Report::Done(
+            RunOutcome {
+                reason: FinishReason::Budget,
+                answer: None,
+                turns: 1,
+                usage: Usage::default(),
+                refusals: 0,
+                warm: None,
+                prepared: None,
+            },
+            Vec::new(),
+        ));
+        assert!(raised.go_on, "a turn the limit ended goes on with ⏎");
+        assert!(!raised.budget_reached(), "the raised limit is not reached");
+        let said = text_of(&raised);
+        assert!(
+            said.contains("old budget") && said.contains("$2") && said.contains("⏎"),
+            "{said}"
+        );
+        raised.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(raised.working() && !raised.go_on, "⏎ goes on");
+        raised.stop_turn();
+        let _ = std::fs::remove_dir_all(&raised.parts.home);
+
+        // Likewise when the owner removed the limit while the turn ran.
+        let (mut gone, _reports_gone) = app();
+        gone.engine.prices = Some(priced());
+        gone.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+        gone.send("go".into());
+        typed(&mut gone, "/budget off");
+        gone.cost = Some(2.02);
+        gone.on_report(Report::Done(
+            RunOutcome {
+                reason: FinishReason::Budget,
+                answer: None,
+                turns: 1,
+                usage: Usage::default(),
+                refusals: 0,
+                warm: None,
+                prepared: None,
+            },
+            Vec::new(),
+        ));
+        assert!(
+            gone.go_on && gone.session.budget.is_none(),
+            "a turn the limit ended goes on once the limit is gone"
+        );
+        assert!(text_of(&gone).contains("old budget"), "{}", text_of(&gone));
+        gone.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(gone.working(), "⏎ goes on");
+        gone.stop_turn();
+        let _ = std::fs::remove_dir_all(&gone.parts.home);
+    }
+
+    #[test]
+    fn a_limit_set_while_a_turn_runs_applies_from_the_next_message() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        typed(&mut app, "/budget 2");
+        assert!(
+            !app.toast().unwrap_or_default().contains("next message"),
+            "no turn runs: the limit holds now"
+        );
+        app.busy = Some(Busy::Turn);
+        typed(&mut app, "/budget 5");
+        let said = app.toast().unwrap_or_default().to_string();
+        assert!(
+            said.contains("$5") && said.contains("from the next message"),
+            "{said}"
+        );
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn at_a_spent_budget_a_waiting_request_is_declined_the_rest_held_and_the_resume_message_stays()
+     {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        app.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+        app.cost = Some(2.5);
+        let request = crate::tell::wrapped_marked(2, "look", crate::tell::Mark::Request(7));
+        let plain = crate::tell::wrapped(2, "fyi");
+        app.mail.waits(request, crate::tell::Sender::nothing());
+        app.mail.waits(plain, crate::tell::Sender::nothing());
+        app.after_resume = Some("start the card".into());
+        app.on_report(Report::Done(
+            RunOutcome {
+                reason: FinishReason::Budget,
+                answer: None,
+                turns: 1,
+                usage: Usage::default(),
+                refusals: 0,
+                warm: None,
+                prepared: None,
+            },
+            Vec::new(),
+        ));
+        assert!(!app.working(), "nothing began at a spent budget");
+        assert_eq!(
+            app.mail.take_declined(),
+            [(7, glut_app::requests::Unanswered::Unfinished)],
+            "the asker is told"
+        );
+        assert_eq!(app.mail.held().len(), 1, "the rest waits for the owner");
+        assert!(app.mail.held()[0].message.contains("fyi"));
+        assert_eq!(
+            app.after_resume.as_deref(),
+            Some("start the card"),
+            "the host's first message stays"
+        );
+        // Once the limit is raised, the host's first message follows a turn's end.
+        typed(&mut app, "/budget 5");
+        app.busy = Some(Busy::Turn);
+        app.on_report(Report::Done(
+            RunOutcome {
+                reason: FinishReason::Answered,
+                answer: None,
+                turns: 1,
+                usage: Usage::default(),
+                refusals: 0,
+                warm: None,
+                prepared: None,
+            },
+            Vec::new(),
+        ));
+        assert!(app.working(), "the host's first message was not lost");
+        app.stop_turn();
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn the_budget_goes_on_where_the_session_does_in_a_loops_new_round_and_in_a_copy() {
+        use glut_app::budget::Budget;
+        let (mut looped, _reports) = app();
+        looped.engine.prices = Some(priced());
+        looped.session.budget = Some(Budget::Usd(2.0));
+        looped.cost = Some(0.5);
+        looped.loop_round("run the tests", true);
+        assert!(looped.working());
+        assert_eq!(
+            (looped.session.budget, looped.cost),
+            (Some(Budget::Usd(1.5)), None),
+            "a new conversation, in what is left of the owner's limit"
+        );
+        looped.stop_turn();
+        let _ = std::fs::remove_dir_all(&looped.parts.home);
+
+        // One open in another Glut goes on as a copy, which costs from nothing.
+        let (mut app, _reports) = app();
+        let mut kept = Session::new(&app.parts.config.cwd, "p", "m");
+        kept.conversation = vec![Message::user("first")];
+        kept.budget = Some(Budget::Usd(2.0));
+        kept.cost = Some(0.5);
+        kept.save(&app.parts.home).unwrap();
+        let other = held::Held::take(&app.parts.home, &kept.id, By::Window).unwrap();
+        app.open(kept.clone());
+        assert_ne!(app.session.id, kept.id);
+        assert_eq!(app.session.budget, Some(Budget::Usd(1.5)));
+        drop(other);
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn at_a_spent_budget_typing_makes_no_summary_and_a_cut_off_run_comes_back_unlost() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        app.engine.window = Some((100_000, "test"));
+        app.conversation = vec![Message::user("one"), Message::user("two")];
+        app.context_used = 99_000;
+        app.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+        app.cost = Some(2.0);
+        type_text(&mut app, "g");
+        assert!(app.preparing.is_none(), "a paid call");
+        app.cost = Some(1.0);
+        type_text(&mut app, "o");
+        assert!(app.preparing.is_some(), "within the budget as ever");
+        app.forget_prepared();
+        // The run ends before its first call by itself; what was to follow it waits for the higher limit.
+        app.cost = Some(2.0);
+        app.resume("run-x".into(), Some("start the card".into()));
+        assert!(app.working());
+        assert_eq!(app.after_resume.as_deref(), Some("start the card"));
+        app.stop_turn();
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn what_a_call_beside_the_turns_cost_is_kept_with_the_session() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        app.conversation = vec![Message::user("one")];
+        app.keep();
+        let usage = Usage {
+            output_tokens: 1_000_000,
+            ..Usage::default()
+        };
+        app.on_report(Report::Warmed(Ok(usage)));
+        let kept = Session::load(&app.parts.home, &app.session.id).unwrap();
+        assert!(kept.cost.is_some_and(|cost| cost > 0.0));
+        assert_eq!(kept.used_tokens, Some(1_000_000));
+        // A turn holds the conversation: its end keeps both.
+        app.busy = Some(Busy::Turn);
+        app.conversation.clear();
+        app.on_report(Report::Warmed(Ok(usage)));
+        let kept = Session::load(&app.parts.home, &app.session.id).unwrap();
+        assert_eq!(
+            (kept.conversation.len(), kept.used_tokens),
+            (1, Some(1_000_000))
+        );
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[tokio::test]
+    async fn a_spent_budget_starts_no_cache_keeping() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        app.session.budget = Some(glut_app::budget::Budget::Usd(2.0));
+        app.cost = Some(2.0);
+        let warm = glut::Warm {
+            length: 1,
+            tools: Vec::new(),
+        };
+        let done = |warm: Option<glut::Warm>| {
+            Report::Done(
+                RunOutcome {
+                    reason: FinishReason::Answered,
+                    answer: Some("ok".into()),
+                    turns: 1,
+                    usage: Usage::default(),
+                    refusals: 0,
+                    warm,
+                    prepared: None,
+                },
+                vec![glut::Message::user("hi"), glut::Message::user("ok")],
+            )
+        };
+        app.on_report(done(Some(warm.clone())));
+        assert!(app.keeper.is_none(), "no paid keeping at a spent budget");
+        // Once the limit is raised past the cost, the resting session keeps its cache warm again.
+        app.session.budget = Some(glut_app::budget::Budget::Usd(5.0));
+        app.on_report(done(Some(warm)));
+        assert!(app.keeper.is_some(), "a budget with room keeps it warm");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn the_budget_belongs_to_the_session_and_clear_starts_without_one() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        typed(&mut app, "/budget 2");
+        typed(&mut app, "/clear");
+        assert_eq!(app.session.budget, None);
+
+        // A kept session opened again brings its limit, and what it already used of a token limit.
+        let mut kept = Session::new(&app.parts.config.cwd, "p", "m");
+        kept.conversation = vec![Message::user("earlier")];
+        kept.budget = Some(glut_app::budget::Budget::Tokens(1_000_000));
+        kept.used_tokens = Some(400_000);
+        kept.save(&app.parts.home).unwrap();
+        let loaded = Session::load(&app.parts.home, &kept.id).unwrap();
+        app.open(loaded);
+        assert_eq!(
+            app.session.budget,
+            Some(glut_app::budget::Budget::Tokens(1_000_000))
+        );
+        assert_eq!(app.budget_spent_now().tokens, 400_000);
+        assert!(
+            app.budget_footer()
+                .is_some_and(|shown| shown.starts_with("400k / 1M")),
+            "{:?}",
+            app.budget_footer()
+        );
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn switching_from_a_priced_model_to_an_unpriced_one_stops_counting_money() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        app.cost = Some(1.0);
+        typed(&mut app, "/budget 2");
+        assert!(!app.budget_reached());
+        app.cost = Some(2.5);
+        assert!(app.budget_reached());
+        let mut unpriced = app.engine.clone();
+        unpriced.prices = None;
+        app.on_report(Report::Switched(Ok((unpriced, Vec::new()))));
+        assert!(
+            !app.budget_reached(),
+            "money is not counted without known prices"
+        );
+        assert_eq!(app.budget_footer(), None);
+        typed(&mut app, "/budget");
+        assert!(
+            text_of(&app).contains("money is not counted"),
+            "{}",
+            text_of(&app)
+        );
+        // The limit stays with the session and counts again on a priced model.
+        let mut priced_again = app.engine.clone();
+        priced_again.prices = Some(priced());
+        app.on_report(Report::Switched(Ok((priced_again, Vec::new()))));
+        assert!(app.budget_reached());
+        let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    #[test]
+    fn a_subagent_and_a_compaction_count_against_the_sessions_budget() {
+        let (mut app, _reports) = app();
+        app.engine.prices = Some(priced());
+        typed(&mut app, "/budget 1");
+        // A subagent's call of two million tokens costs $2 at $1/M — over the limit.
+        app.on_report(Report::Event(Event::Sub {
+            depth: 1,
+            task: Some("t".into()),
+            event: Box::new(Event::Usage {
+                turn: 1,
+                input_tokens: 2_000_000,
+                cached_input_tokens: 0,
+                output_tokens: 0,
+            }),
+        }));
+        assert!(app.budget_reached(), "a subagent counts");
+        typed(&mut app, "/budget 3");
+        assert!(!app.budget_reached());
+        let before = app.conversation.clone();
+        app.on_report(Report::Compacted(
+            Ok(glut::compact::Compacted {
+                conversation: Vec::new(),
+                usage: Usage {
+                    input_tokens: 2_000_000,
+                    cached_input_tokens: 0,
+                    output_tokens: 0,
+                },
+                replaced: 0,
+                older: Vec::new(),
+            }),
+            before,
+        ));
+        assert!(app.budget_reached(), "a compaction counts");
+        let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 
     #[tokio::test]

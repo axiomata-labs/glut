@@ -622,6 +622,26 @@ glut::catalog! {
         steps_set: &'static str,
         /// `/maxsteps` with no number from 1 to `{most}`.
         steps_bad: &'static str,
+        /// `/budget` alone: `{used}` spent of `{limit}`.
+        budget_now: &'static str,
+        /// `/budget` alone without a limit.
+        budget_none: &'static str,
+        /// `/budget` kept `{limit}`.
+        budget_set: &'static str,
+        /// `/budget` set while a turn runs: the limit holds from the next message.
+        budget_next_message: &'static str,
+        /// `/budget off`.
+        budget_removed: &'static str,
+        /// `/budget` with something that is no amount in money or tokens.
+        budget_bad: &'static str,
+        /// `/budget` in money where money is not counted.
+        budget_no_money: &'static str,
+        /// `/budget` alone with a money limit where money is not counted: `{limit}`.
+        budget_uncounted_limit: &'static str,
+        /// The session's budget of `{limit}` is spent.
+        budget_spent: &'static str,
+        /// The turn stopped at the old session budget of `{limit}`, raised since or gone.
+        budget_stopped_old: &'static str,
         /// `/update` alone (#159): whether Glut looks for a newer version, `{state}` on or off.
         update_now: &'static str,
         /// `/update on`.
@@ -1604,6 +1624,12 @@ glut::catalog! {
         export_exists: &'static str,
         /// `glut export` found nothing by the name: `{what}`.
         export_unknown: &'static str,
+        /// `/copy` before the model answered.
+        copy_no_answer: &'static str,
+        /// `/copy code` where the last answer holds no code block.
+        copy_no_code: &'static str,
+        /// `/copy` with a word it does not take.
+        copy_usage: &'static str,
         /// The path list's frame (T68): `{folder}` the folder read.
         paths_title: &'static str,
         /// The path list names the first; `{n}` more fit.
@@ -2959,6 +2985,10 @@ pub mod check {
         "Glimm",
     ];
 
+    /// A word between angle brackets that is no fixed placeholder but a word the owner reads, so every language
+    /// writes its own (`/budget <more>`, `/budget <mehr>`).
+    const TRANSLATED: [&str; 1] = ["<more>"];
+
     /// The marks a key or a command is written with: a word holding one is written the same in every language.
     const KEY_MARKS: [char; 13] = [
         '⌃', '⇧', '⌥', '⏎', '⇥', '⎋', '⌫', '←', '→', '↑', '↓', '⌘', '@',
@@ -3033,7 +3063,8 @@ pub mod check {
             };
             let fixed = key
                 || (word.len() > 1
-                    && (word.starts_with('/') || word.starts_with("--") || word.starts_with('<')));
+                    && (word.starts_with('/') || word.starts_with("--") || word.starts_with('<'))
+                    && !TRANSLATED.contains(&word.as_str()));
             if fixed && !translated.contains(&whole) {
                 lost.push(whole);
             }
@@ -3074,6 +3105,41 @@ mod tests {
             ),
             ["Pane", "<text>", "⌃X 0", "--migrate"]
         );
+        assert!(
+            kept_in(
+                "budget: /budget <more> raises it",
+                "Budget: /budget <mehr> erhöht es"
+            )
+            .is_empty(),
+            "<more> is the owner's word and each language writes it"
+        );
+    }
+
+    #[test]
+    fn the_budget_texts_name_more_in_each_language() {
+        let more = [
+            (Lang::En, "<more>"),
+            (Lang::De, "<mehr>"),
+            (Lang::Fr, "<plus>"),
+            (Lang::It, "<più>"),
+            (Lang::Es, "<más>"),
+            (Lang::Zh, "<更多>"),
+            (Lang::Ja, "<もっと>"),
+            (Lang::Pt, "<mais>"),
+        ];
+        for (lang, word) in more {
+            let texts = of(lang);
+            for (name, text) in [
+                ("budget_now", texts.budget_now),
+                ("budget_spent", texts.budget_spent),
+            ] {
+                assert!(
+                    text.contains(word),
+                    "{}: {name} lacks {word}: {text}",
+                    lang.code()
+                );
+            }
+        }
     }
 
     #[test]

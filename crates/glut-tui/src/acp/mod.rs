@@ -371,13 +371,10 @@ impl Live {
 
     /// What a call on `engine` cost, counted to the session's.
     fn spent(&self, engine: &Engine, usage: glut::Usage) {
-        if let Some(prices) = engine.prices {
-            let mut kept = self
-                .kept
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            *kept.cost.get_or_insert(0.0) += prices.cost_usd(&usage);
-        }
+        self.kept
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .spend(&usage, engine.prices);
     }
 
     /// Keeps the session as it is now, off the runtime's workers.
@@ -1479,6 +1476,9 @@ async fn run_prompt(
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone(),
             lsp: live.parts.config.diagnostics,
+            // Set in the terminal, it holds here as well.
+            budget: kept.budget,
+            spent: kept.spent(),
         };
         let engine = live
             .engine

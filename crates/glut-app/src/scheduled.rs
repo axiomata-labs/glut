@@ -1259,6 +1259,8 @@ async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
             steps: parts.config.max_turns,
             rules: Vec::new(),
             lsp: parts.config.diagnostics,
+            budget: None,
+            spent: crate::budget::Spent::default(),
         },
         session::TurnInput::Message(prompt, Vec::new()),
         cancel,

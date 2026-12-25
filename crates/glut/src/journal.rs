@@ -702,6 +702,16 @@ mod tests {
                 .set_modified(past)
                 .unwrap();
         }
+        // A program another test starts holds the lock let go above for a moment, until it has begun.
+        let let_go = || {
+            list(&dir)
+                .iter()
+                .any(|entry| entry.run == "run-old" && !entry.running)
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !let_go() && std::time::Instant::now() < deadline {
+            std::thread::sleep(LOCK_RETRY);
+        }
         let counted = clean(&dir, KEEP, true);
         assert_eq!((counted.count, counted.freeable_count), (2, 1));
         assert!(counted.freeable_bytes > 0);

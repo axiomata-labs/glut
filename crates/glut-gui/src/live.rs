@@ -927,9 +927,7 @@ impl Live {
 
     fn spent_at(&mut self, usage: Usage, prices: Option<Prices>) {
         self.usage += usage;
-        if let Some(prices) = prices {
-            *self.kept.cost.get_or_insert(0.0) += prices.cost_usd(&usage);
-        }
+        self.kept.spend(&usage, prices);
     }
 
     /// `/compact` ended: the shorter conversation, or the one `before` and why it stays.
@@ -1368,9 +1366,7 @@ impl Live {
                 let prices = task
                     .and_then(|task| self.sub_prices.get(&task).copied())
                     .or(self.engine.prices);
-                if let Some(prices) = prices {
-                    *self.kept.cost.get_or_insert(0.0) += prices.cost_usd(&call);
-                }
+                self.kept.spend(&call, prices);
             }
             _ => {}
         }
@@ -1534,6 +1530,9 @@ impl Live {
             steps: said::steps_now(&self.parts),
             rules: self.rules.clone(),
             lsp: said::lsp_on(&self.parts),
+            // Set in the terminal, it holds here as well.
+            budget: self.kept.budget,
+            spent: self.kept.spent(),
         };
         self.works_on = Some((prompt.clone(), images.clone()));
         let cancel = Cancel::new();
@@ -1694,6 +1693,21 @@ pub(crate) mod tests {
         assert!(without_panes(report).is_none());
         assert!(answer.blocking_recv().is_ok_and(|said| said.is_err()));
         assert!(without_panes(Report::Editor("x".into())).is_some());
+    }
+
+    #[test]
+    fn a_limit_set_in_the_terminal_holds_in_the_window_and_what_is_spent_here_counts() {
+        use glut_app::budget::Budget;
+        let mut live = live();
+        live.kept.budget = Some(Budget::Tokens(500_000));
+        live.kept.used_tokens = Some(120_000);
+        live.spent(Usage {
+            output_tokens: 30_000,
+            ..Usage::default()
+        });
+        let turn = live.begin("go", Vec::new()).expect("a turn begins");
+        assert_eq!(turn.before.budget, Some(Budget::Tokens(500_000)));
+        assert_eq!(turn.before.spent.tokens, 150_000);
     }
 
     #[test]

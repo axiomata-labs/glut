@@ -61,6 +61,16 @@ pub const TEXTS: Texts = Texts {
              o in un percorso; copy mette il Markdown negli appunti; full aggiunge i risultati interi e il prompt di \
              sistema",
         ),
+        (
+            "copy",
+            "mettere l’ultima risposta negli appunti come Markdown, come l’ha scritta il modello — code: solo il suo \
+             ultimo blocco di codice",
+        ),
+        (
+            "budget",
+            "un limite per quello che questa sessione può costare — /budget 2 o /budget 500k lo fissa, \
+             /budget off lo toglie",
+        ),
         ("quit", "terminare la sessione"),
         ("exit", "terminare la sessione, come /quit"),
         (
@@ -521,6 +531,8 @@ pub const TEXTS: Texts = Texts {
         ("compact", "riassumi la conversazione"),
         ("handoff", "passa il lavoro a una sessione"),
         ("export", "salva la sessione in un file"),
+        ("copy", "copia l’ultima risposta"),
+        ("budget", "un limite per questa sessione"),
         ("quit", "termina la sessione"),
         ("exit", "termina la sessione"),
         ("model", "scegli un modello"),
@@ -1027,6 +1039,19 @@ pub const TEXTS: Texts = Texts {
     steps_now: "un turno fa al massimo {n} passi — /maxsteps <n> lo cambia",
     steps_set: "un turno fa d'ora in poi al massimo {n} passi",
     steps_bad: "/maxsteps prende un numero da 1 a {most}",
+    budget_now: "budget: {used} su {limit} speso — /budget <più> lo alza, /budget off lo toglie",
+    budget_none: "nessun budget per questa sessione — /budget 2 o /budget 500k ne fissa uno, /budget off lo toglie",
+    budget_set: "il budget della sessione è {limit}",
+    budget_next_message: "vale dal prossimo messaggio",
+    budget_removed: "il budget della sessione è disattivato",
+    budget_bad: "/budget prende un importo come 2, $2, 2.50, 500k o 5M, o off",
+    budget_no_money: "qui il denaro non viene contato (un abbonamento o un modello senza prezzi noti) — /budget 500k \
+                      o /budget 5M fissa un limite di token",
+    budget_uncounted_limit: "il budget della sessione è {limit} — qui il denaro non viene contato; /budget 500k o \
+                             /budget 5M fissa un limite di token",
+    budget_spent: "il budget della sessione di {limit} è esaurito — /budget <più>, poi ⏎ riprende da dove si è \
+                   fermato",
+    budget_stopped_old: "il turno si è fermato al vecchio limite di {limit} — ⏎ riprende da dove si è fermato",
     update_now: "cercare una volta al giorno un Glut più nuovo: {state} — /update on o off",
     update_on: "Glut cerca una volta al giorno su glut-ai.com una versione più nuova, e da dove vengono i tuoi plugin le loro, e le mostra nel piè di pagina",
     update_off: "Glut non cerca più una versione più nuova, né aggiornamenti dei tuoi plugin",
@@ -2321,6 +2346,10 @@ usi e rinomine",
     export_empty: "ancora niente da esportare: il primo turno non è finito",
     export_exists: "{path} esiste già — indica un altro file",
     export_unknown: "nessuna sessione, esecuzione o file {what}",
+    copy_no_answer: "ancora niente da copiare: il modello non ha risposto",
+    copy_no_code: "l’ultima risposta non contiene nessun blocco di codice",
+    copy_usage: "/copy prende niente o code: niente mette l’ultima risposta negli appunti come Markdown, code solo il \
+                 suo ultimo blocco di codice",
     paths_title: "{folder} — ⇥ completa, ⏎ sceglie, esc chiude",
     paths_more: "… altri {n}, continua a scrivere",
     found_more: "+{count} altri",
