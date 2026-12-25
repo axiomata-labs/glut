@@ -27,7 +27,7 @@ use tokio::time::Instant;
 
 use crate::config::Prices;
 use crate::event::{EventSink, FinishReason};
-use crate::model::{ChatModel, Usage};
+use crate::model::{ChatModel, Message, Role, Usage};
 use crate::permissions::Access;
 use crate::planning;
 use crate::run::{Cancel, Group, Order, RunOutcome, Tally, run_apart};
@@ -651,7 +651,7 @@ fn runs_on(started: &Started, let_go: Option<LetGo>) -> String {
         Some(LetGo::Stopped) | None => "",
     };
     format!(
-        "Subagent {number} (\"{label}\"){RUNS_ON} {why}Its answer comes to you by itself, in a message of \
+        "{ITS_NAME}{number} (\"{label}\"){RUNS_ON} {why}Its answer comes to you by itself, in a message of \
          Glut's, as soon as it is done; until then you do not know what it found. Never guess it, announce it or wait \
          for it with a command. Go on with work that does not need it, or end your turn."
     )
@@ -669,6 +669,9 @@ pub(crate) struct Returned {
 
 /// How every message about a subagent that came back begins ([`Returned::who`]).
 const WHO: &str = "[glut] Subagent ";
+
+/// How the answer to a `task` call names the subagent that runs on ([`runs_on`]).
+const ITS_NAME: &str = "Subagent ";
 
 /// What the answer to a `task` call says of a subagent that runs on, behind its name ([`runs_on`]).
 const RUNS_ON: &str = " runs on its own now.";
@@ -692,14 +695,43 @@ pub struct Told {
 /// The number of the subagent that ran on beside its turn, from the `result` of the `task` call that asked for it: a
 /// screen that shows a kept conversation takes that result for no answer.
 pub fn runs_on_in(result: &str) -> Option<u64> {
-    let (number, rest) = numbered(result.strip_prefix(WHO.strip_prefix("[glut] ")?)?)?;
+    let (number, _, rest) = numbered(result.strip_prefix(ITS_NAME)?)?;
     rest.starts_with(RUNS_ON).then_some(number)
+}
+
+/// The subagents that `conversation` says run on, and no message in it says came back: what a part of a conversation,
+/// cut off or parted from the rest, still waits for.
+pub fn awaited_in(conversation: &[Message]) -> Vec<Started> {
+    // A provider gives an id again in a later turn: the call a result answers is the last before it.
+    let mut calls = BTreeMap::new();
+    let mut awaited = BTreeMap::new();
+    for message in conversation {
+        for call in &message.tool_calls {
+            calls.insert(call.id.as_str(), call.function.name.as_str());
+        }
+        let text = message.content.as_deref().unwrap_or_default();
+        if let Some(id) = &message.tool_call_id {
+            let runs_on = text.strip_prefix(ITS_NAME).and_then(numbered);
+            let runs_on = runs_on.filter(|(_, _, rest)| rest.starts_with(RUNS_ON));
+            if let Some((number, label, _)) = runs_on
+                && calls.get(id.as_str()) == Some(&"task")
+            {
+                let (id, label) = (id.clone(), label.to_owned());
+                awaited.insert(number, Started { number, id, label });
+            }
+        } else if message.role == Role::User
+            && let Some(told) = told_in(text)
+        {
+            awaited.remove(&told.number);
+        }
+    }
+    awaited.into_values().collect()
 }
 
 /// What `message`, one of the user's side of a kept conversation, tells of a subagent that came back; `None` where it
 /// tells of none.
 pub fn told_in(message: &str) -> Option<Told> {
-    let (number, rest) = numbered(message.strip_prefix(WHO)?)?;
+    let (number, _, rest) = numbered(message.strip_prefix(WHO)?)?;
     // No `<` of the answer's own stands between the tags ([`Returned::message`]).
     let text = rest
         .split_once(&format!("\n<subagent number=\"{number}\">\n"))
@@ -712,11 +744,11 @@ pub fn told_in(message: &str) -> Option<Told> {
     })
 }
 
-/// `3 ("label") …` parted into the number and what follows the label, which holds no quote ([`name_of`]).
-fn numbered(text: &str) -> Option<(u64, &str)> {
+/// `3 ("label") …` parted into the number, the label, which holds no quote ([`name_of`]), and what follows it.
+fn numbered(text: &str) -> Option<(u64, &str, &str)> {
     let (number, rest) = text.split_once(" (\"")?;
-    let (_, rest) = rest.split_once("\")")?;
-    Some((number.parse().ok()?, rest))
+    let (label, rest) = rest.split_once("\")")?;
+    Some((number.parse().ok()?, label, rest))
 }
 
 impl Returned {
@@ -1118,6 +1150,42 @@ mod tests {
             Background::reopened(Arc::new(Nobody), serde_json::from_str("{}").unwrap()).kept(),
             Kept::default()
         );
+    }
+
+    /// A part of a conversation waits for those whose call stands in it, by what that call was answered: the id may be
+    /// another turn's again, and another tool's result may read like one.
+    #[test]
+    fn a_conversation_waits_for_those_that_run_on_and_did_not_come_back() {
+        let calls = |name: &str, id: &str| {
+            let call = serde_json::json!({
+                "role": "assistant",
+                "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": "{}"}}]
+            });
+            serde_json::from_value::<Message>(call).unwrap()
+        };
+        let runs = |number, label| runs_on(&started(number, label), None);
+        let lost = |number, label| Returned::lost(started(number, label)).without_text();
+        let conversation = [
+            Message::user("go"),
+            calls("task", "t0"),
+            Message::tool("t0", runs(1, "one")),
+            calls("task", "t0"),
+            Message::tool("t0", runs(2, "two")),
+            calls("bash", "t0"),
+            Message::tool("t0", runs(3, "a file's words")),
+            Message::user(lost(1, "one")),
+            calls("task", "t1"),
+            Message::tool("t1", "answered at once"),
+        ];
+        let awaited = |upto: usize| -> Vec<(u64, String, String)> {
+            let all = awaited_in(&conversation[..upto]).into_iter();
+            all.map(|it| (it.number, it.id, it.label)).collect()
+        };
+        let of = |number, label: &str| (number, "t0".to_owned(), label.to_owned());
+        assert_eq!(awaited(2), []);
+        assert_eq!(awaited(3), [of(1, "one")]);
+        assert_eq!(awaited(7), [of(1, "one"), of(2, "two")]);
+        assert_eq!(awaited(conversation.len()), [of(2, "two")]);
     }
 
     /// Whoever reads the card a minute later still finds the subagent at work.

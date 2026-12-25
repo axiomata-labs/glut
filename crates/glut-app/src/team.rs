@@ -702,6 +702,10 @@ impl Team {
             self.unanswered(agents, owed, "it was closed", tr!(silent_closed));
         }
         for (at, id) in open.iter().enumerate() {
+            // The budget was lowered, or spent beside the turns, before one began on what its subagents brought.
+            if agents[at].out_of_budget() && !agents[at].stands().works {
+                agents[at].mail_mut().gives_up(Unanswered::Budget);
+            }
             for (token, why) in agents[at].mail_mut().take_declined() {
                 if let Some(owed) = self.requests.take(token, *id) {
                     self.unanswered(agents, owed, why.why(), why.shown());

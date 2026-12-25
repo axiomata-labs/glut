@@ -274,15 +274,13 @@ impl Beside {
     }
 }
 
-/// What of `kept` belongs to `conversation`, a part of the one it was kept with: the subagents whose call stands in it.
+/// What of `kept` belongs to `conversation`, a part of the one it was kept with: the subagents it still waits for, one
+/// whose answer was told only after it among them. The numbers go on from all there were.
 pub fn within(kept: &Kept, conversation: &[Message]) -> Kept {
-    let mut kept = kept.clone();
-    kept.unanswered.retain(|started| {
-        let id = Some(started.id.as_str());
-        let mut answers = conversation.iter();
-        answers.any(|message| message.tool_call_id.as_deref() == id)
-    });
-    kept
+    let mut within = Kept::default();
+    within.last = kept.last;
+    within.unanswered = glut::background::awaited_in(conversation);
+    within
 }
 
 impl Hands {

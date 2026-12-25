@@ -879,6 +879,7 @@ impl App {
     /// Opens session `session`: its conversation goes on, its stream is shown again — or a copy's, where another has
     /// it open: both would write over each other's turns.
     pub fn open(&mut self, mut session: Session) {
+        self.keep_beside();
         // A host that keeps its sessions itself has no file another Glut could open.
         let copied = self.parts.keep_sessions && !self.hold_session(&session.id);
         if copied {
@@ -1838,6 +1839,7 @@ impl App {
 
     /// A new conversation, as `/clear` begins one.
     fn clear(&mut self) {
+        self.keep_beside();
         // A loop that ended belongs to the conversation that goes.
         self.loop_ended = None;
         // So does what the model told the other agents it works on, and what it changed and was told of
@@ -1883,6 +1885,11 @@ impl App {
             Pick::Command(line) => line == "clear",
             Pick::Session(id) => *id != self.session.id,
             Pick::Found { id, cwd, .. } => *id != self.session.id && *cwd == self.parts.config.cwd,
+            Pick::Pane(crate::panes::Request::Restore) => {
+                let layout = crate::layout::load(&self.parts.home, &self.parts.config.cwd);
+                let first = layout.as_ref().and_then(|layout| layout.panes.first());
+                first.is_some_and(|first| first.session != self.session.id)
+            }
             Pick::Fork(_)
             | Pick::Rewind {
                 conversation: true, ..
@@ -4207,7 +4214,7 @@ impl App {
             },
             "mcp" => self.mcp_command(rest),
             "quit" | "exit" | "q" => self.quit = true,
-            "clear" if self.asks_to_stop_beside(&Pick::Command(line.to_owned())) => {}
+            "clear" if self.asks_to_stop_beside(&Pick::Command(name.to_owned())) => {}
             "clear" => self.clear(),
             // The models of the provider in use only: another provider is chosen with /provider first.
             "model" if rest.is_empty() => {
@@ -13004,20 +13011,27 @@ pub(crate) mod tests {
         assert_eq!(picker.chosen(), Some(Pick::Shown));
         app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.has_work() && app.session.id == id);
-        app.command("clear");
-        settled(&mut app);
-        app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
+        // Nor does the kept layout, which begins with another session.
+        let layout = r#"{"panes": [{"session": "another"}]}"#;
+        let layout = serde_json::from_str(layout).unwrap();
+        crate::layout::save(&app.parts.home, &app.parts.config.cwd, &layout).unwrap();
+        let restore = Pick::Pane(crate::panes::Request::Restore);
+        let items = vec![Item::plain("as it stood", "", restore)];
+        app.picker = Some(Picker::new("", items, None));
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.pane_request.is_none() && app.picker.as_ref().unwrap().guarded);
+        app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
+        // What one spent since the last turn is kept with the session that goes.
+        app.usage.input_tokens += 1_000;
+        let spent = app.budget_spent_now().tokens;
+        app.command("clear now");
+        pick(&mut app, 1);
         assert!(app.picker.is_none() && app.session.id != id);
+        let kept = Session::load(&app.parts.home, &id).unwrap();
+        assert_eq!(kept.spent().tokens, spent);
         assert!(!app.has_work() && !app.goes_on());
         assert!(app.transcript.blocks.is_empty());
         let _ = std::fs::remove_dir_all(&app.parts.home);
-    }
-
-    /// The keys of a guarded list count from here on.
-    fn settled(app: &mut App) {
-        let picker = app.picker.as_mut().unwrap();
-        picker.opened = Instant::now().checked_sub(ASK_SETTLE).unwrap();
     }
 
     /// Two turns whose provider gives both `task` calls the id `t0`: each tile tells of its own subagent. What came of

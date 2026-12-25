@@ -3953,6 +3953,14 @@ impl Panes {
         if self.list[at].tree.is_some() {
             return self.active().tell(tr!(agent_in_worktree, name = label));
         }
+        let number = self.list[at].number;
+        let armed = self
+            .close_armed
+            .take_if(|(armed, since)| *armed == number && since.elapsed() < ARMED);
+        if let Some(who) = self.list[at].app.beside_named().filter(|_| armed.is_none()) {
+            self.close_armed = Some((number, Instant::now()));
+            return self.active().tell(tr!(close_beside, who = who));
+        }
         let keys = self.list[self.active].id;
         let mut pane = self.list.remove(at);
         let stopped = pane.app.has_work();
@@ -6097,6 +6105,7 @@ mod tests {
             ("nothing", "answer to r1: Found it."),
             ("stopped", "the subagents it was waiting for were stopped"),
             ("spent", "the budget there is spent"),
+            ("lowered", "the budget there is spent"),
         ] {
             let stops = meanwhile == "stopped";
             let script = [
@@ -6131,7 +6140,13 @@ mod tests {
                 if !app.working() && app.goes_on() {
                     assert_eq!(app.mail.answering, Some(1), "it is not over");
                     assert!(app.stands().turn && !app.stands().works);
-                    if meanwhile == "spent" && app.session.budget.is_none() {
+                    let now = match meanwhile {
+                        "spent" => true,
+                        // As it is back, before a turn begins on it.
+                        "lowered" => app.at_work_beside().is_empty(),
+                        _ => false,
+                    };
+                    if now && app.session.budget.is_none() {
                         app.session.budget = Some(glut_app::budget::Budget::Tokens(1));
                         assert!(app.out_of_budget() && !app.goes_on());
                     }
