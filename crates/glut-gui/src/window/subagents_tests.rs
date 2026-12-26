@@ -407,8 +407,6 @@ fn a_subagents_question_outlives_the_turn_and_goes_before_what_the_others_bring(
     cx: &mut TestAppContext,
 ) {
     let mut scripted = Scripted::new(two_that_answer(), cx);
-    scripted.says("go");
-    scripted.until(|live| live.subagents() == 2);
     let ask = |scripted: &mut Scripted, target: &str, from: Option<&str>| {
         let (mut request, answer, reply) = asked("bash", target);
         request.from = from.map(str::to_owned);
@@ -416,7 +414,10 @@ fn a_subagents_question_outlives_the_turn_and_goes_before_what_the_others_bring(
         scripted.opened.hears(&id, Report::Ask(request, reply));
         answer
     };
+    scripted.says("go");
+    // Before time passes: the turn's end is not heard yet, however slow the machine.
     let mut own = ask(&mut scripted, "cargo build", None);
+    scripted.until(|live| live.subagents() == 2);
     let mut theirs = ask(&mut scripted, "cargo test", Some("do A"));
     // The turn's end is no answer to what a subagent asks; its own question counts as no.
     scripted.until(|live| !live.busy());
