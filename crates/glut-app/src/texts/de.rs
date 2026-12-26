@@ -416,6 +416,10 @@ pub const TEXTS: Texts = Texts {
             "greift auf einen anderen Rechner zu",
         ),
         (
+            "part of it cannot be read",
+            "ein Teil davon ist nicht lesbar",
+        ),
+        (
             "it overwrites or deletes files",
             "überschreibt oder löscht Dateien",
         ),

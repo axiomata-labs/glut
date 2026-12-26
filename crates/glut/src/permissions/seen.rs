@@ -123,6 +123,8 @@ pub struct Seen {
     /// The reading itself came to no end it knows (a quote or a here-document left open), or git was pointed at
     /// another repository: what stands in the text may be more than its commands, or mean something else.
     pub lost: bool,
+    /// Something in it stands where PowerShell's reader knows no such thing: what follows may be meant otherwise.
+    pub garbled: bool,
     /// A redirection writes or may write a `.gitignore`.
     pub names_ignores: bool,
     /// The files redirections write.
@@ -258,6 +260,7 @@ fn read_powershell(text: &str, depth: usize) -> Seen {
     if depth > MAX_DEPTH {
         let mut seen = Seen::default();
         seen.lose();
+        seen.garbled = true;
         return seen;
     }
     of_script(powershell::read(text), depth)
@@ -267,6 +270,7 @@ fn of_script(script: powershell::Script, depth: usize) -> Seen {
     let mut seen = Seen {
         unread: script.lost || !script.suspects.is_empty(),
         lost: script.lost,
+        garbled: script.garbled,
         suspects: script.suspects,
         ..Seen::default()
     };
@@ -279,6 +283,7 @@ fn of_script(script: powershell::Script, depth: usize) -> Seen {
             Language::Cmd if depth >= MAX_DEPTH => {
                 let mut nested = Seen::default();
                 nested.lose();
+                nested.garbled = true;
                 nested
             }
             Language::Cmd => of_script(powershell::of_cmd(&text), depth + 1),
@@ -350,6 +355,7 @@ impl Seen {
         }
         self.unread |= nested.unread;
         self.lost |= nested.lost;
+        self.garbled |= nested.garbled;
         self.names_ignores |= nested.names_ignores;
         self.suspects.extend(nested.suspects);
     }

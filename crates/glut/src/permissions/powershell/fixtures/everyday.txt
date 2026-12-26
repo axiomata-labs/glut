@@ -85,3 +85,6 @@ rg -n 'TODO|FIXME' src; echo "done"
 Split-Path a\b.txt -Leaf; Join-Path a b; Resolve-Path .
 switch (1) { 1 { 'one' } default { 'none' } }
 Get-Content a.txt 2>$null | Measure-Object -Line
+function f { [CmdletBinding()] param([string]$Name) echo $Name }
+[CmdletBinding(DefaultParameterSetName = 'a')] [OutputType([string])] param($x) $x
+$half = .5; [math]::Round($half * .25, 1)

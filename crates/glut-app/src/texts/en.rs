@@ -102,6 +102,7 @@ pub const TEXTS: Texts = Texts {
             "it changes the repository's own store",
         ),
         ("it reaches another machine", "it reaches another machine"),
+        ("part of it cannot be read", "part of it cannot be read"),
         (
             "it overwrites or deletes files",
             "it overwrites or deletes files",

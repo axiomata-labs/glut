@@ -13,12 +13,16 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
-    WinBuiltinAdministratorsSid,
+    ACE_HEADER, ACL, EqualSid, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount,
+    GetTokenInformation, IsWellKnownSid, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_QUERY,
+    TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
+};
+use windows_sys::Win32::System::SystemServices::{
+    SECURITY_MANDATORY_MEDIUM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_ACCESS_RIGHTS,
@@ -188,6 +192,48 @@ pub(crate) fn is_ours(handle: HANDLE, kind: SE_OBJECT_TYPE) -> bool {
         return true;
     }
     User::ours().is_ok_and(|ours| ours.is(owner))
+}
+
+/// Whether what the open `handle` names, a thing of `kind`, says of itself that programs with less trust than usual may
+/// not write it. Such a program, one in a sandbox or a browser's page, cannot say so of what it makes.
+pub(crate) fn is_trusted(handle: HANDLE, kind: SE_OBJECT_TYPE) -> bool {
+    let mut labels: *mut ACL = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: the caller's handle is open; `labels` points into the descriptor, which is freed below.
+    let failed = unsafe {
+        GetSecurityInfo(
+            handle,
+            kind,
+            LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut labels,
+            &raw mut descriptor,
+        )
+    };
+    if failed != 0 {
+        return false;
+    }
+    let _descriptor = Local(descriptor);
+    let mut label: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the list is whole and lives as long as its descriptor; none is asked for nothing.
+    if labels.is_null() || unsafe { GetAce(labels, 0, &raw mut label) } == 0 {
+        return false;
+    }
+    // SAFETY: every entry begins with its header, which says what the rest is; a label ends with the number of its
+    // level, whose last part is how far it reaches.
+    unsafe {
+        if u32::from((*label.cast::<ACE_HEADER>()).AceType) != SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+            return false;
+        }
+        let entry = label.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+        let level: PSID = (&raw mut (*entry).SidStart).cast();
+        let parts = *GetSidSubAuthorityCount(level);
+        parts > 0
+            && *GetSidSubAuthority(level, u32::from(parts) - 1)
+                >= SECURITY_MANDATORY_MEDIUM_RID.cast_unsigned()
+    }
 }
 
 /// Who may use something that is made.

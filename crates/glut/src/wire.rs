@@ -239,8 +239,12 @@ mod system {
         match line {
             // Who may not open the pipe never got here.
             Line::Server(_) => true,
-            // Another program may have made a pipe of the name once ours had ended.
-            Line::Client(line) => win::is_ours(line.as_raw_handle(), SE_KERNEL_OBJECT),
+            // Another program may have made a pipe of the name once ours had ended, a sandboxed command of the
+            // owner's too: the names of all pipes are there for everyone to see.
+            Line::Client(line) => {
+                let line = line.as_raw_handle();
+                win::is_ours(line, SE_KERNEL_OBJECT) && win::is_trusted(line, SE_KERNEL_OBJECT)
+            }
         }
     }
 
@@ -300,6 +304,43 @@ mod system {
                 Line::Server(line) => Pin::new(line).poll_shutdown(cx),
                 Line::Client(line) => Pin::new(line).poll_shutdown(cx),
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The owner's user, but no label, or that of a program with less trust: what a sandboxed command could make.
+        #[tokio::test]
+        async fn a_pipe_that_lets_less_trusted_programs_in_is_not_ours() {
+            let dir = std::env::temp_dir().join(format!("glut-wire-label-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            own::make_dir_all(&dir).unwrap();
+            for (nth, (label, ours)) in [
+                ("S:(ML;;NWNR;;;ME)", true),
+                ("S:(ML;;NW;;;LW)", false),
+                ("", false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let name = format!("{PIPES}test-{}-{nth}", std::process::id());
+                let rights = win::Rights::of(&format!("O:{{user}}D:P(A;;GA;;;{{user}}){label}"));
+                let rights = rights.unwrap();
+                let mut attributes = rights.attributes();
+                // SAFETY: the attributes and the rights they point to live through the call.
+                let made = unsafe {
+                    ServerOptions::new()
+                        .create_with_security_attributes_raw(&name, (&raw mut attributes).cast())
+                };
+                let _made = made.unwrap();
+                let path = dir.join(nth.to_string());
+                std::fs::write(&path, &name).unwrap();
+                let line = connect(&path).await.unwrap();
+                assert_eq!(is_ours(&line), ours, "{label}");
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 }

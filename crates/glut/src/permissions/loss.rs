@@ -650,6 +650,8 @@ const UNCLEAR: &str = "what exactly it takes does not show";
 /// Said where a link leads to another machine: to see what would go there, Glut would have to go there itself, before
 /// anybody said yes.
 pub(super) const FAR: &str = "it reaches another machine";
+/// Said of a text whose reader found something it does not know: a command may stand behind it unseen.
+pub(super) const GARBLED: &str = "part of it cannot be read";
 
 /// Why nobody can tell what goes at `path`.
 fn unclear(path: &Path) -> &'static str {

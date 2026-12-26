@@ -70,10 +70,10 @@ def bent(texts: list[str], chance: random.Random) -> str:
 def main() -> None:
     """Writes `sys.argv[2]` texts of the round `sys.argv[1]` to the file `sys.argv[3]`, a JSON string per line."""
     chance = random.Random(int(sys.argv[1]))
-    fixtures = Path(__file__).parents[2] / "crates/glut/src/permissions/powershell/fixtures/samples.txt"
-    samples = fixtures.read_text(encoding="utf-8").replace("\r\n", "\n").removesuffix("\n").replace("\u240d", "\r")
+    fixtures = Path(__file__).parents[2] / "crates/glut/src/permissions/powershell/fixtures"
+    samples = (fixtures / "samples.txt").read_text(encoding="utf-8").replace("\r\n", "\n").removesuffix("\n").replace("\u240d", "\r")
     texts = [text for text in samples.split("\n%%\n") if len(text) < 200]
-    everyday = (Path(__file__).parent / "everyday.txt").read_text(encoding="utf-8").splitlines()
+    everyday = (fixtures / "everyday.txt").read_text(encoding="utf-8").splitlines()
     # The samples show every odd corner, what people write how it is used: as much of either.
     texts += everyday * (len(texts) // len(everyday))
     made: dict[str, None] = {}

@@ -407,6 +407,7 @@ pub const TEXTS: Texts = Texts {
             "modifica la carpeta .git del repositorio",
         ),
         ("it reaches another machine", "accede a otro equipo"),
+        ("part of it cannot be read", "una parte no se puede leer"),
         (
             "it overwrites or deletes files",
             "sobrescribe o borra archivos",

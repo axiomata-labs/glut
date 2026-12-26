@@ -2435,6 +2435,7 @@ impl Gate {
             } = access
         {
             match self.nothing_lost(tool, command, folder).await {
+                Ok(()) if why == loss::GARBLED => {}
                 Ok(()) => {
                     verdict = Verdict::Allow;
                     reason = match weight {
@@ -3027,6 +3028,12 @@ impl Gate {
             .or_else(|| weights().find(|weight| matches!(weight, loss::Weight::Takes(_))))
             .or_else(|| (!seen.over.is_empty()).then_some(loss::Weight::Takes(loss::WRITES_OVER)));
         match loses {
+            // Asked whatever is found, but what it is seen to take is set aside before anybody says yes.
+            Some(_) if seen.garbled => Kind {
+                loses: Some(loss::Weight::Loses(loss::GARBLED)),
+                ..asked(loss::GARBLED)
+            },
+            None if seen.garbled => asked(loss::GARBLED),
             Some(weight @ (loss::Weight::Loses(why) | loss::Weight::Takes(why))) => Kind {
                 loses: Some(weight),
                 ..asked(why)

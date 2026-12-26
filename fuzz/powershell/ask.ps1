@@ -16,7 +16,9 @@ foreach ($line in [IO.File]::ReadLines($Texts)) {
   $text = ConvertFrom-Json $line
   $tokens = $null
   $errors = $null
-  $ast = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+  try { $ast = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors) }
+  # The older one falls over some of them, and runs none it falls over.
+  catch { continue }
   if ($errors.Count) { continue }
   $said = [Collections.Generic.List[string]]::new()
   $methods = [Collections.Generic.List[string]]::new()

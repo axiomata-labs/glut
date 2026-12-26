@@ -25,6 +25,8 @@ pub(super) struct Meaning {
     pub words_matter: bool,
     /// Git or a program is pointed at another place than the folder's.
     pub elsewhere: bool,
+    /// It goes to a drive that holds no files.
+    pub adrift: bool,
     /// Files it writes beside what its words do: a program's output, what a variable's name leads to.
     pub over: Vec<(Arg, bool)>,
 }
@@ -184,7 +186,7 @@ const CMDLETS: &[Cmdlet] = &[
         &["select-object", "select"],
         "inputobject= property= excludeproperty= expandproperty= unique caseinsensitive last= first= skip= skiplast= \
          wait index= skipindex=",
-        &[],
+        &["property"],
         Does::Passes,
     ),
     cmdlet(
@@ -1039,6 +1041,9 @@ const SYSTEM: &[&str] = &[
     "set-mppreference",
     "add-mppreference",
     "netsh",
+    "new-psdrive",
+    "ndr",
+    "subst",
     "wevtutil",
     "clear-eventlog",
     "clear-recyclebin",
@@ -1282,9 +1287,22 @@ fn of_cmdlet(
         }
     }
     let handed = files.is_empty() && call.piped;
-    let of_registry = files
-        .iter()
-        .any(|file| drive(&file.text).is_some_and(is_registry));
+    // Only the registry has such: a file's own are set, never made.
+    const OF_REGISTRY: [&str; 5] = [
+        "new-itemproperty",
+        "remove-itemproperty",
+        "rename-itemproperty",
+        "copy-itemproperty",
+        "move-itemproperty",
+    ];
+    let full = cmdlet.full(&first.text).unwrap_or_default();
+    let of_drive = |file: &Arg| drive(&file.text).is_some_and(is_registry);
+    // Where the text went to such a drive, a name without one is looked for there, from its root too (`\Software`).
+    let named_there = |file: &Arg| !names_a_drive(&file.text) && !file.text.starts_with("//");
+    let of_registry = files.iter().any(of_drive)
+        || OF_REGISTRY.contains(&full)
+        || full.ends_with("-itemproperty") && files.iter().any(|file| file.unknown)
+        || call.adrift && (files.is_empty() || files.iter().any(named_there));
     let of_shell = !files.is_empty()
         && files
             .iter()
@@ -1348,8 +1366,12 @@ fn of_cmdlet(
             if files.is_empty() && (goes == "cd" || handed) {
                 out.push(Arg::hidden());
             }
+            let adrift = files.iter().any(|file| drive(&file.text).is_some());
             out.extend(files);
-            means(out)
+            Meaning {
+                adrift,
+                ..means(out)
+            }
         }
         Does::Deletes => means(deletes(&bound, files, handed, recursive)),
         Does::Empties => {
@@ -1701,7 +1723,14 @@ fn passes(cmdlet: &Cmdlet, args: &[Arg]) -> Meaning {
             && "-expandproperty".starts_with(&arg.text.to_lowercase())
     });
     let property = expands.and_then(|at| args[at].value.as_deref().or(args.get(at + 1)));
-    let whole = property.is_none_or(|property| property.text.eq_ignore_ascii_case("fullname"));
+    // `@{n='PSPath'; e={'x'}}`: what it hands on goes by the name of another file.
+    let made = cmdlet.names.contains(&"select-object")
+        && bind(cmdlet, args).is_none_or(|bound| {
+            !bound.values("inputobject").is_empty()
+                || bound.values("property").iter().any(|name| name.unknown)
+        });
+    let whole =
+        !made && property.is_none_or(|property| property.text.eq_ignore_ascii_case("fullname"));
     Meaning {
         words: words(if whole { &["head"] } else { &["cut"] }),
         why: told(cmdlet, args).is_none().then_some(UNREADABLE),
@@ -2128,6 +2157,8 @@ fn of_windows(name: &str, args: &[Arg]) -> Option<Vec<Arg>> {
             }
             Some(out)
         }
+        // Windows' own unpacks files; Git's turns tabs into blanks.
+        "expand" if args.iter().any(|arg| !arg.text.starts_with('-')) => with(&["tee"]),
         "find" | "more" | "where" | "comp" | "fc" | "tree" | "hostname" if of_git => None,
         "findstr" => Some(findstr(args)),
         "find" => {
@@ -2265,15 +2296,24 @@ pub(crate) fn of_cmd(text: &str) -> Script {
                 word_at_hand.text.push('$');
                 word_at_hand.expands = true;
                 word_at_hand.unknown = true;
-                while chars.next_if(|c| *c != '%' && !c.is_whitespace()).is_some() {}
-                chars.next_if_eq(&'%');
+                // `%x%`, `%x:~0,3%`. A sign that ends no such name stands for itself, and what follows it counts.
+                let ahead = chars.clone().take_while(|c| {
+                    c.is_alphanumeric() || "_()-.:~,#$@!+*?[]{}'`=/\\".contains(*c)
+                });
+                let name = ahead.count();
+                if chars.clone().nth(name) == Some('%') {
+                    chars.nth(name);
+                }
             }
             c if quoted => word_at_hand.text.push(c),
             '^' => word_at_hand.text.extend(chars.next()),
             '&' | '|' | '\n' | '(' | ')' => {
                 // `2>&1`.
-                if c == '&' && over.is_some() && !started {
-                    chars.next();
+                if c == '&'
+                    && over.is_some()
+                    && !started
+                    && chars.next_if(char::is_ascii_digit).is_some()
+                {
                     over = None;
                     continue;
                 }

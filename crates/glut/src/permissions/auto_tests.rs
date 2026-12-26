@@ -435,6 +435,16 @@ async fn auto_asks_nothing_about_everyday_powershell() {
         "powershell -Command \"Remove-Item -Recurse target\"",
         "New-Item -ItemType Directory -Force dist | Out-Null",
         "Get-Content 'a' ; 'x' | Out-File -Append log.txt",
+        "$log = Get-Content a; switch -Regex ($log) { 'a' { 'b' } default { 'c' } }",
+        "function Get-It([ValidateSet('a', 'b')][string]$Name) { \"$Name.txt\" }; Get-It a",
+        "$x = @{ Name = 'a'; 'b c' = 1 }; $x.Name; $x.'b c'",
+        "gci src | select Name, Length | sort Length -Descending | select -First 5",
+        "$env:RUST_LOG = 'debug'\n.venv\\Scripts\\python -m pytest",
+        "1..3 | % { \"line $_\" } | Set-Content notes.md",
+        "cmd /c 'echo %PATH% & dir'",
+        "function f {\n [CmdletBinding(PositionalBinding = $True)]\n [OutputType([int])]\n param($x)\n $x }; f 1",
+        "$half = .5; [math]::Round($half * .25, 1); if ($half -gt .1) { 'more' }",
+        "gci src *.tmp | select Name, FullName | % { Remove-Item $_.FullName }",
     ] {
         let judged = auto.judge(command).await;
         assert_eq!(auto.asked(), None, "{command}");
@@ -536,6 +546,48 @@ async fn auto_asks_where_powershell_would_lose_something() {
             "echo \"$(echo a #)\"; Remove-Item -Recurse other; echo \"\n)\"",
             "a command it hides",
         ),
+        (
+            "function \"a;gc \" {}; Move-Item data old #\"",
+            "cannot be read",
+        ),
+        (
+            "if (0) { break 'a;b' }; Set-Content data\\results.csv x #'",
+            "cannot be read",
+        ),
+        ("(gi other). 'Delete'($true)", "cannot be read"),
+        ("(gi other).$x($true)", "cannot be read"),
+        ("[IO.Directory]:: Delete('other', $true)", ""),
+        ("cmd /c 'echo 100%&git push --force'", "git push"),
+        (
+            "cmd /c 'echo \"%\"&rd /s /q other'",
+            "a repository of its own",
+        ),
+        ("cmd /c 'echo %x%&git push'", "git push"),
+        (
+            "gci src | select @{n='PSPath';e={'other'}} | rm -Recurse -Force",
+            "does not show",
+        ),
+        (
+            "gci src | select @{n='FullName';e={'other'}} | % { rm $_.FullName -Recurse }",
+            "does not show",
+        ),
+        // Where the text went to the registry, a name is one of its keys.
+        (
+            "cd HKCU:\\Software; New-ItemProperty -Path . -Name x -Value calc.exe",
+            "it changes the system",
+        ),
+        (
+            "Push-Location HKCU:\\Software; Remove-Item foo -Recurse; Pop-Location",
+            "it changes the system",
+        ),
+        (
+            "cd HKCU:\\; Remove-Item \\Software\\foo -Recurse",
+            "it changes the system",
+        ),
+        (
+            "New-ItemProperty $x -Name a -Value b",
+            "it changes the system",
+        ),
     ] {
         assert!(own.judge(command).await.is_err(), "{command}");
         let said = own.asked().unwrap_or_default();
@@ -592,6 +644,26 @@ async fn auto_keeps_what_powershell_takes() {
         let work = auto.dir.join("work");
         let judged = auto.judge(command).await;
         assert!(judged.is_ok(), "{command}: {judged:?} {:?}", auto.asked());
+        std::fs::remove_dir_all(work.join("data")).unwrap();
+        crate::snapshot::restore(&auto.dir.join("store"), &work, "run", Some(1)).unwrap();
+        let back = std::fs::read_to_string(work.join("data/results.csv"));
+        assert_eq!(back.ok().as_deref(), Some("1"), "{command}");
+    }
+}
+
+/// A text Glut cannot read whole is asked about, and what it is seen to take is set aside before anybody says yes.
+#[tokio::test]
+async fn auto_keeps_what_a_garbled_text_takes_and_asks() {
+    powershell::IS_THE_SHELL.set(true);
+    for command in [
+        "if (0) { break 'a;b' }; Set-Content data\\results.csv x #'",
+        "if (0) { break 'a;b' }; Copy-Item src\\a.rs data\\results.csv #'",
+    ] {
+        let auto = Auto::new("ps-garbled", &[]);
+        let work = auto.dir.join("work");
+        assert!(auto.judge(command).await.is_err(), "{command}");
+        let said = auto.asked().unwrap_or_default();
+        assert!(said.contains(loss::GARBLED), "{command}: {said}");
         std::fs::remove_dir_all(work.join("data")).unwrap();
         crate::snapshot::restore(&auto.dir.join("store"), &work, "run", Some(1)).unwrap();
         let back = std::fs::read_to_string(work.join("data/results.csv"));

@@ -419,6 +419,7 @@ pub const TEXTS: Texts = Texts {
             "touche au dossier .git du dépôt",
         ),
         ("it reaches another machine", "accède à une autre machine"),
+        ("part of it cannot be read", "une partie n'est pas lisible"),
         (
             "it overwrites or deletes files",
             "écrase ou supprime des fichiers",
