@@ -297,6 +297,13 @@ fn helper(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     let here = relay
         .port()
         .map_err(|err| format!("the relay cannot listen: {err}"))?;
+    if !relay.is_heard() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "glut's sandbox: this command reaches no network, since this Windows lets nothing listen in the sandbox; \
+             its updates of September 2026 change that"
+        );
+    }
     // The proxy's port is this machine's; in here the relay stands for it.
     let [theirs, ours] = [port, here].map(|port| format!("http://127.0.0.1:{port}"));
     for (name, _) in std::env::vars_os().filter(|(_, value)| *value == *theirs) {

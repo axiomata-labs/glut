@@ -2191,11 +2191,17 @@ fn written(tree: &Tree) -> Result<String, String> {
 /// a command put it there. So those are taken out of the index first — one that still stands is named anew, which runs
 /// nothing —, and a submodule of the project's own keeps the commit it was at, never looked at again.
 fn add_all(pin: &Pin) -> Result<(), String> {
+    // The submodules that keep their commits: git looks into none, and fails over a pathspec that names what lies there.
+    let mut kept = Vec::new();
     let named = submodules(pin, &["ls-files", "--stage", "-z"])?;
     if !named.is_empty() {
         let own = submodules(pin, &["ls-tree", "-r", "-z", CLONED_AT])?;
         let (own, others): (Vec<_>, Vec<_>) =
             named.into_iter().partition(|entry| own.contains(entry));
+        kept.extend(
+            own.iter()
+                .map(|(_, path)| String::from_utf8_lossy(path).into_owned()),
+        );
         for (entries, how) in [(own, "--assume-unchanged"), (others, "--force-remove")] {
             if entries.is_empty() {
                 continue;
@@ -2211,8 +2217,10 @@ fn add_all(pin: &Pin) -> Result<(), String> {
     let most = glut::sandbox::scan::MAX_ENTRIES;
     let ways = glut::junctions::below(pin.work_tree, &[".git", "node_modules"], most);
     // Where they cannot be told, what came in through one goes out again.
-    let out = ways.and_then(|ways| glut::junctions::kept_out(&ways));
-    let out = out.unwrap_or_default();
+    let mut ways = ways.unwrap_or_default();
+    ways.retain(|way| !glut::junctions::leads(&kept, way));
+    let (ignores, _) = alone(pin, &glut::junctions::IGNORED);
+    let out = glut::junctions::kept_out(&ways, ignores)?;
     let mut args = vec!["add", "--all"];
     if !out.is_empty() {
         args.extend(["--", "."]);
@@ -3290,7 +3298,12 @@ mod tests {
         let head_then = head(&repo).unwrap();
         let tree = clone_for_arena(&home, &repo, "glut/arena-1").unwrap();
         let start = mirror(&tree).unwrap().start;
-        glut::junctions::make(&tree.place.join("way"), &outside);
+        for way in ["way", "ignored"] {
+            glut::junctions::make(&tree.place.join(way), &outside);
+        }
+        let store = tree.pin().git_dir.join("info");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("exclude"), "ignored\n").unwrap();
         std::fs::create_dir_all(tree.place.join("sub")).unwrap();
         std::fs::write(tree.place.join("sub/c.txt"), "new\n").unwrap();
         let now = written(&tree).unwrap();

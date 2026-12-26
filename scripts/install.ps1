@@ -210,7 +210,8 @@ public static class GlutLink {
   # The system's own sandbox came with these builds; without it Glut runs no command unasked.
   $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
   $build = [int]$windows.CurrentBuild
-  if ($build -lt 26100 -or ($build -in 26100, 26200 -and $windows.UBR -lt 9278)) {
+  $least = @{ 26100 = 9550; 26200 = 9550; 26300 = 9550; 28000 = 3086 }[$build]
+  if ($build -lt 26100 -or ($least -and $windows.UBR -lt $least)) {
     Write-Host "`nGlut's sandbox needs Windows 11 24H2 or later with the updates of September 2026."
     Write-Host "This is build $build.$($windows.UBR)."
     Write-Host 'Install the updates, or run Glut in WSL2: wsl --install, then in its Ubuntu terminal'

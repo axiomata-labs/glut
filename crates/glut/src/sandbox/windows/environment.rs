@@ -23,7 +23,7 @@ const CALLS: &CStr = c"api-win-appmodel-processmodel~securityenvironment";
 const SHUTS_PLACES: u64 = 1;
 /// What helps an owner whose Windows makes none.
 const WHAT_HELPS: &str =
-    "Glut's sandbox needs Windows 11 24H2 or later with its updates (August 2026 and after)";
+    "Glut's sandbox needs Windows 11 24H2 or later with its updates (September 2026 and after)";
 
 /// The program is started in the environment behind this attribute (35, handed in): named in no header of Microsoft's.
 pub(super) const ATTRIBUTE: u32 = 35 | 0x0002_0000;

@@ -104,8 +104,8 @@ on` refuses them outright.
 ## Windows
 
 Glut's sandbox on Windows is the system's own, which came with **Windows 11 24H2 and 25H2** and their updates of
-September 2026 (build 26100.9278 or 26200.9278; `winver` says yours). Nothing else has to be installed or switched on,
-and no administrator is needed.
+September 2026 (build 26100.9550 or 26200.9550, on 26H1 28000.3086; `winver` says yours). Nothing else has to be
+installed or switched on, and no administrator is needed.
 
 ```powershell
 irm https://glut-ai.com/install.ps1 | iex

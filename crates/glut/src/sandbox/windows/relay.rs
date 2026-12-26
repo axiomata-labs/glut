@@ -16,6 +16,7 @@ use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE,
@@ -29,6 +30,8 @@ use crate::win::owned;
 
 /// The most lines open at once, as the proxy serves at once: one more is closed right away.
 const MOST_OPEN: usize = 64;
+/// Longer than a connection within one machine ever takes.
+const HEARD_WITHIN: Duration = Duration::from_secs(1);
 /// How two handles opened in the helper are told: a line's end to read from and its end to write to; at first the
 /// command's input and the end to ask at. Zero stands for none.
 type Told = [u8; 16];
@@ -206,6 +209,15 @@ impl Listening {
 
     pub(super) fn port(&self) -> io::Result<u16> {
         Ok(self.listener.local_addr()?.port())
+    }
+
+    /// Whether what runs in the sandbox reaches it: before its updates of September 2026, Windows let no program in one
+    /// be reached there.
+    pub(super) fn is_heard(&self) -> bool {
+        let here = self.listener.local_addr();
+        let line = here.and_then(|here| TcpStream::connect_timeout(&here, HEARD_WITHIN));
+        // Taken off the row again: it is no command's, and the proxy hears nothing of it.
+        line.is_ok() && self.listener.accept().is_ok()
     }
 
     /// Hands every connection on to the proxy, for as long as this program runs.

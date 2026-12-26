@@ -395,8 +395,9 @@ impl Snapshots {
         let mut exclude = String::from(ALWAYS_LEFT_OUT);
         exclude.push_str(&lines_of(ways));
         std::fs::write(&list, &exclude).map_err(|err| err.to_string())?;
-        // Told on its line too, a `.gitignore` says nothing else of them.
-        let without = excluding("-x", ways.iter().map(|way| only(way)))?;
+        // Told on its line too, a `.gitignore` says nothing else of them; where they are too many for that, their lines
+        // above have to do.
+        let without = excluding("-x", ways.iter().map(|way| only(way))).unwrap_or_default();
         let mut args = vec![
             "ls-files",
             "-z",
@@ -883,7 +884,9 @@ fn add_all(
     ways: &[String],
     with: &[&str],
 ) -> Result<(), String> {
-    let out = junctions::kept_out(ways)?;
+    let ignores = [with, &junctions::IGNORED].concat();
+    let ignores = git_command(git_dir, work_tree, Some(index), &ignores);
+    let out = junctions::kept_out(ways, ignores)?;
     let mut args = [with, &["add", "--all"]].concat();
     if !out.is_empty() {
         args.extend(["--", "."]);
@@ -1675,6 +1678,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// Git fails over a pathspec that names what it ignores, and it ignores most junctions: the list says so.
+    #[test]
+    fn a_folder_kept_out_is_recorded_neither_ignored_nor_not() {
+        let base = temp("kept-out");
+        let (work, store) = (base.join("work"), base.join("store"));
+        let ways = ["listed", "said *otherwise", "sub/unsaid"];
+        for way in ways {
+            std::fs::create_dir_all(work.join(way)).unwrap();
+            std::fs::write(work.join(way).join("in.txt"), "in").unwrap();
+        }
+        std::fs::write(work.join("a.txt"), "a").unwrap();
+        std::fs::write(work.join(".gitignore"), "!said*\n").unwrap();
+        let snaps = Snapshots::open(&store, &work, "run").unwrap();
+        let ways = ways.map(str::to_owned);
+        let list = snaps.git_dir.join("info/exclude");
+        for listed in [&ways[..2], &ways[..], &[]] {
+            std::fs::write(&list, lines_of(listed)).unwrap();
+            let index = snaps.index();
+            let _ = std::fs::remove_file(&index);
+            add_all(&snaps.git_dir, &work, &index, &ways, &[]).unwrap();
+            let held = in_index(&snaps.git_dir, &work, &index).unwrap();
+            let all = [".gitignore", "a.txt"].map(PathBuf::from);
+            assert_eq!(held, all.into(), "{listed:?}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     /// Anybody may put a junction in a folder's place on Windows, and git takes one for a folder: an undo through it
     /// would write where it leads, and a snapshot would keep what lies there.
     #[cfg(windows)]
@@ -1689,6 +1719,27 @@ mod tests {
         std::fs::write(work.join("docs/a.txt"), "a").unwrap();
         std::fs::write(outside.join("secret.txt"), "the owner's").unwrap();
         let junction = |at: &str| junctions::make(&work.join(at), &outside);
+        // One of the owner's own, of which nobody says anything.
+        junction("plain");
+        let mut snaps = Snapshots::open(&store, &work, "plain").unwrap();
+        snaps.take(1).unwrap().unwrap();
+        junction("added");
+        std::fs::write(work.join("docs/a.txt"), "changed").unwrap();
+        let change = diff(&store, &work, "plain", 1).unwrap();
+        assert!(
+            change.contains("changed") && !change.contains("the owner's"),
+            "{change}"
+        );
+        snaps.take(2).unwrap().unwrap();
+        keep_now(&store, &work, &[]).unwrap();
+        restore_all(&store, &work, "plain", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("docs/a.txt")).unwrap(),
+            "a"
+        );
+        assert!(work.join("plain/secret.txt").exists() && !work.join("added").exists());
+        std::fs::remove_dir(work.join("plain")).unwrap();
+
         let mut snaps = Snapshots::open(&store, &work, "run").unwrap();
         snaps.take(1).unwrap().unwrap();
         std::fs::remove_dir_all(work.join("src")).unwrap();
