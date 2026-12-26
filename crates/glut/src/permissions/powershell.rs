@@ -435,9 +435,10 @@ fn is_blank(c: char) -> bool {
     c.is_whitespace() && !is_newline(c)
 }
 
-/// Where a word that is not quoted ends.
+/// Where a word that is not quoted ends. A `<` or `>` redirects only where a word would begin: `a>b` is one word, and
+/// `a<#` begins no comment.
 fn ends_word(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '|' | '&' | ';' | ',' | '(' | ')' | '{' | '}' | '<' | '>')
+    c.is_whitespace() || matches!(c, '|' | '&' | ';' | ',' | '(' | ')' | '{' | '}')
 }
 
 /// What a variable of the text holds.
@@ -580,6 +581,13 @@ impl Reader {
     }
 
     fn whole_statement(&mut self) {
+        if self.peek() == Some(':') && self.peek_at(1).is_some_and(char::is_alphabetic) {
+            // `:outer foreach (…)`: a loop's name.
+            while self.peek().is_some_and(|c| !ends_word(c)) {
+                self.at += 1;
+            }
+            self.blank(true);
+        }
         if let Some(word) = self.keyword() {
             self.compound(&word);
             self.output = None;
@@ -679,8 +687,34 @@ impl Reader {
                         self.statements(Some(')'));
                     }
                 }
-                self.body();
+                if word == "switch" {
+                    self.clauses();
+                } else {
+                    self.body();
+                }
             }
+        }
+    }
+
+    /// What a `switch` does in each case: `'a' { … } default { … }`.
+    fn clauses(&mut self) {
+        self.blank(true);
+        if !self.take("{") {
+            return self.lose();
+        }
+        loop {
+            self.blank(true);
+            if self.take("}") {
+                return;
+            }
+            if self.word(false).is_none() {
+                return self.lose();
+            }
+            self.blank(true);
+            if self.peek() != Some('{') {
+                return self.lose();
+            }
+            self.body();
         }
     }
 
@@ -771,6 +805,7 @@ impl Reader {
                 }
                 self.command(call)
             }
+            '<' | '>' => None,
             _ if ends_word(c) && !matches!(c, '(' | '{' | ',') => None,
             _ if self.begins_value() => self.expression(call),
             _ => self.command(call),
@@ -861,7 +896,7 @@ impl Reader {
 
     /// Reads a redirection of `call`, where one comes next.
     fn redirection(&mut self, call: &mut Call) -> bool {
-        let stream = self.peek().is_some_and(|c| c.is_ascii_digit() || c == '*');
+        let stream = self.peek().is_some_and(|c| matches!(c, '1'..='6' | '*'));
         if self.peek_at(usize::from(stream)) != Some('>') {
             return false;
         }
@@ -964,10 +999,18 @@ impl Reader {
                 .peek_at(1)
                 .is_some_and(|c| c.is_alphabetic() || c == '_') =>
             {
-                // `@options`: words the text does not show.
+                let begins = self.at;
                 self.at += 1;
                 self.name();
-                Some(Arg::hidden())
+                if self.peek().is_none_or(ends_word) {
+                    // `@options`: words the text does not show.
+                    return Some(Arg::hidden());
+                }
+                // `@types/node`.
+                self.at = begins;
+                let mut word = Arg::default();
+                self.bare(&mut word);
+                Some(word)
             }
             _ if is_quote(c) => Some(self.value()),
             '$' if self.peek_at(1) == Some('(') => Some(self.value()),
@@ -977,8 +1020,8 @@ impl Reader {
                 self.at += 1;
                 let name = self.name();
                 let after = self.peek();
-                let joined = !name.is_empty()
-                    && after.is_some_and(|c| !ends_word(c) && !matches!(c, '.' | '['));
+                let joined = name.is_empty()
+                    || after.is_some_and(|c| !ends_word(c) && !matches!(c, '.' | '['));
                 self.at = begins;
                 if joined {
                     let mut word = Arg::default();
@@ -988,6 +1031,7 @@ impl Reader {
                     Some(self.value())
                 }
             }
+            '<' | '>' => None,
             _ if ends_word(c) => None,
             _ => {
                 let mut word = Arg::default();
@@ -1005,8 +1049,12 @@ impl Reader {
             parameter: true,
             ..Arg::default()
         };
-        while let Some(c) = self.peek().filter(|c| !ends_word(*c) && *c != ':') {
-            if c == '`' || c == '$' || is_quote(c) {
+        // What it is made of stands for itself, a `$` too; behind a `.` or a `[` begins the next word.
+        while let Some(c) = self
+            .peek()
+            .filter(|c| !ends_word(*c) && !matches!(c, ':' | '.' | '['))
+        {
+            if is_quote(c) {
                 // No name of a parameter: a word like any other (`-I"$dir"`).
                 arg.parameter = false;
                 self.bare(&mut arg);
@@ -1026,8 +1074,7 @@ impl Reader {
     /// The rest of a word that is not quoted, quoted pieces in it resolved.
     fn bare(&mut self, word: &mut Arg) {
         while let Some(c) = self.peek() {
-            // A backtick at the end of a line only joins the next one to it.
-            if ends_word(c) || c == '`' && self.peek_at(1).is_some_and(is_newline) {
+            if ends_word(c) {
                 return;
             }
             self.at += 1;
@@ -1058,7 +1105,6 @@ impl Reader {
                 word.unknown = true;
                 word.expands = true;
             }
-            Some(c) if is_newline(c) => self.lose(),
             Some(c) => word.text.push(c),
             None => self.lose(),
         }
@@ -1614,12 +1660,6 @@ impl Reader {
                 break;
             }
             match c {
-                // `'a' { … }`: what a `switch` does where it holds.
-                '{' if !joined && end.is_none() => {
-                    self.value();
-                    worked_out = true;
-                    break;
-                }
                 ',' => {
                     self.at += 1;
                     joined = true;

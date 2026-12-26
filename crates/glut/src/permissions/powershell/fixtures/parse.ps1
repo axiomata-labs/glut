@@ -41,7 +41,9 @@ function Format-Word($word) {
 }
 
 $file = Join-Path $PSScriptRoot 'samples.txt'
-$text = [IO.File]::ReadAllText($file, [Text.UTF8Encoding]::new($false)).Replace("`r`n", "`n").TrimEnd("`n")
+$text = [IO.File]::ReadAllText($file, [Text.UTF8Encoding]::new($false)).Replace("`r`n", "`n")
+# The sign for a carriage return stands for one: in the file itself git would change it.
+$text = $text.Substring(0, $text.Length - 1).Replace([string][char]0x240d, "`r")
 $out = foreach ($sample in $text -split "`n%%`n") {
   $tokens = $null
   $errors = $null

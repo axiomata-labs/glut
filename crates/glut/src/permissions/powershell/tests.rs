@@ -146,7 +146,7 @@ fn words_are_told_apart_as_powershell_does() {
         ("function f($a) { rm a }; f", "rm a; f"),
         (
             "switch ($x) { 'a' { rm a } default { rm b } }",
-            "rm a; rm b; default {…}",
+            "rm a; rm b",
         ),
         ("echo \"x $(rm a) y\"", "rm a; echo"),
         ("$x = rm a", "rm a"),
@@ -429,4 +429,69 @@ fn no_text_makes_the_reader_stand_still_or_fall() {
         analyze(&text);
         commands_of_cmd(&text);
     }
+}
+
+/// One word as `fixtures/parse.ps1` writes PowerShell's own.
+fn as_parsed(word: &Arg) -> String {
+    match &word.value {
+        Some(value) => format!("{}:{}", word.text, as_parsed(value)),
+        None if word.text == "{…}" => "{}".into(),
+        None if word.expands => "<x>".into(),
+        None => word.text.clone(),
+    }
+}
+
+/// PowerShell's own parser (5.1 and 7) was asked about every sample: the reader finds the same commands with the same
+/// words. A text it refuses is never run, so nothing is asked of the reader there.
+#[test]
+fn the_reader_tells_words_apart_as_powershells_own_parser() {
+    let samples = include_str!("fixtures/samples.txt").replace("\r\n", "\n");
+    let samples = samples.strip_suffix('\n').unwrap().replace('␍', "\r");
+    let samples: Vec<_> = samples.split("\n%%\n").collect();
+    let mut wrong = Vec::new();
+    for (version, parsed) in [
+        ("5.1", include_str!("fixtures/parsed-5.jsonl")),
+        ("7", include_str!("fixtures/parsed-7.jsonl")),
+    ] {
+        assert_eq!(parsed.lines().count(), samples.len(), "{version}");
+        for (sample, line) in samples.iter().zip(parsed.lines()) {
+            let theirs: serde_json::Value = serde_json::from_str(line).unwrap();
+            if theirs["errors"] != 0 {
+                continue;
+            }
+            let commands = theirs["commands"].as_array().unwrap().iter();
+            let mut theirs: Vec<_> = commands
+                .map(|command| command.as_str().unwrap().to_string())
+                .collect();
+            let script = read(sample);
+            let mut ours: Vec<_> = script
+                .calls
+                .iter()
+                .filter(|call| !call.literal)
+                .map(|call| {
+                    let mut words: Vec<_> = call.words.iter().map(as_parsed).collect();
+                    let over = call.over.iter().map(|(file, adds)| {
+                        let sign = if *adds { ">>" } else { ">" };
+                        format!("{sign}{}", as_parsed(file))
+                    });
+                    words.extend(over);
+                    words.join("|")
+                })
+                .collect();
+            if sample.contains("]::") {
+                // What a method of .NET does is told as a command's, where the parser sees none.
+                ours.retain(|ours| theirs.contains(ours));
+            }
+            theirs.sort();
+            ours.sort();
+            // What it gives up on is asked about whole.
+            if ours != theirs && !script.lost {
+                let lost = if script.lost { " (lost)" } else { "" };
+                wrong.push(format!(
+                    "{version}{lost}: {sample:?}\n   ours {ours:?}\n theirs {theirs:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
