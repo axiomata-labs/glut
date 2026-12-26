@@ -209,17 +209,12 @@ fn valid_name(name: &str) -> bool {
 
 /// The memory's folder, made the first time a fact is kept: the owner's alone.
 fn make_private(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|err| {
-            format!(
-                "the memory's folder {} could not be made: {err}",
-                dir.display()
-            )
-        })
+    crate::own::make_dir_all(dir).map_err(|err| {
+        format!(
+            "the memory's folder {} could not be made: {err}",
+            dir.display()
+        )
+    })
 }
 
 #[cfg(test)]

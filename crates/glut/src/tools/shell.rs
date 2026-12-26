@@ -12,14 +12,12 @@
 
 use std::ffi::OsString;
 use std::hash::BuildHasher;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,6 +27,7 @@ use tokio::sync::OnceCell;
 use super::{CallContext, EndedJob, OnJobEnd, StopFlag, Tool, ToolFuture};
 use crate::background::Apart;
 use crate::error::HarnessError;
+use crate::group::{self, Group, Guard};
 use crate::model::ToolSpec;
 use crate::permissions::{Access, Gate};
 use crate::sandbox::proxy::Proxy;
@@ -448,11 +447,11 @@ impl Session {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .process_group(0)
                     .kill_on_drop(true);
+                group::lead(command.as_std_mut());
                 let mut child = command.spawn().ok()?;
                 // Whatever the profile started (an agent, a helper) goes with the snapshot shell, on every path out.
-                let group = GroupGuard(Group::of(&child));
+                let group = Guard(Group::of(child.id()));
                 let status = tokio::time::timeout(SNAPSHOT_TIMEOUT, child.wait())
                     .await
                     .ok()?
@@ -689,8 +688,8 @@ impl Session {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .process_group(0)
             .kill_on_drop(true);
+        group::lead(process.as_std_mut());
         Ok(Ready {
             process,
             watch,
@@ -774,7 +773,7 @@ impl Session {
             .spawn()
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
         // Dropped with this future (the run timed out or was stopped while waiting here): the group goes with it.
-        let group = GroupGuard(Group::of(&child));
+        let group = Guard(Group::of(child.id()));
         let output = Arc::new(Mutex::new(Capture::keep_ends(MAX_FOREGROUND_BYTES)));
         let mut reader = collect(&mut child, Arc::clone(&output));
         let start = Arc::new(Mutex::new(Capture::keep_head(MAX_START_BYTES)));
@@ -1013,7 +1012,7 @@ impl Session {
             .spawn()
             .map_err(|err| format!("the hook could not start: {err}"))?;
         // The group goes whichever way this future ends (B3: a dropped hook is a note, never a stop).
-        let group = GroupGuard(Group::of(&child));
+        let group = Guard(Group::of(child.id()));
         // Written from a task of its own: a payload larger than the pipe's buffer must not deadlock against a
         // hook that reads its stdin late; killing the group on any way out closes the pipe under it.
         let writer = child.stdin.take().map(|mut stdin| {
@@ -1087,9 +1086,8 @@ impl Session {
         }
         // Empty: made for the Linux sandbox's mount, never written (the command ended with `exit`).
         let ended = std::fs::read(note).ok().filter(|ended| !ended.is_empty())?;
-        let ended = PathBuf::from(std::ffi::OsStr::from_bytes(
-            ended.strip_suffix(b"\n").unwrap_or(&ended),
-        ));
+        let ended = ended.strip_suffix(b"\n").unwrap_or(&ended);
+        let ended = crate::own::path_of(ended.to_vec())?;
         self.standing(|cwd| match ended.canonicalize() {
             Ok(path) if path.starts_with(&self.root) => {
                 *cwd = path;
@@ -1124,7 +1122,7 @@ impl Session {
         let mut child = process
             .spawn()
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
-        let group = Group::of(&child);
+        let group = Group::of(child.id());
         let output = Arc::new(Mutex::new(Capture::keep_tail(MAX_JOB_BYTES)));
         let ended = Arc::new(Mutex::new(None));
         let mut reader = collect(&mut child, Arc::clone(&output));
@@ -1350,56 +1348,6 @@ impl Drop for Session {
     }
 }
 
-/// A command's process group, killed whole so its children go with it.
-///
-/// Shared by whoever may stop the command and the task that reaps its leader. Once the leader is reaped the id is
-/// forgotten ([`Group::finish`]): an id kept after that could later name another process group of the owner's.
-/// Not a fence: a child that leaves the group (`setsid`, a daemon) is out of reach — the sandbox of HS3 is the place
-/// for that.
-#[derive(Clone)]
-struct Group(Arc<Mutex<Option<Pid>>>);
-
-impl Group {
-    fn of(child: &Child) -> Self {
-        // The child leads its own group (`process_group(0)`), so its pid is the group's id.
-        let pid = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(Pid::from_raw);
-        Group(Arc::new(Mutex::new(pid)))
-    }
-
-    /// Kills the group, if it is still known.
-    fn kill(&self) {
-        if let Some(pid) = *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) {
-            // Already gone is fine: the group ended by itself.
-            let _ = kill_process_group(pid, Signal::KILL);
-        }
-    }
-
-    /// Kills what is left of the group and forgets its id — right after its leader was reaped. While a member of the
-    /// group lives, the id cannot be given to another process, so this kill still hits only the command's own.
-    fn finish(&self) {
-        if let Some(pid) = self
-            .0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-        {
-            let _ = kill_process_group(pid, Signal::KILL);
-        }
-    }
-}
-
-/// Finishes its group when dropped, whichever way the code holding it ends.
-struct GroupGuard(Group);
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        self.0.finish();
-    }
-}
-
 /// Reads a child's output into `output` until the pipe closes.
 fn collect(child: &mut Child, output: Arc<Mutex<Capture>>) -> tokio::task::JoinHandle<()> {
     collect_from(child.stdout.take(), output)
@@ -1581,11 +1529,13 @@ fn incomplete_tail(bytes: &[u8]) -> usize {
 }
 
 fn describe_exit(status: ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match (status.code(), status.signal()) {
-        (Some(code), _) => format!("exit code {code}"),
-        (None, Some(signal)) => format!("killed by signal {signal}"),
-        (None, None) => "ended".into(),
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return format!("killed by signal {signal}");
+    }
+    match status.code() {
+        Some(code) => format!("exit code {code}"),
+        None => "ended".into(),
     }
 }
 
@@ -1594,15 +1544,18 @@ fn describe_exit(status: ExitStatus) -> String {
 /// command, which may run without the sandbox or with other rights. Made by Glut before any command runs; one that
 /// is a link, another user's or open to others is not taken.
 fn scratch_home() -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    let uid = rustix::process::geteuid().as_raw();
-    let home = std::env::temp_dir().join(format!("glut-shells-{uid}"));
-    match std::fs::DirBuilder::new().mode(0o700).create(&home) {
+    // On Unix all users may share the folder for what is temporary; on Windows each has their own.
+    #[cfg(unix)]
+    let name = format!("glut-shells-{}", rustix::process::geteuid().as_raw());
+    #[cfg(windows)]
+    let name = "glut-shells";
+    let home = std::env::temp_dir().join(name);
+    match crate::own::make_dir(&home) {
         Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return Err(err),
         _ => {}
     }
     let meta = std::fs::symlink_metadata(&home)?;
-    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+    if !meta.is_dir() || !crate::own::is_ours(&home) || crate::own::is_open_to_others(&meta) {
         return Err(std::io::Error::other(format!(
             "{} is not Glut's own folder (a link, another user's, or open to others)",
             home.display()
@@ -1614,7 +1567,6 @@ fn scratch_home() -> std::io::Result<PathBuf> {
 /// A new private folder for the session's files, in [`scratch_home`]. Its name carries the time as well as the pid
 /// and a counter, so a folder a crashed run left behind under the same pid does not stand in the way.
 fn scratch_dir() -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1624,7 +1576,7 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    crate::own::make_dir(&dir)?;
     // Resolved, as Seatbelt sees it (`/private/var/…`): the sandbox keeps commands from writing it.
     dir.canonicalize()
 }
@@ -2502,7 +2454,8 @@ mod tests {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
-            rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err(),
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
+                .is_err(),
             "the child is gone"
         );
     }
@@ -2612,7 +2565,10 @@ mod tests {
             .unwrap();
         drop(tools);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err());
+        assert!(
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2753,7 +2709,10 @@ mod tests {
             .parse()
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err());
+        assert!(
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2774,7 +2733,10 @@ mod tests {
             .parse()
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err());
+        assert!(
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
+                .is_err()
+        );
     }
 
     #[tokio::test]

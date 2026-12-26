@@ -11,16 +11,12 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::Read as _;
+use std::fs::{File, Metadata};
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode};
-use rustix::io::Errno;
-
-use crate::sandbox::scan::open_without_links;
+use crate::folder::{self, Entry, Folder, state};
 
 /// What one run sets aside at most.
 const MOST_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -51,12 +47,6 @@ pub(crate) enum Why {
     Repository,
     /// It cannot be read whole.
     Unreadable,
-}
-
-impl From<Errno> for Why {
-    fn from(_: Errno) -> Self {
-        Why::Unreadable
-    }
 }
 
 impl From<std::io::Error> for Why {
@@ -162,11 +152,12 @@ pub(super) fn keep(
         return Vec::new();
     };
     let step = place.of_step();
-    let ready = || -> Result<(OwnedFd, u64), Why> {
+    let ready = || -> Result<(Folder, u64), Why> {
         super::make_private_dir(&step).map_err(|_| Why::Unreadable)?;
-        let disk = rustix::fs::statvfs(&step)?;
-        let free = disk.f_bavail.saturating_mul(disk.f_frsize);
-        Ok((open_without_links(&step.canonicalize()?)?, free))
+        Ok((
+            Folder::open(&step.canonicalize()?)?,
+            folder::free_space(&step)?,
+        ))
     };
     let (into, free) = match ready() {
         Ok(ready) => ready,
@@ -181,7 +172,7 @@ pub(super) fn keep(
     let mut missed = Vec::new();
     for path in paths {
         let kept = match path.strip_prefix(top) {
-            Ok(below) => copying.one(top, below, into.as_fd()),
+            Ok(below) => copying.one(top, below, &into),
             Err(_) => Err(Why::Unreadable),
         };
         if let Err(why) = kept {
@@ -197,13 +188,20 @@ pub(super) fn keep(
 
 /// What a run holds already, a file linked into several steps counted once.
 fn held(of_run: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt as _;
     let mut counted = HashSet::new();
     entries(of_run)
         .iter()
-        .filter_map(|below| std::fs::symlink_metadata(of_run.join(below)).ok())
-        .filter(|meta| meta.is_file() && counted.insert(meta.ino()))
-        .map(|meta| meta.len())
+        .filter_map(|below| {
+            let path = of_run.join(below);
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            let first = || {
+                counted
+                    .insert(folder::number(&path, &meta).ok()?.0)
+                    .then_some(())
+            };
+            meta.is_file().then(first)??;
+            Some(meta.len())
+        })
         .sum()
 }
 
@@ -238,7 +236,6 @@ fn untouched(kept: &Path, there: &Path) {
 
 /// Whether `there` is still the file `kept` was copied from: nothing wrote it, renamed it or changed its rights since.
 fn is_untouched(kept: &Path, there: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
     let metas =
         std::fs::symlink_metadata(kept).and_then(|a| Ok((a, std::fs::symlink_metadata(there)?)));
     let Ok((a, b)) = metas else {
@@ -247,8 +244,11 @@ fn is_untouched(kept: &Path, there: &Path) -> bool {
     if a.is_symlink() || b.is_symlink() {
         return same(kept, there);
     }
-    (a.mode(), a.len(), a.mtime(), a.mtime_nsec()) == (b.mode(), b.len(), b.mtime(), b.mtime_nsec())
-        && (b.ctime(), b.ctime_nsec()) <= (a.ctime(), a.ctime_nsec())
+    let changed = |path: &Path, meta: &Metadata| Some(folder::number(path, meta).ok()?.1);
+    let (Some(copied), Some(changed)) = (changed(kept, &a), changed(there, &b)) else {
+        return false;
+    };
+    state(&a) == state(&b) && changed <= copied
 }
 
 /// The run's newest step before this one that set anything aside.
@@ -273,21 +273,21 @@ fn steps(of_run: &Path) -> Vec<u32> {
 
 impl Copying<'_> {
     /// Copies `below` of the folder `top` to the same place below `into`.
-    fn one(&mut self, top: &Path, below: &Path, into: BorrowedFd) -> Result<(), Why> {
+    fn one(&mut self, top: &Path, below: &Path, into: &Folder) -> Result<(), Why> {
         let (Some(parent), Some(name)) = (below.parent(), below.file_name()) else {
             return Err(Why::Unreadable);
         };
-        let from = open_without_links(&top.join(parent))?;
+        let from = Folder::open(&top.join(parent))?;
         let to = made_like(into, parent, top)?;
-        self.entry(from.as_fd(), name, to.as_fd(), below, 0)
+        self.entry(&from, name, &to, below, 0)
     }
 
     /// Copies the entry `name` of `from` into `to`, where one of that name stays as it is.
     fn entry(
         &mut self,
-        from: BorrowedFd,
+        from: &Folder,
         name: &OsStr,
-        to: BorrowedFd,
+        to: &Folder,
         below: &Path,
         deep: usize,
     ) -> Result<(), Why> {
@@ -309,98 +309,56 @@ impl Copying<'_> {
             .checked_sub(1)
             .filter(|_| deep < MOST_DEEP)
             .ok_or(Why::TooMany)?;
-        // Waits for no pipe and no device a command may have put there.
-        let flags =
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-        let file = match rustix::fs::openat(from, name, flags, Mode::empty()) {
-            Ok(file) => file,
-            Err(Errno::LOOP | Errno::MLINK) => {
-                let leads = rustix::fs::readlinkat(from, name, Vec::new())?;
-                return match rustix::fs::symlinkat(&leads, to, name) {
-                    Ok(()) | Err(Errno::EXIST) => Ok(()),
-                    Err(err) => Err(err.into()),
-                };
-            }
-            // Gone meanwhile, or a socket: nothing that could be kept.
-            Err(Errno::NOENT | Errno::NXIO | Errno::OPNOTSUPP) => return Ok(()),
-            Err(err) => return Err(err.into()),
-        };
-        let meta = rustix::fs::fstat(&file)?;
-        match FileType::from_raw_mode(meta.st_mode) {
-            FileType::Directory => {
-                let inside = folder_in(to, Path::new(name), 0o700)?;
-                for entry in rustix::fs::Dir::read_from(&file)? {
-                    let entry = entry?;
-                    let name =
-                        std::os::unix::ffi::OsStrExt::from_bytes(entry.file_name().to_bytes());
-                    if name == OsStr::new(".") || name == OsStr::new("..") {
-                        continue;
-                    }
-                    let (from, to) = (file.as_fd(), inside.as_fd());
-                    match self.entry(from, name, to, &below.join(name), deep + 1) {
+        match from.entry(name)? {
+            Entry::Link => there_already(from.copy_link(name, to, name)),
+            // Gone meanwhile, or a pipe: nothing that could be kept.
+            Entry::None => Ok(()),
+            Entry::Folder(from, meta) => {
+                let to = to.made(name)?;
+                for name in from.names()? {
+                    let name = name?;
+                    match self.entry(&from, &name, &to, &below.join(&name), deep + 1) {
                         Err(why) if why == Why::TooMany || !self.passes_over => return Err(why),
                         _ => {}
                     }
                 }
                 // Its rights as they were, but never closed to its owner: the store is swept one day.
-                let mode = Mode::from_raw_mode(meta.st_mode) | Mode::RWXU;
-                rustix::fs::fchmod(&inside, mode).map_err(Why::from)
+                to.set_rights(&meta).map_err(Why::from)
             }
-            FileType::RegularFile => self.file(file, &meta, to, name, below),
-            _ => Ok(()),
+            Entry::File(file, meta) => self.file(file, &meta, to, name, below),
         }
     }
 
     fn file(
         &mut self,
-        file: OwnedFd,
-        meta: &rustix::fs::Stat,
-        to: BorrowedFd,
+        file: File,
+        meta: &Metadata,
+        to: &Folder,
         name: &OsStr,
         below: &Path,
     ) -> Result<(), Why> {
-        if let Some(earlier) = &self.earlier
-            && let Ok(known) = rustix::fs::lstat(earlier.join(below))
-            && (
-                known.st_mode,
-                known.st_size,
-                known.st_mtime,
-                known.st_mtime_nsec,
-            ) == (
-                meta.st_mode,
-                meta.st_size,
-                meta.st_mtime,
-                meta.st_mtime_nsec,
-            )
-            && let Ok(()) | Err(Errno::EXIST) = rustix::fs::linkat(
-                rustix::fs::CWD,
-                earlier.join(below),
-                to,
-                name,
-                AtFlags::empty(),
-            )
+        if let Some(earlier) = self.earlier.as_ref().map(|earlier| earlier.join(below))
+            && let Ok(known) = std::fs::symlink_metadata(&earlier)
+            && state(&known) == state(meta)
+            && there_already(to.link_file(&earlier, name)).is_ok()
         {
             return Ok(());
         }
-        let size = u64::try_from(meta.st_size).unwrap_or(u64::MAX);
+        let size = meta.len();
         self.room.bytes = self.room.bytes.checked_sub(size).ok_or(Why::TooLarge)?;
         #[cfg(target_os = "macos")]
-        match rustix::fs::fclonefileat(&file, to, name, rustix::fs::CloneFlags::NOOWNERCOPY) {
-            Ok(()) | Err(Errno::EXIST) => return Ok(()),
-            // Another volume, or one that cannot clone.
-            Err(_) => {}
+        // Fails on another volume, or one that cannot clone.
+        if there_already(to.clone_file(&file, name)).is_ok() {
+            return Ok(());
         }
-        let flags =
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let made = match rustix::fs::openat(to, name, flags, Mode::RUSR | Mode::WUSR) {
-            Ok(made) => made,
-            Err(Errno::EXIST) => return Ok(()),
-            Err(err) => return Err(err.into()),
+        let made = match to.new_file(name) {
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(()),
+            made => made?,
         };
         let done = self.contents(file, made, meta, size);
         if done.is_err() {
             // Half a file is worse than none: an undo would put it back.
-            let _ = rustix::fs::unlinkat(to, name, AtFlags::empty());
+            let _ = to.remove(name);
         }
         done
     }
@@ -408,23 +366,22 @@ impl Copying<'_> {
     /// `file`'s bytes, rights and time into `made`.
     fn contents(
         &mut self,
-        file: OwnedFd,
-        made: OwnedFd,
-        meta: &rustix::fs::Stat,
+        file: File,
+        mut made: File,
+        meta: &Metadata,
         size: u64,
     ) -> Result<(), Why> {
         #[cfg(target_os = "linux")]
         let cloned = rustix::fs::ioctl_ficlone(&made, &file).is_ok();
         #[cfg(not(target_os = "linux"))]
         let cloned = false;
-        let (file, mut made) = (File::from(file), File::from(made));
         if !cloned {
             self.room.copied = self.room.copied.checked_sub(size).ok_or(Why::TooLarge)?;
             // One still being written may have grown: no further than there is room for.
             let copied = std::io::copy(&mut (&file).take(self.room.copied + size), &mut made)?;
             self.room.copied = self.room.copied.saturating_sub(copied.saturating_sub(size));
         }
-        rustix::fs::fchmod(&made, Mode::from_raw_mode(meta.st_mode))?;
+        folder::set_file_rights(&made, meta)?;
         made.set_modified(file.metadata()?.modified()?)?;
         Ok(())
     }
@@ -437,32 +394,26 @@ fn is_store(name: &OsStr) -> bool {
         .any(|store| name.eq_ignore_ascii_case(store))
 }
 
-/// The folder `below` of `top`, made where it is not there; none on the way may be a link.
-fn folder_in(top: BorrowedFd, below: &Path, mode: RawMode) -> Result<OwnedFd, Errno> {
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let mut folder = rustix::fs::openat(top, ".", flags, Mode::empty())?;
-    for part in below {
-        match rustix::fs::mkdirat(&folder, part, Mode::from_raw_mode(mode)) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(err) => return Err(err),
-        }
-        folder = rustix::fs::openat(&folder, part, flags, Mode::empty())?;
+/// Whether something `made` is there now: what was there before stays as it is.
+fn there_already(made: std::io::Result<()>) -> Result<(), Why> {
+    match made {
+        Err(err) if err.kind() != ErrorKind::AlreadyExists => Err(err.into()),
+        _ => Ok(()),
     }
-    Ok(folder)
 }
 
-/// [`folder_in`] for the way back: a folder that has to be made gets the rights its copy in `from` has.
-fn made_like(top: BorrowedFd, below: &Path, from: &Path) -> Result<OwnedFd, Errno> {
-    let mut folder = folder_in(top, Path::new(""), 0o755)?;
+/// The folder `below` of `top`, made where it is not there, with the rights its like in `from` has; none on the way
+/// may be a link.
+fn made_like(top: &Folder, below: &Path, from: &Path) -> std::io::Result<Folder> {
+    let mut folder = top.clone();
     let mut kept = from.to_path_buf();
     for part in below {
         kept.push(part);
-        let there = rustix::fs::statat(&folder, part, AtFlags::SYMLINK_NOFOLLOW).is_ok();
+        let there = folder.has(part);
         // Closed first: what comes into it may be private.
-        folder = folder_in(folder.as_fd(), Path::new(part), 0o700)?;
-        if !there {
-            let mode = rustix::fs::lstat(&kept).map_or(0o755, |meta| meta.st_mode);
-            rustix::fs::fchmod(&folder, Mode::from_raw_mode(mode & 0o777 | 0o700))?;
+        folder = folder.made(part)?;
+        if !there && let Ok(like) = std::fs::symlink_metadata(&kept) {
+            folder.set_rights(&like)?;
         }
     }
     Ok(folder)
@@ -533,10 +484,10 @@ fn put(git_dir: &Path, from: &Path, top: &Path, below: &Path) -> Result<(), Why>
         return Err(Why::Unreadable);
     };
     let kept = from.join(below);
-    let top_folder = open_without_links(top)?;
-    let to = made_like(top_folder.as_fd(), parent, from)?;
+    let top_folder = Folder::open(top)?;
+    let to = made_like(&top_folder, parent, from)?;
     if std::fs::symlink_metadata(&kept)?.is_dir() {
-        return made_like(top_folder.as_fd(), below, from)
+        return made_like(&top_folder, below, from)
             .map(drop)
             .map_err(Why::from);
     }
@@ -559,11 +510,11 @@ fn put(git_dir: &Path, from: &Path, top: &Path, below: &Path) -> Result<(), Why>
     };
     // Beside it first, then in its place in one step: a copy that fails leaves what is there.
     let beside = std::ffi::OsString::from(format!(".glut-back-{}", std::process::id()));
-    let _ = rustix::fs::unlinkat(&to, &beside, AtFlags::empty());
-    let source = open_without_links(kept.parent().unwrap_or(from))?;
-    copying.renamed(source.as_fd(), name, to.as_fd(), &beside)?;
-    rustix::fs::renameat(&to, &beside, &to, name).map_err(|err| {
-        let _ = rustix::fs::unlinkat(&to, &beside, AtFlags::empty());
+    let _ = to.remove(&beside);
+    let source = Folder::open(kept.parent().unwrap_or(from))?;
+    copying.renamed(&source, name, &to, &beside)?;
+    to.rename(&beside, &to, name).map_err(|err| {
+        let _ = to.remove(&beside);
         err.into()
     })
 }
@@ -572,22 +523,15 @@ impl Copying<'_> {
     /// Copies the file or link `name` of `from` to `to` under the name `named`.
     fn renamed(
         &mut self,
-        from: BorrowedFd,
+        from: &Folder,
         name: &OsStr,
-        to: BorrowedFd,
+        to: &Folder,
         named: &OsStr,
     ) -> Result<(), Why> {
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        match rustix::fs::openat(from, name, flags, Mode::empty()) {
-            Ok(file) => {
-                let meta = rustix::fs::fstat(&file)?;
-                self.file(file, &meta, to, named, Path::new(named))
-            }
-            Err(Errno::LOOP | Errno::MLINK) => {
-                let leads = rustix::fs::readlinkat(from, name, Vec::new())?;
-                rustix::fs::symlinkat(&leads, to, named).map_err(Why::from)
-            }
-            Err(err) => Err(err.into()),
+        match from.entry(name)? {
+            Entry::File(file, meta) => self.file(file, &meta, to, named, Path::new(named)),
+            Entry::Link => from.copy_link(name, to, named).map_err(Why::from),
+            Entry::Folder(..) | Entry::None => Err(Why::Unreadable),
         }
     }
 }
@@ -1026,15 +970,15 @@ mod tests {
             earlier: None,
             leaves_out: None,
         };
-        let into = open_without_links(&folder.dir).unwrap();
-        let refused = copying.one(&folder.work, Path::new("a.txt"), into.as_fd());
+        let into = crate::folder::Folder::open(&folder.dir).unwrap();
+        let refused = copying.one(&folder.work, Path::new("a.txt"), &into);
         assert_eq!(refused, Err(Why::TooLarge));
         copying.room = Room {
             entries: 2,
             bytes: 9,
             copied: 9,
         };
-        let refused = copying.one(&folder.work, Path::new("data"), into.as_fd());
+        let refused = copying.one(&folder.work, Path::new("data"), &into);
         assert_eq!(refused, Err(Why::TooMany));
         // A disk nearly full still has room for a file's worth, and a guess takes less than what is known to go.
         let gb = 1024 * 1024 * 1024;

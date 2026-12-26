@@ -129,11 +129,34 @@ impl Drop for Proxy {
 /// A Unix socket in front of the proxy (T59): the Linux sandbox's helper reaches the proxy through it, since a command
 /// there has a network of its own where `127.0.0.1` is not this machine's. Every connection is handed to the proxy's
 /// port as it is, so the proxy judges it like any other.
+#[cfg(unix)]
 pub struct Bridge {
     path: std::path::PathBuf,
     task: JoinHandle<()>,
 }
 
+/// Elsewhere there is none: Windows' helper hands the connections on itself.
+#[cfg(not(unix))]
+pub enum Bridge {}
+
+#[cfg(not(unix))]
+impl Bridge {
+    /// Always fails: there is no such socket here.
+    ///
+    /// # Errors
+    ///
+    /// Always.
+    pub fn start(_path: &std::path::Path, _port: u16) -> std::io::Result<Self> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// The socket's path.
+    pub fn path(&self) -> &std::path::Path {
+        match *self {}
+    }
+}
+
+#[cfg(unix)]
 impl Bridge {
     /// Serves the socket at `path` (in a folder only the owner reaches) for the proxy on `port`.
     ///
@@ -172,6 +195,7 @@ impl Bridge {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.task.abort();

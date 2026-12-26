@@ -338,7 +338,7 @@ fn read_secret(prompt: &str, may_skip: bool) -> Result<Option<String>, String> {
     let text = if stdin.is_terminal() {
         eprint!("{prompt}");
         let _ = std::io::stderr().flush();
-        let line = super::providers::without_echo(|| {
+        let line = super::echo::without_echo(|| {
             let mut line = String::new();
             stdin
                 .lock()

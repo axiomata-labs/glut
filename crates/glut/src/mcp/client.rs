@@ -26,6 +26,7 @@ use super::elicit;
 use super::keys::{Keys, Signed};
 use crate::config::API_KEY_ENV;
 use crate::error::HarnessError;
+use crate::group::{self, Group, Guard};
 use crate::permissions::Gate;
 
 /// The protocol version the client proposes: the first with a page among the questions a server may ask (T67). The
@@ -270,7 +271,10 @@ pub(super) const NO_PROGRAM: &str = "no such program is installed";
 /// a server that writes over the run's own diagnostics makes both unreadable.
 pub struct Stdio {
     server: String,
-    child: Child,
+    /// Before the child: dropped first, it takes down what the server started; `kill_on_drop` reaches only the child
+    /// (M4).
+    _group: Guard,
+    _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     owed: Owed,
@@ -294,9 +298,9 @@ impl Stdio {
             .stdin(Piped::piped())
             .stdout(Piped::piped())
             .stderr(Piped::null())
-            // A process group of its own: what the server starts goes down with it (M4).
-            .process_group(0)
             .kill_on_drop(true);
+        // A group of its own: what the server starts goes down with it (M4).
+        group::lead(program.as_std_mut());
         let mut child = program.spawn().map_err(|err| {
             let why = match err.kind() {
                 std::io::ErrorKind::NotFound => NO_PROGRAM.to_owned(),
@@ -304,6 +308,7 @@ impl Stdio {
             };
             mcp_err(server, format!("cannot start {command:?}: {why}"))
         })?;
+        let group = Guard(Group::of(child.id()));
         let stdin = child
             .stdin
             .take()
@@ -314,7 +319,8 @@ impl Stdio {
             .ok_or_else(|| mcp_err(server, "its stdout is not piped"))?;
         Ok(Stdio {
             server: server.to_owned(),
-            child,
+            _group: group,
+            _child: child,
             stdin,
             stdout: BufReader::new(stdout),
             owed: Owed::default(),
@@ -388,17 +394,6 @@ impl Stdio {
                     self.stdout.consume(all);
                 }
             }
-        }
-    }
-}
-
-impl Drop for Stdio {
-    fn drop(&mut self) {
-        // `kill_on_drop` reaches only the child; the group is what takes a server it started down with it (M4).
-        if let Some(pid) = self.child.id()
-            && let Some(pid) = rustix::process::Pid::from_raw(pid as i32)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
     }
 }

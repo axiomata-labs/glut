@@ -9,7 +9,6 @@
 //! to fail. They tell and warn; what stops a session is its budget.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -94,10 +93,10 @@ pub fn month(at: DateTime<Utc>) -> String {
 fn record(folder: &Path, entry: &Entry) -> io::Result<()> {
     let mut line = serde_json::to_string(entry).map_err(io::Error::other)?;
     line.push('\n');
-    crate::lean::make_folder(folder)?;
+    crate::own::make_dir_all(folder)?;
     let path = file(folder, &month(entry.at));
     // One write of one short line: what several processes append does not mix.
-    crate::lean::open_own(&path, OpenOptions::new().create(true).append(true))?
+    crate::lean::open_own(&path, crate::own::options().create(true).append(true))?
         .write_all(line.as_bytes())
 }
 
@@ -188,7 +187,7 @@ impl Reader {
 
     fn read_on(&mut self) -> io::Result<()> {
         let path = file(&self.folder, &self.month);
-        let mut file = crate::lean::open_own(&path, OpenOptions::new().read(true))?;
+        let mut file = crate::lean::open_own(&path, crate::own::options().read(true))?;
         // Shorter than what was read: another file, read from its start.
         if file.metadata()?.len() < self.read {
             (self.read, self.spent) = (0, Spent::default());
@@ -324,7 +323,10 @@ mod tests {
         // Another Glut writes on, a line of it still on its way.
         paid.count("big", &used(1_000_000, 0, 0));
         let path = file(&folder(home.path()), reader.month());
-        let mut log = OpenOptions::new().append(true).open(&path).unwrap();
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         let half = r#"{"at":"2026-12-25T10:00:00Z","provider":"p","model":"m","usd":4.0,"#;
         log.write_all(half.as_bytes()).unwrap();
         assert!((reader.now().all.usd - 3.1).abs() < 1e-9);

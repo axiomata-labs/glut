@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -256,11 +255,9 @@ impl FileStore {
         if !meta.is_file() {
             return Err(self.fail("not a regular file"));
         }
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(self.fail(format!(
-                "others may read it (mode {:o}); `chmod 600` it, or remove it and add the keys again",
-                meta.permissions().mode() & 0o777
-            )));
+        if crate::own::is_open_to_others(&meta) {
+            return Err(self
+                .fail("others may read it; `chmod 600` it, or remove it and add the keys again"));
         }
         let mut text = String::new();
         file.take(MAX_FILE_BYTES + 1)
@@ -286,20 +283,13 @@ impl FileStore {
     /// The file's lock, held while one change reads and writes it whole: two writers at once (an MCP token, a
     /// subscription's renewal, `glut providers add`) would otherwise each write back what the other did not see.
     fn lock(&self) -> Result<std::fs::File, HarnessError> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         let dir = self.path.parent().unwrap_or(Path::new("."));
         super::make_private_dir(dir).map_err(|err| self.fail(err.to_string()))?;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(dir.join(".credentials.lock"))
-            .map_err(|err| self.fail(err.to_string()))?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|err| self.fail(err.to_string()))?;
-        Ok(file)
+        let mut options = crate::own::options();
+        options.create(true).truncate(false).write(true);
+        crate::own::open(&dir.join(".credentials.lock"), &options)
+            .and_then(|file| file.lock().map(|()| file))
+            .map_err(|err| self.fail(err.to_string()))
     }
 }
 
@@ -337,6 +327,8 @@ impl SecretStore for FileStore {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {

@@ -183,18 +183,13 @@ fn number_of(path: &Path) -> Option<usize> {
 /// Writes text `number` into `dir`, readable by the owner alone: the texts are tool output — files, commands' output.
 fn write_text(dir: &Path, number: usize, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let mut folder = std::fs::DirBuilder::new();
-    folder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-    folder.create(dir)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(text_path(dir, number))?
-        .write_all(text.as_bytes())
+    crate::own::make_dir_all(dir)?;
+    let mut options = crate::own::options();
+    crate::own::open(
+        &text_path(dir, number),
+        options.write(true).create_new(true),
+    )?
+    .write_all(text.as_bytes())
 }
 
 /// Keeps a store's folder under [`MAX_STORED_BYTES`]: the oldest texts go first.

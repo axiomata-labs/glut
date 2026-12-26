@@ -36,17 +36,10 @@ fn cover(policy: &Policy, name: &str) -> Option<PathBuf> {
 
 /// Makes the covers of `policy` where they are missing (Linux, before a command).
 pub fn make_covers(policy: &Policy) {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let _ = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&policy.covers);
+    use std::os::unix::fs::PermissionsExt;
+    let _ = crate::own::make_dir_all(&policy.covers);
     let folder = policy.covers.join(COVER_FOLDER);
-    if std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&folder)
-        .is_ok()
-    {
+    if crate::own::make_dir(&folder).is_ok() {
         let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000));
     }
     let file = policy.covers.join(COVER_FILE);

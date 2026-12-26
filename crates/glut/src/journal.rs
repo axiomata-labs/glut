@@ -10,7 +10,7 @@
 //! * A torn last line (the process died while writing it) is passed by; a damaged line before it makes the journal
 //!   unusable rather than resumed from a wrong state.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::{Message, Role, ToolCall, Usage};
+use crate::own;
 
 /// How long an unfinished journal stays resumable (D8), as the snapshots do.
 pub const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -128,15 +129,9 @@ impl Journal {
     pub fn create(spec: &JournalSpec, cwd: &Path, model: &str) -> Result<Self, String> {
         make_private_dir(&spec.dir)?;
         let path = path_of(&spec.dir, &spec.run)?;
-        let mut options = OpenOptions::new();
+        let mut options = own::options();
         options.create_new(true).append(true).read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options
-            .open(&path)
+        let file = own::open(&path, &options)
             .map_err(|err| format!("cannot start the journal {}: {err}", path.display()))?;
         if let Err(err) = file.try_lock() {
             // Made but not ours: a file without its `start` line would only lie around.
@@ -238,25 +233,15 @@ pub fn read_back(dir: &Path, run: &str) -> Result<Recorded, String> {
 /// Opens a journal that is there: never through a link, never a pipe or a device that would block or never end, and
 /// only one of this user's — the folder is the owner's alone, but a process outside the sandbox could still plant one.
 fn open_existing(path: &Path, append: bool) -> Result<File, String> {
-    let mut options = OpenOptions::new();
+    let mut options = own::options();
     options.read(true).append(append);
-    #[cfg(unix)]
-    {
-        use rustix::fs::OFlags;
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
-    }
-    let file = options.open(path).map_err(|err| err.to_string())?;
+    let file = own::open(path, &options).map_err(|err| err.to_string())?;
     let meta = file.metadata().map_err(|err| err.to_string())?;
     if !meta.is_file() {
         return Err("not a regular file".into());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != rustix::process::getuid().as_raw() {
-            return Err("not the owner's file".into());
-        }
+    if !own::is_our_file(&file) {
+        return Err("not the owner's file".into());
     }
     Ok(file)
 }
@@ -464,14 +449,7 @@ pub fn clean(dir: &Path, keep: Duration, dry: bool) -> crate::clean::Tally {
 
 /// A folder only the owner can enter: a journal holds the conversation, tool results included.
 fn make_private_dir(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|err| format!("cannot make {}: {err}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|err| format!("cannot protect {}: {err}", dir.display()))?;
-    }
-    Ok(())
+    own::make_dir_closed(dir).map_err(|err| format!("cannot make {}: {err}", dir.display()))
 }
 
 #[cfg(test)]
@@ -611,7 +589,10 @@ mod tests {
             .unwrap();
         drop(journal);
         let path = dir.join("run-t.jsonl");
-        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         file.write_all(b"{\"kind\":\"message\",\"mess").unwrap();
         // Resumed, the torn tail is cut off before anything is appended, and the journal reads whole again.
         let (mut resumed, recorded) = open(&dir, "run-t").unwrap();

@@ -165,6 +165,8 @@ struct Server {
     /// The server's id in the table, which decides its settings.
     id: &'static str,
     child: Child,
+    /// The server leads it: its children (cargo, node workers) go with it.
+    group: crate::group::Group,
     stdin: ChildStdin,
     incoming: Receiver<Value>,
     next_id: u64,
@@ -194,10 +196,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // The server leads its own process group: its children (cargo, node workers) go with it.
-        if let Some(pid) = rustix::process::Pid::from_raw(self.child.id() as i32) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        self.group.finish();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -211,7 +210,6 @@ impl Server {
         root: &Path,
         policy: &crate::sandbox::Policy,
     ) -> Result<Self, String> {
-        use std::os::unix::process::CommandExt;
         // In the run's sandbox, as a command of the run; with a cleared environment. The `.env` files are covered as
         // they stand when it starts (T59: Linux covers only what is there).
         let found = crate::sandbox::scan::search(root, &policy.beside, &policy.git_dirs);
@@ -222,14 +220,16 @@ impl Server {
                 command.env(key, value);
             }
         }
-        let mut child = command
+        command
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
+            .stderr(Stdio::null());
+        crate::group::lead(&mut command);
+        let mut child = command
             .spawn()
             .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
+        let group = crate::group::Group::of(Some(child.id()));
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let (tx, incoming) = mpsc::sync_channel(MAX_WAITING);
@@ -248,6 +248,7 @@ impl Server {
         let mut server = Self {
             id,
             child,
+            group,
             stdin,
             incoming,
             next_id: 1,
@@ -433,7 +434,12 @@ impl Server {
 
     /// Whether the server's process has ended.
     fn ended(&mut self) -> bool {
-        self.child.try_wait().is_ok_and(|status| status.is_some())
+        let ended = self.child.try_wait().is_ok_and(|status| status.is_some());
+        if ended {
+            // Reaped by the look: its id may soon be another's.
+            self.group.finish();
+        }
+        ended
     }
 
     /// Asks `method` and waits up to [`ANSWER_LIMIT`] for its answer.

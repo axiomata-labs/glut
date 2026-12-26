@@ -79,7 +79,6 @@ impl Approvals {
         name: &str,
         hash: &str,
     ) -> Result<(), HarnessError> {
-        use std::os::unix::fs::DirBuilderExt;
         if self.is_approved(project, name, hash) {
             return Ok(());
         }
@@ -93,30 +92,13 @@ impl Approvals {
             path: path.display().to_string(),
             reason,
         };
-        if let Some(dir) = path.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(|err| fail(err.to_string()))?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(|err| fail(err.to_string()))?;
         // Written beside and renamed over: a crash halfway leaves the old list, never half a list. Readable by
         // the owner only — an approval decides what starts a process.
-        let temp = path.with_extension("json.tmp");
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temp)
-                .map_err(|err| fail(err.to_string()))?;
-            file.write_all(text.as_bytes())
-                .map_err(|err| fail(err.to_string()))?;
-        }
-        std::fs::rename(&temp, &path).map_err(|err| fail(err.to_string()))
+        let dir = path.parent().unwrap_or(home);
+        crate::providers::make_private_dir(dir)
+            .and_then(|()| crate::providers::write_replacing(dir, &path, text.as_bytes(), 0o600))
+            .map_err(|err| fail(err.to_string()))
     }
 }
 

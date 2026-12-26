@@ -803,10 +803,10 @@ pub fn may_trust(folder: &Path, home: &Path) -> Result<(), Refused> {
         return Err(Refused::Root);
     }
     // A folder another user owns, or one anybody may write (`/tmp`), may get a `.glut` the owner never saw.
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(folder), std::fs::metadata(&home)) {
-        (Ok(own), Ok(home)) if own.uid() == home.uid() && own.mode() & 0o002 == 0 => Ok(()),
-        _ => Err(Refused::Shared),
+    if crate::own::is_owners_folder(folder, &home) {
+        Ok(())
+    } else {
+        Err(Refused::Shared)
     }
 }
 
@@ -885,37 +885,18 @@ impl Trust {
     }
 
     fn save(&self, home: &Path) -> Result<(), HarnessError> {
-        use std::os::unix::fs::DirBuilderExt;
         let path = Self::path(home);
         let fail = |reason: String| HarnessError::Settings {
             path: path.display().to_string(),
             reason,
         };
-        if let Some(dir) = path.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(|err| fail(err.to_string()))?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(|err| fail(err.to_string()))?;
         // Written beside and renamed over: a crash halfway leaves the old list, never half a list. Readable by the
         // owner only.
-        let temp = path.with_extension("json.tmp");
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temp)
-                .map_err(|err| fail(err.to_string()))?;
-            file.write_all(text.as_bytes())
-                .map_err(|err| fail(err.to_string()))?;
-        }
-        std::fs::rename(&temp, &path).map_err(|err| fail(err.to_string()))
+        let dir = path.parent().unwrap_or(home);
+        crate::providers::make_private_dir(dir)
+            .and_then(|()| crate::providers::write_replacing(dir, &path, text.as_bytes(), 0o600))
+            .map_err(|err| fail(err.to_string()))
     }
 }
 

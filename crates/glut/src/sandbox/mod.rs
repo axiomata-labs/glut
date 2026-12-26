@@ -17,6 +17,7 @@
 //! be written `/private/tmp`.
 
 pub mod built;
+#[cfg(unix)]
 pub mod bwrap;
 pub mod choices;
 pub(crate) mod container;
@@ -26,6 +27,7 @@ pub mod links;
 pub mod linux;
 pub mod proxy;
 pub mod scan;
+#[cfg(unix)]
 pub mod seccomp;
 #[cfg(target_os = "linux")]
 pub mod watcher;

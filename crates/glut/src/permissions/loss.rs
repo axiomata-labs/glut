@@ -1614,9 +1614,11 @@ fn beside_repositories(path: &Path, left: &mut usize) -> Option<PathBuf> {
 /// `path`, whose last step may be a link, as the file system itself writes it: APFS opens `DATA` and a composed `ä`
 /// where `data` and a decomposed one lie, and git lists only those.
 fn as_stored(path: &Path) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt as _;
     let not_found = || std::io::Error::from(std::io::ErrorKind::NotFound);
-    let meta = std::fs::symlink_metadata(path)?;
+    let number = |path: &Path| -> std::io::Result<_> {
+        Ok(crate::folder::number(path, &std::fs::symlink_metadata(path)?)?.0)
+    };
+    let meant = number(path)?;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(not_found());
     };
@@ -1627,10 +1629,7 @@ fn as_stored(path: &Path) -> std::io::Result<PathBuf> {
         if entry.file_name() == name {
             return Ok(parent.join(name));
         }
-        if entry
-            .metadata()
-            .is_ok_and(|entry| entry.ino() == meta.ino())
-        {
+        if number(&entry.path()).is_ok_and(|other| other == meant) {
             others.push(entry.file_name());
         }
     }

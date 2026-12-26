@@ -112,13 +112,21 @@ fn real_path(root: &Root, path: &str) -> String {
 /// Refuses to change a file with more than one name: through a hard link, a change here is also a change to a file
 /// elsewhere — perhaps in a protected folder — that no rule was asked about.
 fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    match std::fs::symlink_metadata(root.path().join(path)) {
-        Ok(meta) if meta.is_file() && meta.nlink() > 1 => Err(format!(
-            "{path} has {} names (hard links): change it outside the run",
-            meta.nlink()
+    let full = root.path().join(path);
+    let Some(meta) = std::fs::symlink_metadata(&full)
+        .ok()
+        .filter(|meta| meta.is_file())
+    else {
+        return Ok(());
+    };
+    match crate::folder::names_of(&full, &meta) {
+        Ok(0 | 1) => Ok(()),
+        Ok(names) => Err(format!(
+            "{path} has {names} names (hard links): change it outside the run"
         )),
-        _ => Ok(()),
+        Err(err) => Err(format!(
+            "{path}: how many names it has cannot be told: {err}"
+        )),
     }
 }
 

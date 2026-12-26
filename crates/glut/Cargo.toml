@@ -63,6 +63,19 @@ security-framework = "3"
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
+# Windows' own calls: whose a file is, programs ended with all they started, the console.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 # The fake model server of the tests listens on the loopback.
 tokio = { workspace = true, features = ["net"] }

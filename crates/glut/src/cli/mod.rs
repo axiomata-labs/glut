@@ -15,6 +15,7 @@ use std::sync::Arc;
 #[macro_use]
 mod texts;
 
+mod echo;
 pub mod keychain;
 pub mod mcp_servers;
 pub mod models;

@@ -234,13 +234,21 @@ impl Cancel {
 /// run still ends with its last event and its toolbox is dropped — which ends every background job of the shell.
 /// For a program that runs the harness as its main work (`glut`, the CLI); call it from inside the tokio runtime.
 pub fn cancel_on_signals(cancel: &Cancel) {
+    #[cfg(unix)]
     use tokio::signal::unix::{SignalKind, signal};
+    #[cfg(windows)]
+    use tokio::signal::windows::{ctrl_close, ctrl_shutdown};
     let cancel = cancel.clone();
     tokio::spawn(async move {
-        let (Ok(mut term), Ok(mut hup)) = (
+        #[cfg(unix)]
+        let others = (
             signal(SignalKind::terminate()),
             signal(SignalKind::hangup()),
-        ) else {
+        );
+        // The console window closed, and the machine shut down.
+        #[cfg(windows)]
+        let others = (ctrl_close(), ctrl_shutdown());
+        let (Ok(mut end), Ok(mut gone)) = others else {
             // Without the handlers the process ends the default way; Ctrl-C alone is still watched.
             if tokio::signal::ctrl_c().await.is_ok() {
                 cancel.cancel();
@@ -249,8 +257,8 @@ pub fn cancel_on_signals(cancel: &Cancel) {
         };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-            _ = hup.recv() => {}
+            _ = end.recv() => {}
+            _ = gone.recv() => {}
         }
         cancel.cancel();
     });

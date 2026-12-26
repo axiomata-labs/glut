@@ -4,9 +4,9 @@
 //! `objects`, `refs` and `config`), and git started outside the sandbox does what such a `config` says (security audit
 //! 2026-12-23). What is not read here with certainty is `None`, and the caller asks.
 
-use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+
+use crate::folder::{number, times_for_git};
 
 /// An index larger than this is not read.
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
@@ -31,11 +31,7 @@ pub struct Tracked {
 /// neither is waited for or read.
 fn plain(path: &Path) -> std::io::Result<(std::fs::Metadata, Vec<u8>)> {
     use std::io::Read as _;
-    let flags = rustix::fs::OFlags::RDONLY
-        | rustix::fs::OFlags::CLOEXEC
-        | rustix::fs::OFlags::NONBLOCK
-        | rustix::fs::OFlags::NOCTTY;
-    let file = std::fs::File::from(rustix::fs::open(path, flags, rustix::fs::Mode::empty())?);
+    let file = crate::own::open_to_look(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MOST_BYTES {
         return Err(std::io::Error::other("no file to read"));
@@ -89,7 +85,7 @@ impl Tracked {
         Some(Tracked {
             top: top.to_path_buf(),
             files,
-            written: (meta.mtime(), meta.mtime_nsec()),
+            written: times_for_git(&meta).0,
         })
     }
 
@@ -102,11 +98,14 @@ impl Tracked {
             let now = std::fs::symlink_metadata(&path).ok()?;
             let time = |(secs, nanos): (u32, u32)| (i64::from(secs), i64::from(nanos));
             let known = time(file.changed);
+            // Windows' index does not say when a file changed at all, and a program sets the other times as it likes.
+            let untouched = !cfg!(windows)
+                || number(&path, &now).is_ok_and(|(_, changed)| changed <= self.written);
             let same = file.mode != LINK
                 && !now.is_dir()
                 && u32::try_from(now.len()).is_ok_and(|size| size == file.size)
-                && (now.mtime(), now.mtime_nsec()) == known
-                && (now.ctime(), now.ctime_nsec()) == time(file.entry)
+                && times_for_git(&now) == (known, time(file.entry))
+                && untouched
                 && known < self.written;
             (!same).then_some(path)
         })
@@ -218,7 +217,7 @@ fn parse(bytes: &[u8], hash: usize) -> Option<Vec<File>> {
             return None;
         }
         files.push(File {
-            path: PathBuf::from(std::ffi::OsString::from_vec(name.clone())),
+            path: crate::own::path_of(name.clone())?,
             mode,
             size: number(begins + 36)?,
             changed: (number(begins + 8)?, number(begins + 12)?),

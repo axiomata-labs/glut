@@ -1079,14 +1079,7 @@ fn is_project(dir: &Path) -> bool {
 
 /// A folder only the owner can enter: the snapshots hold the folder's files, untracked secrets included.
 fn make_private_dir(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|err| format!("cannot make {}: {err}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|err| format!("cannot protect {}: {err}", dir.display()))?;
-    }
-    Ok(())
+    crate::own::make_dir_closed(dir).map_err(|err| format!("cannot make {}: {err}", dir.display()))
 }
 
 /// The store's lock, held while a snapshot, a restore or a sweep works on it.
@@ -1141,9 +1134,7 @@ fn git(git_dir: &Path, work_tree: &Path, args: &[&str]) -> Result<String, String
 /// # Errors
 ///
 /// Git's own words: there is none, or the index cannot be read.
-#[cfg(unix)]
 pub(crate) fn repositories_named_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    use std::os::unix::ffi::OsStrExt as _;
     let listed = match run_limited_bytes(
         beside_the_store(folder, &["ls-files", "--stage", "-z"]),
         "ls-files",
@@ -1153,15 +1144,14 @@ pub(crate) fn repositories_named_in(folder: &Path) -> Result<Vec<PathBuf>, Strin
     };
     // `160000 <id> <stage>`, a tab, the path.
     let entries = listed.split(|byte| *byte == 0);
-    Ok(entries
+    entries
         .filter(|entry| entry.starts_with(b"160000 "))
         .filter_map(|entry| {
             let tab = entry.iter().position(|byte| *byte == b'\t')?;
-            Some(PathBuf::from(std::ffi::OsStr::from_bytes(
-                &entry[tab + 1..],
-            )))
+            let named = crate::own::path_of(entry[tab + 1..].to_vec());
+            Some(named.ok_or_else(|| "it names a repository by no readable path".to_owned()))
         })
-        .collect())
+        .collect()
 }
 
 /// Takes the repository at `path` (as [`repositories_named_in`] gives it) out of the index again, looking into none.
@@ -1169,7 +1159,6 @@ pub(crate) fn repositories_named_in(folder: &Path) -> Result<Vec<PathBuf>, Strin
 /// # Errors
 ///
 /// Git's own words: another git at work holds the index, say, and went on holding it.
-#[cfg(unix)]
 pub(crate) fn unname_repository(folder: &Path, path: &Path) -> Result<(), String> {
     let mut tries = 5;
     loop {
@@ -1185,12 +1174,10 @@ pub(crate) fn unname_repository(folder: &Path, path: &Path) -> Result<(), String
 }
 
 /// What git says where no index is: nothing for it to look into either.
-#[cfg(unix)]
 const NO_INDEX: [&str; 2] = ["not a git repository", "must be run in a work tree"];
 
 /// Git on the owner's own repository around `folder`, without the owner's config and with nothing of the repository's
 /// started: so whose the folder is matters nothing here, as it need not to the owner's git (`safe.directory`).
-#[cfg(unix)]
 fn beside_the_store(folder: &Path, args: &[&str]) -> Command {
     let mut command = isolated(Command::new("git"));
     command

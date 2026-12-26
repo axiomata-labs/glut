@@ -398,10 +398,7 @@ fn write(base: &Path, kind: Kind, name: &str, content: &str) -> Result<(), Strin
     }
     if existing_root(base, LinkPolicy::Strict)?.is_none() {
         // Glut's folder is the owner's alone, as `Trust` makes it.
-        use std::os::unix::fs::DirBuilderExt as _;
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(base)
+        crate::own::make_dir(base)
             .map_err(|err| format!("{} could not be made: {err}", base.display()))?;
     }
     // Strict: a written file is never one a link stands for, not even inside `.glut`.

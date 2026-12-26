@@ -10,6 +10,7 @@
 
 pub mod chatgpt;
 
+use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -160,7 +161,6 @@ impl Lock {
     }
 
     fn open(home: &Path, account: &str) -> Result<std::fs::File, HarnessError> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         let dir = home.join(".glut").join(LOCKS);
         // The account is `<id>@<host>`: a provider id and a host, neither of which holds a path separator, but a
         // file's name is made of its safe characters alone.
@@ -176,26 +176,22 @@ impl Lock {
             .collect();
         crate::providers::make_private_dir(&dir)
             .and_then(|()| {
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .truncate(false)
-                    .write(true)
-                    .mode(0o600)
-                    .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-                    .open(dir.join(format!("{name}.lock")))
+                let mut options = crate::own::options();
+                options.create(true).truncate(false).write(true);
+                crate::own::open(&dir.join(format!("{name}.lock")), &options)
             })
             .map_err(|err| Self::failed(err.to_string()))
     }
 
     /// Whether the lock is had now; another's is waited for as long as it has not been [`LOCK_WAIT`] since `began`.
     fn tried(file: &std::fs::File, began: std::time::Instant) -> Result<bool, HarnessError> {
-        match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        match file.try_lock() {
             Ok(()) => Ok(true),
-            Err(rustix::io::Errno::WOULDBLOCK) if began.elapsed() < LOCK_WAIT => Ok(false),
-            Err(rustix::io::Errno::WOULDBLOCK) => Err(Self::failed(
+            Err(TryLockError::WouldBlock) if began.elapsed() < LOCK_WAIT => Ok(false),
+            Err(TryLockError::WouldBlock) => Err(Self::failed(
                 "another Glut holds the sign-in's lock too long".into(),
             )),
-            Err(err) => Err(Self::failed(err.to_string())),
+            Err(TryLockError::Error(err)) => Err(Self::failed(err.to_string())),
         }
     }
 }

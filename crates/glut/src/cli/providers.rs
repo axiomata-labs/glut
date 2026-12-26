@@ -488,7 +488,7 @@ fn read_key_from(prompt: String, shared: bool) -> Result<Option<String>, String>
     let key = if stdin.is_terminal() {
         eprint!("{prompt}");
         let _ = std::io::stderr().flush();
-        let line = without_echo(|| {
+        let line = super::echo::without_echo(|| {
             let mut line = String::new();
             stdin
                 .lock()
@@ -521,41 +521,6 @@ fn read_key_from(prompt: String, shared: bool) -> Result<Option<String>, String>
         return Err(say!(key_odd).into());
     }
     Ok(Some(key))
-}
-
-/// Runs `read` with the terminal's echo off, and turns it back on whatever happens: on return, on a panic (the
-/// guard) and on Ctrl-C (a signal task that restores it before the process ends).
-pub(super) fn without_echo<T>(read: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
-    use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcsetattr};
-
-    /// Puts the terminal back as it was when dropped.
-    struct Restore(Termios);
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = tcsetattr(std::io::stdin(), OptionalActions::Flush, &self.0);
-        }
-    }
-
-    let stdin = std::io::stdin();
-    let before = tcgetattr(&stdin)?;
-    let mut quiet = before.clone();
-    quiet.local_modes.remove(LocalModes::ECHO);
-    quiet.local_modes.insert(LocalModes::ECHONL);
-    let on_signal = before.clone();
-    let interrupt = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            let _ = tcsetattr(std::io::stdin(), OptionalActions::Flush, &on_signal);
-            eprintln!();
-            std::process::exit(130);
-        }
-    });
-    let restore = Restore(before);
-    tcsetattr(&stdin, OptionalActions::Flush, &quiet)?;
-    let result = read();
-    drop(restore);
-    interrupt.abort();
-    result
 }
 
 /// `glut providers key <id>` (T70): the new key read without echo, checked against the provider's model list before

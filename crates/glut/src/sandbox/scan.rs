@@ -5,13 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use super::built::{IN_PACKAGES, is_built};
 use super::links::{self, Hop, Link, Search, UnderWay};
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
+use crate::folder::{self, Folder, Number};
 
 /// Folders searched for git's folders alone where they carry their tool's mark: what a build or a package manager
 /// fills, where a project keeps no `.env` of its own. One of such a name without its mark is searched like any other —
@@ -81,7 +81,7 @@ pub struct Found {
 }
 
 /// The folders a tool fills, told by what they are, not by their name.
-type Filled = std::collections::HashSet<(u64, u64)>;
+type Filled = std::collections::HashSet<Number>;
 
 /// One guarded path as the search saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,8 +103,7 @@ impl Found {
 /// A guarded path's file, or a link's, as one search saw it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Identity {
-    device: u64,
-    inode: u64,
+    number: Number,
     /// When its inode last changed (seconds, nanoseconds).
     changed: (i64, i64),
     size: u64,
@@ -124,18 +123,17 @@ impl Identity {
         // the size and a link's target tell them apart too. Not for a folder, whose time and size move with every
         // entry made in it (a commit, an editor's save). What the sandbox mounts cannot be replaced at all; this
         // tells what it cannot mount (a link) when it is.
-        let (device, inode) = (meta.dev(), meta.ino());
+        // On Windows it is asked for: a file nobody may ask about is one of its own each time.
+        let (number, changed) = folder::number(path, meta).unwrap_or_default();
         if meta.is_dir() {
             return Identity {
-                device,
-                inode,
+                number,
                 ..Identity::default()
             };
         }
         Identity {
-            device,
-            inode,
-            changed: (meta.ctime(), meta.ctime_nsec()),
+            number,
+            changed,
             size: meta.len(),
             target: std::fs::read_link(path).ok(),
         }
@@ -297,8 +295,8 @@ fn search_since(
 /// before under another name only moved with a folder (`mv packages/a packages/b` with a repository in it).
 pub fn appeared(before: &Found, after: &Found) -> Vec<PathBuf> {
     // With what a link names: a command may remove one, and make a folder until it gets the freed number.
-    fn number(id: &Identity) -> (u64, u64, Option<&Path>) {
-        (id.device, id.inode, id.target.as_deref())
+    fn number(id: &Identity) -> (Number, Option<&Path>) {
+        (id.number, id.target.as_deref())
     }
     let known: std::collections::HashSet<_> = before
         .guarded
@@ -360,66 +358,34 @@ pub fn quarantine(paths: &[PathBuf], quarantine: &Path) -> Vec<(PathBuf, Result<
 }
 
 pub(crate) fn move_away(path: &Path, quarantine: &Path, at: usize) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     links::takes(path);
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(std::io::Error::other("not a path to move"));
     };
-    let made = |held: PathBuf| {
-        let mut dirs = std::fs::DirBuilder::new();
-        dirs.recursive(true)
-            .mode(0o700)
-            .create(&held)
-            .map(|()| held)
-    };
-    let whole = quarantine.join(parent.strip_prefix("/").unwrap_or(parent));
-    let held = made(whole).or_else(|err| match err.kind() {
+    let made = |below: PathBuf| crate::own::make_dir_all(&quarantine.join(&below)).map(|()| below);
+    let below = made(folder::as_below(parent)).or_else(|err| match err.kind() {
         // As long as the system takes a path, or nearly, it is too long below the quarantine.
-        std::io::ErrorKind::InvalidFilename => {
-            made(quarantine.join(format!("too-long-{}", next())))
-        }
+        std::io::ErrorKind::InvalidFilename => made(format!("too-long-{}", next()).into()),
         _ => Err(err),
     })?;
-    let target = held.join(name);
-    let from = open_without_links(parent)?;
-    let to = rustix::fs::open(
-        &held,
-        rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::RDONLY,
-        rustix::fs::Mode::empty(),
-    )?;
-    match rustix::fs::renameat(&from, name, &to, name) {
+    let target = quarantine.join(&below).join(name);
+    let from = Folder::open(parent)?;
+    // The quarantine is Glut's own, and lies where the owner wants it: only below it no link counts.
+    let to = Folder::open(&quarantine.canonicalize()?.join(&below))?;
+    match from.rename(name, &to, name) {
         Ok(()) => Ok(target),
-        Err(rustix::io::Errno::XDEV) => {
+        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
             let mut refused = std::ffi::OsString::from(format!(".glut-refused-{at}-"));
             refused.push(name);
-            let no_link = rustix::fs::AtFlags::SYMLINK_NOFOLLOW;
-            let mode = rustix::fs::statat(&from, name, no_link)?.st_mode;
-            if rustix::fs::FileType::from_raw_mode(mode) == rustix::fs::FileType::Symlink {
+            if from.is_link(name)? {
                 // Still called an `.env` file, it would close what it leads to from here as well.
                 refused.push(".link");
             }
-            rustix::fs::renameat(&from, name, &from, refused.as_os_str())?;
+            from.rename(name, &from, &refused)?;
             Ok(parent.join(refused))
         }
-        Err(err) => Err(err.into()),
+        Err(err) => Err(err),
     }
-}
-
-/// The folder `path` (absolute), opened one part at a time, none of them a link.
-pub(crate) fn open_without_links(path: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let mut folder = rustix::fs::open("/", flags, Mode::empty())?;
-    for part in path.components() {
-        match part {
-            std::path::Component::RootDir => {}
-            std::path::Component::Normal(name) => {
-                folder = rustix::fs::openat(&folder, name, flags, Mode::empty())?
-            }
-            _ => return Err(std::io::Error::other("not a plain path")),
-        }
-    }
-    Ok(folder)
 }
 
 /// A command's search from before it ran, to tell what it made once it ended.
@@ -745,69 +711,28 @@ fn writes_at(places: &[PathBuf], only_in: &Option<Vec<PathBuf>>, path: &Path) ->
 /// this outside the sandbox, and a command left running may put a link where a folder was: each is opened from the one
 /// it lies in, never through a link.
 fn open_up(dir: &Path) {
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::rc::Rc;
     let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
         return;
     };
-    let Ok(parent) = open_without_links(parent) else {
+    let Ok(parent) = Folder::open(parent) else {
         return;
     };
     let mut seen = 0usize;
-    let mut pending = vec![(Rc::new(parent), name.to_owned())];
+    let mut pending = vec![(parent, name.to_owned())];
     while let Some((above, name)) = pending.pop() {
-        let Ok(folder) = opened(&above, &name).map(Rc::new) else {
+        let Ok(folder) = above.opened_up(&name) else {
             continue;
         };
-        let entries = rustix::fs::Dir::read_from(&*folder);
-        for entry in entries.into_iter().flatten().flatten() {
-            let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
-            if name == "." || name == ".." {
-                continue;
-            }
+        for entry in folder.kinds().into_iter().flatten().flatten() {
             seen += 1;
             if seen > MAX_ENTRIES {
                 return;
             }
-            if entry.file_type() == rustix::fs::FileType::Directory {
-                pending.push((Rc::clone(&folder), name.to_owned()));
+            if let (name, true) = entry {
+                pending.push((folder.clone(), name));
             }
         }
     }
-}
-
-/// The folder `name` of `above`, no link, opened with its owner's rights to it back.
-fn opened(
-    above: &rustix::fd::OwnedFd,
-    name: &std::ffi::OsStr,
-) -> std::io::Result<rustix::fd::OwnedFd> {
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd as _;
-        let folder = rustix::fs::openat(above, name, flags | OFlags::PATH, Mode::empty())?;
-        let mode = Mode::from_raw_mode(rustix::fs::fstat(&folder)?.st_mode);
-        if !mode.contains(Mode::RWXU) {
-            // By what is held open: an older Linux changes no mode without following a link of that name.
-            let held = format!("/proc/self/fd/{}", folder.as_raw_fd());
-            rustix::fs::chmod(held, mode | Mode::RWXU)?;
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let no_link = rustix::fs::AtFlags::SYMLINK_NOFOLLOW;
-        let mode = Mode::from_raw_mode(rustix::fs::statat(above, name, no_link)?.st_mode);
-        if !mode.contains(Mode::RWXU) {
-            rustix::fs::chmodat(above, name, mode | Mode::RWXU, no_link)?;
-        }
-    }
-    Ok(rustix::fs::openat(
-        above,
-        name,
-        flags | OFlags::RDONLY,
-        Mode::empty(),
-    )?)
 }
 
 /// Whether a command writes at `path`, `only_in` being all it may write in the folders where it only reads.
@@ -893,11 +818,10 @@ pub(super) fn is_env(name: &str) -> bool {
 /// Notes the secret `.env` link `path` in the folder `top`, one that leads nowhere yet too. One to a folder
 /// (`ln -s /usr .env`) is no secret, and neither is one to a program outside `top`.
 fn linked_env(top: &Path, path: &Path, found: &mut Found) {
-    use std::os::unix::fs::PermissionsExt;
     let link = Link::at(path, true).filter(|link| {
         !link.there
             || std::fs::metadata(&link.real).is_ok_and(|meta| {
-                let program = meta.permissions().mode() & 0o111 != 0;
+                let program = crate::own::is_program(&link.real, &meta);
                 meta.is_file() && (link.real.starts_with(top) || !program)
             })
     });
@@ -980,9 +904,9 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, lef
             }
             if kind.is_dir() && skipped(&name, &path) {
                 if let Ok(meta) = std::fs::symlink_metadata(&path) {
-                    let id = (meta.dev(), meta.ino());
-                    found.filled.insert(id);
-                    let new = known.is_some_and(|known| !known.contains(&id));
+                    let id = folder::number(&path, &meta).ok().map(|(id, _)| id);
+                    found.filled.extend(id);
+                    let new = known.is_some_and(|known| id.is_none_or(|id| !known.contains(&id)));
                     look_for_repositories(&path, new, found, left);
                 }
             } else if kind.is_dir() {
@@ -1085,7 +1009,7 @@ struct Holds {
 /// has tens of thousands of folders, and looking at each folder's times takes a millionth of a second where reading it
 /// takes fifty (measured on 24,000 folders: 25 ms instead of 1.2 s).
 #[derive(Default)]
-struct Kept(HashMap<(u64, u64), (Changed, Arc<Holds>)>);
+struct Kept(HashMap<Number, (Changed, Arc<Holds>)>);
 
 /// When a folder last changed. Its `ctime`, which no command sets — it turns back an `mtime` as it likes.
 type Changed = (i64, i64);
@@ -1104,7 +1028,7 @@ impl Kept {
         let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
         // Before it is read: a change during the reading leaves an older time here, and it is read again.
         let meta = std::fs::symlink_metadata(dir).ok()?;
-        let (id, changed) = ((meta.dev(), meta.ino()), (meta.ctime(), meta.ctime_nsec()));
+        let (id, changed) = folder::number(dir, &meta).ok()?;
         if let Some((then, holds)) = kept().0.get(&id)
             && *then == changed
         {
@@ -1213,7 +1137,7 @@ pub struct Rules {
     beside: Vec<PathBuf>,
     git_dirs: std::collections::HashSet<PathBuf>,
     /// The device and inode of every guarded path the search found: one of them under a new name only moved.
-    known: std::collections::HashSet<(u64, u64)>,
+    known: std::collections::HashSet<Number>,
     /// The guarded paths the sandbox mounted as they were (all but links): the command cannot make them anew, so
     /// what appears there came from outside — the owner's own tools.
     mounted: std::collections::HashSet<PathBuf>,
@@ -1236,7 +1160,7 @@ impl Rules {
             known: found
                 .guarded
                 .values()
-                .map(|guard| (guard.id.device, guard.id.inode))
+                .map(|guard| guard.id.number)
                 .collect(),
             mounted: found
                 .guarded
@@ -1301,7 +1225,8 @@ impl Rules {
         self.mounted.contains(path)
             || self.links.get(path).is_some_and(put_back)
             || std::fs::symlink_metadata(path)
-                .is_ok_and(|meta| self.known.contains(&(meta.dev(), meta.ino())))
+                .and_then(|meta| folder::number(path, &meta))
+                .is_ok_and(|(id, _)| self.known.contains(&id))
     }
 
     /// Whether `dir` is one of the git folders.
@@ -1654,7 +1579,7 @@ mod tests {
         let mut after = search(&root, &[], &[]);
         let link = before.guarded[&root.join(".vscode")].id.clone();
         let made = after.guarded.get_mut(&root.join("a/.git")).unwrap();
-        (made.id.device, made.id.inode) = (link.device, link.inode);
+        made.id.number = link.number;
         assert_eq!(appeared(&before, &after), [root.join("a/.git")]);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1837,7 +1762,6 @@ mod tests {
     /// gone.
     #[test]
     fn a_path_too_long_for_the_system_hides_no_repository() {
-        use rustix::fs::{Mode, mkdirat};
         let (root, home) = (folder(), folder());
         std::fs::create_dir_all(root.join("target")).unwrap();
         std::fs::write(
@@ -1852,7 +1776,7 @@ mod tests {
         let watch = Watch::new(&policy, before);
         // Folder by folder, as a command does with `cd`.
         let name = "d".repeat(40);
-        let mut at = open_without_links(&root.join("target")).unwrap();
+        let mut at = Folder::open(&root.join("target")).unwrap();
         let mut length = root.join("target").as_os_str().len();
         let most = if cfg!(target_os = "macos") {
             1024
@@ -1860,17 +1784,16 @@ mod tests {
             4096
         };
         while length < most {
-            mkdirat(&at, name.as_str(), Mode::RWXU).unwrap();
-            at = opened(&at, std::ffi::OsStr::new(&name)).unwrap();
+            at = at.made(std::ffi::OsStr::new(&name)).unwrap();
             length += name.len() + 1;
         }
-        mkdirat(&at, ".git", Mode::RWXU).unwrap();
+        at.made(std::ffi::OsStr::new(".git")).unwrap();
         let said = watch.settle().unwrap_or_default();
         assert!(
             said.contains("Glut moved it to") && said.contains("/too-long-"),
             "{said}"
         );
-        assert!(rustix::fs::openat(&at, ".git", rustix::fs::OFlags::RDONLY, Mode::empty()).is_ok());
+        assert!(at.folder(std::ffi::OsStr::new(".git")).is_ok());
         let after = search(&root, &[], &[]);
         assert!(after.unreadable.is_empty(), "it stands there no more");
         for dir in [root, home] {

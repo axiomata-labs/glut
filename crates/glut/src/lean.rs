@@ -9,11 +9,12 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::own;
 
 /// The file's name in the harness's home folder.
 pub const FILE: &str = "lean.jsonl";
@@ -51,45 +52,26 @@ pub struct Saving {
 /// When the folder or the file cannot be written, or the file is a link, a pipe, a device or another user's.
 pub fn record(path: &Path, saving: &Saving) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        make_folder(dir)?;
+        own::make_dir_all(dir)?;
     }
-    let mut file = open_own(
-        path,
-        OpenOptions::new().create(true).append(true).read(true),
-    )?;
+    let mut file = open_own(path, own::options().create(true).append(true).read(true))?;
     if file.metadata()?.len() > MAX_BYTES {
         keep_newer_half(path, &mut file)?;
-        file = open_own(path, OpenOptions::new().append(true))?;
+        file = open_own(path, own::options().append(true))?;
     }
     let mut line = serde_json::to_string(saving).map_err(io::Error::other)?;
     line.push('\n');
     file.write_all(line.as_bytes())
 }
 
-/// Makes `dir` where it is missing, the owner's alone (0700).
-pub(crate) fn make_folder(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-/// A count's file opened with `options`: never through a link, never a pipe or a device that would block the run,
-/// only one of this user's, and kept at 0600 even when it was made looser.
-pub(crate) fn open_own(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    use rustix::fs::OFlags;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let file = options
-        .mode(0o600)
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != rustix::process::getuid().as_raw() {
+/// A count's file opened with `options` made by [`own::options`]: never through a link, never a pipe or a device that
+/// would block the run, only one of this user's, and kept theirs alone even when it was made looser.
+pub(crate) fn open_own(path: &Path, options: &OpenOptions) -> io::Result<File> {
+    let file = own::open(path, options)?;
+    if !file.metadata()?.is_file() || !own::is_our_file(&file) {
         return Err(io::Error::other("the count is no file of the owner's"));
     }
-    if meta.mode() & 0o777 != 0o600 {
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
+    own::close_to_others(&file)?;
     Ok(file)
 }
 
@@ -106,7 +88,7 @@ fn keep_newer_half(path: &Path, file: &mut File) -> io::Result<()> {
     let fresh = path.with_extension(format!("jsonl.{}", std::process::id()));
     // One a crash left behind would block every halving after it.
     let _ = fs::remove_file(&fresh);
-    let mut out = open_own(&fresh, OpenOptions::new().create_new(true).write(true))?;
+    let mut out = open_own(&fresh, own::options().create_new(true).write(true))?;
     let moved = out
         .write_all(&bytes[start..])
         .and_then(|()| fs::rename(&fresh, path));
@@ -121,7 +103,7 @@ fn keep_newer_half(path: &Path, file: &mut File) -> io::Result<()> {
 pub fn clean(path: &Path, keep: std::time::Duration, dry: bool) -> crate::clean::Tally {
     let days = u32::try_from(keep.as_secs() / (24 * 60 * 60)).unwrap_or(u32::MAX);
     let mut tally = crate::clean::Tally::new("lean", Some(days));
-    let Ok(mut file) = open_own(path, OpenOptions::new().read(true)) else {
+    let Ok(mut file) = open_own(path, own::options().read(true)) else {
         return tally;
     };
     remove_stale_copies(path);
@@ -159,7 +141,7 @@ pub fn clean(path: &Path, keep: std::time::Duration, dry: bool) -> crate::clean:
     // A saving recorded meanwhile would be lost by the move: then this pass leaves the file, the next one cuts it.
     let unchanged =
         || fs::symlink_metadata(path).is_ok_and(|meta| meta.len() == bytes.len() as u64);
-    let written = open_own(&fresh, OpenOptions::new().create_new(true).write(true))
+    let written = open_own(&fresh, own::options().create_new(true).write(true))
         .and_then(|mut out| out.write_all(&kept))
         .and_then(|()| {
             if unchanged() {

@@ -227,8 +227,7 @@ pub(super) fn put_back(
             let there = std::fs::symlink_metadata(path).is_ok();
             let moved = there.then(|| super::scan::move_away(path, quarantine, at));
             let moved = moved.transpose()?;
-            let folder = super::scan::open_without_links(folder)?;
-            rustix::fs::symlinkat(target, &folder, name)?;
+            crate::folder::Folder::open(folder)?.new_link(target, name)?;
             Ok(moved)
         };
         let said = match put() {
