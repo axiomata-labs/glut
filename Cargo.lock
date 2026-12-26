@@ -713,8 +713,9 @@ dependencies = [
 [[package]]
 name = "axiomata-plugin"
 version = "0.1.0"
-source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#415646530143985f4614d82662f6c9e411011562"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#c4619064ffa2dbb7f93c63c261b51ce9a93850b2"
 dependencies = [
+ "axiomata-files",
  "reqwest",
  "semver",
  "serde",
@@ -728,7 +729,7 @@ dependencies = [
 [[package]]
 name = "axiomata-projects"
 version = "0.1.0"
-source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#415646530143985f4614d82662f6c9e411011562"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#c4619064ffa2dbb7f93c63c261b51ce9a93850b2"
 dependencies = [
  "axiomata-files",
  "serde",

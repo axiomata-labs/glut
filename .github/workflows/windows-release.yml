@@ -42,24 +42,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: axiomata-labs/Axiomata-Foundation
-          ref: windows
           path: Axiomata-Foundation
           persist-credentials: false
       - run: |
           mkdir -p glut/.cargo
-          {
-            echo '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]'
-            for crate in files projects plugin; do
-              echo "axiomata-$crate = { path = \"../Axiomata-Foundation/crates/axiomata-$crate\" }"
-            done
-          } > glut/.cargo/config.toml
+          printf '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]\naxiomata-files = { path = "../Axiomata-Foundation/crates/axiomata-files" }\n' \
+            > glut/.cargo/config.toml
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
       - name: build
         working-directory: glut
-        run: cargo build --release -p glut-tui --target "${{ matrix.target }}"
+        run: cargo build --locked --release -p glut-tui --target "${{ matrix.target }}"
       - name: its size, what it asks of Windows, and that it starts
         working-directory: glut
         run: |

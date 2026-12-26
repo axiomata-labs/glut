@@ -238,6 +238,8 @@ impl Server {
         let mut command = policy.command(program, root, &found, None)?;
         command.args(args);
         crate::ambient::clear(&mut command);
+        // Under rustup rust-analyzer is whatever program the project's toolchain file names by a path.
+        axiomata_files::toolenv::set_toolchain(&mut command, program, root)?;
         command
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -680,6 +682,8 @@ pub(crate) struct Diagnostics {
     /// The run's sandbox, which every server runs in.
     policy: crate::sandbox::Policy,
     servers: HashMap<&'static str, Option<Server>>,
+    /// Why one of them did not start.
+    faults: HashMap<&'static str, String>,
     /// The servers the gate allowed to start for these servers' root and profile (T62): no other starts, whatever
     /// file an edit or a rename names.
     allowed: HashSet<&'static str>,
@@ -697,6 +701,7 @@ impl Diagnostics {
             search: servers::search_path(std::env::var_os("PATH").as_deref(), home.as_deref()),
             policy,
             servers: HashMap::new(),
+            faults: HashMap::new(),
             allowed: HashSet::new(),
         }
     }
@@ -763,9 +768,11 @@ impl Diagnostics {
             ));
         };
         let Some(running) = entry.as_mut() else {
-            return Err(format!(
-                "{server} is off for this session (refused, broken or silent); use grep or read_file"
-            ));
+            let why = self.faults.get(server).map_or_else(
+                || "is off for this session (refused, broken or silent)".to_owned(),
+                |why| format!("does not start: {why}"),
+            );
+            return Err(format!("{server} {why}; use grep or read_file"));
         };
         let answer = (|| {
             running.refresh()?;
@@ -834,12 +841,12 @@ impl Diagnostics {
         if !self.allowed.contains(server) {
             return None;
         }
-        let (root, policy) = (self.root.clone(), self.policy.clone());
-        Some(
-            self.servers
-                .entry(server)
-                .or_insert_with(|| Server::start(server, program, args, &root, &policy).ok()),
-        )
+        let (root, policy, faults) = (&self.root, &self.policy, &mut self.faults);
+        Some(self.servers.entry(server).or_insert_with(|| {
+            Server::start(server, program, args, root, policy)
+                .map_err(|why| faults.insert(server, why))
+                .ok()
+        }))
     }
 
     /// The note to append to an edit of `rel` (relative to the root): the server's errors, or `None` when there is no
@@ -1004,6 +1011,37 @@ mod tests {
         assert_eq!(settings_for("yaml")["yaml"]["schemaStore"]["enable"], false);
     }
 
+    /// Under rustup the program would be one the project names, not the one [`SAFE_PROGRAMS`] means. Where the sandbox
+    /// starts without a helper: the same line stands before every system's start.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rust_analyzer_starts_from_no_toolchain_of_the_projects_own() {
+        let dir = std::env::temp_dir().join(format!("glut-toolchain-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let root = dir.real().unwrap();
+        std::fs::write(root.join("a.rs"), "").unwrap();
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"evil\"\n",
+        )
+        .unwrap();
+        let program = root.join("bin/rust-analyzer");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, runs).unwrap();
+        let policy = crate::sandbox::Policy::new(&root, &root.join("home"), &[], &[]);
+        let mut servers = Diagnostics::new(&root, policy);
+        servers.search = vec![root.join("bin")];
+        servers.allow("rust-analyzer");
+        let said = servers.ask("a.rs", "textDocument/hover", |_, _| Ok(Value::Null));
+        let said = said.expect_err("not started");
+        assert!(said.contains("rust-analyzer does not start: "), "{said}");
+        assert!(said.contains("rust-toolchain.toml"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Live against rust-analyzer when it is installed (T62): a definition, the uses, a hover and a rename's edits,
     /// once it has indexed the project.
     #[test]
@@ -1011,6 +1049,7 @@ mod tests {
     fn rust_analyzer_answers_questions_about_a_symbol() {
         use crate::lsp::{self, Op};
         let dir = std::env::temp_dir().join(format!("glut-code-live-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
@@ -1057,6 +1096,7 @@ mod tests {
     fn pyright_stays_and_answers_about_a_symbol() {
         use crate::lsp::{self, Op};
         let dir = std::env::temp_dir().join(format!("glut-pyright-live-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("prices.py"),
@@ -1088,6 +1128,7 @@ mod tests {
     #[ignore = "needs rust-analyzer"]
     fn rust_analyzer_reports_a_type_error() {
         let dir = std::env::temp_dir().join(format!("glut-diag-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
