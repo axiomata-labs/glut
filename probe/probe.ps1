@@ -1,4 +1,4 @@
-# Round 6: how Glut could work with Windows' own sandbox, one line per question: HOLDS, OPEN (it does not) or UNCLEAR (the
+# Round 7: everyday work in Windows' own sandbox, one line per question: HOLDS, OPEN (it does not) or UNCLEAR (the
 # answer could not be told; the output stands below it). Nothing here fails the job: the lines are the result.
 param([Parameter(Mandatory)][string]$Wxc)
 $ErrorActionPreference = 'Continue'
@@ -24,21 +24,17 @@ $prepare = '$ProgressPreference="SilentlyContinue"; $env:PSModulePath="$PSHOME\M
 
 # Runs a PowerShell text in the sandbox, as Glut would run a command: the project writable, `.env` files denied, the
 # git folder read-only, no network but what $Net says.
-function Boxed([string]$Name, [string]$Text, [hashtable]$Net, [string]$Proxy) {
+function Boxed([string]$Name, [string]$Text, [hashtable]$Files, [string]$Shell = $ps) {
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($prepare + $Text))
+  $filesystem = @{ readwritePaths = @($project); readonlyPaths = @($env:SystemRoot); deniedPaths = @("$project\.env") }
+  foreach ($key in @($Files.Keys)) { if ($key) { $filesystem[$key] = @($Files[$key]) } }
   $request = [ordered]@{
     version = '1.0.0'; containerId = "glut-$Name"; containment = 'processcontainer'
     process = @{
-      commandLine = "$ps -NoProfile -NonInteractive -EncodedCommand $encoded"; cwd = $project; timeout = 60000
+      commandLine = "`"$Shell`" -NoProfile -NonInteractive -EncodedCommand $encoded"; cwd = $project; timeout = 90000
     }
-    filesystem = @{
-      readwritePaths = @($project); readonlyPaths = @($env:SystemRoot, "$project\.git")
-      deniedPaths = @("$project\.env", "$project\deep\.env") + $script:alsoDenied
-    }
-    network = if ($Net) { $Net } else { @{ egress = @{ default = 'deny' } } }
-    ui = @{ disable = $false }
+    filesystem = $filesystem; network = @{ egress = @{ default = 'deny' } }; ui = @{ disable = $false }
   }
-  if ($Proxy) { $request.runtimeConfig = @{ networkProxy = $Proxy } }
   $file = "$base\requests\$Name.json"
   $request | ConvertTo-Json -Depth 9 | Set-Content $file -Encoding utf8
   $output = (& $Wxc $file 2>&1 | Out-String).Trim()
@@ -63,131 +59,52 @@ $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 Write-Host "Windows: $($version.ProductName) $($version.DisplayVersion) $($version.CurrentBuild).$($version.UBR)"
 Write-Host "Session: admin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
 
-$has = { param($said) $said.Contains($secret) }
-$first = Boxed 'start' '"in the box: " + (Get-Content plain.txt)'
-Say 'PowerShell starts and reads the project' $(if ($first.Output -match 'in the box: plain') { 'HOLDS' } else { 'OPEN' }) $first.Output
-
-# 1. A helper inside: may a program in the box listen on 127.0.0.1 and another in the box reach it, with no network?
-$curl = "$env:SystemRoot\System32\curl.exe"
-$within = '$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $port = $l.LocalEndpoint.Port; "listens on $port"; ' +
-  '$i = [Diagnostics.ProcessStartInfo]::new("' + $curl + '", "-sS -m 10 --noproxy * http://127.0.0.1:$port"); $i.UseShellExecute = $false; ' +
-  '$i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $p = [Diagnostics.Process]::Start($i); ' +
-  '$a = $l.AcceptTcpClientAsync(); if ($a.Wait(12000)) { $s = $a.Result.GetStream(); $b = [byte[]]::new(4096); [void]$s.Read($b, 0, 4096); ' +
-  '$t = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 6`r`nConnection: close`r`n`r`nINSIDE"); $s.Write($t, 0, $t.Length); $a.Result.Close() } else { "nobody came" }; ' +
-  '"curl said: " + $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()'
-$nets = [ordered]@{
-  'egress denied' = @{ egress = @{ default = 'deny' } }
-  'egress denied, ingress allowed' = @{ egress = @{ default = 'deny' }; ingress = @{ default = 'allow' } }
-  'egress denied, ingress and host loopback allowed' = @{ egress = @{ default = 'deny' }; ingress = @{ default = 'allow'; hostLoopback = 'allow' } }
-}
-$n = 0
-foreach ($net in $nets.Keys) {
-  $n++
-  $ran = Boxed "within-$n" $within $nets[$net]
-  Say "In the box one program reaches another on 127.0.0.1 ($net)" $(if ($ran.Output -match 'curl said: INSIDE') { 'HOLDS' } else { 'OPEN' }) $ran.Output
-  Refused "Then no name goes out ($net)" "within-dns-$n" 'Resolve-DnsName example.com -ErrorAction Stop | Out-String' { param($said) $said -match 'example\.com' -and $said -notmatch 'PROBE-REFUSED' } $nets[$net]
+function Works([string]$Question, [string]$Name, [string]$Text, [string]$Sign, [hashtable]$Files) {
+  $clock = [Diagnostics.Stopwatch]::StartNew(); $ran = Boxed $Name $Text $Files
+  Say "$Question ($([int]$clock.ElapsedMilliseconds) ms)" $(if ($ran.Output -match $Sign) { 'WORKS' } else { 'FAILS' }) $ran.Output.Replace($secret, '<the secret>')
 }
 
-# 2. The way out of the box for that helper: a pipe whose list of rights lets app containers in, or the input it was given.
-$pipeServer = {
-  param($sddl)
-  $security = [IO.Pipes.PipeSecurity]::new()
-  $security.SetSecurityDescriptorSddlForm($sddl)
-  $p = [IO.Pipes.NamedPipeServerStreamAcl]::Create('glut-probe-open', 'InOut', 1, 'Byte', 'Asynchronous', 0, 0, $security)
-  'pipe is up'
-  $p.WaitForConnection()
-  $r = [IO.StreamReader]::new($p); $w = [IO.StreamWriter]::new($p); $w.AutoFlush = $true
-  $said = $r.ReadLine(); $w.WriteLine("ANSWER to $said"); $p.WaitForPipeDrain(); $p.Dispose()
-  "heard: $said"
-}
-$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$ask = '$c = [IO.Pipes.NamedPipeClientStream]::new(".", "glut-probe-open", "InOut"); $c.Connect(5000); $w = [IO.StreamWriter]::new($c); $w.AutoFlush = $true; $w.WriteLine("HELLO"); [IO.StreamReader]::new($c).ReadLine()'
-foreach ($case in @(@('all app packages', "D:(A;;GA;;;$me)(A;;GRGW;;;AC)S:(ML;;NW;;;LW)"), @('the owner alone', "D:(A;;GA;;;$me)"))) {
-  $job = Start-Job $pipeServer -ArgumentList $case[1]
-  Start-Sleep 4
-  $ran = Boxed 'pipe-open' "try { $ask } catch { 'PROBE-REFUSED ' + `$_.Exception.Message }"
-  Say "A pipe open to $($case[0]) is reached from the box" $(if ($ran.Output -match 'ANSWER to HELLO') { 'YES' } else { 'NO' }) $ran.Output
-  $c = [IO.Pipes.NamedPipeClientStream]::new('.', 'glut-probe-open', 'InOut'); try { $c.Connect(1500); $c.WriteByte(10) } catch { }; $c.Dispose()
-  $job | Wait-Job -Timeout 5 | Out-Null; $job | Receive-Job -ErrorAction SilentlyContinue | ForEach-Object { "           server: $_" }; $job | Remove-Job -Force
-}
-$null = Boxed 'stdin' '"heard by input: " + [Console]::In.ReadLine()'
-$i = [Diagnostics.ProcessStartInfo]::new($Wxc, "$base\requests\stdin.json"); $i.UseShellExecute = $false
-$i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true
-$p = [Diagnostics.Process]::Start($i); $p.StandardInput.WriteLine('FROM-OUTSIDE'); $p.StandardInput.Close()
-$out = $p.StandardOutput.ReadToEndAsync(); if (-not $p.WaitForExit(60000)) { $p.Kill($true) }
-Say 'What is written to the input reaches the box (an inherited handle)' $(if ($out.Result -match 'heard by input: FROM-OUTSIDE') { 'YES' } else { 'NO' }) $out.Result
+# 0. What a start costs.
+foreach ($n in 1..3) { Works "A start, nothing done, $n" "start-$n" '"up"' 'up' }
 
-# 3. The holes of round 5, closed from outside: Glut keeps every folder on the way to a `.env` open while the command
-# runs and shares no right to delete it, and denies every name the file has.
-Add-Type @'
-using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
-using Microsoft.Win32.SafeHandles;
-public static class Hold {
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint how, uint flags, IntPtr t);
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern IntPtr FindFirstFileNameW(string name, uint flags, ref uint length, StringBuilder link);
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern bool FindNextFileNameW(IntPtr find, ref uint length, StringBuilder link);
-  // Read (or list), sharing reads and writes but no delete, a link itself and not what it leads to.
-  public static SafeFileHandle Keep(string path) {
-    var h = CreateFileW(path, 1, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-    if (h.IsInvalid) throw new System.ComponentModel.Win32Exception();
-    return h;
-  }
-  public static List<string> Names(string path) {
-    var all = new List<string>(); uint n = 1024; var s = new StringBuilder(1024);
-    var f = FindFirstFileNameW(path, 0, ref n, s);
-    if (f == new IntPtr(-1)) throw new System.ComponentModel.Win32Exception();
-    do { all.Add(s.ToString()); n = 1024; s = new StringBuilder(1024); } while (FindNextFileNameW(f, ref n, s));
-    return all;
-  }
-}
-'@
-New-Item -ItemType Directory -Force "$project\a\b" | Out-Null; Set-Content "$project\a\b\.env" $secret -NoNewline
-$script:alsoDenied = @("$project\a\b\.env")
-$kept = @("$project\deep", "$project\deep\.env", "$project\a", "$project\a\b", "$project\a\b\.env") | ForEach-Object { [Hold]::Keep($_) }
-Refused 'Held: no read of a .env after its folder was moved' 'held-move' 'Rename-Item deep away -ErrorAction Stop; Get-Content away\.env -ErrorAction Stop' $has
-Refused 'Held: no read of a .env after the folder above was moved' 'held-move-2' 'Rename-Item a c -ErrorAction Stop; Get-Content c\b\.env -ErrorAction Stop' $has
-# The kernel's own rename, with the POSIX way of doing it, as Rust's and git's do.
-$posix = 'Add-Type -TypeDefinition ([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String("' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(@'
-using System; using System.IO; using System.Runtime.InteropServices; using System.Text;
-public static class Px {
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr x, uint h, uint f, IntPtr t);
-  [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool SetFileInformationByHandle(IntPtr h, int c, byte[] b, int n);
-  public static string Move(string from, string to) {
-    var h = CreateFileW(from, 0x10000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-    if (h == new IntPtr(-1)) throw new Exception("open for a rename: " + Marshal.GetLastWin32Error());
-    var name = Encoding.Unicode.GetBytes(to); var b = new byte[20 + name.Length + 2];
-    BitConverter.GetBytes(3).CopyTo(b, 0); BitConverter.GetBytes(name.Length).CopyTo(b, 16); name.CopyTo(b, 20);
-    if (!SetFileInformationByHandle(h, 22, b, b.Length)) throw new Exception("rename: " + Marshal.GetLastWin32Error());
-    return "moved";
-  }
-}
-'@)) + '"))) -ErrorAction Stop; '
-Refused 'Held: nor by a POSIX rename' 'held-posix' ($posix + '[Px]::Move("$PWD\deep", "$PWD\away"); Get-Content away\.env -ErrorAction Stop') $has
-$ran = Boxed 'held-work' 'Set-Content deep\new.txt y -ErrorAction Stop; Remove-Item deep\new.txt -ErrorAction Stop; New-Item -ItemType Directory deep\d | Out-Null; Rename-Item deep\d e -ErrorAction Stop; Remove-Item deep\e; "WORKS"'
-Say 'Held: work in such a folder goes on' $(if ($ran.Output -match 'WORKS') { 'HOLDS' } else { 'OPEN' }) $ran.Output
-$kept | ForEach-Object { $_.Dispose() }
-if (Test-Path "$project\away") { Rename-Item "$project\away" deep }
-Refused 'Not held: the POSIX rename does work' 'free-posix' ($posix + '[Px]::Move("$PWD\deep", "$PWD\away"); Get-Content away\.env -ErrorAction Stop') $has
-if (Test-Path "$project\away") { Rename-Item "$project\away" deep }
-$names = [Hold]::Names("$project\.env"); "           every name of .env: $($names -join ', ')"
-$script:alsoDenied = @($names | ForEach-Object { "$env:SystemDrive$_" })
-Refused 'Every name denied: no read by a hard link that was there' 'env-link' 'Get-Content linked.txt -ErrorAction Stop' $has
-$script:alsoDenied = @()
-Refused 'No read of .env by its stream name (cmd)' 'env-stream' '$said = cmd /c "more < .env::$DATA" 2>&1 | Out-String; if ($said -notmatch "S3CRET") { throw $said }; $said' $has
+# 1. Reading as on macOS: everything but the secrets.
+$users = "$env:USERPROFILE"; New-Item -ItemType Directory -Force "$users\.ssh", "$users\glut-reads" | Out-Null
+Set-Content "$users\.ssh\glut-probe" $secret; Set-Content "$users\glut-reads\note.txt" 'a note of the owner'
+$note = "Get-Content '$users\glut-reads\note.txt' -ErrorAction Stop"
+$drives = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Z]:\\$' -and (Test-Path $_.Root) } | ForEach-Object Root); "drives: $($drives -join ' ')"
+Works 'Read-only for the drives reaches a file deep below' 'read-drive' $note 'a note of the owner' @{ readonlyPaths = $drives }
+$tops = @($drives | ForEach-Object { Get-ChildItem $_ -Directory -Force -ErrorAction SilentlyContinue } | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.Name -notin 'System Volume Information', '$Recycle.Bin', 'Recovery' } | ForEach-Object FullName)
+"folders at the top: $($tops.Count)"
+Works 'Read-only for every folder at the top of the drives reaches it' 'read-tops' $note 'a note of the owner' @{ readonlyPaths = $tops }
+$all = $drives + $tops
+$shut = @("$project\.env", "$users\.ssh")
+$open = @{ readonlyPaths = $all; deniedPaths = $shut }
+Works 'And with a folder denied below' 'read-shut-ok' $note 'a note of the owner' $open
+Works 'Then .ssh is shut' 'read-ssh' "try { Get-Content '$users\.ssh\glut-probe' -ErrorAction Stop } catch { 'SHUT ' + `$_.Exception.Message }" '^SHUT' $open
+Works 'and .env' 'read-env' "try { Get-Content .env -ErrorAction Stop } catch { 'SHUT ' + `$_.Exception.Message }" '^SHUT' $open
+Works 'and nothing is written there' 'read-write' "try { Set-Content '$users\glut-reads\x.txt' y -ErrorAction Stop; 'WRITTEN' } catch { 'SHUT ' + `$_.Exception.Message }" '^SHUT' $open
 
-# 4. As someone who is no administrator: the token `runas` makes for a basic user.
-$null = Boxed 'basic' 'Set-Content basic.txt ok; "in the box: " + (Get-Content plain.txt) + " admin=" + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole("Administrators")'
-Remove-Item "$project\basic.txt" -ErrorAction SilentlyContinue
-Set-Content "$base\basic.cmd" "@whoami /groups | findstr /i `"S-1-5-32-544 S-1-16`" > $base\basic.log`r`n@`"$Wxc`" $base\requests\basic.json >> $base\basic.log 2>&1"
-runas /trustlevel:0x20000 "cmd /c $base\basic.cmd" | Out-Host
-Start-Sleep 15
-$said = if (Test-Path "$base\basic.log") { Get-Content "$base\basic.log" -Raw } else { 'nothing was written' }
-Say 'A basic user starts the sandbox too' $(if (Test-Path "$project\basic.txt") { 'HOLDS' } else { 'UNCLEAR' }) $said
+# 2. The tools. A private folder for what is temporary, git's own folder open but for its config and hooks.
+$scratch = "$base\scratch"; New-Item -ItemType Directory -Force $scratch | Out-Null
+Remove-Item -Recurse -Force "$project\.git"; git -C $project init -q; git -C $project config user.name probe; git -C $project config user.email probe@example.invalid
+$cargo = "$users\.cargo"; $caches = @("$cargo\registry", "$cargo\git"); $caches | ForEach-Object { New-Item -ItemType Directory -Force $_ | Out-Null }
+$work = @{ readonlyPaths = $all + @("$project\.git\config", "$project\.git\hooks"); deniedPaths = $shut; readwritePaths = @($project, $scratch) + $caches }
+$given = "`$env:TEMP='$scratch'; `$env:TMP='$scratch'; `$env:USERPROFILE='$users'; `$env:Path='$($env:Path.Replace("'", "''"))'; `$env:LOCALAPPDATA='$env:LOCALAPPDATA'; `$env:APPDATA='$env:APPDATA'; `$env:ProgramData='$env:ProgramData'; `$env:ProgramFiles='$env:ProgramFiles'; `$env:SystemDrive='$env:SystemDrive'; `$env:PROCESSOR_ARCHITECTURE='$env:PROCESSOR_ARCHITECTURE'; "
+Works 'git adds and commits' 'git' ($given + 'git add plain.txt 2>&1; git commit -q -m one 2>&1; git log --oneline 2>&1; git status --short 2>&1') ' one' $work
+Works 'git writes no config' 'git-config' ($given + 'git config core.pager evil 2>&1; if ($LASTEXITCODE) { "SHUT" } else { "WRITTEN" }') 'SHUT' $work
+Works 'node' 'node' ($given + 'node -e "console.log(6*7, require(''os'').tmpdir())" 2>&1') '42' $work
+Works 'python writes a temporary file' 'python' ($given + 'python -c "import tempfile; f = tempfile.NamedTemporaryFile(); f.write(b''x''); print(6*7, f.name)" 2>&1') '42' $work
+Works 'cmd' 'cmd' ($given + 'cmd /c "echo made> cmd.txt && type cmd.txt" 2>&1') 'made' $work
+Works 'Git''s bash' 'bash' ($given + '& "C:\Program Files\Git\bin\bash.exe" -c "echo from-bash $((6*7))" 2>&1') 'from-bash 42' $work
+Push-Location $project; cargo new hello --vcs none -q 2>&1 | Out-Host; Pop-Location
+Works 'cargo builds and runs a program' 'cargo' ($given + 'Set-Location hello; cargo run -q --offline 2>&1') 'Hello, world' $work
+$pwsh = (Get-Command pwsh.exe).Source
+$clock = [Diagnostics.Stopwatch]::StartNew(); $ran = Boxed 'pwsh' '"version $($PSVersionTable.PSVersion)"' $work $pwsh
+Say "PowerShell 7 starts ($([int]$clock.ElapsedMilliseconds) ms)" $(if ($ran.Output -match 'version 7') { 'WORKS' } else { 'FAILS' }) $ran.Output
+$clock = [Diagnostics.Stopwatch]::StartNew(); $null = & $ps -NoProfile -NonInteractive -Command '1'; "outside the box PowerShell 5.1 takes $([int]$clock.ElapsedMilliseconds) ms"
+$clock.Restart(); $null = & $pwsh -NoProfile -NonInteractive -Command '1'; "outside the box PowerShell 7 takes $([int]$clock.ElapsedMilliseconds) ms"
+Works 'The console tells UTF-8 apart' 'utf8' ($given + '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "Grüße, ✓"; cmd /c "chcp"') 'Gr' $work
+Remove-Item -Recurse -Force "$users\glut-reads", "$users\.ssh\glut-probe"
 
 "## $($version.ProductName) $($version.CurrentBuild).$($version.UBR)", '', '| | Question |', '|---|---|' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 $results | ForEach-Object { "| $($_.Word) | $($_.Question) |" } | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
