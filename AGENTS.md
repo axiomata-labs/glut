@@ -115,6 +115,28 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
+- **What the systems do differently has one place each** (`crates/glut/src/{paths,folder,own,lock,processes,group,wire,
+  ambient,desktop,win}.rs`): never `canonicalize`, `File::lock`, a socket, a signal or `HOME` beside them (`clippy.toml`
+  refuses some). Paths stand with `/` wherever they are shown, judged or kept (`paths::text`, `Real::real`), are
+  compared by `is_same_name`/`is_within`, a folder is asked for by `paths::folder`. A path from a model, a project or git
+  goes through `paths::is_elsewhere`/`named_in` before anything touches it: on Windows a look at `\\server\share` signs
+  the owner in there. A name taken from a branch or a copy goes through `is_read_otherwise` (`GIT~1`, `.git::…`, a dot at
+  the end). A Windows call with a path takes `win::wide_path`. A program of Windows' own is started by
+  `ambient::system_program`, never by its name, and everything Glut starts there gets `ambient::NOT_FROM_HERE`.
+- **On Windows commands run in PowerShell, and the gate reads them as such** (`permissions/powershell.rs`,
+  `powershell/cmdlets.rs`): a reader of its own, held against the answers of the real parsers of 5.1 and 7
+  (`powershell/fixtures`; a new sample needs its answer from the workflow `powershell-parser.yml`). What it does not
+  know it asks about; a cmdlet counts as a reader by its entry alone, with every parameter that writes, runs or reaches
+  another machine left out. The POSIX reader stays for `bash -c`. The tool keeps the name `bash`; hooks run through
+  `cmd`. A test with a command writes it for both shells (`tools::shell::testing`).
+- **Windows' sandbox** (`sandbox/windows.rs`, `windows/{start,relay,places,line}.rs`, glut-notes/plans/windows-probe):
+  the call that makes the box is still to be written, until then `ready()` says there is none. A starter outside makes
+  the box, a helper inside brings the way to the proxy through a handle it inherits — the box itself has no network at
+  all. The system holds paths; Glut closes the three things it does not: a folder on the way to a held name is kept
+  open without the right to delete (`Dir::hold_in_place`), every other name of a held file is held (`held::names_of`),
+  a link to another machine goes to the quarantine (`scan::names_a_machine`). DPAPI opens inside the box: a program's
+  key file counts as a secret (`sandbox/app_keys.rs`). No sandbox on Windows 10 and Windows Server: every command no
+  rule allows is asked there.
 - **Git looks into every repository an index names** (security audit 2026-12-25): where an entry of mode 160000 has a
   `.git` beside it, `status`, `diff`, `describe --dirty` and the second `add --all` start `git status` in it, which runs
   the filters its `config` names — and a command may have put both there. So Glut's own git never does: every `status`
@@ -332,9 +354,11 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   lock is held. On Linux (T94) a plan is a systemd timer and service of the user (`schedule::Systemd`, behind the same
   `Agents` as launchd — pick it through `schedule::system()`, never by name): every value written into a unit goes
   through `unit_value`/`exec_quoted` (no line break, `%%`, `$$`), and the sandbox covers `systemctl`, `systemd-run`,
-  `crontab` and `at` as macOS refuses `launchctl`. `/sandbox required on` (`sandbox::choices`, a broken file or an
-  unknown home counting as on) refuses every shell command and hook where there is no sandbox, the escape too —
-  not a declared direct program nor the owner's MCP servers, which never ran in it.
+  `crontab` and `at` as macOS refuses `launchctl`. On Windows (`schedule/tasks.rs`) a plan is a task that starts `glut
+  schedule begin`, which hands on no variable but the plan's `PATH`; every value goes through `xml` and `ascii`, and a
+  run is told to end by an event of the owner's (`processes::ask_to_end`). `/sandbox required on` (`sandbox::choices`,
+  a broken file or an unknown home counting as on) refuses every shell command and hook where there is no sandbox, the
+  escape too — not a declared direct program nor the owner's MCP servers, which never ran in it.
 - **`lsp` asks the safe language servers, and a rename is one change** (T62, `crates/glut/src/lsp.rs`,
   `diagnostics.rs` `LanguageServers`): the same `SAFE_PROGRAMS` as an edit's errors, in the sandbox, started only where
   the gate allows the command line (`Diagnostics::allow`; nothing else starts one) — a new server needs its own audit

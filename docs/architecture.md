@@ -191,7 +191,7 @@ The program `glut` (`crates/glut-tui`) is a screen over the library. Its layers,
   stands in the empty field until `⇥` takes it (`/suggest`). All three end as a turn begins.
 - **Loops** (`looping.rs`): `/loop` repeats a task in a background agent, whose model is offered `end_loop`.
 - **Plans** (`schedule.rs`, `scheduled.rs`, `runs.rs`): timed runs while Glut is closed (a LaunchAgent on macOS, a
-  systemd user timer on Linux) and the Runs tab.
+  systemd user timer on Linux, a task of the Task Scheduler's on Windows) and the Runs tab.
 - **Arena** (`arena.rs`, `bench.rs`, `worktree.rs`): one task on two to four models, each in a full copy of the folder
   under a confinement. The winner's patch is checked, then applied. `bench.rs` runs fixed tasks from
   `~/.glut/arena/tasks`.
