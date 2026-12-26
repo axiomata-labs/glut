@@ -40,13 +40,21 @@ use crate::paths::Real as _;
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Folders below the home folder a command may write: package caches a build fills.
-const HOME_WRITABLE: [&str; 6] = [
+const HOME_WRITABLE: [&str; 13] = [
     ".cargo/registry",
     ".cargo/git",
     ".npm",
     ".cache",
     "Library/Caches",
     ".rustup/tmp",
+    // Windows', where each program has a folder of its own beside others'.
+    "AppData/Local/npm-cache",
+    "AppData/Local/pip/Cache",
+    "AppData/Local/uv/cache",
+    "AppData/Local/Yarn/Cache",
+    "AppData/Local/pnpm-cache",
+    "AppData/Local/pnpm/store",
+    "AppData/Local/go-build",
 ];
 
 /// Whether `path` (resolved) lies in one of the package caches below the home folder: what is gone from there is
@@ -67,7 +75,7 @@ const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 /// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
 /// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
 /// secrets of its agent sessions), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 106] = [
+const HOME_SECRETS: [&str; 150] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -180,6 +188,52 @@ const HOME_SECRETS: [&str; 106] = [
     ".node_repl_history",
     ".sqlite_history",
     ".rediscli_history",
+    // Windows': what the system itself keeps for the account (the Credential Manager's files and the keys to them),
+    // then the same programs as above where they keep it there.
+    "AppData/Roaming/Microsoft/Credentials",
+    "AppData/Local/Microsoft/Credentials",
+    "AppData/Roaming/Microsoft/Protect",
+    "AppData/Roaming/Microsoft/Crypto",
+    "AppData/Local/Microsoft/Vault",
+    "AppData/Roaming/Microsoft/Vault",
+    "AppData/Roaming/GitHub CLI",
+    "AppData/Roaming/glab-cli",
+    "AppData/Local/glab-cli",
+    "AppData/Local/github-copilot",
+    "AppData/Roaming/gcloud",
+    "AppData/Roaming/doctl",
+    "AppData/Roaming/terraform.d",
+    "AppData/Roaming/terraform.rc",
+    "AppData/Roaming/gnupg",
+    "AppData/Roaming/rclone",
+    "AppData/Roaming/sops",
+    "AppData/Local/ngrok",
+    "AppData/Roaming/com.vercel.cli",
+    "AppData/Roaming/netlify",
+    "AppData/Roaming/postgresql/pgpass.conf",
+    "AppData/Roaming/MySQL/.mylogin.cnf",
+    "AppData/Local/1Password",
+    "AppData/Roaming/1Password",
+    "AppData/Roaming/Bitwarden",
+    "AppData/Local/Google",
+    "AppData/Local/Chromium",
+    "AppData/Local/BraveSoftware",
+    "AppData/Local/Microsoft/Edge",
+    "AppData/Local/Vivaldi",
+    "AppData/Roaming/Opera Software",
+    "AppData/Roaming/Mozilla",
+    "AppData/Local/Mozilla",
+    "AppData/Roaming/Thunderbird",
+    "AppData/Local/Microsoft/Outlook",
+    "AppData/Roaming/Microsoft/Teams",
+    "AppData/Local/Packages/MSTeams_8wekyb3d8bbwe",
+    "AppData/Roaming/Slack",
+    "AppData/Roaming/discord",
+    "AppData/Roaming/Signal",
+    "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
+    "AppData/Local/nvim-data/shada",
+    "_netrc",
+    "_viminfo",
 ];
 
 /// Names in the working folder no command writes (the same configuration the file tools protect; the git folder is
@@ -573,7 +627,10 @@ impl Policy {
         extra_secrets: &[PathBuf],
     ) -> Self {
         let real = |path: PathBuf| path.real().unwrap_or(path);
-        let mut writable = vec![real(std::env::temp_dir()), PathBuf::from("/private/tmp")];
+        let mut writable = vec![real(std::env::temp_dir())];
+        if cfg!(unix) {
+            writable.push(PathBuf::from("/private/tmp"));
+        }
         // The per-user folder above `$TMPDIR` (`/private/var/folders/xx/yyy/`) also holds the user's cache (`C`).
         if let Some(user_folder) = writable[0]
             .parent()

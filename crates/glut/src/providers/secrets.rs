@@ -2,6 +2,9 @@
 //! file only the owner can read — the owner's choice (`credentialStore`). Never `providers.json`, never a command's
 //! environment.
 
+#[cfg(windows)]
+mod vault;
+
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -20,8 +23,9 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// Whether this build reads secrets from the file where the system has a store of its own (T87, owner 2026-10-30):
 /// on macOS only a build with the feature `dev-keys` (`scripts/install-dev.sh`, the bench) — every new build is a new
 /// program to the Keychain, which asks again and leaves an unattended run hanging while Glut is developed; a build
-/// that goes to others keeps the Keychain as the one place of truth. Elsewhere the file is the only store yet. Tests
-/// keep theirs in a scratch home's file, never in the owner's Keychain.
+/// that goes to others keeps the Keychain as the one place of truth. On Windows the owner may choose it (a session over
+/// SSH reaches no Credential Manager), on Linux it is the only store yet. Tests keep theirs in a scratch home's file,
+/// never in the owner's Keychain.
 pub const FILE_ALLOWED: bool = cfg!(any(not(target_os = "macos"), feature = "dev-keys", test));
 
 /// Which store the owner chose (`credentialStore` in `~/.glut/providers.json`).
@@ -139,9 +143,14 @@ fn system() -> Option<Box<dyn SecretStore>> {
     Some(Box::new(Keychain))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 fn system() -> Option<Box<dyn SecretStore>> {
-    // Windows' Credential Manager and Linux' Secret Service follow with keys-platforms.md (P4).
+    Some(Box::new(vault::Vault::new(SERVICE)))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn system() -> Option<Box<dyn SecretStore>> {
+    // Linux' Secret Service follows with keys-platforms.md (P4).
     None
 }
 

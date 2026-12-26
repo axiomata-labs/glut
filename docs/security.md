@@ -204,7 +204,7 @@ What a sandboxed command may do, on both systems:
   `/Volumes`.
 - `~/.glut` is never writable to a command.
 
-**Read** everything except the owner's secrets: about a hundred places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
+**Read** everything except the owner's secrets: about a hundred and fifty places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
 `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other agents'
 sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, password managers, shell histories (see
 `HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder
