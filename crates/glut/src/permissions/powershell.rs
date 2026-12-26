@@ -50,21 +50,16 @@ const STARTS: &str = "a program started beside the command";
 const UNREADABLE: &str = "PowerShell the rules do not know";
 
 /// Words a statement may begin with that are no command.
-const KEYWORDS: [&str; 31] = [
+const KEYWORDS: [&str; 26] = [
     "if",
-    "elseif",
-    "else",
     "foreach",
     "for",
     "while",
-    "until",
     "do",
     "switch",
     "function",
     "filter",
     "try",
-    "catch",
-    "finally",
     "trap",
     "return",
     "exit",
@@ -82,6 +77,11 @@ const KEYWORDS: [&str; 31] = [
     "data",
     "workflow",
     "configuration",
+];
+
+/// The operators that stand before a value, not between two: what else begins with a dash is a command's name.
+const BEFORE_A_VALUE: [&str; 9] = [
+    "not", "bnot", "join", "split", "csplit", "isplit", "replace", "creplace", "ireplace",
 ];
 
 /// Methods of a text that only answer another one: a filter's (`{ $_.Name.EndsWith('.rs') }`).
@@ -441,6 +441,27 @@ fn ends_word(c: char) -> bool {
     c.is_whitespace() || matches!(c, '|' | '&' | ';' | ',' | '(' | ')' | '{' | '}')
 }
 
+/// The words a program makes of a line handed to it whole.
+fn apart(line: &str) -> Vec<String> {
+    let (mut words, mut word) = (Vec::new(), String::new());
+    let (mut quoted, mut begun) = (false, false);
+    for c in line.chars() {
+        if c == '"' {
+            quoted = !quoted;
+            begun = true;
+        } else if quoted || !c.is_whitespace() {
+            word.push(c);
+            begun = true;
+        } else if std::mem::take(&mut begun) {
+            words.push(std::mem::take(&mut word));
+        }
+    }
+    if begun {
+        words.push(word);
+    }
+    words
+}
+
 /// What a variable of the text holds.
 #[derive(Debug, Clone)]
 enum Held {
@@ -616,6 +637,21 @@ impl Reader {
 
     /// The keyword the statement at hand begins with, passed over.
     fn keyword(&mut self) -> Option<String> {
+        let word = self.keyword_of(&KEYWORDS)?;
+        if word == "param" {
+            // Without its bracket it is a command's name.
+            let begins = self.at;
+            self.blank(true);
+            if self.peek() != Some('(') {
+                self.at = begins - word.len();
+                return None;
+            }
+        }
+        Some(word)
+    }
+
+    /// One of `keywords`, where it comes next, passed over.
+    fn keyword_of(&mut self, keywords: &[&str]) -> Option<String> {
         let letters: String = self.chars[self.at..]
             .iter()
             .take_while(|c| c.is_ascii_alphabetic())
@@ -623,11 +659,31 @@ impl Reader {
         let after = self.peek_at(letters.len());
         let alone = after.is_none_or(|c| ends_word(c) || matches!(c, '$' | '[') || is_quote(c));
         let word = letters.to_ascii_lowercase();
-        if !alone || !KEYWORDS.contains(&word.as_str()) {
+        if !alone || !keywords.contains(&word.as_str()) {
             return None;
         }
         self.at += letters.len();
         Some(word)
+    }
+
+    /// What goes on with the statement `word` began (`else`, `catch`), where it comes next.
+    fn goes_on(&mut self, word: &str) -> bool {
+        let with: &[&str] = match word {
+            "if" => &["elseif", "else"],
+            "try" => &["catch", "finally"],
+            "do" => &["while", "until"],
+            _ => return false,
+        };
+        let begins = self.at;
+        self.blank(true);
+        let Some(next) = self.keyword_of(with) else {
+            self.at = begins;
+            return false;
+        };
+        self.blank(true);
+        self.part(&next);
+        // A loop ends with its condition; every other may go on once more.
+        word != "do"
     }
 
     fn compound(&mut self, word: &str) {
@@ -657,42 +713,48 @@ impl Reader {
                 self.body();
             }
             _ => {
-                if matches!(word, "function" | "filter" | "switch" | "foreach" | "for") {
-                    // The function's name, or an option (`switch -Regex`).
-                    while self.peek().is_some_and(|c| !matches!(c, '(' | '{')) {
-                        let begins = self.at;
-                        while self.peek().is_some_and(|c| !ends_word(c)) {
-                            self.at += 1;
-                        }
-                        self.blank(true);
-                        if self.at == begins {
-                            break;
-                        }
-                    }
-                }
-                // `catch [IO.IOException]`, `trap [Exception]`.
-                while self.peek() == Some('[') {
-                    self.of_type();
-                    self.blank(true);
-                    if self.peek() == Some(',') {
-                        self.at += 1;
-                        self.blank(true);
-                    }
-                }
-                if self.peek() == Some('(') {
+                self.part(word);
+                while self.goes_on(word) {}
+            }
+        }
+    }
+
+    /// One part of a compound statement behind its keyword `word`: a name or options, a condition, a block.
+    fn part(&mut self, word: &str) {
+        if matches!(word, "function" | "filter" | "switch" | "foreach" | "for") {
+            // The function's name, or an option (`switch -Regex`).
+            while self.peek().is_some_and(|c| !matches!(c, '(' | '{')) {
+                let begins = self.at;
+                while self.peek().is_some_and(|c| !ends_word(c)) {
                     self.at += 1;
-                    if word == "foreach" {
-                        self.each_of();
-                    } else {
-                        self.statements(Some(')'));
-                    }
                 }
-                if word == "switch" {
-                    self.clauses();
-                } else {
-                    self.body();
+                self.blank(true);
+                if self.at == begins {
+                    break;
                 }
             }
+        }
+        // `catch [IO.IOException]`, `trap [Exception]`.
+        while self.peek() == Some('[') {
+            self.of_type();
+            self.blank(true);
+            if self.peek() == Some(',') {
+                self.at += 1;
+                self.blank(true);
+            }
+        }
+        if self.peek() == Some('(') {
+            self.at += 1;
+            if word == "foreach" {
+                self.each_of();
+            } else {
+                self.statements(Some(')'));
+            }
+        }
+        match word {
+            "switch" => self.clauses(),
+            "until" => {}
+            _ => self.body(),
         }
     }
 
@@ -817,7 +879,15 @@ impl Reader {
         let Some(c) = self.peek() else {
             return false;
         };
-        if is_quote(c) || is_dash(c) || matches!(c, '$' | '(' | '@' | '[' | '{' | '!' | '+' | ',') {
+        if is_dash(c) {
+            let name: String = self.chars[self.at + 1..]
+                .iter()
+                .take_while(|c| c.is_alphanumeric())
+                .collect();
+            return !name.starts_with(char::is_alphabetic)
+                || BEFORE_A_VALUE.contains(&name.to_lowercase().as_str());
+        }
+        if is_quote(c) || matches!(c, '$' | '(' | '@' | '[' | '{' | '!' | '+' | ',') {
             return true;
         }
         let number =
@@ -826,7 +896,7 @@ impl Reader {
         number && {
             let word: String = self.chars[self.at..]
                 .iter()
-                .take_while(|c| !ends_word(**c))
+                .take_while(|c| !ends_word(**c) && !matches!(c, '<' | '>'))
                 .collect::<String>()
                 .to_ascii_lowercase();
             let sized = ["kb", "mb", "gb", "tb", "pb"]
@@ -843,10 +913,18 @@ impl Reader {
 
     /// Reads a command, its name first, and takes it in.
     fn command(&mut self, mut call: Call) -> Option<usize> {
-        let Some(name) = self.word(true) else {
+        let by_name = self
+            .peek()
+            .is_some_and(|c| !is_quote(c) && !matches!(c, '$' | '(' | '{' | '@' | '['));
+        let begins = self.at;
+        let Some(mut name) = self.word(true) else {
             self.lose();
             return None;
         };
+        if by_name && name.expands {
+            // A variable is put into no name that only begins without one.
+            name = Arg::plain(self.chars[begins..self.at].iter().collect::<String>());
+        }
         call.words.push(name);
         if call.piped {
             self.items.push(call.fed);
@@ -869,18 +947,14 @@ impl Reader {
                     self.lose();
                     self.at += 1;
                 }
-                _ if self.starts_with("--%") => {
+                _ if self.starts_with("--%") && self.peek_at(3).is_none_or(ends_word) => {
                     // Handed on as it stands, but for what `cmd` would put into it.
                     self.at += 3;
-                    let rest: String = self.chars[self.at..]
-                        .iter()
-                        .take_while(|c| !is_newline(**c) && **c != '|')
-                        .collect();
-                    self.at += rest.chars().count();
+                    let rest = self.verbatim();
                     self.why(UNREADABLE);
-                    call.words.extend(rest.split_whitespace().map(|word| Arg {
+                    call.words.extend(apart(&rest).into_iter().map(|word| Arg {
                         unknown: word.contains('%'),
-                        ..Arg::plain(word.replace('"', ""))
+                        ..Arg::plain(word)
                     }));
                 }
                 '(' | '{' => call.words.extend(self.word(false)),
@@ -892,6 +966,20 @@ impl Reader {
             self.items.pop();
         }
         self.take_in(call)
+    }
+
+    /// What stands behind a `--%`, up to the line's end, a pipe or a `&&` outside quotes.
+    fn verbatim(&mut self) -> String {
+        let begins = self.at;
+        let mut quoted = false;
+        while let Some(c) = self.peek().filter(|c| !is_newline(*c)) {
+            if !quoted && (c == '|' || self.starts_with("&&")) {
+                break;
+            }
+            quoted ^= c == '"';
+            self.at += 1;
+        }
+        self.chars[begins..self.at].iter().collect()
     }
 
     /// Reads a redirection of `call`, where one comes next.
@@ -997,10 +1085,11 @@ impl Reader {
             }
             '@' if self
                 .peek_at(1)
-                .is_some_and(|c| c.is_alphabetic() || c == '_') =>
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ':')) =>
             {
                 let begins = self.at;
                 self.at += 1;
+                self.take(":");
                 self.name();
                 if self.peek().is_none_or(ends_word) {
                     // `@options`: words the text does not show.
@@ -1021,7 +1110,8 @@ impl Reader {
                 let name = self.name();
                 let after = self.peek();
                 let joined = name.is_empty()
-                    || after.is_some_and(|c| !ends_word(c) && !matches!(c, '.' | '['));
+                    || !self.starts_with("::")
+                        && after.is_some_and(|c| !ends_word(c) && !matches!(c, '.' | '['));
                 self.at = begins;
                 if joined {
                     let mut word = Arg::default();
@@ -1099,8 +1189,12 @@ impl Reader {
             Some('r') => word.text.push('\r'),
             Some('t') => word.text.push('\t'),
             Some('0') => word.text.push('\0'),
-            Some(c @ ('a' | 'b' | 'e' | 'f' | 'u' | 'v')) => {
-                // A sign that does not print, or one by its number.
+            Some('a') => word.text.push('\u{7}'),
+            Some('b') => word.text.push('\u{8}'),
+            Some('f') => word.text.push('\u{c}'),
+            Some('v') => word.text.push('\u{b}'),
+            Some(c @ ('e' | 'u')) => {
+                // Only one of the two PowerShells knows them.
                 word.text.push(c);
                 word.unknown = true;
                 word.expands = true;
@@ -1332,10 +1426,18 @@ impl Reader {
         Arg::hidden()
     }
 
+    /// Whether `::Name` comes next.
+    fn has_static_member(&self) -> bool {
+        self.starts_with("::")
+            && self
+                .peek_at(2)
+                .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$') || is_quote(c))
+    }
+
     /// The members of a value (`.Name`, `[0]`, `::Join(…)`), as far as they follow it.
     fn members(&mut self, value: &mut Arg, begins: usize) {
         loop {
-            let stands = self.starts_with("::");
+            let stands = self.has_static_member();
             let member = self.peek() == Some('.')
                 && self
                     .peek_at(1)
@@ -1347,6 +1449,13 @@ impl Reader {
                     self.at += 1;
                     let given = self.given();
                     self.called(value, &name, &given, begins);
+                    *value = Arg::hidden();
+                    continue;
+                }
+                if self.peek() == Some('{') {
+                    // `$files.ForEach{ … }`: a method that is given a block.
+                    let given = self.value();
+                    self.called(value, &name, &[given], begins);
                     *value = Arg::hidden();
                     continue;
                 }
@@ -1706,7 +1815,8 @@ impl Reader {
                         // A bare word is no value.
                         self.lose();
                     }
-                    worked_out |= !joined;
+                    // `1..3` is each number between them.
+                    worked_out |= !joined || word.text.contains("..");
                     values.push(word);
                     joined = false;
                 }

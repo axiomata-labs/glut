@@ -2,6 +2,7 @@
 # PowerShells on Windows, each writing one line of JSON per sample:
 #   powershell -NoProfile -File parse.ps1 > parsed-5.jsonl
 #   pwsh -NoProfile -File parse.ps1 > parsed-7.jsonl
+param([string]$Samples = 'samples.txt')
 $ErrorActionPreference = 'Stop'
 
 function Get-Only($pipeline) {
@@ -40,7 +41,7 @@ function Format-Word($word) {
   }
 }
 
-$file = Join-Path $PSScriptRoot 'samples.txt'
+$file = Join-Path $PSScriptRoot $Samples
 $text = [IO.File]::ReadAllText($file, [Text.UTF8Encoding]::new($false)).Replace("`r`n", "`n")
 # The sign for a carriage return stands for one: in the file itself git would change it.
 $text = $text.Substring(0, $text.Length - 1).Replace([string][char]0x240d, "`r")
