@@ -1,0 +1,54 @@
+# Asks Windows 11 how Glut's starter and helper fare there, one way after the other, in minutes instead of a whole run
+# of the tests. While Glut is built for Windows on the branch `windows`; not a part of Glut.
+name: Windows try
+
+on:
+  push:
+    branches: [windows]
+    paths: ["probe/try/**", "probe/try.ps1", ".github/workflows/windows-try.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: glut
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/Axiomata-Foundation
+          path: Axiomata-Foundation
+          persist-credentials: false
+      - name: Foundation from the checkout beside
+        shell: bash
+        run: |
+          mkdir -p glut/.cargo
+          printf '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]\naxiomata-files = { path = "../Axiomata-Foundation/crates/axiomata-files" }\n' \
+            > glut/.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            glut
+            glut/probe/try
+          cache-on-failure: true
+      - name: build
+        working-directory: glut
+        run: |
+          cargo build --locked -p glut-tui
+          if ($LASTEXITCODE) { throw 'no build' }
+          cargo build --locked --manifest-path probe/try/Cargo.toml
+          if ($LASTEXITCODE) { throw 'no build' }
+      - name: ask
+        working-directory: glut
+        run: ./probe/try.ps1 -Glut (Get-Item target/debug/glut.exe).FullName -Try (Get-Item probe/try/target/debug/glut-try.exe).FullName
