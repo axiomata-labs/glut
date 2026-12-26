@@ -125,6 +125,10 @@ pub(crate) fn environment(
     let is_said = |name: &str| env.iter().any(|(key, _)| ambient::is(key, name));
     let mut told: Vec<(OsString, OsString)> =
         FLAGS.map(|(name, on)| (name.into(), on.into())).into();
+    if cfg!(target_os = "macos") {
+        // It asks for the proxy at `::ffff:127.0.0.1`, which Seatbelt does not take for this machine.
+        told.push(("DOTNET_SYSTEM_NET_DISABLEIPV6".into(), "1".into()));
+    }
     let Some(DotnetHome(own)) = own else {
         return told;
     };
@@ -190,7 +194,14 @@ mod tests {
         let runtime = cfg!(target_os = "linux").then(|| place.join("runtime"));
         assert_eq!(value(&told, RUNTIME), runtime);
         assert!(own::is_closed(place.join("runtime")));
-        assert_eq!(environment(None, Some(&home), &[]).len(), FLAGS.len());
+        let told = environment(None, Some(&home), &[]);
+        assert!(
+            [HOME, PACKAGES, RUNTIME]
+                .iter()
+                .all(|name| value(&told, name).is_none())
+        );
+        let by_ipv4 = value(&told, "DOTNET_SYSTEM_NET_DISABLEIPV6");
+        assert_eq!(by_ipv4.is_some(), cfg!(target_os = "macos"));
         drop(own);
         assert!(!place.exists());
         std::fs::remove_dir_all(top).unwrap();

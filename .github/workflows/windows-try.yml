@@ -66,8 +66,10 @@ jobs:
         name: Go and .NET
         working-directory: glut
         run: |
-          command -v go dotnet
-          cargo test --locked -p glut-tui --test packages --no-fail-fast -- --nocapture --test-threads 1 --include-ignored
+          # GitHub's Mac has no Go.
+          if [ "$RUNNER_OS" = macOS ]; then only=dotnet_; else command -v go; only=; fi
+          command -v dotnet
+          cargo test --locked -p glut-tui --test packages --no-fail-fast -- --nocapture --test-threads 1 --include-ignored $only
 
   try:
     runs-on: windows-11-arm
