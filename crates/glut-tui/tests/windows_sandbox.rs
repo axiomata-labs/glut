@@ -755,6 +755,54 @@ fn the_usual_tools_work() {
     place.all_go(&tried);
 }
 
+/// Asks Windows for the real name of each place it is told, in every form there is: git, Python and Node do so before
+/// they go there.
+const NAMES: &str = r#"
+import ctypes, sys
+import ctypes.wintypes as w
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+k.CreateFileW.restype = w.HANDLE
+k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+k.GetFinalPathNameByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+for place in sys.argv[1:]:
+    for access in (0, 0x80000000):
+        handle = k.CreateFileW(place, access, 7, None, 3, 0x02000000, None)
+        if handle in (None, w.HANDLE(-1).value):
+            print(place, hex(access), 'not opened', ctypes.get_last_error())
+            continue
+        for form in (0, 1, 2, 4, 8, 10):
+            text = ctypes.create_unicode_buffer(1024)
+            told = k.GetFinalPathNameByHandleW(handle, text, 1024, form)
+            print(place, hex(access), form, text.value if told else 'error %d' % ctypes.get_last_error())
+"#;
+
+#[test]
+fn a_place_has_its_real_name_in_there_too() {
+    let Some(place) = Place::new("names") else {
+        return;
+    };
+    std::fs::write(place.root.join("names.py"), NAMES).unwrap();
+    std::fs::write(place.root.join("a.txt"), "a").unwrap();
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        let said = git.args(args).current_dir(&place.root).output();
+        println!("outside, git {args:?}: {said:?}");
+    };
+    git(&["add", "a.txt", "names.py"]);
+    git(&["commit", "-qm", "one"]);
+    std::fs::write(place.root.join("a.txt"), "b, which is longer").unwrap();
+    for links in ["core.symlinks=true", "core.symlinks=false"] {
+        git(&["-c", links, "diff", "--stat"]);
+    }
+    git(&["config", "--show-origin", "--get-all", "core.symlinks"]);
+    let said = place.run(
+        "$ErrorActionPreference = 'Continue'; python names.py . a.txt .git C:\\ C:\\Windows D:\\ $env:USERPROFILE 2>&1; \
+         node -e \"console.log(require('fs').realpathSync.native('.'))\" 2>&1; \
+         foreach ($links in 'true', 'false') { \"with $links\"; git -c core.symlinks=$links diff --stat 2>&1 }",
+    );
+    assert_eq!(said.matches("1 file changed").count(), 2, "{said}");
+}
+
 /// What a day's work asks for, through Glut's own tool with its proxy and out to the real servers: to be run by hand
 /// or on GitHub (`--ignored`), where the tools and the network are there. It says how long each took.
 #[test]
@@ -804,8 +852,7 @@ fn a_days_work_goes_online() {
         "\"$env:TEMP|$env:TMP|$env:LOCALAPPDATA|$env:USERPROFILE|$env:GLUT_SANDBOXED\"",
         "$PSVersionTable.PSVersion.ToString()",
         "$said = git status --porcelain --untracked-files=no; if ($said) { throw $said }",
-        "$env:GIT_TRACE = 1; $env:GIT_TRACE_SETUP = 1; git diff --stat; '-- commit'; \
-         git commit -aqm two --allow-empty; '-- show'; git show --stat --format=%s; \
+        "git diff --stat; git commit -aqm two --allow-empty; git show --stat --format=%s; \
          if (-not (git ls-files .env.example)) { throw 'gone' }",
         "curl.exe -sS -o NUL -w '%{http_code}' https://crates.io/api/v1/crates/serde",
         "(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode",

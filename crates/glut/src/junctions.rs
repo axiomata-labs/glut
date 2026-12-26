@@ -239,9 +239,10 @@ fn is_one(_path: &Path) -> bool {
 /// Puts a junction to `to` at `at`.
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub fn make(at: &Path, to: &Path) {
+    // `cmd` takes a `/` for the beginning of a switch.
+    let [at, to] = [at, to].map(|path| path.to_string_lossy().replace('/', "\\"));
     let made = std::process::Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .args([at, to])
+        .args(["/c", "mklink", "/J", &at, &to])
         .output()
         .expect("cmd");
     assert!(made.status.success(), "{made:?}");

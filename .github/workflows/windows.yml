@@ -162,7 +162,8 @@ jobs:
           if ($window.HasExited) { throw "it ended: $($window.ExitCode)" }
           $window.Refresh()
           if (-not $window.MainWindowHandle) { throw 'no window' }
-          if ($opened | Where-Object Id -ne $window.Id) { throw 'something else opened a window' }
+          # GitHub's own machine opens one of WSL's now and then, which Glut never starts.
+          if ($opened | Where-Object { $_.Id -ne $window.Id -and $_.Name -ne 'wsl' }) { throw 'something else opened a window' }
           Stop-Process $window
       - if: matrix.part == 'window' && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
