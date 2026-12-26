@@ -6,6 +6,7 @@
 //! launchd starts a job only while the owner is logged in (the Keychain is reached then alone), never twice at once,
 //! and a time missed asleep once on waking, never more.
 
+use std::fs::TryLockError;
 use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 
@@ -769,15 +770,15 @@ impl Lock {
         let mut file = Lock::file(home, name)?;
         let mut tries = 0;
         loop {
-            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            match glut::lock::take(&file) {
                 Ok(()) => break,
                 // A Glut that looks whether the plan runs ([`running`]) holds it for that moment alone.
-                Err(rustix::io::Errno::WOULDBLOCK) if tries < LOCK_TRIES => {
+                Err(TryLockError::WouldBlock) if tries < LOCK_TRIES => {
                     tries += 1;
                     std::thread::sleep(LOCK_PAUSE);
                 }
-                Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
-                Err(err) => return Err(err.to_string()),
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(err)) => return Err(err.to_string()),
             }
         }
         // Whose run it is, for [`stop`]; what it says without the lock is of a run that is over.
@@ -790,31 +791,24 @@ impl Lock {
     /// The lock of `name`, waited for: held only as long as a file is changed.
     fn hold(home: &Path, name: &str) -> Result<Lock, String> {
         let file = Lock::file(home, name)?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|err| err.to_string())?;
+        glut::lock::wait_for(&file).map_err(|err| err.to_string())?;
         Ok(Lock(file))
     }
 
     fn file(home: &Path, name: &str) -> Result<std::fs::File, String> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         let dir = dir(home);
         glut::providers::make_private_dir(&dir).map_err(|err| err.to_string())?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(dir.join(format!("{name}.lock")))
-            .map_err(|err| err.to_string())
+        let mut options = glut::own::options();
+        options.create(true).truncate(false).write(true);
+        glut::own::open(&dir.join(format!("{name}.lock")), &options).map_err(|err| err.to_string())
     }
 }
 
 /// Since when a run of plan `name` goes on now, whoever started it; `None` while none does.
 pub fn running(home: &Path, name: &str) -> Option<DateTime<Utc>> {
     let file = std::fs::File::open(dir(home).join(format!("{name}.lock"))).ok()?;
-    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared) {
-        Err(rustix::io::Errno::WOULDBLOCK) => {
+    match glut::lock::share(&file) {
+        Err(TryLockError::WouldBlock) => {
             let since = file.metadata().and_then(|meta| meta.modified()).ok();
             Some(since.map_or_else(Utc::now, DateTime::from))
         }
@@ -838,15 +832,14 @@ pub fn stop(home: &Path, name: &str) -> Result<bool, String> {
     let written = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
     let process = written
         .trim()
-        .parse::<i32>()
+        .parse::<u32>()
         .ok()
-        .filter(|process| *process > 1 && *process != std::process::id() as i32)
-        .and_then(rustix::process::Pid::from_raw);
+        .filter(|process| *process > 1 && *process != std::process::id());
     // Over meanwhile: the number may be another program's by now.
     let Some(process) = process.filter(|_| running(home, name).is_some()) else {
         return Ok(false);
     };
-    rustix::process::kill_process(process, rustix::process::Signal::TERM)
+    glut::processes::ask_to_end(process)
         .map(|()| true)
         .map_err(|err| err.to_string())
 }
@@ -948,11 +941,36 @@ const BOOTSTRAP_PAUSE: std::time::Duration = std::time::Duration::from_millis(20
 
 /// The system's own way to start plans: launchd on macOS, systemd's timers on Linux.
 pub fn system() -> &'static (dyn Agents + Sync) {
-    if cfg!(target_os = "linux") {
+    if cfg!(windows) {
+        &NoPlans
+    } else if cfg!(target_os = "linux") {
         &Systemd
     } else {
         &Launchd
     }
+}
+
+/// Where Glut starts no plans yet: Windows.
+struct NoPlans;
+
+impl Agents for NoPlans {
+    fn unready(&self) -> Option<String> {
+        Some(tr!(schedule_not_on_windows).to_owned())
+    }
+
+    fn start(&self, _label: &str, _file: &Path) -> Result<(), String> {
+        Err(tr!(schedule_not_on_windows).to_owned())
+    }
+
+    fn stop(&self, _label: &str) {}
+}
+
+/// The owner's number, by which launchd and systemd know them.
+fn user_number() -> u32 {
+    #[cfg(unix)]
+    return rustix::process::getuid().as_raw();
+    #[cfg(not(unix))]
+    0
 }
 
 /// launchd, in the owner's own login session.
@@ -961,7 +979,7 @@ pub struct Launchd;
 impl Launchd {
     /// `gui/<uid>`: the domain of the owner's login, where the Keychain is open.
     fn domain() -> String {
-        format!("gui/{}", rustix::process::getuid().as_raw())
+        format!("gui/{}", user_number())
     }
 
     fn launchctl(args: &[&str]) -> Result<(), String> {
@@ -1202,7 +1220,7 @@ impl Systemd {
 
 /// Whether the owner's plans run while they are logged out (`loginctl enable-linger`); `None` where it cannot be told.
 fn lingering() -> Option<bool> {
-    let uid = rustix::process::getuid().as_raw().to_string();
+    let uid = user_number().to_string();
     let program = LOGINCTL.iter().find(|path| Path::new(path).is_file())?;
     let out = std::process::Command::new(program)
         .args(["show-user", &uid, "--property=Linger", "--value"])
@@ -1277,8 +1295,7 @@ impl Agents for Systemd {
     }
 
     fn note(&self) -> Option<String> {
-        let user = std::env::var("USER")
-            .unwrap_or_else(|_| rustix::process::getuid().as_raw().to_string());
+        let user = std::env::var("USER").unwrap_or_else(|_| user_number().to_string());
         (lingering() == Some(false)).then(|| tr!(schedule_linger_off, user = user).to_string())
     }
 

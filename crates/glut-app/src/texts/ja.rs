@@ -2450,6 +2450,7 @@ pub const TEXTS: Texts = Texts {
     schedule_system_failed: "システムがプラン {name} を受け付けませんでした：{reason}",
     schedule_no_systemd: "ここではプランに systemd が必要ですが、応答しません：{why}",
     schedule_no_systemd_wsl: "プランには systemd が必要ですが、この WSL は起動しません: /etc/wsl.conf の [boot] に systemd=true を設定し、wsl --shutdown してください（{why}）",
+    schedule_not_on_windows: "プランは Windows ではまだ動きません",
     schedule_shown_lingering: "ログアウト中も実行されます（lingering が有効）。マシンがオフの間に逃した時刻は一度だけ取り戻されます",
     schedule_linger_off: "プランはログイン中に実行されます。ログアウト中も実行するには: loginctl enable-linger {user}",
     schedule_unknown: "プラン {name} はありません — glut schedule list で一覧できます",

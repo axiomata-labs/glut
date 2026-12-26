@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use glut::wire::{Line, Listener};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 
 /// The folder in `~/.glut` the windows' sockets lie in.
@@ -191,12 +191,7 @@ impl Link {
         let socket = dir.join(format!("{}.sock", std::process::id()));
         // A window of this process number that ended without cleaning up left its socket.
         let _ = std::fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).map_err(|err| err.to_string())?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-                .map_err(|err| err.to_string())?;
-        }
+        let listener = Listener::bind(&socket).map_err(|err| err.to_string())?;
         let link = Arc::new(Link {
             dir,
             socket,
@@ -375,10 +370,8 @@ impl Drop for Link {
 
 /// Whether the folder the sockets lie in is this user's own, closed to everyone else, and no link.
 fn private(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(dir).map_err(|err| err.to_string())?;
-    let own = meta.uid() == rustix::process::getuid().as_raw();
-    if meta.is_dir() && own && meta.mode() & 0o077 == 0 {
+    if meta.is_dir() && glut::own::is_ours(dir) && !glut::own::is_open_to_others(&meta) {
         Ok(())
     } else {
         Err(format!("{} is not a folder of yours alone", dir.display()))
@@ -394,8 +387,8 @@ fn pid_of(path: &Path) -> Option<i32> {
 /// never taken for an ended one.
 fn ended(path: &Path) -> bool {
     pid_of(path)
-        .and_then(rustix::process::Pid::from_raw)
-        .is_some_and(|pid| rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH))
+        .and_then(|pid| u32::try_from(pid).ok())
+        .is_some_and(glut::processes::has_ended)
 }
 
 /// Whether the window at `path` started before the one at `mine`, by their process numbers.
@@ -478,7 +471,7 @@ enum Talk {
 /// One exchange with the window listening on `path`.
 async fn talk(path: &Path, ask: &Ask) -> Result<Reply, Talk> {
     let exchange = async {
-        let mut stream = match UnixStream::connect(path).await {
+        let mut stream = match Line::to(path).await {
             Ok(stream) => stream,
             Err(err)
                 if matches!(
@@ -506,9 +499,8 @@ async fn talk(path: &Path, ask: &Ask) -> Result<Reply, Talk> {
 }
 
 /// Whether the other end of `stream` runs as this process's own user: nobody else's program may talk to a window.
-fn same_owner(stream: &UnixStream) -> Result<(), String> {
-    let theirs = stream.peer_cred().map_err(|err| err.to_string())?.uid();
-    if theirs == rustix::process::getuid().as_raw() {
+fn same_owner(stream: &Line) -> Result<(), String> {
+    if stream.is_ours() {
         Ok(())
     } else {
         Err("another user's program".into())
@@ -516,7 +508,7 @@ fn same_owner(stream: &UnixStream) -> Result<(), String> {
 }
 
 /// One line from `stream`, at most `MOST_LINE` bytes.
-async fn read_line(stream: &mut UnixStream) -> Result<String, String> {
+async fn read_line(stream: &mut Line) -> Result<String, String> {
     let mut line = String::new();
     BufReader::new(stream.take(MOST_LINE + 1))
         .read_line(&mut line)
@@ -529,11 +521,11 @@ async fn read_line(stream: &mut UnixStream) -> Result<String, String> {
 }
 
 /// Takes the other windows' requests, one per connection, from this user's programs alone.
-async fn listen(listener: UnixListener, incoming: mpsc::Sender<Incoming>) {
+async fn listen(mut listener: Listener, incoming: mpsc::Sender<Incoming>) {
     let served = Arc::new(tokio::sync::Semaphore::new(MOST_SERVED));
     loop {
         let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
+            Ok(stream) => stream,
             // Out of files for a moment, a connection given up before it was taken: listen on.
             Err(_) => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -552,7 +544,7 @@ async fn listen(listener: UnixListener, incoming: mpsc::Sender<Incoming>) {
     }
 }
 
-async fn serve(mut stream: UnixStream, incoming: mpsc::Sender<Incoming>) -> Result<(), String> {
+async fn serve(mut stream: Line, incoming: mpsc::Sender<Incoming>) -> Result<(), String> {
     same_owner(&stream)?;
     let line = tokio::time::timeout(READ, read_line(&mut stream))
         .await
@@ -572,7 +564,9 @@ async fn serve(mut stream: UnixStream, incoming: mpsc::Sender<Incoming>) -> Resu
     stream
         .write_all(line.as_bytes())
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    stream.finish().await;
+    Ok(())
 }
 
 /// Whether `name` may name a window.
@@ -631,7 +625,7 @@ fn fresh_name(base: &str, taken: &[String]) -> String {
 /// Another window for a test, named `name`, beside `link`: it answers who it is and hands on every message it takes.
 #[cfg(any(test, feature = "testing"))]
 pub fn fake_window(link: &Link, name: &str) -> mpsc::UnboundedReceiver<Letter> {
-    let listener = UnixListener::bind(link.dir.join(format!("{name}.sock"))).unwrap();
+    let listener = Listener::bind(&link.dir.join(format!("{name}.sock"))).unwrap();
     let (incoming, mut asked) = mpsc::channel(4);
     let (letters, taken) = mpsc::unbounded_channel();
     let name = name.to_owned();
@@ -742,7 +736,7 @@ mod tests {
         // Two links in one process share its number: the second takes another socket name by hand.
         let (first, mut inlet) = Link::start(&home, Path::new("/x/alpha")).await.unwrap();
         let second_socket = first.dir.join("other.sock");
-        let listener = UnixListener::bind(&second_socket).unwrap();
+        let listener = Listener::bind(&second_socket).unwrap();
         let (incoming, mut second_inlet) = mpsc::channel(4);
         tokio::spawn(listen(listener, incoming));
         tokio::spawn(async move {

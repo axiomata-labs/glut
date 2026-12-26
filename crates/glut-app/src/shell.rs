@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use glut::group::{Group, Guard};
 use glut::masks::Masks;
-use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Command;
 
@@ -45,33 +45,32 @@ pub fn owners_command(text: &str) -> Option<(bool, String)> {
     Some((alone, rest.trim_end().to_owned()))
 }
 
-/// A command's process group, killed when nobody waits for it any more: at its time limit, and where the screen that
-/// started it stopped it or went — a server started with `&` as well as the shell.
-struct Group(Option<Pid>);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Some(group) = self.0.take() {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
+/// `command` in the owner's shell (`$SHELL -c`, `/bin/sh` without one; on Windows PowerShell).
+fn in_the_shell(command: &str) -> std::process::Command {
+    #[cfg(windows)]
+    return glut::powershell::command(command);
+    #[cfg(not(windows))]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let mut shell = std::process::Command::new(shell);
+        shell.arg("-c").arg(command);
+        shell
     }
 }
 
-/// Runs `command` in `cwd` with the owner's shell (`$SHELL -c`, `/bin/sh` without one).
+/// Runs `command` in `cwd` with the owner's shell.
 pub async fn run(command: &str, cwd: &Path) -> Ran {
     run_within(command, cwd, TIMEOUT).await
 }
 
 async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let spawned = Command::new(shell)
-        .arg("-c")
-        .arg(command)
+    let mut command = in_the_shell(command);
+    glut::group::lead(&mut command);
+    let spawned = Command::from(command)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true)
         .spawn();
     let mut child = match spawned {
@@ -83,7 +82,9 @@ async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
             };
         }
     };
-    let mut group = Group(child.id().and_then(|id| Pid::from_raw(id as i32)));
+    // Ended when nobody waits for it any more: at its time limit, and where the screen that started it stopped it or
+    // went — a server started with `&` as well as the shell.
+    let group = Guard(Group::of(child.id()));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Ran {
             ok: false,
@@ -98,7 +99,7 @@ async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
     match tokio::time::timeout(timeout, reading).await {
         Ok((out, err, status)) => {
             // It ended by itself: what it left running on purpose stays, and its number may be another's by now.
-            group.0 = None;
+            group.0.let_go();
             let ok = status.as_ref().is_ok_and(std::process::ExitStatus::success);
             let ending = match status {
                 Ok(status) if status.success() => String::new(),

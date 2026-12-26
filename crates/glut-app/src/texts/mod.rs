@@ -2012,6 +2012,8 @@ glut::catalog! {
         schedule_no_systemd: &'static str,
         /// The same in WSL, with its fix.
         schedule_no_systemd_wsl: &'static str,
+        /// Why no plan starts on Windows.
+        schedule_not_on_windows: &'static str,
         /// Plans run only while the owner is logged in (Linux without lingering), `{user}` the owner.
         schedule_linger_off: &'static str,
         /// A plan's line on when it runs, where the owner lets plans linger (Linux).

@@ -3,9 +3,8 @@
 //! `~/.glut/sessions.open/`, which the system takes back however the program ends. Nobody writes or deletes a session
 //! another holds.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io::{Read as _, Seek as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -78,13 +77,13 @@ impl Held {
             let Some(mut file) = open(&path, true) else {
                 return Ok(None);
             };
-            match file.try_lock() {
+            match glut::lock::take(&file) {
                 Ok(()) => {}
                 Err(TryLockError::WouldBlock) => continue,
                 Err(TryLockError::Error(_)) => return Ok(None),
             }
             // Taken away between its opening and its lock: the next opener would hold another file.
-            if !same(&file, &path) {
+            if !glut::own::is_at(&file, &path) {
                 continue;
             }
             let holder = Holder {
@@ -128,7 +127,7 @@ pub fn holder(home: &Path, id: &str) -> Option<Holder> {
     }
     let path = home.join(glut::providers::DIR).join(DIR).join(id);
     let file = open(&path, false)?;
-    if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
+    if !matches!(glut::lock::share(&file), Err(TryLockError::WouldBlock)) {
         return None;
     }
     let mut text = String::new();
@@ -153,24 +152,9 @@ pub fn size(home: &Path) -> u64 {
 
 /// The lock's file, opened through no link — made where `make`.
 pub(crate) fn open(path: &Path, make: bool) -> Option<File> {
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    OpenOptions::new()
-        .read(true)
-        .write(make)
-        .create(make)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(flags.bits() as i32)
-        .open(path)
-        .ok()
-}
-
-/// Whether `file` still is what `path` names.
-fn same(file: &File, path: &Path) -> bool {
-    match (file.metadata(), std::fs::symlink_metadata(path)) {
-        (Ok(open), Ok(named)) => (open.dev(), open.ino()) == (named.dev(), named.ino()),
-        _ => false,
-    }
+    let mut options = glut::own::options();
+    options.read(true).write(make).create(make).truncate(false);
+    glut::own::open(path, &options).ok()
 }
 
 #[cfg(test)]

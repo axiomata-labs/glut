@@ -3,7 +3,6 @@
 //! starts the editor its own way: the terminal hands itself over, the window has another program for it.
 
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -249,8 +248,8 @@ fn swap_folder() -> Option<PathBuf> {
 }
 
 fn write_new(path: &Path, text: &str, mode: u32) -> Result<(), String> {
-    let mut options = std::fs::OpenOptions::new();
-    let made = options.write(true).create_new(true).mode(mode).open(path);
+    let mut options = glut::own::options_of(mode);
+    let made = glut::own::open(path, options.write(true).create_new(true));
     made.and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|err| tr!(cannot_write, path = path.display(), reason = err).to_string())
 }

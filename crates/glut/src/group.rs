@@ -12,6 +12,12 @@ pub fn lead(command: &mut Command) {
     system::lead(command);
 }
 
+/// Has `command` start apart from this program's terminal, to go on when this one ends: what the terminal is told by
+/// its keys (⌃C) and by its closing is none of it.
+pub fn apart(command: &mut Command) {
+    system::apart(command);
+}
+
 /// A running program's group, killed whole so its children go with it.
 ///
 /// Shared by whoever may stop the program and the task that reaps it. Once it is reaped the group is forgotten
@@ -47,6 +53,14 @@ impl Group {
             known.kill();
         }
     }
+
+    /// Forgets the group and leaves running what still runs of it, for a program that ended by itself.
+    pub fn let_go(&self) {
+        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(known) = known {
+            known.let_go();
+        }
+    }
 }
 
 /// Finishes its group when dropped, whichever way the code holding it ends.
@@ -69,6 +83,10 @@ mod system {
         command.process_group(0);
     }
 
+    pub(super) fn apart(command: &mut Command) {
+        lead(command);
+    }
+
     /// The first program's id is its group's.
     pub(super) struct Known(Pid);
 
@@ -85,29 +103,37 @@ mod system {
         pub(super) fn ask_to_end(&self) {
             let _ = kill_process_group(self.0, Signal::TERM);
         }
+
+        pub(super) fn let_go(&self) {}
     }
 }
 
 #[cfg(windows)]
 mod system {
     use std::io;
-    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
     use std::os::windows::process::CommandExt as _;
     use std::process::Command;
 
-    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcess, OpenThread, PROCESS_SET_QUOTA,
-        PROCESS_TERMINATE, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess,
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread,
+        PROCESS_SET_QUOTA, PROCESS_TERMINATE, ResumeThread, THREAD_SUSPEND_RESUME,
+        TerminateProcess,
     };
+
+    use crate::win::{self, owned};
+
+    pub(super) fn apart(command: &mut Command) {
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
 
     pub(super) fn lead(command: &mut Command) {
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
@@ -119,9 +145,7 @@ mod system {
     impl Known {
         pub(super) fn of(id: u32) -> Option<Self> {
             // Whoever started it still holds the program, so its id is no other's.
-            // SAFETY: takes no pointers.
-            let program =
-                owned(unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, id) }).ok()?;
+            let program = win::program(id, PROCESS_SET_QUOTA | PROCESS_TERMINATE).ok()?;
             let held = job().and_then(|job| {
                 // SAFETY: both handles are open.
                 if unsafe { AssignProcessToJobObject(job.as_raw_handle(), program.as_raw_handle()) }
@@ -145,27 +169,29 @@ mod system {
             unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
         }
 
+        pub(super) fn let_go(&self) {
+            // Refused, what is left of it ends with the job: nothing that could be told to anyone.
+            let _ = limit(&self.0, 0);
+        }
+
         /// Windows asks only a program with a window or a console of its own; these have neither.
         pub(super) fn ask_to_end(&self) {
             self.kill();
         }
     }
 
-    /// The handle a call gave, ours to close, or why there is none.
-    fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the call succeeded, so the handle is open and nobody else's.
-        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
-    }
-
     /// A new job whose programs end when its last handle is closed: they go with Glut too, however it ends.
     fn job() -> io::Result<OwnedHandle> {
         // SAFETY: no name and no list of rights: a job only this process knows.
         let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
+        limit(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        Ok(job)
+    }
+
+    /// Gives `job` the limits `flags`, and no other.
+    fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
         // SAFETY: the structure this class takes, by its size.
         let set = unsafe {
             SetInformationJobObject(
@@ -178,7 +204,7 @@ mod system {
         if set == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(job)
+        Ok(())
     }
 
     /// Lets the program `id`, started standing still, run. The standard library does not give out the handle of its

@@ -6,7 +6,6 @@
 //! Every answer is read capped, nothing follows a redirect, and an authorization server's words reach the owner cut
 //! and made printable.
 
-use std::io::Read as _;
 use std::time::Duration;
 
 use reqwest::header::ACCEPT;
@@ -293,10 +292,11 @@ pub(crate) fn random_text() -> Result<String, String> {
 ///
 /// Why there are none.
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; N];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut bytes))
-        .map_err(|error| format!("no random bytes for the sign-in: {error}"))?;
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "no random bytes for the sign-in".to_owned())?;
     Ok(bytes)
 }
 

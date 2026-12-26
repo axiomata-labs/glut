@@ -20,7 +20,10 @@ use glut::Message;
 use glut_app::editing;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::{ctrl_c, ctrl_close, ctrl_shutdown};
 use tokio::sync::mpsc;
 
 use crate::app::App;
@@ -99,7 +102,6 @@ pub async fn standalone_switching(
 /// rules, guides, servers and trust those of a start by hand there. Called once the runtime that ran this window is
 /// gone: what it held — MCP servers, shells, the sandbox's proxy — ended with it, as at any end.
 pub fn restart_in(to: &Switch) -> std::process::ExitCode {
-    use std::os::unix::process::CommandExt as _;
     let folder = to.folder.as_path();
     let shown = crate::transcript::clean(&folder.display().to_string());
     let program = match std::env::current_exe() {
@@ -118,13 +120,16 @@ pub fn restart_in(to: &Switch) -> std::process::ExitCode {
         crate::motion::reader_forced(),
         crate::texts::forced(),
     ));
-    // Only comes back when it could not start.
-    let err = command.exec();
-    eprintln!(
-        "glut: {}",
-        tr!(restart_failed, folder = shown, reason = err)
-    );
-    std::process::ExitCode::from(1)
+    match glut::processes::become_it(command) {
+        Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(err) => {
+            eprintln!(
+                "glut: {}",
+                tr!(restart_failed, folder = shown, reason = err)
+            );
+            std::process::ExitCode::from(1)
+        }
+    }
 }
 
 /// Runs one session on the terminal: built as `launch` says, with `host` taking part; `linked` gets the host's way
@@ -374,11 +379,17 @@ async fn run_loop(
         }
     }
     runs_look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut hangup = signal(SignalKind::hangup())?;
     // Raw mode sends no SIGINT; at the scrollback's prompt (cooked mode) Ctrl+C would end Glut mid-turn: it goes
     // back instead.
-    let mut interrupt = signal(SignalKind::interrupt())?;
+    #[cfg(unix)]
+    let (mut terminate, mut hangup, mut interrupt) = (
+        signal(SignalKind::terminate())?,
+        signal(SignalKind::hangup())?,
+        signal(SignalKind::interrupt())?,
+    );
+    // The machine shut down, the terminal's window closed, Ctrl+C.
+    #[cfg(windows)]
+    let (mut terminate, mut hangup, mut interrupt) = (ctrl_shutdown()?, ctrl_close()?, ctrl_c()?);
     // The cursor's shape follows the vi mode: a block in Normal mode, the owner's own shape otherwise.
     let mut block_cursor = false;
     // The pictures the terminal draws itself (T46b): what it was sent and where each stands.

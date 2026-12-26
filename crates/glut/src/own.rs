@@ -7,6 +7,8 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::folder::{Entry, Folder};
+
 /// Makes the folder `dir`, the owner's alone; one that is there is an error.
 ///
 /// # Errors
@@ -107,6 +109,44 @@ pub fn close_to_others(file: &File) -> io::Result<()> {
     system::close_to_others(file)
 }
 
+/// Whether `path`, a link not followed, still names the open `file`.
+pub fn is_at(file: &File, path: &Path) -> bool {
+    matches!((system::number(file), system::number_at(path)), (Ok(open), Ok(named)) if open == named)
+}
+
+/// Whether `one` and `other` are two names of one file or folder, a link not followed.
+pub fn is_same(one: &Path, other: &Path) -> bool {
+    matches!((system::number_at(one), system::number_at(other)), (Ok(one), Ok(other)) if one == other)
+}
+
+/// Opens the file at `path` below the folder `top` for reading, each folder from the one above it and none through a
+/// link: whoever puts a link where one was leads nowhere. `None` where it is no plain file.
+pub fn open_below(top: &Path, path: &str) -> Option<File> {
+    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut parts = parents.split('/').filter(|part| !part.is_empty());
+    let plain = |part: &str| part != "." && part != "..";
+    if !plain(name) || !parts.clone().all(plain) {
+        return None;
+    }
+    let top = Folder::open(&top.canonicalize().ok()?).ok()?;
+    let folder = parts.try_fold(top, |at, part| at.folder(part.as_ref()).ok())?;
+    match folder.entry(name.as_ref()).ok()? {
+        Entry::File(file, _) => Some(file),
+        _ => None,
+    }
+}
+
+/// The mode a file of `meta` was given (`0o644`); on Windows, which knows none, that of one of the owner's alone.
+pub fn mode_of(meta: &Metadata) -> u32 {
+    system::mode_of(meta)
+}
+
+/// A path where no file is and nobody can put one, for a program that is to find none there: git's settings of the
+/// whole machine, its hooks.
+pub fn nowhere() -> &'static str {
+    system::nowhere()
+}
+
 /// Whether the file `path` of `meta` is a program: one that may be run, on Windows one the system starts by its name.
 pub fn is_program(path: &Path, meta: &Metadata) -> bool {
     system::is_program(path, meta)
@@ -162,6 +202,24 @@ mod system {
         meta.uid() == rustix::process::geteuid().as_raw()
     }
 
+    pub(super) fn number(file: &File) -> io::Result<(u64, u128)> {
+        let meta = file.metadata()?;
+        Ok((meta.dev(), meta.ino().into()))
+    }
+
+    pub(super) fn number_at(path: &Path) -> io::Result<(u64, u128)> {
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok((meta.dev(), meta.ino().into()))
+    }
+
+    pub(super) fn mode_of(meta: &Metadata) -> u32 {
+        meta.mode() & 0o777
+    }
+
+    pub(super) fn nowhere() -> &'static str {
+        "/dev/null"
+    }
+
     pub(super) fn is_ours(path: &Path) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|meta| is_mine(&meta))
     }
@@ -199,124 +257,34 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use std::ffi::{OsStr, c_void};
+    use std::ffi::OsStr;
     use std::fs::{File, Metadata, OpenOptions};
     use std::io;
-    use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
-    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::os::windows::io::AsRawHandle as _;
     use std::path::{Path, PathBuf};
+    use std::sync::LazyLock;
 
-    use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, HANDLE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{
-        EqualSid, GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
-        WinBuiltinAdministratorsSid,
-    };
+    use axiomata_files::held::stat_of;
+    use windows_sys::Win32::Foundation::ERROR_CANT_ACCESS_FILE;
+    use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    /// Memory the system gave to be freed with `LocalFree`.
-    struct Local(*mut c_void);
+    use crate::win;
 
-    impl Drop for Local {
-        fn drop(&mut self) {
-            // SAFETY: the system allocated it for the caller, and nobody else frees it.
-            unsafe { LocalFree(self.0) };
-        }
-    }
-
-    /// `text` in UTF-16 with the zero the system's calls end it by.
-    fn wide(text: &OsStr) -> Vec<u16> {
-        text.encode_wide().chain([0]).collect()
-    }
-
-    /// The user this process runs as: a [`TOKEN_USER`], the user's number behind it, at most 68 bytes.
-    fn token_user() -> io::Result<[u64; 32]> {
-        let mut token: HANDLE = std::ptr::null_mut();
-        // SAFETY: the process's own handle is always valid; the token is closed when it is dropped.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the call succeeded, so the handle is open and nobody else's.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        let mut buffer = [0_u64; 32];
-        let mut len = 0;
-        // SAFETY: the buffer and its length belong together.
-        let read = unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                size_of_val(&buffer) as u32,
-                &raw mut len,
-            )
-        };
-        if read == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(buffer)
-    }
-
-    /// The user this process runs as, by the number Windows knows them by (`S-1-5-21-…`).
-    fn user() -> io::Result<String> {
-        let said = token_user()?;
-        let mut text: *mut u16 = std::ptr::null_mut();
-        // SAFETY: the system filled the buffer with this structure; the text is freed below.
-        let made = unsafe {
-            ConvertSidToStringSidW(
-                (*said.as_ptr().cast::<TOKEN_USER>()).User.Sid,
-                &raw mut text,
-            )
-        };
-        if made == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let text = Local(text.cast());
-        let units = text.0.cast::<u16>();
-        // SAFETY: the text ends with a zero.
-        Ok(unsafe {
-            let len = (0..).take_while(|&at| *units.add(at) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(units, len))
-        })
-    }
+    /// The user and the system itself (backup, the virus scanner), for a folder and all that comes into it; nothing
+    /// taken from the folder above.
+    const OURS_ALONE: &str = "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)";
 
     pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
-        // The user and the system itself (backup, the virus scanner), for the folder and all that comes into it;
-        // nothing taken from the folder above.
-        let list = wide(OsStr::new(&format!(
-            "D:P(A;OICI;FA;;;{})(A;OICI;FA;;;SY)",
-            user()?
-        )));
-        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: the text ends with a zero; the descriptor is freed below.
-        let made = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                list.as_ptr(),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                std::ptr::null_mut(),
-            )
-        };
-        if made == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let descriptor = Local(descriptor);
-        let security = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
-            bInheritHandle: 0,
-        };
-        let path = wide(dir.as_os_str());
-        // SAFETY: the path ends with a zero, and the descriptor lives through the call.
-        if unsafe { CreateDirectoryW(path.as_ptr(), &raw const security) } == 0 {
+        let rights = win::Rights::of(OURS_ALONE)?;
+        let attributes = rights.attributes();
+        let path = win::wide(dir.as_os_str());
+        // SAFETY: the path ends with a zero, and the rights live through the call.
+        if unsafe { CreateDirectoryW(path.as_ptr(), &raw const attributes) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -345,43 +313,43 @@ mod system {
         File::open(path)
     }
 
-    pub(super) fn is_ours(path: &Path) -> bool {
+    /// What lies at `path`, a link itself, opened for `access` alone.
+    fn look(path: &Path, access: u32) -> io::Result<File> {
         OpenOptions::new()
-            .access_mode(READ_CONTROL)
+            .access_mode(access)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
-            .is_ok_and(|file| is_our_file(&file))
+    }
+
+    pub(super) fn is_ours(path: &Path) -> bool {
+        look(path, READ_CONTROL).is_ok_and(|file| is_our_file(&file))
     }
 
     pub(super) fn is_our_file(file: &File) -> bool {
-        let mut owner: PSID = std::ptr::null_mut();
-        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: the handle is open; `owner` points into the descriptor, which is freed below.
-        let failed = unsafe {
-            GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                &raw mut owner,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &raw mut descriptor,
-            )
-        };
-        if failed != 0 || owner.is_null() {
-            return false;
-        }
-        let _descriptor = Local(descriptor);
-        // What a process with an administrator's rights makes belongs to the administrators, whoever ran it.
-        // SAFETY: the owner's number is whole and lives through the call.
-        if unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) } != 0 {
-            return true;
-        }
-        // SAFETY: the system filled the buffer with this structure; both numbers live through the call.
-        token_user().is_ok_and(|said| unsafe {
-            EqualSid(owner, (*said.as_ptr().cast::<TOKEN_USER>()).User.Sid) != 0
-        })
+        win::is_ours(file.as_raw_handle(), SE_FILE_OBJECT)
+    }
+
+    pub(super) fn number(file: &File) -> io::Result<(u64, u128)> {
+        let id = stat_of(file)?.id;
+        Ok((id.volume, id.file))
+    }
+
+    pub(super) fn number_at(path: &Path) -> io::Result<(u64, u128)> {
+        number(&look(path, FILE_READ_ATTRIBUTES)?)
+    }
+
+    pub(super) fn mode_of(_meta: &Metadata) -> u32 {
+        0o600
+    }
+
+    /// Windows looks there for no file: nothing lies below a program's own file.
+    pub(super) fn nowhere() -> &'static str {
+        static NOWHERE: LazyLock<String> = LazyLock::new(|| {
+            let program = std::env::current_exe().ok();
+            let program = program.as_deref().and_then(Path::to_str);
+            program.map_or_else(|| "NUL".to_owned(), |program| format!("{program}\\none"))
+        });
+        &NOWHERE
     }
 
     pub(super) fn is_owners_folder(folder: &Path, _home: &Path) -> bool {
@@ -412,18 +380,18 @@ mod system {
 mod tests {
     use super::*;
 
-    struct Folder(std::path::PathBuf);
+    struct Own(std::path::PathBuf);
 
-    impl Folder {
+    impl Own {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("glut-own-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Folder(dir)
+            Own(dir)
         }
     }
 
-    impl Drop for Folder {
+    impl Drop for Own {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
@@ -431,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_made_once_and_with_those_above_it() {
-        let folder = Folder::new("folders");
+        let folder = Own::new("folders");
         let deep = folder.0.join("a/b/c");
         assert!(make_dir(&deep).is_err());
         make_dir_all(&deep).unwrap();
@@ -446,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_file_is_ours_alone_and_none_is_opened_through_a_link() {
-        let folder = Folder::new("files");
+        let folder = Own::new("files");
         let path = folder.0.join("own");
         let file = open(&path, options().write(true).create_new(true)).unwrap();
         assert!(is_our_file(&file) && is_ours(&path));
@@ -465,7 +433,7 @@ mod tests {
     #[test]
     fn a_file_made_looser_is_closed_and_a_pipe_is_not_waited_for() {
         use std::os::unix::fs::PermissionsExt as _;
-        let folder = Folder::new("looser");
+        let folder = Own::new("looser");
         let path = folder.0.join("own");
         std::fs::write(&path, "x").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -474,14 +442,34 @@ mod tests {
         close_to_others(&file).unwrap();
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::set_permissions(&folder.0, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(!is_owners_folder(&folder.0, &std::env::temp_dir()));
+        // The file is the owner's as their home is: a temporary folder may be the system's.
+        assert!(!is_owners_folder(&folder.0, &path));
         make_dir_closed(&folder.0).unwrap();
-        assert!(is_owners_folder(&folder.0, &std::env::temp_dir()));
+        assert!(is_owners_folder(&folder.0, &path));
         let pipe = folder.0.join("pipe");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
         // Returns at once: with nobody writing, a plain open would wait for ever.
         let opened = open(&pipe, options().read(true)).unwrap();
         assert!(!opened.metadata().unwrap().is_file());
+    }
+
+    #[test]
+    fn a_file_is_known_by_what_it_is_and_opened_below_a_folder_alone() {
+        let own = Own::new("below");
+        std::fs::create_dir(own.0.join("in")).unwrap();
+        let path = own.0.join("in/a");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::hard_link(&path, own.0.join("b")).unwrap();
+        std::fs::write(own.0.join("c"), "c").unwrap();
+        let file = open_below(&own.0, "in/a").unwrap();
+        assert!(is_at(&file, &path) && is_at(&file, &own.0.join("b")));
+        assert!(!is_at(&file, &own.0.join("c")) && !is_at(&file, &own.0.join("no")));
+        assert!(is_same(&path, &own.0.join("b")) && !is_same(&path, &own.0.join("c")));
+        assert_eq!(std::io::read_to_string(file).unwrap(), "a");
+        for none in ["in", "in/no", "../c", "in/../c", "in/.", "no/a"] {
+            assert!(open_below(&own.0, none).is_none(), "{none}");
+        }
+        assert!(!Path::new(nowhere()).is_file());
     }
 }

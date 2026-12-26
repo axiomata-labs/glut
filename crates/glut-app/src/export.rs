@@ -148,18 +148,13 @@ pub fn named_path(typed: &str, home: &Path, cwd: &Path) -> PathBuf {
 ///
 /// The text the owner reads: the file is there, or cannot be written.
 pub fn write(path: &Path, text: &str, home: &Path) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let own = dir(home);
     if path.parent() == Some(own.as_path()) {
         glut::providers::make_private_dir(&own)
             .map_err(|err| tr!(cannot_use, path = own.display(), reason = err))?;
     }
     let shown = path.display();
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let mut file = glut::own::open(path, glut::own::options().write(true).create_new(true))
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::AlreadyExists => tr!(export_exists, path = shown),
             _ => tr!(cannot_write, path = shown, reason = err),

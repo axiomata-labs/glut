@@ -32,6 +32,7 @@ pub mod journal;
 pub mod keychain;
 pub mod lang;
 pub mod lean;
+pub mod lock;
 mod lsp;
 pub mod masks;
 pub mod mcp;
@@ -41,6 +42,9 @@ pub mod own;
 pub mod permissions;
 pub mod planning;
 pub mod plugins;
+#[cfg(windows)]
+pub mod powershell;
+pub mod processes;
 pub mod project;
 pub mod prompt;
 pub mod providers;
@@ -57,6 +61,9 @@ pub mod subscription;
 mod task;
 pub mod team;
 pub mod tools;
+#[cfg(windows)]
+mod win;
+pub mod wire;
 
 pub use background::{Background, OwnCopy, Subagent, SubagentHost, Worked};
 pub use config::{

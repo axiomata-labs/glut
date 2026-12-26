@@ -215,17 +215,17 @@ fn git_alone(dir: &Path, args: &[&str]) -> Result<(), String> {
     }
     let out = command
         .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", glut::own::nowhere())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "-c",
-            "core.hooksPath=/dev/null",
+            &format!("core.hooksPath={}", glut::own::nowhere()),
             "-c",
-            "core.attributesFile=/dev/null",
+            &format!("core.attributesFile={}", glut::own::nowhere()),
         ])
         .args([
             "-c",
-            "core.excludesFile=/dev/null",
+            &format!("core.excludesFile={}", glut::own::nowhere()),
             "-c",
             "commit.gpgsign=false",
         ])
@@ -292,12 +292,7 @@ pub fn keep(home: &Path, records: &[Record]) -> Result<(), String> {
         lines.push_str(&serde_json::to_string(record).map_err(|err| err.to_string())?);
         lines.push('\n');
     }
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
+    let mut file = glut::own::open(&path, glut::own::options().create(true).append(true))
         .map_err(|err| format!("{}: {err}", path.display()))?;
     // One write: two windows appending at once never cut each other's lines.
     file.write_all(lines.as_bytes())

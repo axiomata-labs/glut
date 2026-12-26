@@ -51,12 +51,12 @@ pub fn dir(home: &Path) -> PathBuf {
 /// Every editor whose file is there, readable as the protocol says: the folder this user's alone, each file theirs
 /// and `0600`, of version 1, its process alive.
 pub fn found(home: &Path) -> Vec<Found> {
-    use std::os::unix::fs::MetadataExt;
     let dir = dir(home);
-    let uid = rustix::process::getuid().as_raw();
-    let private = std::fs::symlink_metadata(&dir)
-        .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0);
-    if !private {
+    let private = |path: &Path, meta: std::io::Result<std::fs::Metadata>| {
+        glut::own::is_ours(path)
+            && meta.is_ok_and(|meta| !meta.is_symlink() && !glut::own::is_open_to_others(&meta))
+    };
+    if !dir.is_dir() || !private(&dir, std::fs::symlink_metadata(&dir)) {
         return Vec::new();
     }
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -66,9 +66,8 @@ pub fn found(home: &Path) -> Vec<Found> {
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter(|entry| {
-            entry
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.uid() == uid && meta.mode() & 0o077 == 0)
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && private(&entry.path(), entry.metadata())
         })
         .filter_map(|entry| {
             let file = glut::providers::open_no_follow(&entry.path()).ok()?;
@@ -77,8 +76,7 @@ pub fn found(home: &Path) -> Vec<Found> {
             (value.get("version")?.as_u64()? == VERSION).then_some(())?;
             let pid = i32::try_from(value.get("pid")?.as_u64()?).ok()?;
             // Alive and this user's: a process of another user answers EPERM, and is no editor of theirs.
-            let alive = rustix::process::Pid::from_raw(pid)
-                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+            let alive = u32::try_from(pid).is_ok_and(glut::processes::is_ours);
             alive.then_some(())?;
             let token = value.get("authToken")?.as_str()?.to_owned();
             // A token that could carry a second header line is no token.
@@ -180,7 +178,7 @@ fn holders_of(port: u16) -> Option<Vec<i32>> {
 }
 
 /// The processes that listen on `port` on loopback, by `lsof`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn holders_of(port: u16) -> Option<Vec<i32>> {
     // Its own place on macOS, not whatever a PATH names first.
     let program = if Path::new("/usr/sbin/lsof").exists() {
@@ -204,6 +202,16 @@ fn holders_of(port: u16) -> Option<Vec<i32>> {
         .lines()
         .filter_map(|line| line.strip_prefix('p')?.parse::<i32>().ok());
     Some(pids.collect())
+}
+
+/// The processes that listen on `port` on loopback, by the system's own table.
+#[cfg(windows)]
+fn holders_of(port: u16) -> Option<Vec<i32>> {
+    let holders = glut::processes::listening_on(port)?;
+    holders
+        .into_iter()
+        .map(|id| i32::try_from(id).ok())
+        .collect()
 }
 
 /// The connection to one editor.

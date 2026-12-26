@@ -411,13 +411,12 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 
 /// `text` written as the list: whole, beside it, then renamed into place — with the mode the file had.
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
     let mode = match path.symlink_metadata() {
         // Renaming over it would get past the owner's own word that nothing writes it.
         Ok(meta) if meta.is_file() && meta.permissions().readonly() => {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string());
         }
-        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o777,
+        Ok(meta) if meta.is_file() => glut::own::mode_of(&meta),
         Ok(_) => return Err(tr!(no_plain_file).to_owned()),
         Err(_) => NEW_MODE,
     };

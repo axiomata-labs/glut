@@ -315,10 +315,13 @@ fn git_alone(pin: &Pin, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>
 fn alone(pin: &Pin, args: &[&str]) -> (Command, Duration) {
     let (mut command, limit) = pinned(pin, &[]);
     command
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", glut::own::nowhere())
+        .env("GIT_CONFIG_SYSTEM", glut::own::nowhere())
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "core.attributesFile=/dev/null"])
+        .args([
+            "-c",
+            &format!("core.attributesFile={}", glut::own::nowhere()),
+        ])
         .args(args);
     let limit = match args.first() {
         Some(&("add" | "apply" | "checkout")) => TIMEOUT_CHANGING,
@@ -391,7 +394,7 @@ fn scrub(command: &mut Command) {
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .args([
             "-c",
-            "core.hooksPath=/dev/null",
+            &format!("core.hooksPath={}", glut::own::nowhere()),
             "-c",
             "core.fsmonitor=false",
             // Whatever the owner's config says: git goes into no submodule to move its files along.
@@ -422,7 +425,8 @@ fn run_up_to(
     input: Option<Vec<u8>>,
     most: u64,
 ) -> Result<Vec<u8>, String> {
-    use std::os::unix::process::CommandExt as _;
+    // A group of its own: ending it ends what it started too.
+    glut::group::lead(&mut command);
     let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -431,10 +435,9 @@ fn run_up_to(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // A group of its own: ending it ends what it started too.
-        .process_group(0)
         .spawn()
         .map_err(|err| tr!(git_cannot_run, reason = err))?;
+    let group = glut::group::Group::of(Some(child.id()));
     let read = move |pipe: Option<Box<dyn std::io::Read + Send>>| {
         let (sent, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -463,11 +466,12 @@ fn run_up_to(
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
             _ => {
-                end_group(&mut child);
+                end_group(&mut child, &group);
                 return Err(tr!(git_too_long, secs = limit.as_secs()));
             }
         }
     };
+    group.let_go();
     // A helper that kept the pipes open must not hold the screen: what came within the grace is what counts.
     let out = out.recv_timeout(GRACE).unwrap_or_default();
     let err = err.recv_timeout(GRACE).unwrap_or_default();
@@ -487,12 +491,8 @@ fn run_up_to(
 }
 
 /// Asks git's process group to end, and kills it after [`GRACE`].
-fn end_group(child: &mut std::process::Child) {
-    use rustix::process::{Pid, Signal, kill_process_group};
-    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-    if let Some(group) = group {
-        let _ = kill_process_group(group, Signal::TERM);
-    }
+fn end_group(child: &mut std::process::Child, group: &glut::group::Group) {
+    group.ask_to_end();
     let asked = Instant::now();
     while asked.elapsed() < GRACE {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -500,9 +500,7 @@ fn end_group(child: &mut std::process::Child) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    if let Some(group) = group {
-        let _ = kill_process_group(group, Signal::KILL);
-    }
+    group.kill();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -877,17 +875,7 @@ pub fn add(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, String> {
     if place.exists() {
         return Err(tr!(there_already, place = place.display()));
     }
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|err| format!("{}: {err}", dir.display()))?;
-        // One made before keeps the owner's alone too.
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
+    own_dir(&dir)?;
     let into = git(&repo.pin(), &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
     let place_text = place.to_string_lossy().into_owned();
     git(
@@ -954,8 +942,8 @@ pub fn clone_for_arena(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, S
         command.current_dir(&dir);
         scrub(&mut command);
         command
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", glut::own::nowhere())
+            .env("GIT_CONFIG_SYSTEM", glut::own::nowhere())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args);
         run(command, TIMEOUT_CHANGING)
@@ -1101,7 +1089,6 @@ pub fn unheld(home: &Path, grace: Duration, now: SystemTime) -> Vec<Unheld> {
 /// `dir` removed with everything in it, its folders made writable first where a tool left them read-only (Go's module
 /// cache) — links never followed, so nothing outside it changes.
 fn remove_writable(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
         return Ok(());
     }
@@ -1118,7 +1105,7 @@ fn remove_writable(dir: &Path) -> std::io::Result<()> {
         if !meta.is_dir() {
             continue;
         }
-        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700));
+        let _ = glut::own::make_dir_closed(&folder);
         for entry in std::fs::read_dir(&folder)?.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 left.push(entry.path());
@@ -1128,17 +1115,9 @@ fn remove_writable(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
-/// A folder of the owner's alone (0700), made with its parents where missing.
+/// A folder of the owner's alone, made with its parents where missing; one made before is closed to others too.
 fn own_dir(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|err| format!("{}: {err}", dir.display()))?;
-    // One made before keeps the owner's alone too.
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    Ok(())
+    glut::own::make_dir_closed(dir).map_err(|err| format!("{}: {err}", dir.display()))
 }
 
 /// The worktree Glut made for `branch` of `repo` before (TUI9e, a layout kept for the next start), found again: its
@@ -1525,8 +1504,8 @@ fn overwritten(repo: &Repo, brought: &[&str]) -> Result<Vec<String>, String> {
 
 /// How the entry `name` opens in `folder` is written there; `None` where it opens none.
 fn spelled(folder: &Path, name: &str) -> Option<String> {
-    use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
-    let opened = std::fs::symlink_metadata(folder.join(name)).ok()?;
+    let opened = folder.join(name);
+    std::fs::symlink_metadata(&opened).ok()?;
     let read = as_the_disk_reads(name);
     let (mut folded, mut same) = (None, None);
     for entry in std::fs::read_dir(folder).ok()?.flatten() {
@@ -1536,7 +1515,7 @@ fn spelled(folder: &Path, name: &str) -> Option<String> {
         }
         if as_the_disk_reads(&written) == read {
             folded = Some(written);
-        } else if entry.ino() == opened.ino() {
+        } else if glut::own::is_same(&entry.path(), &opened) {
             // Read alike by the disk in a way Glut does not know: it is the same file.
             same = Some(written);
         }
@@ -1993,34 +1972,11 @@ fn plain_parents(top: &Path, path: &str, make: bool) -> bool {
     true
 }
 
-/// The file at `path` below `top`, for reading, each folder opened from the one above it: whoever puts a link where one
-/// was — a command left running in the owner's folder — leads nowhere.
-fn open_below(top: &Path, path: &str) -> Option<File> {
-    use rustix::fs::{Mode, OFlags};
-    let folder = OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY;
-    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let mut at = rustix::fs::open(top, folder, Mode::empty()).ok()?;
-    let mut parts = parents.split('/').filter(|part| !part.is_empty());
-    let plain = |part: &str| part != "." && part != "..";
-    if !plain(name) || !parts.clone().all(plain) {
-        return None;
-    }
-    at = parts.try_fold(at, |at, part| {
-        rustix::fs::openat(&at, part, folder | OFlags::NOFOLLOW, Mode::empty()).ok()
-    })?;
-    // Not blocking: a pipe where a file was must not hold the screen; it is no plain file and stays out.
-    let file = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    rustix::fs::openat(&at, name, file, Mode::empty())
-        .ok()
-        .map(File::from)
-}
-
 /// Copies the owner's `from` to the new worktree's `to` without following a link on either side: `from` opened as
-/// the file it is ([`open_below`]), `to` written only where nothing or a plain file stands. The bytes copied, or
+/// the file it is ([`glut::own::open_below`]), `to` written only where nothing or a plain file stands. The bytes copied, or
 /// `None` where it is no plain file within `room`.
 fn copy_plain(top: &Path, place: &Path, path: &str, room: u64) -> Option<u64> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut from = open_below(top, path)?;
+    let mut from = glut::own::open_below(top, path)?;
     let meta = from.metadata().ok()?;
     if !meta.is_file() || meta.len() > MIRROR_FILE_BYTES || meta.len() > room {
         return None;
@@ -2032,18 +1988,16 @@ fn copy_plain(top: &Path, place: &Path, path: &str, room: u64) -> Option<u64> {
     if std::fs::symlink_metadata(&to).is_ok_and(|there| !there.is_file()) {
         return None;
     }
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&to)
-        .ok()?;
+    let mut options = glut::own::options();
+    options.write(true).create(true).truncate(true);
+    let mut out = glut::own::open(&to, &options).ok()?;
     let copied = std::io::copy(&mut (&mut from).take(meta.len()), &mut out).ok()?;
-    use std::os::unix::fs::PermissionsExt as _;
-    let _ = out.set_permissions(std::fs::Permissions::from_mode(
-        meta.permissions().mode() & 0o755,
-    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = meta.permissions().mode() & 0o755;
+        let _ = out.set_permissions(std::fs::Permissions::from_mode(mode));
+    }
     Some(copied)
 }
 
@@ -2506,12 +2460,7 @@ pub fn check_copy(
         .map_err(|err| format!("{}: {err}", place.display()))?;
     }
     if let Some(parent) = place.parent() {
-        use std::os::unix::fs::DirBuilderExt as _;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|err| format!("{}: {err}", parent.display()))?;
+        glut::own::make_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
     }
     copy_files(&task.join("start"), place)?;
     let scratch = |args: &[&str], input: Option<Vec<u8>>| {
@@ -2519,14 +2468,14 @@ pub fn check_copy(
         command.current_dir(place);
         scrub(&mut command);
         command
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", glut::own::nowhere())
+            .env("GIT_CONFIG_SYSTEM", glut::own::nowhere())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args([
                 "-c",
-                "core.attributesFile=/dev/null",
+                &format!("core.attributesFile={}", glut::own::nowhere()),
                 "-c",
-                "core.excludesFile=/dev/null",
+                &format!("core.excludesFile={}", glut::own::nowhere()),
             ])
             .args([
                 "-c",
@@ -3367,7 +3316,7 @@ mod tests {
         std::os::unix::fs::symlink(base.join("elsewhere"), top.join("d/link")).unwrap();
         std::os::unix::fs::symlink(base.join("elsewhere/key.txt"), top.join("key.txt")).unwrap();
         for name in ["a.txt", "d/e/f.txt"] {
-            assert!(open_below(&top, name).is_some(), "{name}");
+            assert!(glut::own::open_below(&top, name).is_some(), "{name}");
         }
         for name in [
             "d/link/key.txt",
@@ -3376,7 +3325,7 @@ mod tests {
             "d/../d/e/f.txt",
             "gone/f.txt",
         ] {
-            assert!(open_below(&top, name).is_none(), "{name}");
+            assert!(glut::own::open_below(&top, name).is_none(), "{name}");
         }
         let _ = std::fs::remove_dir_all(base);
     }

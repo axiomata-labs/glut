@@ -99,13 +99,7 @@ fn named(head: &str) -> Option<String> {
 /// is no regular file: the folder is anyone's, and a FIFO, a device or a link there must not hold up the screen —
 /// opened without following a link and without waiting, then checked for what it is.
 fn read_small(path: &Path) -> Option<String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits() as i32)
-        .open(path)
-        .ok()?;
+    let file = glut::own::open(path, glut::own::options().read(true)).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

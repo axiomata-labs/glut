@@ -461,7 +461,6 @@ fn split(line: &str) -> Result<Vec<String>, String> {
 ///
 /// Why it did not start.
 pub fn run_beside(name: &str) -> Result<(), String> {
-    use std::os::unix::process::CommandExt as _;
     let home = glut::permissions::settings::home_dir().map_err(|err| err.to_string())?;
     let plan = Schedules::load(&home)?
         .get(name)
@@ -473,13 +472,13 @@ pub fn run_beside(name: &str) -> Result<(), String> {
         // not begin.
         command.env("PATH", &plan.path);
     }
+    // The terminal's ⌃C and its closing are Glut's, never the run's.
+    glut::group::apart(&mut command);
     let mut child = command
         .args(["schedule", "run", "--scheduled", "--by-hand", name])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        // A group of its own: the terminal's ⌃C and its closing are Glut's, never the run's.
-        .process_group(0)
         .spawn()
         .map_err(|err| err.to_string())?;
     // Waited for beside the screen, so its end leaves no zombie behind while Glut is open.
@@ -885,6 +884,19 @@ fn keep_record(home: &Path, name: &str, record: &Record) -> Result<(), String> {
     schedule::keep_run(home, name, record)
 }
 
+/// Until the system tells this program to end; where it has no way to, or cannot, never.
+async fn told_to_end() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut told) = signal(SignalKind::terminate()) {
+            told.recv().await;
+            return;
+        }
+    }
+    std::future::pending().await
+}
+
 /// The plan's run, called off when it outlasts its time limit or launchd ends it (`bootout`, SIGTERM): what it did
 /// until then is kept and told, as for a run that ended by itself.
 async fn watched(home: &Path, plan: &Plan) -> Attempt {
@@ -892,16 +904,10 @@ async fn watched(home: &Path, plan: &Plan) -> Attempt {
     let work = attempt(home, plan, cancel.clone());
     tokio::pin!(work);
     let limit = Duration::from_secs(u64::from(plan.max_minutes) * 60) + GRACE;
-    let ended = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(mut terminate) => tokio::select! {
-            done = &mut work => return done,
-            () = tokio::time::sleep(limit) => Outcome::Timeout,
-            _ = terminate.recv() => Outcome::Stopped,
-        },
-        Err(_) => match tokio::time::timeout(limit, &mut work).await {
-            Ok(done) => return done,
-            Err(_) => Outcome::Timeout,
-        },
+    let ended = tokio::select! {
+        done = &mut work => return done,
+        () = tokio::time::sleep(limit) => Outcome::Timeout,
+        () = told_to_end() => Outcome::Stopped,
     };
     cancel.cancel();
     match tokio::time::timeout(STOP_WAIT, &mut work).await {

@@ -1112,7 +1112,7 @@ fn isolated(mut command: Command) -> Command {
     }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", crate::own::nowhere())
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1179,6 +1179,7 @@ const NO_INDEX: [&str; 2] = ["not a git repository", "must be run in a work tree
 /// Git on the owner's own repository around `folder`, without the owner's config and with nothing of the repository's
 /// started: so whose the folder is matters nothing here, as it need not to the owner's git (`safe.directory`).
 fn beside_the_store(folder: &Path, args: &[&str]) -> Command {
+    let nowhere = crate::own::nowhere();
     let mut command = isolated(Command::new("git"));
     command
         .arg("-C")
@@ -1187,7 +1188,7 @@ fn beside_the_store(folder: &Path, args: &[&str]) -> Command {
             "-c",
             "core.fsmonitor=false",
             "-c",
-            "core.hooksPath=/dev/null",
+            &format!("core.hooksPath={nowhere}"),
             "-c",
             "safe.directory=*",
         ])
@@ -1218,6 +1219,7 @@ fn git_with_index(
 
 /// Git on the shadow store, cut off from the owner's own setup; with `index`, the run's own index file.
 fn git_command(git_dir: &Path, work_tree: &Path, index: Option<&Path>, args: &[&str]) -> Command {
+    let nowhere = crate::own::nowhere();
     let mut command = isolated(Command::new("git"));
     // From its top: standing in a folder below, where Glut may have been started, git lists and restores only that.
     if work_tree.is_dir() {
@@ -1232,11 +1234,11 @@ fn git_command(git_dir: &Path, work_tree: &Path, index: Option<&Path>, args: &[&
             "-c",
             "core.fsmonitor=false",
             "-c",
-            "core.hooksPath=/dev/null",
+            &format!("core.hooksPath={nowhere}"),
             "-c",
-            "core.attributesFile=/dev/null",
+            &format!("core.attributesFile={nowhere}"),
             "-c",
-            "core.excludesFile=/dev/null",
+            &format!("core.excludesFile={nowhere}"),
             "-c",
             "commit.gpgsign=false",
             "-c",

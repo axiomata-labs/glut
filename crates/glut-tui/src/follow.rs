@@ -137,13 +137,8 @@ impl Followed {
 
     /// Reads the next part of what was added to `path` since the last look, at most [`CHUNK`]; whether more is left.
     fn look(&mut self, path: &Path) -> bool {
-        use std::os::unix::fs::OpenOptionsExt as _;
         // Never through a link, as the log is never written through one.
-        let Ok(mut file) = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(path)
-        else {
+        let Ok(mut file) = glut::providers::open_no_follow(path) else {
             return false;
         };
         let Ok(len) = file.metadata().map(|meta| meta.len()) else {
