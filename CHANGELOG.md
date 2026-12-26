@@ -231,6 +231,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **The first error in a Rust file is told.** rust-analyzer says "no errors" while it still loads a project and often
+  never takes that back, so the model heard nothing of what its first edits broke. Glut now asks it for the errors once
+  the project is loaded, and tells those of files edited before that with the next edit.
 - **The first `npm install` on a fresh machine goes on Linux too.** Commands write the package caches, but no command
   could make one that was not there yet. Glut makes the empty folder for the package managers you have.
 - **An edit over several lines finds its place in a file with Windows' line ends** (`\r\n`), where it never did, and

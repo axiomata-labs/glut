@@ -7,13 +7,15 @@
 //!   `didChange` with the whole text, and wait until the server has been quiet for a moment (at most
 //!   [`WAIT_LIMIT`]); the last `publishDiagnostics` for the file counts. Only errors go to the model, at most
 //!   [`MAX_ERRORS`]. A server that is not installed, or slow, adds nothing — it never fails the edit.
+//!   rust-analyzer is asked for its errors instead ([`is_asked`]), once it has loaded the project; what was edited
+//!   before that is asked about at the next edit ([`Server::late`]).
 //! * **Questions** (T62, the `lsp` tool): definition, references, hover and rename go to the same servers, once a
 //!   server has finished indexing ([`INDEX_LIMIT`] at its first question); the `code` module shapes them.
 //! * **Blocking work** (the server's pipes) runs on tokio's blocking pool. The servers live in [`LanguageServers`],
 //!   which a host keeps for a whole session (a new run would index the project anew) and a run shares with its
 //!   subagents; a change of the root or of the sandbox's rules starts them anew.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
@@ -56,6 +58,9 @@ const SILENT_PAUSE: Duration = Duration::from_secs(300);
 /// LSP's errors for a question overtaken by a change or cancelled by the server: asked again, they are answered.
 const CONTENT_MODIFIED: i64 = -32801;
 const REQUEST_CANCELLED: i64 = -32800;
+const SERVER_CANCELLED: i64 = -32802;
+/// How long a question for a file's errors that was overtaken rests before it is asked again.
+const OVERTAKEN_REST: Duration = Duration::from_millis(100);
 /// How often a question overtaken that way is asked again.
 const ASK_AGAIN: usize = 3;
 /// What [`Server::ask`] says of a question overtaken.
@@ -131,6 +136,13 @@ fn rust_analyzer_settings() -> Value {
     })
 }
 
+/// Whether the server `id` is asked for a file's errors instead of heard. What rust-analyzer says by itself while it
+/// loads a project is "no errors", and it often never takes that back (measured 2026-12-26: 0.6 s after the start of a
+/// project of one file); asked once it has loaded, it answers right.
+fn is_asked(id: &str) -> bool {
+    id == "rust-analyzer"
+}
+
 /// What a server is started with and answers `workspace/configuration` with.
 fn settings_for(server: &str) -> Value {
     match server {
@@ -183,6 +195,23 @@ fn lsp_language(language: &str, path: &Path) -> &'static str {
     }
 }
 
+/// What a server says of a file just edited.
+enum Said {
+    Errors(Vec<String>),
+    /// It has not loaded the project yet: whatever it said would count for nothing.
+    Loading,
+    /// No word within the limit.
+    Nothing,
+}
+
+/// A file whose errors are still to be told.
+struct Untold {
+    /// The file as its edit named it.
+    rel: String,
+    /// How often the server was asked about it since and gave no answer.
+    asked: usize,
+}
+
 /// One running server.
 struct Server {
     /// The server's id in the table, which decides its settings.
@@ -198,6 +227,10 @@ struct Server {
     /// The last errors the server reported per document: a server that finds nothing new in a change says nothing,
     /// and its last word still stands.
     known: HashMap<String, Vec<String>>,
+    /// Whether it answers when asked for a file's errors ([`is_asked`]).
+    answers: bool,
+    /// The files, by URI, that were edited while it still loaded or whose errors it did not tell in time.
+    untold: BTreeMap<String, Untold>,
     /// Edits in a row the server said nothing about within the limit.
     silent: u32,
     /// When it fell silent the last time: it is not waited for until [`SILENT_PAUSE`] has passed.
@@ -278,6 +311,8 @@ impl Server {
             next_id: 1,
             versions: HashMap::new(),
             known: HashMap::new(),
+            answers: false,
+            untold: BTreeMap::new(),
             silent: 0,
             silent_at: Instant::now(),
             texts: HashMap::new(),
@@ -288,6 +323,22 @@ impl Server {
             asked: false,
         };
         let uri = uri_of(root);
+        let mut capabilities = json!({
+            "textDocument": {
+                "publishDiagnostics": { "relatedInformation": false },
+                "definition": { "linkSupport": true },
+                "references": {},
+                "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "rename": { "prepareSupport": false },
+            },
+            // Edits of documents only: no file a rename would create, move or delete (none is announced).
+            "workspace": { "configuration": true, "workspaceEdit": { "documentChanges": true } },
+            // Its indexing reported, so a question waits until the server knows the project.
+            "window": { "workDoneProgress": true },
+        });
+        if is_asked(id) {
+            capabilities["textDocument"]["diagnostic"] = json!({ "dynamicRegistration": false });
+        }
         let id = server.request(
             "initialize",
             json!({
@@ -297,19 +348,7 @@ impl Server {
                 "processId": null,
                 "rootUri": uri,
                 "workspaceFolders": [{ "uri": uri, "name": "work" }],
-                "capabilities": {
-                    "textDocument": {
-                        "publishDiagnostics": { "relatedInformation": false },
-                        "definition": { "linkSupport": true },
-                        "references": {},
-                        "hover": { "contentFormat": ["plaintext", "markdown"] },
-                        "rename": { "prepareSupport": false },
-                    },
-                    // Edits of documents only: no file a rename would create, move or delete (none is announced).
-                    "workspace": { "configuration": true, "workspaceEdit": { "documentChanges": true } },
-                    // Its indexing reported, so a question waits until the server knows the project.
-                    "window": { "workDoneProgress": true },
-                },
+                "capabilities": capabilities,
                 "initializationOptions": settings_for(id),
             }),
         )?;
@@ -317,7 +356,12 @@ impl Server {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match server.incoming.recv_timeout(left) {
-                Ok(message) if message.get("id") == Some(&json!(id)) => break,
+                Ok(message) if message.get("id") == Some(&json!(id)) => {
+                    // An older rust-analyzer has no such question, and is heard.
+                    server.answers = is_asked(server.id)
+                        && message["result"]["capabilities"]["diagnosticProvider"].is_object();
+                    break;
+                }
                 Ok(message) => server.answer_request(&message)?,
                 Err(_) => return Err("the server did not answer initialize".into()),
             }
@@ -469,10 +513,10 @@ impl Server {
         ended
     }
 
-    /// Asks `method` and waits up to [`ANSWER_LIMIT`] for its answer.
-    fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    /// Asks `method` and waits up to `limit` for its answer.
+    fn ask(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
         let id = self.request(method, params)?;
-        let deadline = Instant::now() + ANSWER_LIMIT;
+        let deadline = Instant::now() + limit;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.incoming.recv_timeout(left) {
@@ -482,7 +526,7 @@ impl Server {
                     if let Some(error) = message.get("error") {
                         if matches!(
                             error["code"].as_i64(),
-                            Some(CONTENT_MODIFIED | REQUEST_CANCELLED)
+                            Some(CONTENT_MODIFIED | REQUEST_CANCELLED | SERVER_CANCELLED)
                         ) {
                             return Err(OVERTAKEN.into());
                         }
@@ -497,7 +541,7 @@ impl Server {
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(format!(
                         "the server gave no answer within {} s",
-                        ANSWER_LIMIT.as_secs()
+                        limit.as_secs()
                     ));
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err("the server ended".into()),
@@ -531,15 +575,28 @@ impl Server {
         Ok(uri)
     }
 
-    /// Sends `text` as the file's content and returns the errors the server reports for it within the limit.
+    /// Sends `text` as the file's content and returns the errors the server reports for it by `deadline`.
     fn errors_for(
         &mut self,
         path: &Path,
         language: &str,
         text: &str,
-    ) -> Result<Option<Vec<String>>, String> {
+        deadline: Instant,
+    ) -> Result<Said, String> {
         let uri = self.sync(path, language, text)?;
-        let deadline = Instant::now() + WAIT_LIMIT;
+        if self.answers {
+            // An edit has waited for the loading before: the next ones do not, theirs is told later too.
+            let limit = if self.untold.is_empty() {
+                deadline.saturating_duration_since(Instant::now())
+            } else {
+                Duration::ZERO
+            };
+            if !self.wait_ready(limit)? {
+                return Ok(Said::Loading);
+            }
+            let errors = self.errors_asked(&uri, deadline)?;
+            return Ok(errors.map_or(Said::Nothing, Said::Errors));
+        }
         let mut last: Option<Vec<String>> = None;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -561,17 +618,81 @@ impl Server {
                         self.note(&message)?;
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => return Ok(self.settle(&uri, last)),
+                Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return Err("the server ended".into()),
             }
             if Instant::now() >= deadline {
-                return Ok(self.settle(&uri, last));
+                break;
             }
         }
+        let errors = self.settle(&uri, last);
+        Ok(errors.map_or(Said::Nothing, Said::Errors))
     }
 }
 
 impl Server {
+    /// The errors of the document `uri`, asked for; `None` where no answer came by `deadline`.
+    fn errors_asked(
+        &mut self,
+        uri: &str,
+        deadline: Instant,
+    ) -> Result<Option<Vec<String>>, String> {
+        let params = json!({ "textDocument": { "uri": uri } });
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.ask("textDocument/diagnostic", params.clone(), left) {
+                Ok(answer) => return Ok(answer.get("items").map(errors_in)),
+                Err(why) if self.ended() => return Err(why),
+                Err(why) if why == OVERTAKEN && !left.is_zero() => {
+                    std::thread::sleep(OVERTAKEN_REST.min(left));
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+    }
+
+    /// The errors of files edited before that are still to be told, each by the name its edit had: at most `room` in
+    /// all and by `deadline`; what does not fit or gets no answer stays for the next edit.
+    fn late(
+        &mut self,
+        mut room: usize,
+        deadline: Instant,
+    ) -> Result<Vec<(String, Vec<String>)>, String> {
+        let mut told = Vec::new();
+        if self.untold.is_empty() {
+            return Ok(told);
+        }
+        self.refresh()?;
+        while room > 0
+            && Instant::now() < deadline
+            && let Some((uri, mut untold)) = self.untold.pop_first()
+        {
+            // Gone since, or emptied: nothing is wrong in it.
+            if self.texts.get(&uri).is_none_or(String::is_empty) {
+                continue;
+            }
+            match self.errors_asked(&uri, deadline)? {
+                Some(errors) if errors.len() > room => {
+                    self.untold.insert(uri, untold);
+                    break;
+                }
+                Some(errors) if errors.is_empty() => {}
+                Some(errors) => {
+                    room -= errors.len();
+                    told.push((untold.rel, errors));
+                }
+                None => {
+                    untold.asked += 1;
+                    if untold.asked < ASK_AGAIN {
+                        self.untold.insert(uri, untold);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(told)
+    }
+
     /// The server's word on `uri`: what it just said (kept for next time), else what it said last.
     fn settle(&mut self, uri: &str, said: Option<Vec<String>>) -> Option<Vec<String>> {
         match said {
@@ -798,13 +919,13 @@ impl Diagnostics {
             let params = params(&uri, &text)?;
             // A document just handed over may overtake the question (rust-analyzer: content modified): the server is
             // given its moment and asked again, so the model never sees what is Glut's to settle.
-            let mut answer = running.ask(method, params.clone());
+            let mut answer = running.ask(method, params.clone(), ANSWER_LIMIT);
             for _ in 0..ASK_AGAIN {
                 if !answer.as_ref().is_err_and(|reason| reason == OVERTAKEN) {
                     break;
                 }
                 running.wait_ready(READY_LIMIT)?;
-                answer = running.ask(method, params.clone());
+                answer = running.ask(method, params.clone(), ANSWER_LIMIT);
             }
             answer
         })();
@@ -870,20 +991,42 @@ impl Diagnostics {
             }
             return None;
         }
-        match running.errors_for(&path, language, &text) {
-            Ok(Some(errors)) => {
+        let uri = uri_of(&path);
+        // One limit for the edit, whatever is asked for it.
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let said = running.errors_for(&path, language, &text, deadline);
+        let late = match &said {
+            Ok(Said::Errors(own)) => {
+                running.untold.remove(&uri);
+                running.late(MAX_ERRORS.saturating_sub(own.len()), deadline)
+            }
+            Ok(Said::Loading | Said::Nothing) if running.answers => {
+                let rel = rel.to_owned();
+                running.untold.insert(uri, Untold { rel, asked: 0 });
+                Ok(Vec::new())
+            }
+            _ => Ok(Vec::new()),
+        };
+        match said.and_then(|said| Ok((said, late?))) {
+            Ok((Said::Errors(own), late)) => {
                 running.silent = 0;
-                (!errors.is_empty()).then(|| {
-                    format!(
-                        "{server} reports {} error(s) in {rel} now:\n{}",
-                        errors.len(),
-                        errors.join("\n")
-                    )
-                })
+                let all = std::iter::once((rel.to_owned(), own)).chain(late);
+                let notes: Vec<String> = all
+                    .filter(|(_, errors)| !errors.is_empty())
+                    .map(|(rel, errors)| {
+                        format!(
+                            "{server} reports {} error(s) in {rel} now:\n{}",
+                            errors.len(),
+                            errors.join("\n")
+                        )
+                    })
+                    .collect();
+                (!notes.is_empty()).then(|| notes.join("\n"))
             }
             // A server still indexing says nothing yet: that is no silence to give it up for.
-            Ok(None) if running.busy() => None,
-            Ok(None) => {
+            Ok((Said::Loading, _)) => None,
+            Ok((Said::Nothing, _)) if running.busy() => None,
+            Ok((Said::Nothing, _)) => {
                 // Nothing within the limit: a server still loading a large project would add seconds to every edit.
                 running.silent += 1;
                 running.silent_at = Instant::now();
@@ -1046,6 +1189,92 @@ mod tests {
         let said = said.expect_err("not started");
         assert!(said.contains("rust-analyzer does not start: "), "{said}");
         assert!(said.contains("rust-toolchain.toml"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What was edited while rust-analyzer still loaded the project, or what it gave no answer about, is told later,
+    /// and nobody waits for the loading at every edit.
+    #[cfg(unix)]
+    #[test]
+    fn an_error_the_server_does_not_tell_in_time_is_told_later() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("glut-late-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let root = dir.real().unwrap();
+        // It loads for four seconds; asked before that it knows of no error. The first question about a slow file it
+        // leaves unanswered.
+        let script = r#"#!/bin/sh
+say() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+works() { say '{"jsonrpc":"2.0","method":"$/progress","params":{"token":"load","value":{"kind":"'"$1"'"}}}'; }
+asked=
+while IFS= read -r head; do
+    IFS= read -r _
+    body=$(dd bs=1 count="$(printf %s "$head" | tr -dc 0-9)" 2>/dev/null)
+    id=${body#*\"id\":}; id=${id%%[,\}]*}
+    case $body in
+        *'"initialize"'*)
+            say '{"jsonrpc":"2.0","id":'"$id"',"result":{"capabilities":{"diagnosticProvider":{}}}}' ;;
+        *'"initialized"'*)
+            began=$(date +%s); works begin; (sleep 4; works end) & ;;
+        *'"textDocument/diagnostic"'*)
+            case $body in *slow*)
+                case $asked in 1) asked= ;; *) asked=1; continue ;; esac ;;
+            esac
+            items=
+            case $body in *b.rs*) ;; *)
+                if [ $(($(date +%s) - began)) -ge 4 ]; then
+                    items='{"severity":1,"message":"broken","range":{"start":{"line":0,"character":3}}}'
+                fi ;;
+            esac
+            say '{"jsonrpc":"2.0","id":'"$id"',"result":{"kind":"full","items":['"$items"']}}' ;;
+    esac
+done
+"#;
+        let program = root.join("bin/rust-analyzer");
+        std::fs::write(&program, script).unwrap();
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, runs).unwrap();
+        for name in ["a.rs", "b.rs", "c.rs", "gone.rs", "slow.rs", "z-slow.rs"] {
+            std::fs::write(root.join(name), "fn\n").unwrap();
+        }
+        let policy = crate::sandbox::Policy::new(&root, &root.join("home"), &[], &[]);
+        let mut servers = Diagnostics::new(&root, policy);
+        servers.search = vec![root.join("bin")];
+        servers.allow("rust-analyzer");
+        assert_eq!(servers.after_edit("a.rs"), None, "it still loads");
+        let began = Instant::now();
+        assert_eq!(servers.after_edit("b.rs"), None);
+        assert_eq!(servers.after_edit("gone.rs"), None);
+        assert_eq!(servers.after_edit("slow.rs"), None);
+        assert!(began.elapsed() < Duration::from_secs(1), "waited again");
+        std::fs::remove_file(root.join("gone.rs")).unwrap();
+        let began = Instant::now();
+        let told = loop {
+            if let Some(told) = servers.after_edit("c.rs") {
+                break told;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "never told");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let of = |names: [&str; 2]| {
+            names
+                .map(|name| format!("rust-analyzer reports 1 error(s) in {name} now:\n1:4: broken"))
+                .join("\n")
+        };
+        assert_eq!(told, of(["c.rs", "a.rs"]));
+        let told = servers.after_edit("c.rs");
+        assert_eq!(told, Some(of(["c.rs", "slow.rs"])), "asked again");
+        let began = Instant::now();
+        assert_eq!(servers.after_edit("z-slow.rs"), None, "no answer");
+        assert!(began.elapsed() < WAIT_LIMIT + Duration::from_secs(2));
+        let told = servers.after_edit("c.rs");
+        assert_eq!(told, Some(of(["c.rs", "z-slow.rs"])));
+        let again = servers.after_edit("b.rs");
+        assert_eq!(again, None, "told once, and nothing is wrong there");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
