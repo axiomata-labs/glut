@@ -35,6 +35,9 @@ mod copies_tests;
 mod editor;
 #[cfg(test)]
 mod editor_tests;
+mod file;
+#[cfg(test)]
+mod file_tests;
 mod find;
 #[cfg(test)]
 mod find_tests;
@@ -1854,6 +1857,7 @@ impl GlutWindow {
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if view.escape_left(key, cx)
+                    || view.escape_closes_file(key, cx)
                     || view.stop_left(key, window, cx)
                     // Held down since it answered a question, it is no letter of the message's.
                     || !event.is_held && view.types_left(key, window, cx)
@@ -3377,6 +3381,7 @@ mod card_tests {
         let nth = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("glut-gui-card-{name}-{}-{nth}", std::process::id());
         let home = std::env::temp_dir().join(name);
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
         home.real().expect("a real folder")

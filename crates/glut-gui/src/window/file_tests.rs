@@ -1,0 +1,181 @@
+//! A file beside the conversation, in a real window of GPUI's: opened by its step's path and by a link, read again as it
+//! changes, closed again, and never one outside the session's folders.
+
+use std::time::Duration;
+
+use glut::Event;
+use glut::permissions::Answer;
+use glut_app::prefs;
+use gpui_kit::{TestAppContext, px, size};
+
+use super::card_tests::{Opened, settle};
+use super::overview::{Stands, TODOS_EVERY};
+use super::overview_tests::{Work, opened};
+use crate::editors::tests::runnable;
+use crate::overview::Tab;
+
+const CODE: &str = "fn one() {}\nfn two() {}\nfn three() {}\n";
+
+/// A window with room for both, whose session has `src/a.rs`.
+fn with_code<'a>(name: &str, cx: &'a mut TestAppContext) -> (Opened<'a>, Work) {
+    let (opened, work) = opened(name, None, cx);
+    work.writes("src/a.rs", CODE);
+    (opened, work)
+}
+
+impl Opened<'_> {
+    fn follows(&mut self, address: &str) {
+        self.view.update(self.visual, |view, cx| {
+            let own = view.own_id().expect("a session");
+            view.follow_link(&own, address, cx);
+        });
+        self.visual.run_until_parked();
+    }
+
+    /// The path of the file that is shown, and the lines that are meant.
+    fn file_shown(&mut self) -> Option<(String, Option<(u32, u32)>)> {
+        self.view.read_with(self.visual, |view, _| {
+            let open = view.overview.file.as_ref()?;
+            Some((open.read.page.path.clone(), open.read.lines))
+        })
+    }
+
+    fn edits_a_file(&mut self) -> bool {
+        self.view
+            .read_with(self.visual, |view, _| view.out.holds_a_file())
+    }
+
+    fn overview_stands(&mut self) -> Stands {
+        self.view
+            .read_with(self.visual, |view, cx| view.overview_stands(cx))
+    }
+}
+
+#[gpui_kit::test]
+fn a_steps_path_shows_its_file_and_a_press_on_it_unfolds_nothing(cx: &mut TestAppContext) {
+    let (mut opened, _work) = with_code("file-step", cx);
+    opened.live(|live| {
+        let reads = r#"{"path":"src/a.rs","offset":2,"limit":1}"#;
+        live.talk
+            .event(&Event::tool_call(1, "r1", "read_file", reads));
+    });
+    opened.view.update(opened.visual, |_, cx| cx.notify());
+    opened.visual.run_until_parked();
+    assert_eq!(opened.overview_stands(), Stands::Not);
+    opened.clicks("step-file");
+    let shown = opened.file_shown().expect("it is open");
+    assert_eq!(shown, ("src/a.rs".to_owned(), Some((2, 2))));
+    assert_eq!(opened.overview_stands(), Stands::Beside);
+    assert!(opened.visual.debug_bounds("file").is_some());
+    // The overview was folded away, and is again.
+    opened.strikes_keys("escape");
+    assert_eq!(opened.file_shown(), None);
+    assert_eq!(opened.overview_stands(), Stands::Not);
+    // While Glut asks something Escape is its answer, and the file stays.
+    opened.clicks("step-file");
+    let mut answer = opened.ask("cargo test");
+    settle();
+    opened.strikes_keys("escape");
+    assert_eq!(answer.try_recv().ok(), Some(Answer::Deny));
+    assert!(opened.file_shown().is_some());
+}
+
+#[gpui_kit::test]
+fn a_link_opens_a_file_of_the_project_alone(cx: &mut TestAppContext) {
+    let (mut opened, work) = with_code("file-link", cx);
+    std::fs::write(work.project.join("../secret.txt"), "no").expect("written");
+    for away in ["../secret.txt", "/etc/hosts", "src/none.rs"] {
+        opened.follows(away);
+        assert_eq!(opened.file_shown(), None, "{away}");
+    }
+    opened.follows("src/a.rs#L3");
+    assert_eq!(opened.file_shown(), Some(("src/a.rs".into(), Some((3, 3)))));
+    // Another one takes its place, and what the overview showed is there again after both.
+    opened.turns_to(Tab::Usage);
+    assert_eq!(opened.file_shown(), None, "a tab goes before it");
+    work.writes("b.md", "# b\n");
+    opened.follows("src/a.rs");
+    opened.follows("./b.md");
+    assert_eq!(opened.file_shown(), Some(("b.md".into(), None)));
+    opened.clicks("file-close");
+    assert_eq!(opened.file_shown(), None);
+    assert_eq!(opened.overview_stands(), Stands::Beside);
+}
+
+#[gpui_kit::test]
+fn what_changes_in_the_file_shows_and_what_goes_is_told(cx: &mut TestAppContext) {
+    let (mut opened, work) = with_code("file-change", cx);
+    opened.follows("src/a.rs:3");
+    work.writes("src/a.rs", "fn one() {}\n");
+    let looks = |opened: &mut Opened<'_>| {
+        opened.visual.executor().advance_clock(TODOS_EVERY);
+        opened.visual.run_until_parked();
+    };
+    looks(&mut opened);
+    assert_eq!(opened.file_shown(), Some(("src/a.rs".into(), None)));
+    std::fs::remove_file(work.project.join("src/a.rs")).expect("gone");
+    looks(&mut opened);
+    let (rows, fault) = opened.view.read_with(opened.visual, |view, _| {
+        let open = view.overview.file.as_ref().expect("still there");
+        (open.read.rows.len(), open.fault.is_some())
+    });
+    assert_eq!((rows, fault), (1, true));
+}
+
+#[gpui_kit::test]
+fn in_a_narrow_window_it_covers_the_conversation_and_gives_it_back(cx: &mut TestAppContext) {
+    let (mut opened, _work) = with_code("file-narrow", cx);
+    opened.visual.simulate_resize(size(px(700.), px(620.)));
+    opened.visual.run_until_parked();
+    opened.follows("src/a.rs");
+    assert_eq!(opened.overview_stands(), Stands::Over);
+    assert!(opened.visual.debug_bounds("file").is_some());
+    opened.strikes_keys("escape");
+    assert_eq!(opened.overview_stands(), Stands::Not);
+    // Out of the overview, which covers the conversation too, it comes in its place and leaves it there.
+    opened.turns_to(Tab::Agents);
+    assert_eq!(opened.overview_stands(), Stands::Over);
+    opened.follows("src/a.rs");
+    assert!(opened.file_shown().is_some());
+    assert_eq!(opened.overview_stands(), Stands::Over);
+    opened.strikes_keys("escape");
+    assert_eq!(opened.file_shown(), None);
+    assert_eq!(opened.overview_stands(), Stands::Over);
+    opened.strikes_keys("escape");
+    assert_eq!(opened.overview_stands(), Stands::Not);
+    // The next word is the message's again.
+    opened.visual.simulate_input("go on");
+    assert_eq!(opened.typed(), "go on");
+}
+
+#[gpui_kit::test]
+fn the_owners_editor_opens_it_at_the_line_that_is_meant(cx: &mut TestAppContext) {
+    let (mut opened, work) = with_code("file-editor", cx);
+    let home = opened.home_of();
+    let path = home.join("code");
+    let said = home.join("said");
+    runnable(&path, &format!("echo \"$@\" > '{}'", said.display()));
+    prefs::set_editor(&home, &format!("{} {{file}}:{{line}}", path.display())).expect("kept");
+    opened.follows("src/a.rs:2");
+    let file = work.project.join("src/a.rs");
+    // What became a link out of the project since is not handed on.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&file).expect("gone");
+        std::os::unix::fs::symlink("/etc/hosts", &file).expect("a link");
+        opened.clicks("file-editor");
+        assert!(!opened.edits_a_file());
+        std::fs::remove_file(&file).expect("gone");
+        work.writes("src/a.rs", CODE);
+    }
+    opened.clicks("file-editor");
+    assert!(file.exists() && opened.edits_a_file());
+    for _ in 0..500 {
+        if std::fs::read_to_string(&said).is_ok_and(|said| !said.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let said = std::fs::read_to_string(&said).expect("it was started");
+    assert!(said.contains("a.rs:2"), "{said}");
+}

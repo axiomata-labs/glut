@@ -24,6 +24,7 @@ use schimmer::parts::{
 use schimmer::shell::Palette;
 
 use crate::blocks::{Block, Holds};
+use crate::file::Named;
 use crate::find::{Left, Marked};
 use crate::live::Work;
 use crate::pictures;
@@ -718,11 +719,12 @@ impl Drawing<'_> {
             .when_some(sought, Markdown::found)
     }
 
-    /// A link's address is shown before it is opened.
+    /// A link's address is shown before it is opened; a file of the session's opens beside its conversation.
     fn opens_link(&self) -> impl Fn(&str, &mut Window, &mut App) + 'static {
-        let view = self.view.clone();
+        let (view, of) = (self.view.clone(), self.session.clone());
         move |address, _, cx| {
-            view.update(cx, |view, cx| view.ask_link(address, cx)).ok();
+            view.update(cx, |view, cx| view.follow_link(&of, address, cx))
+                .ok();
         }
     }
 
@@ -1019,7 +1021,11 @@ impl Drawing<'_> {
                     .text_xs()
                     .line_height(relative(TARGET_LINE))
                     .text_color(self.palette.quiet)
-                    .child(self.target(&id, format!("{}{doing}", call.target))),
+                    .child(self.file_key(
+                        call,
+                        &id,
+                        self.target(&id, format!("{}{doing}", call.target)),
+                    )),
             )
             .when(!facts.is_empty(), |row| {
                 row.child(
@@ -1076,6 +1082,23 @@ impl Drawing<'_> {
             Some(spots) => spots.mark(text, &self.palette),
             None => text.into_any_element(),
         }
+    }
+
+    /// The step's `target`, a key where it is a file: a press shows it beside the conversation.
+    fn file_key(&self, call: &Call, id: &SharedString, target: AnyElement) -> AnyElement {
+        let Some(file) = call.file.clone() else {
+            return target;
+        };
+        FileKey {
+            id: SharedString::from(format!("{id}/file")),
+            name: fill(self.texts.file_show, &[("path", &call.target)]).into(),
+            file,
+            target,
+            palette: self.palette,
+            of: self.session.clone(),
+            view: self.view.clone(),
+        }
+        .into_any_element()
     }
 
     /// A quiet line that belongs to the step over it.
@@ -1456,6 +1479,55 @@ impl RenderOnce for StepRow {
                     )
             })
             .children(self.holds)
+    }
+}
+
+/// The file a step is about, in its row: a stop for the Tab key that shows it beside the conversation.
+#[derive(IntoElement)]
+struct FileKey {
+    id: SharedString,
+    name: SharedString,
+    file: Named,
+    target: AnyElement,
+    palette: Palette,
+    /// The session whose step it is.
+    of: String,
+    view: WeakEntity<GlutWindow>,
+}
+
+impl RenderOnce for FileKey {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window
+            .use_keyed_state(
+                SharedString::from(format!("{}/focus", self.id)),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        let (ink, view) = (self.palette.ink, self.view);
+        // As wide as its words: beside them the row is what is pressed.
+        h_flex().w_full().child(
+            BaseButton::new(self.id)
+                .accessibility_label(self.name)
+                .track_focus(&focus)
+                .debug_selector(|| "step-file".into())
+                .justify_start()
+                .min_w_0()
+                .max_w_full()
+                .truncate()
+                .cursor_pointer()
+                .hover(move |style| style.text_color(ink).underline())
+                .when(focused, |key| key.text_color(ink).underline())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let file = self.file.clone();
+                    view.update(cx, |view, cx| view.open_file(&self.of, file, cx))
+                        .ok();
+                })
+                .child(self.target),
+        )
     }
 }
 

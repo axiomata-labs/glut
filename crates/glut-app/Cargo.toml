@@ -42,6 +42,21 @@ sha2 = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["rustls-tls", "rustls-tls-native-roots"] }
 # `html` for `/export`'s page (T54).
 pulldown-cmark = { workspace = true, features = ["html"] }
+# Code in colour (`highlight.rs`), a grammar for each of the owner's languages.
+tree-sitter.workspace = true
+tree-sitter-highlight.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-swift.workspace = true
+tree-sitter-toml-ng.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-css.workspace = true
+tree-sitter-html.workspace = true
+tree-sitter-yaml.workspace = true
+tree-sitter-svelte-ng.workspace = true
 
 [dev-dependencies]
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.

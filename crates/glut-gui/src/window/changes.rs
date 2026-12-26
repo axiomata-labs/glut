@@ -43,7 +43,7 @@ const NOTE_CORNER: f32 = 12.;
 /// The width of the window's field for a word about a part, px.
 const NOTE_WIDTH: f32 = 520.;
 /// How much sooner a file's folder gives way than its name does.
-const FOLDER_SHRINK: f32 = 1000.;
+pub(super) const FOLDER_SHRINK: f32 = 1000.;
 /// The keys that go from file to file.
 const NEXT_KEYS: &str = "alt-right";
 const PREVIOUS_KEYS: &str = "alt-left";
@@ -63,7 +63,7 @@ fn counted((added, removed): (usize, usize), palette: &Palette) -> Div {
 }
 
 /// A file's name, and the folder it lies in.
-fn parted(path: &str) -> (String, String) {
+pub(super) fn parted(path: &str) -> (String, String) {
     let path = text::clean(path);
     match path.rsplit_once('/') {
         Some((folder, name)) => (name.to_owned(), folder.to_owned()),

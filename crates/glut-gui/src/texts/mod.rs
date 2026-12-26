@@ -737,6 +737,18 @@ glut::catalog! {
         usage_tool_calls: &'static str,
         /// Over the overview, where it hides the conversation and the owner writes a to-do: a question waits behind it.
         overview_asked: &'static str,
+        /// A file beside the conversation: the key that shows it, the one that hands it on, the lines that are meant.
+        file_show: &'static str,
+        file_in_editor: &'static str,
+        file_line: &'static str,
+        file_lines: &'static str,
+        file_empty: &'static str,
+        /// It went while it was open; and why one is not shown.
+        file_was: &'static str,
+        file_missing: &'static str,
+        file_outside: &'static str,
+        file_no_text: &'static str,
+        file_large: &'static str,
         /// Several sessions behind the window wait for the owner: `{n}` how many.
         behind_ask: &'static str,
         /// `/close` ended the session `{name}`.

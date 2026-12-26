@@ -13,6 +13,7 @@ use glut::lang::Lang;
 use glut_app::finder::{self, Corpus};
 use glut_app::notify::{self, Choice};
 use glut_app::prefs::{self, Prefs};
+use glut_app::reading::Spot;
 use glut_app::session;
 use glut_app::text::{Thinking, Tone};
 use glut_app::warm::{self, CacheMode};
@@ -517,7 +518,7 @@ impl GlutWindow {
             }
             "notify" => self.notify(rest),
             "panel" => {
-                let plan = look::now(cx).overview_tab == Tab::Plan;
+                let plan = self.overview_tab(cx) == Some(Tab::Plan);
                 if plan && self.overview_stands(cx) != Stands::Not {
                     self.fold_overview(true, cx);
                 } else {
@@ -1816,6 +1817,14 @@ impl GlutWindow {
         }
     }
 
+    /// A link of the session `of` was clicked: a file in its folders opens beside the conversation.
+    pub(crate) fn follow_link(&mut self, of: &str, address: &str, cx: &mut Context<Self>) {
+        match Spot::read(address) {
+            Some(spot) => self.open_file(of, spot.into(), cx),
+            None => self.ask_link(address, cx),
+        }
+    }
+
     /// A link the model wrote was clicked. What it says and where it leads are the model's words both: the owner sees
     /// the whole address before a page of it opens, and nothing else but a page of the web does.
     pub(crate) fn ask_link(&mut self, address: &str, cx: &mut Context<Self>) {
@@ -1825,8 +1834,7 @@ impl GlutWindow {
             .split_once("://")
             .map(|(scheme, _)| scheme.to_ascii_lowercase());
         if !matches!(scheme.as_deref(), Some("http" | "https")) {
-            let said = fill(t().link_not_web, &[("address", &shown)]);
-            self.say(said, Tone::Quiet);
+            panel::light(fill(t().link_not_web, &[("address", &shown)]), cx);
         } else if self.asking.is_none() && !self.quitting {
             self.ask_owner(Question::Link(address.trim().to_owned()));
         }

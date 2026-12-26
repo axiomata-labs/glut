@@ -26,7 +26,11 @@ const TOGGLE: &str = if cfg!(target_os = "macos") {
 };
 
 /// A window with room for both, whose session works in a folder of its own with `todos` in its `TODO.md`.
-fn opened<'a>(name: &str, todos: Option<&str>, cx: &'a mut TestAppContext) -> (Opened<'a>, Work) {
+pub(super) fn opened<'a>(
+    name: &str,
+    todos: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (Opened<'a>, Work) {
     let folder = scratch(&format!("overview-{name}"));
     let project = folder.join("project");
     std::fs::create_dir_all(&project).expect("a project");
@@ -47,12 +51,18 @@ fn opened<'a>(name: &str, todos: Option<&str>, cx: &'a mut TestAppContext) -> (O
 }
 
 /// The folder of a test, gone with it.
-struct Work {
+pub(super) struct Work {
     folder: PathBuf,
-    project: PathBuf,
+    pub(super) project: PathBuf,
 }
 
 impl Work {
+    pub(super) fn writes(&self, name: &str, text: &str) {
+        let at = self.project.join(name);
+        std::fs::create_dir_all(at.parent().expect("a folder")).expect("made");
+        written(&at, text);
+    }
+
     fn todos(&self) -> String {
         std::fs::read_to_string(self.project.join("TODO.md")).expect("a TODO.md")
     }
@@ -71,7 +81,7 @@ impl Opened<'_> {
         })
     }
 
-    fn strikes_keys(&mut self, keys: &str) {
+    pub(super) fn strikes_keys(&mut self, keys: &str) {
         self.visual.simulate_keystrokes(keys);
         self.visual.run_until_parked();
     }

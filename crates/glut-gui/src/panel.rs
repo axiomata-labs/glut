@@ -720,6 +720,11 @@ pub fn grave(says: impl Into<SharedString>, cx: &mut App) {
     show_toast(Toast::new(says, t().dismiss).grave(), cx);
 }
 
+/// Says over the window why nothing came of what the owner asked for.
+pub fn light(says: impl Into<SharedString>, cx: &mut App) {
+    show_toast(Toast::new(says, t().dismiss), cx);
+}
+
 /// How many sessions, in words ("12 sessions").
 fn counted(sessions: usize) -> String {
     glut_app::texts::t().sessions_count.of(sessions as u64)
@@ -834,6 +839,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_deleted_session_comes_back_by_undo_and_goes_with_its_hint(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("glut-gui-panel-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         let project = home.join("project");
         std::fs::create_dir_all(&project).expect("a scratch project");
@@ -893,6 +899,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_session_open_elsewhere_by_the_time_its_hint_goes_stays(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("glut-gui-open-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
         let project = home.real().expect("a real folder");
@@ -927,6 +934,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let home = std::env::temp_dir().join(format!("glut-gui-rows-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
         let project = home.real().expect("a real folder");
@@ -992,6 +1000,7 @@ mod tests {
 
     fn scratch_home(name: &str) -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!("glut-gui-{name}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
         home.real().expect("a real folder")

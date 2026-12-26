@@ -50,6 +50,15 @@ fn below(path: &str, folder: &Path) -> Option<String> {
     Some(if rest.is_empty() { "." } else { rest }.to_owned())
 }
 
+/// `said` as the file tools take a path: with `/` between its parts, and relative to `cwd` where it is a full path into
+/// it — also by the folder's real name.
+pub fn path(said: &str, cwd: &Path) -> String {
+    let said = paths::slashed(said).into_owned();
+    let is_full = paths::is_full(said.trim_start());
+    let inside = is_full.then(|| below(&said, cwd).or_else(|| below(&said, &cwd.real().ok()?)));
+    inside.flatten().unwrap_or(said)
+}
+
 /// `arguments` of a call to `tool` with a full path into `cwd` made relative to it — also by the folder's real name,
 /// which `pwd` tells a model where the run was started through a link. On Windows a path comes with `/` between its
 /// parts from here on, however the model wrote it: the one form every rule and guard judges.
@@ -61,17 +70,14 @@ pub fn arguments<'a>(tool: &str, arguments: &'a str, cwd: &Path) -> Cow<'a, str>
     let Ok(mut parsed) = serde_json::from_str::<Value>(arguments) else {
         return as_it_is;
     };
-    let Some(Value::String(path)) = parsed.get_mut(field) else {
+    let Some(Value::String(said)) = parsed.get_mut(field) else {
         return as_it_is;
     };
-    let said = paths::slashed(path).into_owned();
-    let is_full = paths::is_full(said.trim_start());
-    let inside = is_full.then(|| below(&said, cwd).or_else(|| below(&said, &cwd.real().ok()?)));
-    let meant = inside.flatten().unwrap_or(said);
-    if meant == *path {
+    let meant = path(said, cwd);
+    if meant == *said {
         return as_it_is;
     }
-    *path = meant;
+    *said = meant;
     Cow::Owned(parsed.to_string())
 }
 

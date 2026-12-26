@@ -209,6 +209,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   limit, the overview's Usage tab names it, and a message at a spent budget stays in the field. Where Glut ended a turn
   before the model was done — at the step limit, at the budget, or for a model that repeated itself — a line over the
   field says so, with *Go on*, or *Raise the limit* first; ⏎ in the empty field goes on too.
+- **A file beside the conversation, in the window**: click the path in a step, or a link of the model's that names a
+  file (`src/upload.rs:42`, `#L10-L20`), and it stands at the right with its line numbers and colours, at the lines that
+  are meant — for an edit, where it wrote. It follows what an agent or you change in it; Escape closes it again. A key
+  copies it, another opens it in your own editor at that line, as a double click on a line does. Only files in the
+  session's folders are shown, up to 2 MB, and nothing the system would start.
 
 ### Fixed
 
@@ -221,6 +226,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **A path stuck to an option is a path too**: `rg -f/etc/x` or `git diff -O../x` counted as a read in the project
   folder, and `grep -f.env x` got past a `Read(.env)` rule. Now they are asked about, or refused, as
   `--file=/etc/x` was.
+- **rust-analyzer starts from no toolchain a project brings along.** Under rustup, a `rust-toolchain.toml` that names a
+  folder decides which program runs in its place: Glut reads the file first, does not start the server then, and says
+  so where the model asks it.
 
 ### For hosts that build on the library
 
@@ -233,6 +241,7 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   link to another machine on Windows; `opened` does, for a folder the owner named. `is_remote`, `is_elsewhere`,
   `named_in`, `stays_here` and `leads_elsewhere` tell a path or a link to another machine (`\\server\share`) before
   anything touches it, `is_read_otherwise` a name Windows opens as another (`GIT~1`, `.git::…`).
+- `glut::inside::path` makes a full path into a run's folder relative, as a call's arguments are made.
 - `glut::repository` reads a repository's folders, and its small files (`small`), from git's own files.
 - What the systems do each in their own way has one place each: `ambient` (the owner's home and temporary folder), `own`
   (files and folders of the owner alone), `lock`, `group` (a command with all it started), `processes`, `wire` (the

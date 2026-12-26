@@ -150,6 +150,7 @@ impl GlutWindow {
             || escape && self.key_of_vim(key, window, cx)
             || self.key_of_find(key, window, cx)
             || self.key_of_aside(key, window, cx)
+            || self.key_of_file(key, window, cx)
         {
             return true;
         }

@@ -7,7 +7,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use glut_app::editing::{self, Back, Page};
-use glut_app::tr;
+use glut_app::{prefs, tr};
 
 use crate::texts::{fill, t};
 
@@ -189,6 +189,95 @@ fn start(mut command: Command, folder: &Path, alone: bool) -> std::io::Result<St
         .map(Started::Program)
 }
 
+/// Starts the editor of `template` on what its `words` name — in `terminal` where it has no window of its own —, working
+/// in `folder`. What the terminal is handed lies beside `page`.
+fn launch(
+    words: Option<(String, Vec<String>)>,
+    page: &mut Page,
+    home: &Path,
+    template: &str,
+    terminal: Option<&Terminal>,
+    folder: &Path,
+) -> Result<(Started, Option<Script>), String> {
+    let (program, args) = words.ok_or_else(|| tr!(editor_empty).to_string())?;
+    let name = editing::name(template);
+    let (command, script) = if editing::has_window(template) {
+        let mut command = Command::new(glut::ambient::program(&program));
+        command.args(&args);
+        (command, None)
+    } else {
+        let terminal = terminal.ok_or_else(|| fill(t().no_terminal, &[("name", &name)]))?;
+        let says = Script {
+            runs: page.beside("runs", "", false)?,
+            ended: page.beside("ended", "", false)?,
+        };
+        let path = std::env::var("PATH").unwrap_or_default();
+        let program = match glut::ambient::find_program(&program) {
+            Some(place) if cfg!(windows) => place.to_string_lossy().into_owned(),
+            // Said here: what looks for it in the terminal would look in the folder it works in, too.
+            None if cfg!(windows) => {
+                let reason = std::io::Error::from_raw_os_error(2);
+                return Err(tr!(editor_unstartable, program = name, reason = reason).to_string());
+            }
+            _ => program,
+        };
+        let words = std::iter::once(&program).chain(&args);
+        let script = script(words, &path, folder, &says);
+        let ending = if cfg!(windows) { "ps1" } else { "command" };
+        let script = page.beside(ending, &script, true)?;
+        (terminal.command(&script), Some(says))
+    };
+    // A folder that is gone meanwhile is no reason to have no editor.
+    let folder = if folder.is_dir() { folder } else { home };
+    let by_system = script.is_some() && terminal.is_some_and(|one| one.handed.is_none());
+    let started = start(command, folder, cfg!(windows) && by_system)
+        .map_err(|err| tr!(editor_unstartable, program = name, reason = err).to_string())?;
+    Ok((started, script))
+}
+
+/// A file of the owner's that was opened in their editor: what they do there is theirs, nothing of it comes back here.
+pub struct Opened {
+    started: Started,
+    script: Option<Script>,
+    /// What the terminal is handed lies beside it until the editor ended.
+    _page: Page,
+}
+
+impl Opened {
+    /// Opens `file` at `line` in the editor of `template` — in `terminal` where it has no window of its own —, working
+    /// in `folder`.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not.
+    pub fn start(
+        home: &Path,
+        (file, line): (&Path, usize),
+        template: &str,
+        terminal: Option<&Terminal>,
+        folder: &Path,
+    ) -> Result<Self, String> {
+        let mut page = Page::new(home, "")?;
+        let words = prefs::editor_command(template, file, line);
+        let (started, script) = launch(words, &mut page, home, template, terminal, folder)?;
+        Ok(Self {
+            started,
+            script,
+            _page: page,
+        })
+    }
+
+    /// Whether the editor ended, as far as it says so.
+    pub fn is_over(&mut self) -> bool {
+        let ended = self.started.ended();
+        let Some(script) = &self.script else {
+            return !matches!(ended, Ok(None));
+        };
+        let said = std::fs::metadata(&script.ended).map_or(true, |said| said.len() > 0);
+        said || script.died() || matches!(ended, Ok(Some(status)) if !status.success())
+    }
+}
+
 /// A message on its way through the owner's editor.
 pub struct Writing {
     page: Page,
@@ -245,46 +334,11 @@ impl Writing {
         folder: &Path,
     ) -> Result<Self, String> {
         let mut page = Page::new(home, text)?;
-        let (program, args) = page
-            .command(template)
-            .ok_or_else(|| tr!(editor_empty).to_string())?;
-        let name = editing::name(template);
-        let (command, script) = if editing::has_window(template) {
-            let mut command = Command::new(glut::ambient::program(&program));
-            command.args(&args);
-            (command, None)
-        } else {
-            let terminal = terminal.ok_or_else(|| fill(t().no_terminal, &[("name", &name)]))?;
-            let says = Script {
-                runs: page.beside("runs", "", false)?,
-                ended: page.beside("ended", "", false)?,
-            };
-            let path = std::env::var("PATH").unwrap_or_default();
-            let program = match glut::ambient::find_program(&program) {
-                Some(place) if cfg!(windows) => place.to_string_lossy().into_owned(),
-                // Said here: what looks for it in the terminal would look in the folder it works in, too.
-                None if cfg!(windows) => {
-                    let reason = std::io::Error::from_raw_os_error(2);
-                    return Err(
-                        tr!(editor_unstartable, program = name, reason = reason).to_string()
-                    );
-                }
-                _ => program,
-            };
-            let words = std::iter::once(&program).chain(&args);
-            let script = script(words, &path, folder, &says);
-            let ending = if cfg!(windows) { "ps1" } else { "command" };
-            let script = page.beside(ending, &script, true)?;
-            (terminal.command(&script), Some(says))
-        };
-        // A folder that is gone meanwhile is no reason to have no editor.
-        let folder = if folder.is_dir() { folder } else { home };
-        let by_system = script.is_some() && terminal.is_some_and(|one| one.handed.is_none());
-        let started = start(command, folder, cfg!(windows) && by_system)
-            .map_err(|err| tr!(editor_unstartable, program = name, reason = err).to_string())?;
+        let words = page.command(template);
+        let (started, script) = launch(words, &mut page, home, template, terminal, folder)?;
         Ok(Self {
             page,
-            name,
+            name: editing::name(template),
             template: template.to_owned(),
             started,
             began: Instant::now(),
@@ -479,6 +533,7 @@ pub mod tests {
     fn scratch(tag: &str) -> PathBuf {
         let home =
             std::env::temp_dir().join(format!("glut-gui-editors-{tag}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a folder");
         home
@@ -608,10 +663,14 @@ pub mod tests {
         // A program with a window of its own is waited for all the same.
         let windowed = "powershell -NoProfile -WindowStyle Hidden -Command \
                         \"Start-Sleep 1; Add-Content -LiteralPath '{file}' two\"";
+        // Its own quotes hold no path with one in it.
+        let plain = scratch("a console");
         let mut writing =
-            Writing::start(&home, "one\n", windowed, Some(console), &folder).expect("started");
+            Writing::start(&plain, "one\n", windowed, Some(console), &folder).expect("started");
         let back = over(&mut writing).expect("it ended well");
         assert_eq!(back.text.as_deref(), Some("one\ntwo"));
+        drop(writing);
+        std::fs::remove_dir_all(plain).ok();
 
         let fails = format!("\"{}\" {{file}}", editor(&home, "bad", "exit 3"));
         let mut writing =

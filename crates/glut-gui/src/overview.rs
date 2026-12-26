@@ -25,6 +25,7 @@ use schimmer::parts::{
 };
 
 pub use self::crew::{At, Crew, Mate, Said, about};
+use crate::file::OpenFile;
 use crate::live::Live;
 use crate::row::{ROW_GAP, ROW_PAD_Y, Row};
 use crate::steps::{BAR_ROOM, Drawing, agent_facts, asked, doing, tasks_title, verb_of};
@@ -123,6 +124,9 @@ pub struct Overview {
     /// The agent whose steps it shows, from the session's own down, and its call's id: a conversation gone back in may
     /// have another at that place.
     pub agent: Option<(Vec<Place>, String)>,
+    /// The file that stands in its place, and what reads one, the last that was asked for alone.
+    pub file: Option<OpenFile>,
+    pub reads: Option<Task<()>>,
     /// The long lists shown whole.
     pub whole: HashSet<&'static str>,
     /// How far each tab is scrolled, and the agent's steps.
@@ -163,6 +167,8 @@ impl Overview {
             called: false,
             session: String::new(),
             agent: None,
+            file: None,
+            reads: None,
             whole: HashSet::new(),
             scrolls: Default::default(),
             steps: ScrollHandle::new(),

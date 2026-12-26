@@ -21,6 +21,7 @@ use glut_app::text::{self, Tone};
 use glut_app::watch::{Aside, beside_the_call};
 use serde_json::Value;
 
+use crate::file::Named;
 use crate::pictures;
 use crate::texts::t;
 
@@ -97,6 +98,8 @@ pub struct Call {
     /// The texts it was called with that neither its row nor `asked` says: what a file is written with, what an edit
     /// changes. Shown where the search finds something in them.
     pub called: String,
+    /// The file of the session's it is about, to be read beside the conversation.
+    pub file: Option<Named>,
     /// The arguments as their event brought them, their head: how the call is known again in the conversation.
     sent: String,
     /// It renames a symbol across the project: a change, where the tool's other questions only read.
@@ -132,6 +135,7 @@ impl Call {
             asked: None,
             asked_cut: Cut::Whole,
             called: String::new(),
+            file: None,
             sent,
             renames: false,
             state: CallState::Running,
@@ -696,10 +700,22 @@ impl Talk {
         })
     }
 
-    /// A step of the subagent that runs beside the turns as `number`.
-    pub fn beside_did(&mut self, number: u64, event: &Event) {
+    /// A step of the subagent that runs beside the turns as `number`. `in_copy` it has a copy of the project of its own:
+    /// what its steps name is no file of the session's.
+    pub fn beside_did(&mut self, number: u64, in_copy: bool, event: &Event) {
         if let Some(inner) = self.beside(number).and_then(|call| call.inner.as_mut()) {
             inner.event(event);
+            if in_copy && matches!(event, Event::ToolCall { .. }) {
+                inner.names_no_file();
+            }
+        }
+    }
+
+    fn names_no_file(&mut self) {
+        for said in &mut self.said {
+            if let Said::Answer { calls, .. } = said {
+                calls.iter_mut().for_each(|call| call.file = None);
+            }
         }
     }
 
@@ -996,6 +1012,7 @@ impl Call {
     fn asks(&mut self, arguments: &str, cut: Cut) {
         let field = |key: &str| field_of(arguments, key).filter(|text| !text.trim().is_empty());
         self.asked_cut = cut;
+        self.file = Named::by(&self.name, arguments);
         self.renames = self.name == LSP && field("op").as_deref() == Some("rename");
         if self.renames {
             let part = |key: &str| one_line(&field(key).unwrap_or_default());
@@ -1258,6 +1275,23 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_step_names_its_file_but_for_one_in_a_copy_of_its_own() {
+        let mut talk = Talk::default();
+        talk.event(&call("c1", r#"{"path":"src/main.rs"}"#));
+        let named = |talk: &Talk| talk.calls().filter(|call| call.file.is_some()).count();
+        assert_eq!(named(&talk), 1);
+        for (number, in_copy) in [(1, false), (2, true)] {
+            let task = format!("t{number}");
+            talk.event(&Event::tool_call(1, &task, "task", r#"{"prompt":"x"}"#));
+            talk.runs_beside(&task, number);
+            talk.beside_did(number, in_copy, &call("s1", r#"{"path":"src/main.rs"}"#));
+            let inner = talk.beside(number).and_then(|call| call.inner.as_ref());
+            let inner = inner.expect("its own conversation");
+            assert_eq!(named(inner), usize::from(!in_copy), "{in_copy}");
+        }
     }
 
     #[test]

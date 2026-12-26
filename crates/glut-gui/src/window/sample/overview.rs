@@ -1,5 +1,5 @@
 //! The overview's samples: a page for each of its tabs, one that looks into an agent at work, and one where it is still
-//! empty — with a plan, a `TODO.md`, agents, judgements and turns of an invented session.
+//! empty, one with a file in its place — with a plan, a `TODO.md`, agents, judgements and turns of an invented session.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -8,8 +8,10 @@ use glut::permissions::settings::SandboxSettings;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker};
 use glut::{Access, Gate, Mode, Rule, RuleSet};
 use glut_app::plan::{Plan, State};
+use glut_app::reading::Spot;
 
 use super::*;
+use crate::file::{OpenFile, Read};
 use crate::overview::Tab;
 
 const PLAN: &str = "## Retry the upload\n\nA dropped connection and a refusal end the same way today. I tell them \
@@ -20,6 +22,48 @@ const TODOS: &str = "# Nordlicht\n\nWhat is to be done before 1.5.\n\n## Upload\
 drops\n  - [x] Tell a dropped connection from a refusal\n  - [ ] Test it with a server that drops twice and then \
 answers, once with a file of one part and once with one of many\n- [ ] Show how far an upload is\n- [x] One place for \
 the limits\n\n## Site\n\n- [ ] Dark colours for the charts\n- [x] The new logo\n";
+
+const CODE: &str = r#"//! Sends files to the server, one after the other.
+
+use std::path::Path;
+use std::time::Duration;
+
+use reqwest::Client;
+use tokio::time::sleep;
+
+/// How often a dropped connection is tried again.
+const RETRIES: u32 = 3;
+
+/// Sends the file at `path`; a refusal of the server's is final.
+///
+/// # Errors
+///
+/// The server refused, or the connection dropped more than [`RETRIES`] times.
+pub async fn upload(client: &Client, url: &str, path: &Path) -> Result<(), Error> {
+    let body = tokio::fs::read(path).await?;
+    let mut pause = Duration::from_millis(200);
+    for _ in 0..RETRIES {
+        match client.put(url).body(body.clone()).send().await {
+            Err(err) if err.is_connect() => sleep(pause).await,
+            done => return Ok(done?.error_for_status().map(drop)?),
+        }
+        pause *= 2;
+    }
+    Err(Error::Dropped { after: RETRIES })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_refusal_is_final() {
+        let server = Server::refusing(403).await;
+        let sent = upload(&Client::new(), &server.url(), Path::new("a.bin")).await;
+        assert!(sent.is_err(), "it was \"sent\" after {} calls", server.calls());
+    }
+}
+"#;
 
 /// Says "always" to every question.
 struct Always;
@@ -34,7 +78,7 @@ impl Asker for Always {
 fn tab(page: &str) -> Option<Tab> {
     match page.strip_prefix("overview-")? {
         "agent" => Some(Tab::Agents),
-        "empty" => Some(Tab::Plan),
+        "empty" | "file" => Some(Tab::Plan),
         name => Tab::kept_as(name),
     }
 }
@@ -74,6 +118,10 @@ pub fn prepare(live: &mut Live, page: &str, project: &Path) {
     if page != "overview-empty" {
         std::fs::write(project.join("TODO.md"), TODOS).ok();
     }
+    if page == "overview-file" {
+        std::fs::create_dir_all(project.join("src")).ok();
+        std::fs::write(project.join("src/upload.rs"), CODE).ok();
+    }
     let parts = live.parts_alone();
     parts.config.cwd = project.to_owned();
     parts.config.sandbox = Some(SandboxSettings::default());
@@ -102,6 +150,14 @@ pub fn pose(view: &mut GlutWindow, page: &str, cx: &mut Context<GlutWindow>) {
     view.show_overview(tab, cx);
     // How wide the window is it learns only as it is drawn: a narrow one shows it in the conversation's place.
     view.overview.called = true;
+    if page == "overview-file"
+        && let Stage::Talking(live) = &view.stage
+        && let Some(spot) = Spot::read("src/upload.rs:19-26")
+    {
+        let folders = live.parts.tools.folders();
+        let read = Read::new(spot.into(), &live.parts.config.cwd, folders);
+        view.overview.file = read.ok().map(|read| OpenFile::new(read, true));
+    }
     if page == "overview-agent"
         && let Stage::Talking(live) = &view.stage
         && let Some((path, _)) = live.talk.agents().into_iter().next()

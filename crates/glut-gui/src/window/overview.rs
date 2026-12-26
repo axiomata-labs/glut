@@ -15,7 +15,7 @@ use schimmer::parts::{Dialog, Key};
 use schimmer::shell::{Ground, SLAB_PADDING, Slab, text_scale};
 
 use super::commands::Question;
-use super::{DETAILS_MIN, GAPS, GlutWindow, PAGE_MIN, PageKind, RAIL, Stage};
+use super::{DETAILS_MIN, GAPS, GlutWindow, PAGE_MIN, PageKind, RAIL, SIDES, Stage};
 use crate::look;
 use crate::overview::{Crew, Overview, Sheet, Tab};
 use crate::scroll::scrolled_by;
@@ -25,12 +25,14 @@ use crate::texts::{fill, t};
 /// How wide it stands beside the conversation, px in words of the look's own size: its tabs in one line, in every
 /// language.
 pub(super) const OVERVIEW_WIDTH: f32 = 460.;
+/// The widest a file stands in its place, px in words of the look's own size.
+const FILE_WIDTH: f32 = 820.;
 /// How wide the tab is that folds a slab, at the edge of the next one, px in words of the look's own size; and how far
 /// words stand clear of it.
 const FOLD_TAB: f32 = 16.;
 const FOLD_CLEAR: f32 = 6.;
 /// How often the to-dos' file is looked at while they are to be seen: an editor or the agent changes it too.
-const TODOS_EVERY: Duration = Duration::from_secs(2);
+pub(super) const TODOS_EVERY: Duration = Duration::from_secs(2);
 
 /// Where the overview stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,17 +74,24 @@ impl GlutWindow {
 
     /// Whether the task list stands in it: then it need not stand over the field too.
     pub(super) fn shows_tasks(&self, cx: &App) -> bool {
-        self.overview_stands(cx) == Stands::Beside && look::now(cx).overview_tab == Tab::Plan
+        self.overview_stands(cx) == Stands::Beside && self.overview_tab(cx) == Some(Tab::Plan)
     }
 
     /// Whether the agents are in sight: then nothing needs to say over the field how many work.
     pub(super) fn shows_agents(&self, cx: &App) -> bool {
-        self.overview_stands(cx) != Stands::Not && look::now(cx).overview_tab == Tab::Agents
+        self.overview_stands(cx) != Stands::Not && self.overview_tab(cx) == Some(Tab::Agents)
+    }
+
+    /// The tab that shows where it stands; none while a file has its place.
+    pub(super) fn overview_tab(&self, cx: &App) -> Option<Tab> {
+        let shows = self.overview.file.is_none();
+        shows.then(|| look::now(cx).overview_tab)
     }
 
     /// Whether it wants room beside the conversation; what an open question is about goes before it.
     pub(super) fn wants_overview(&self, cx: &App) -> bool {
-        self.has_overview() && !self.detailed() && !look::now(cx).overview_folded
+        let folded = look::now(cx).overview_folded && self.overview.file.is_none();
+        self.has_overview() && !self.detailed() && !folded
     }
 
     pub(super) fn overview_stands(&self, cx: &App) -> Stands {
@@ -156,7 +165,10 @@ impl GlutWindow {
             self.overview_clock = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(TODOS_EVERY).await;
-                    let goes_on = this.update(cx, |view, cx| view.look_at_todos(cx));
+                    let goes_on = this.update(cx, |view, cx| {
+                        view.look_at_file(cx);
+                        view.look_at_todos(cx)
+                    });
                     if !goes_on.unwrap_or_default() {
                         break;
                     }
@@ -270,14 +282,8 @@ impl GlutWindow {
         } else {
             None
         };
-        let (reading, interface) = (look::reading_scale(cx), text_scale(cx));
-        let least = DETAILS_MIN * reading;
-        // What the page leaves it, in a window that just holds both.
-        let left = f32::from(window.viewport_size().width)
-            - RAIL * interface
-            - 2. * GAPS
-            - PAGE_MIN * reading.max(interface);
-        let width = (OVERVIEW_WIDTH * reading).min(left).max(least);
+        let least = DETAILS_MIN * look::reading_scale(cx);
+        let width = self.overview_width(window, cx).max(least);
         let view = cx.entity().downgrade();
         Some(
             Slab::new(
@@ -297,11 +303,38 @@ impl GlutWindow {
         )
     }
 
+    /// How wide it stands, px: a file is given up to half of what there is beside the panel, for its lines are long.
+    fn overview_width(&self, window: &Window, cx: &App) -> f32 {
+        let (reading, interface) = (look::reading_scale(cx), text_scale(cx));
+        let all = f32::from(window.viewport_size().width);
+        let usual = OVERVIEW_WIDTH * reading;
+        // What the page leaves it, in a window that just holds both.
+        let left = all - RAIL * interface - 2. * GAPS - PAGE_MIN * reading.max(interface);
+        if self.overview.file.is_none() || self.is_split() {
+            return usual.min(left);
+        }
+        let panel = if self.panel_folded(cx) {
+            RAIL * interface + GAPS
+        } else {
+            SIDES * interface
+        };
+        let half = (all - panel) / 2.;
+        half.min(FILE_WIDTH * reading).max(usual).min(left)
+    }
+
+    /// How far what stands in it is clear of the tab at its edge, px.
+    pub(super) fn overview_inset(cx: &App) -> f32 {
+        (FOLD_TAB * text_scale(cx) + FOLD_CLEAR - SLAB_PADDING).max(0.)
+    }
+
     /// Its content, which in a narrow window `covers` the conversation; none before the session is there.
     fn overview_sheet(&self, covers: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Stage::Talking(live) = &self.stage else {
             return None;
         };
+        if let Some(open) = &self.overview.file {
+            return Some(self.file_sheet(open, covers, cx));
+        }
         let tab = look::now(cx).overview_tab;
         let crew = if tab == Tab::Agents {
             self.crew(cx)
@@ -320,7 +353,7 @@ impl GlutWindow {
             said: &self.said,
             tab,
             covers,
-            inset: (FOLD_TAB * text_scale(cx) + FOLD_CLEAR - SLAB_PADDING).max(0.),
+            inset: Self::overview_inset(cx),
         };
         let content = sheet.draw(cx);
         Some(look::reading(content, cx).into_any_element())
@@ -358,7 +391,7 @@ impl GlutWindow {
         }
         let stands = self.page == PageKind::Conversation
             && self.overview_stands(cx) != Stands::Not
-            && look::now(cx).overview_tab == tab;
+            && self.overview_tab(cx) == Some(tab);
         if !stands {
             return self.show_overview(tab, cx);
         }
@@ -376,6 +409,7 @@ impl GlutWindow {
     /// Opens it at `tab`.
     pub(super) fn show_overview(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.turn_to(PageKind::Conversation, cx);
+        self.overview.file = None;
         look::set_overview(look::now(cx).overview_folded, tab, cx);
         self.fold_overview(false, cx);
     }
@@ -393,6 +427,7 @@ impl GlutWindow {
         if !folded {
             self.read_overview(cx);
         } else {
+            self.overview.file = None;
             self.in_window(cx, move |view, window, cx| {
                 // What had the keys went with it.
                 if over || view.overview.focus.contains_focused(window, cx) {
@@ -660,6 +695,14 @@ impl GlutWindow {
         self.overview.from_message = false;
         let tab = look::now(cx).overview_tab;
         let own = self.overview.focus.is_focused(window) || self.focus.is_focused(window);
+        if let Some(open) = &self.overview.file {
+            match key.key.as_str() {
+                "escape" => self.close_file(cx),
+                way if own && open.scrolled_by(way) => cx.notify(),
+                _ => return false,
+            }
+            return true;
+        }
         match key.key.as_str() {
             "escape" if writes && !self.overview.item.read(cx).value().is_empty() => {
                 self.overview
