@@ -6563,23 +6563,19 @@ mod tests {
         let dir = journal_dir("lost");
         let config = journaled(&dir, "run-lost");
         let mut slow = Script::new(vec![Ok(calls(&[("c1", "echo", r#"{"text":"one"}"#)]))]);
-        // Each model call takes 400 ms: the first step (and its tool) is done by 600 ms with room to spare under a
-        // loaded machine, the second call still under way then.
+        // Long enough for the watch below to find the second call under way.
         slow.delay = Duration::from_millis(400);
+        let second_call = async {
+            while slow.seen.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (tools, cancel, mut events) = (toolbox(), Cancel::new(), Vec::new());
         // The process "dies" during the second model call: the future is dropped, nothing ends the run.
-        let lost = tokio::time::timeout(
-            Duration::from_millis(600),
-            run(
-                &config,
-                &slow,
-                &toolbox(),
-                "go",
-                &mut Vec::new(),
-                &Cancel::new(),
-            ),
-        )
-        .await;
-        assert!(lost.is_err());
+        tokio::select! {
+            _ = run(&config, &slow, &tools, "go", &mut events, &cancel) => panic!("it was not lost"),
+            () = second_call => {}
+        }
         assert_eq!(crate::journal::list(&dir).len(), 1);
 
         let model = Script::new(vec![Ok(text("Done."))]);

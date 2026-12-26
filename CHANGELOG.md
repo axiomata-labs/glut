@@ -212,8 +212,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **A file beside the conversation, in the window**: click the path in a step, or a link of the model's that names a
   file (`src/upload.rs:42`, `#L10-L20`), and it stands at the right with its line numbers and colours, at the lines that
   are meant — for an edit, where it wrote. It follows what an agent or you change in it; Escape closes it again. A key
-  copies it, another opens it in your own editor at that line, as a double click on a line does. Only files in the
-  session's folders are shown, up to 2 MB, and nothing the system would start.
+  copies it, another opens it in your own editor at the line you are at, as ⏎ on a line does; ⌘F searches in it. A file
+  an answer names in code (`src/upload.rs`) is there to click too. Only files in the session's folders are shown, up to
+  2 MB, and nothing the system would start.
+- **Pictures large in the window**: a click on one fills the window with it; ← and → go through all of the session, and
+  it zooms in, out, and to its own size.
 - **Page through the pictures in the terminal**: where one is shown large (a click on it, or ⏎ while reading), ← and →
   go to the one before and the next, and the frame says which of how many it is.
 
