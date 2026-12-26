@@ -231,6 +231,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **The first `npm install` on a fresh machine goes on Linux too.** Commands write the package caches, but no command
+  could make one that was not there yet. Glut makes the empty folder for the package managers you have.
 - **An edit over several lines finds its place in a file with Windows' line ends** (`\r\n`), where it never did, and
   neither an edit nor a file written anew changes how the lines of a file end.
 - **A subagent's, a helper's or an arena's copy has the line ends of your folder.** Where git turns them for you

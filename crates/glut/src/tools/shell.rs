@@ -497,6 +497,10 @@ impl Session {
                     &settings.deny_read,
                 );
                 policy.local_binding = settings.allow_local_binding;
+                if !cfg!(target_os = "macos") {
+                    let has = |program: &str| ambient::find_program(program).is_some();
+                    crate::sandbox::places::make_caches(&home, has);
+                }
                 // Before its first command, which says it again: the owner's profile may run sooner.
                 programs::commands_write(policy.writable.iter().chain([&root]));
                 Some(policy)

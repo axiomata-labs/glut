@@ -120,6 +120,43 @@ pub(crate) fn always(home: Option<&Path>) -> Vec<PathBuf> {
     temporary.chain(caches).flatten().collect()
 }
 
+/// The caches package managers fill, each with the programs whose it is.
+const CACHES: &[(&str, &[&str])] = if cfg!(windows) {
+    &[
+        (".cargo/registry", &["cargo"]),
+        (".cargo/git", &["cargo"]),
+        ("AppData/Local/npm-cache", &["npm"]),
+        ("AppData/Local/pip/Cache", &["python", "py"]),
+        ("AppData/Local/uv/cache", &["uv"]),
+        ("AppData/Local/Yarn/Cache", &["yarn"]),
+        ("AppData/Local/pnpm-cache", &["pnpm"]),
+        ("AppData/Local/pnpm/store", &["pnpm"]),
+        ("AppData/Local/go-build", &["go"]),
+    ]
+} else {
+    &[
+        (".cargo/registry", &["cargo"]),
+        (".cargo/git", &["cargo"]),
+        (".npm", &["npm"]),
+        (".cache", &["python3", "uv", "yarn", "pnpm", "go"]),
+    ]
+};
+
+/// Makes the caches below `home` that the package managers here (`has`) have not filled yet: a sandbox that takes a list
+/// of places opens only what is there, and no command makes a folder in the home folder — the first `npm install` would
+/// fail. (On macOS the rules go by the path alone.)
+pub(crate) fn make_caches(home: &Path, has: impl Fn(&str) -> bool) {
+    for (cache, programs) in CACHES {
+        let Ok(place) = opened(&home.join(cache), home) else {
+            continue;
+        };
+        if place.look().is_none() && programs.iter().any(|program| has(program)) {
+            // One that cannot be made is none, as before.
+            let _ = std::fs::create_dir_all(place);
+        }
+    }
+}
+
 /// The places commands would write but for a link on the way, to tell the owner of: the temporary folder, the package
 /// caches below `home`, and `extra`, the owner's `sandbox.allowWrite`.
 pub fn left_out(home: &Path, extra: &[PathBuf]) -> Vec<LeftOut> {
@@ -170,6 +207,27 @@ mod tests {
                 .to_string()
                 .ends_with("leads nowhere")
         );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_cache_no_build_has_filled_yet_is_made_for_the_programs_there_are() {
+        let home = temp("places-caches");
+        let elsewhere = home.join("Documents");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(home.join(".cargo")).unwrap();
+        link(&elsewhere, home.join(".cargo/git")).unwrap();
+        make_caches(&home, |program| program == "cargo");
+        assert!(home.join(".cargo/registry").is_dir());
+        let [npm, uv] = if cfg!(windows) {
+            ["AppData/Local/npm-cache", "AppData/Local/uv/cache"]
+        } else {
+            [".npm", ".cache"]
+        };
+        assert!(!home.join(npm).exists() && !home.join(uv).exists());
+        make_caches(&home, |program| program == "npm");
+        assert!(home.join(npm).is_dir() && !home.join(uv).exists());
+        assert!(home.join(".cargo/git").is_symlink());
         std::fs::remove_dir_all(home).unwrap();
     }
 

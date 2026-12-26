@@ -179,7 +179,8 @@ Every shell command, hook, background job and language server Glut starts goes t
 What a sandboxed command may do, on every system:
 
 **Write** only in the working folder (and folders you added beside it), the temporary folders, the package caches
-(`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. Within those:
+(`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. On Linux and Windows, where a sandbox
+opens only what is there, Glut makes the empty cache of a package manager you have before the first command. Within those:
 
 - **A link opens nothing.** Where one of those places, or one you named in `sandbox.allowWrite`, is a link or has one on
   its way, commands do not write there, and Glut says so as the session begins: a command could have put it in the
