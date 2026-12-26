@@ -520,14 +520,8 @@ impl Session {
                     &settings.deny_read,
                 );
                 policy.local_binding = settings.allow_local_binding;
-                // Whoever moved Go's folder wants none in their home.
-                let mut names = options.ambient.iter().map(|(name, _)| name);
-                let moved = names
-                    .any(|name| ambient::is(name, "GOPATH") || ambient::is(name, "GOMODCACHE"));
-                let has = |program: &str| {
-                    !(program == "go" && moved) && programs::find(program, &root).is_some()
-                };
-                crate::sandbox::places::make_caches(&home, has);
+                let has = |program: &str| programs::find(program, &root).is_some();
+                crate::sandbox::places::make_caches(&home, &env, has);
                 // Before its first command, which says it again: the owner's profile may run sooner.
                 programs::commands_write(policy.writable.iter().chain([&root]));
                 Some(policy)

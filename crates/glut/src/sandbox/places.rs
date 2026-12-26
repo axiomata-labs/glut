@@ -5,9 +5,11 @@
 //! junction is a link too, and none is told for the system's own.
 
 use super::{HOME_WRITABLE, HOME_WRITABLE_FILES};
+use std::ffi::OsString;
 use std::fmt::{Display, Formatter};
 use std::path::{Component, Path, PathBuf};
 
+use crate::ambient;
 use crate::paths::{self, Real as _};
 
 /// A place commands do not write, for the link on its way.
@@ -158,8 +160,11 @@ const CACHES: &[(&str, &[&str])] = if cfg!(windows) {
 /// Makes the caches below `home` that the package managers here (`has`) have not filled yet: a sandbox that takes a list
 /// of places opens only what is there, and no command makes a folder in the home folder — the first `npm install` would
 /// fail.
-pub(crate) fn make_caches(home: &Path, has: impl Fn(&str) -> bool) {
-    for (cache, programs) in CACHES {
+pub(crate) fn make_caches(home: &Path, env: &[(OsString, OsString)], has: impl Fn(&str) -> bool) {
+    for (cache, programs) in CACHES
+        .iter()
+        .filter(|(cache, _)| !is_moved(cache, home, env))
+    {
         let Ok(place) = opened(&home.join(cache), home) else {
             continue;
         };
@@ -167,6 +172,22 @@ pub(crate) fn make_caches(home: &Path, has: impl Fn(&str) -> bool) {
             // One that cannot be made is none, as before.
             let _ = std::fs::create_dir_all(place);
         }
+    }
+}
+
+/// Whether the owner's `env` has what `cache` is for somewhere else: who moved it wants none in their home.
+fn is_moved(cache: &str, home: &Path, env: &[(OsString, OsString)]) -> bool {
+    let said = |name: &str| {
+        let said = env.iter().find(|(key, _)| ambient::is(key, name));
+        said.map(|(_, place)| Path::new(place))
+            .filter(|place| !place.as_os_str().is_empty())
+    };
+    let gos = || said("GOPATH").is_some_and(|place| place != home.join("go"));
+    match cache {
+        "go/pkg/mod" => said("GOMODCACHE").is_some() || gos(),
+        "go/pkg/sumdb" => gos(),
+        super::dotnet::PACKAGES_PLACE => said("NUGET_PACKAGES").is_some(),
+        _ => false,
     }
 }
 
@@ -230,11 +251,11 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::create_dir_all(home.join("go/pkg")).unwrap();
         link(&elsewhere, home.join("go/pkg/sumdb")).unwrap();
-        make_caches(&home, |program| program == "go");
+        make_caches(&home, &[], |program| program == "go");
         assert!(home.join("go/pkg/mod").is_dir());
         assert!(home.join("go/pkg/sumdb").is_symlink());
         assert!(!home.join(".nuget").exists() && !home.join("go/bin").exists());
-        make_caches(&home, |program| program == "dotnet");
+        make_caches(&home, &[], |program| program == "dotnet");
         assert!(home.join(".nuget/packages").is_dir());
         let npm = home.join(if cfg!(windows) {
             "AppData/Local/npm-cache"
@@ -242,9 +263,30 @@ mod tests {
             ".npm"
         });
         assert!(!npm.exists());
-        make_caches(&home, |program| program == "npm");
+        make_caches(&home, &[], |program| program == "npm");
         // On macOS npm makes its own: it lies in the home folder itself, where the rules let it.
         assert_eq!(npm.is_dir(), !cfg!(target_os = "macos"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_cache_the_owner_moved_is_not_made_in_the_home_folder() {
+        let home = temp("places-moved");
+        std::fs::create_dir_all(&home).unwrap();
+        let made = |name: &str, place: &Path| {
+            let _ = std::fs::remove_dir_all(home.join("go"));
+            make_caches(&home, &[(name.into(), place.into())], |program| {
+                program == "go"
+            });
+            ["go/pkg/mod", "go/pkg/sumdb"].map(|cache| home.join(cache).is_dir())
+        };
+        assert_eq!(made("GOPATH", &home.join("work/go")), [false, false]);
+        assert_eq!(made("GOMODCACHE", &home.join("modules")), [false, true]);
+        // Said, but where it lies anyway.
+        assert_eq!(made("GOPATH", &home.join("go")), [true, true]);
+        let packages = [("NUGET_PACKAGES".into(), home.join("feeds").into())];
+        make_caches(&home, &packages, |program| program == "dotnet");
+        assert!(!home.join(".nuget").exists());
         std::fs::remove_dir_all(home).unwrap();
     }
 

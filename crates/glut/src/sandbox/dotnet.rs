@@ -3,13 +3,14 @@
 //! An SDK that runs for a user for the first time notes that in `~/.dotnet`, `dotnet new` keeps what it knows of its
 //! templates in `~/.templateengine`, and refused either, it ends. Neither is opened: `~/.dotnet` holds programs that
 //! lie on the `PATH`. So the commands of a session get a folder of their own for all that (`DOTNET_CLI_HOME`), made
-//! with the first and gone with the session; NuGet's packages stay where they always are, for every project.
+//! with the first and gone with the session; NuGet's packages stay where they always are, for every project. On Linux
+//! .NET 11 keeps the locks its processes share in the user's runtime folder, else in `~/.dotnet`: that one is the
+//! session's too, for every program. Nothing of the owner's is lost with it — sockets, which no command may open.
 
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::places;
 use crate::paths::Real as _;
 use crate::{ambient, own};
 
@@ -22,6 +23,9 @@ const PACKAGES: &str = "NUGET_PACKAGES";
 /// The packages' own place below the home folder, a cache commands write.
 pub(super) const PACKAGES_PLACE: &str = ".nuget/packages";
 
+/// The user's folder for what ends with their session, on Linux.
+const RUNTIME: &str = "XDG_RUNTIME_DIR";
+
 /// What a `dotnet` that is new somewhere does unasked and no command may do for the owner: greet them, change their
 /// `PATH`, make a certificate, and tell its maker of its use before they read that it does.
 const FLAGS: [(&str, &str); 4] = [
@@ -31,7 +35,8 @@ const FLAGS: [(&str, &str); 4] = [
     ("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0"),
 ];
 
-/// A session's own folder for .NET, removed when dropped.
+/// A session's own folder for .NET, removed when dropped. Other sessions' commands write there too, as in all of the
+/// temporary folder: only commands in the sandbox are told of it, and Glut reads nothing there.
 #[derive(Debug)]
 pub(crate) struct DotnetHome(PathBuf);
 
@@ -45,6 +50,7 @@ impl DotnetHome {
     pub(crate) fn make(scratch: &Path, home: &Path) -> io::Result<Self> {
         let made = scratch.join("dotnet");
         own::make_dir_all(&made.join(".nuget"))?;
+        own::make_dir_all(&made.join("runtime"))?;
         #[cfg(unix)]
         lead_to_settings(&home.join(".nuget"), &made.join(".nuget"));
         #[cfg(windows)]
@@ -89,13 +95,21 @@ pub(crate) fn environment(
     let is_said = |name: &str| env.iter().any(|(key, _)| ambient::is(key, name));
     let mut told: Vec<(OsString, OsString)> =
         FLAGS.map(|(name, on)| (name.into(), on.into())).into();
-    let Some(DotnetHome(own)) = own.filter(|_| !is_said(HOME)) else {
+    let Some(DotnetHome(own)) = own else {
         return told;
     };
+    if cfg!(target_os = "linux") {
+        told.push((RUNTIME.into(), own.join("runtime").into()));
+    }
+    if is_said(HOME) {
+        return told;
+    }
     told.push((HOME.into(), own.into()));
-    // Not told, NuGet would keep them in that folder too, and fetch each one anew in every session.
-    let packages = home.and_then(|home| places::opened(&home.join(PACKAGES_PLACE), home).ok());
-    if let Some(packages) = packages.filter(|place| place.is_dir() && !is_said(PACKAGES)) {
+    // Not told, NuGet would keep them in that folder too, and fetch each one anew in every session. Behind a link of
+    // the owner's as well: what lies there is found, and whether a command may add to it the sandbox says.
+    let packages = home.map(|home| home.join(PACKAGES_PLACE));
+    let is_there = |place: &PathBuf| place.look().is_some_and(|meta| meta.is_dir());
+    if let Some(packages) = packages.filter(|place| is_there(place) && !is_said(PACKAGES)) {
         told.push((PACKAGES.into(), packages.into()));
     }
     told
@@ -115,7 +129,8 @@ mod tests {
     #[test]
     fn a_session_has_a_folder_for_dotnet_and_the_packages_stay_the_owners() {
         let top = temp("dotnet");
-        let (home, scratch) = (top.join("home"), top.join("glut-shell-test-dotnet"));
+        let scratch = top.join(format!("glut-shell-test-home-{}", std::process::id()));
+        let home = top.join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&scratch).unwrap();
         let own = DotnetHome::make(&scratch, &home).unwrap();
@@ -125,7 +140,10 @@ mod tests {
         let told = environment(Some(&own), Some(&home), &[]);
         assert_eq!(value(&told, HOME), Some(place.clone()));
         assert_eq!(value(&told, PACKAGES), None);
-        std::fs::create_dir_all(home.join(PACKAGES_PLACE)).unwrap();
+        // Where they lie behind a link of the owner's, too.
+        std::fs::create_dir_all(top.join("feeds")).unwrap();
+        std::fs::create_dir_all(home.join(".nuget")).unwrap();
+        own::link(top.join("feeds"), home.join(PACKAGES_PLACE)).unwrap();
         let told = environment(Some(&own), Some(&home), &[]);
         assert_eq!(value(&told, PACKAGES), Some(home.join(PACKAGES_PLACE)));
         // What the owner says of either stands.
@@ -135,7 +153,13 @@ mod tests {
         assert_eq!(value(&told, HOME), Some(place.clone()));
         let theirs = [(HOME.into(), "elsewhere".into())];
         let told = environment(Some(&own), Some(&home), &theirs);
-        assert_eq!(told.len(), FLAGS.len());
+        assert_eq!(value(&told, HOME), None);
+        // The owner's own is there on Linux, and no command writes in it.
+        let theirs = [(RUNTIME.into(), "/run/user/1000".into())];
+        let told = environment(Some(&own), Some(&home), &theirs);
+        let runtime = cfg!(target_os = "linux").then(|| place.join("runtime"));
+        assert_eq!(value(&told, RUNTIME), runtime);
+        assert!(own::is_closed(place.join("runtime")));
         assert_eq!(environment(None, Some(&home), &[]).len(), FLAGS.len());
         drop(own);
         assert!(!place.exists());

@@ -37,6 +37,10 @@ const NEEDED: &[&str] = if cfg!(windows) {
 /// there before it looks anywhere else, so a `node.cmd` in a project would run in the place of the user's own.
 pub const NOT_FROM_HERE: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
 
+/// Where the user moved what a tool keeps in their home folder, beside what `axiomata-files` knows: a tool that is not
+/// told looks where nothing is.
+const MOVED: [&str; 3] = ["GOMODCACHE", "NUGET_PACKAGES", "DOTNET_CLI_HOME"];
+
 /// The user's home folder, as the environment names it.
 pub fn home() -> Option<PathBuf> {
     std::env::var_os(HOME)
@@ -126,12 +130,17 @@ pub fn is(key: &OsStr, name: &str) -> bool {
 
 /// What of the environment `ambient` a command, a server or a tool gets: no key of Glut's or the owner's.
 pub(crate) fn for_tools(ambient: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let moved = ambient
+        .iter()
+        .filter(|(key, _)| MOVED.iter().any(|name| is(key, name)));
+    let moved: Vec<_> = moved.cloned().collect();
     let search: Vec<PathBuf> = ambient
         .iter()
         .find(|(key, _)| is(key, "PATH"))
         .map(|(_, value)| std::env::split_paths(value).collect())
         .unwrap_or_default();
     let mut env = axiomata_files::toolenv::tool_env_from(ambient, &search);
+    env.extend(moved);
     if cfg!(windows) {
         let (name, on) = NOT_FROM_HERE;
         env.retain(|(key, _)| !is(key, name));
@@ -219,6 +228,14 @@ mod tests {
             cfg!(windows)
         );
         assert!(told.len() < 2);
+        let moved = [("NUGET_PACKAGES", "feeds"), ("NUGET_API_KEY", "secret")];
+        let told = for_tools(
+            moved
+                .map(|(name, value)| (name.into(), value.into()))
+                .into(),
+        );
+        let has = |name: &str| told.iter().any(|(key, _)| is(key, name));
+        assert!(has("NUGET_PACKAGES") && !has("NUGET_API_KEY"));
         assert!(home().is_some_and(|home| home.is_absolute()));
         assert!(!is(OsStr::new("PATHS"), "PATH"));
         assert_eq!(is(OsStr::new("Path"), "PATH"), cfg!(windows));

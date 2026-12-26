@@ -378,7 +378,7 @@ impl Confined {
 }
 
 /// The variables that send a command's temporary files and the package managers' caches below a confined home.
-const CONFINED_PLACES: [(&str, &str); 20] = [
+const CONFINED_PLACES: [(&str, &str); 21] = [
     ("TMPDIR", "tmp"),
     ("TMP", "tmp"),
     ("TEMP", "tmp"),
@@ -396,6 +396,7 @@ const CONFINED_PLACES: [(&str, &str); 20] = [
     ("GOMODCACHE", "go-mod"),
     ("GOPATH", "go"),
     ("DOTNET_CLI_HOME", "dotnet"),
+    ("XDG_RUNTIME_DIR", "runtime"),
     ("NUGET_PACKAGES", "nuget"),
     ("NUGET_HTTP_CACHE_PATH", "nuget-http"),
     ("SCCACHE_DIR", "sccache"),

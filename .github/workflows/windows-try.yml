@@ -6,7 +6,13 @@ name: Windows try
 on:
   push:
     branches: [windows]
-    paths: ["crates/glut-tui/tests/windows_sandbox.rs", "crates/glut/src/programs.rs", "crates/glut-tui/tests/packages.rs", ".github/workflows/windows-try.yml"]
+    paths:
+      - crates/glut-tui/tests/windows_sandbox.rs
+      - crates/glut-tui/tests/packages.rs
+      - crates/glut/src/programs.rs
+      - crates/glut/src/sandbox/dotnet.rs
+      - crates/glut/src/sandbox/places.rs
+      - .github/workflows/windows-try.yml
 
 permissions:
   contents: read
