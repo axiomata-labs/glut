@@ -115,12 +115,19 @@ impl Drop for Variables {
 pub(super) struct Started {
     program: OwnedHandle,
     /// Where it was started in an environment, what holds all it started: closed, it ends them.
-    _job: Option<OwnedHandle>,
+    job: Option<OwnedHandle>,
 }
 
 impl Started {
     pub(super) fn program(&self) -> &OwnedHandle {
         &self.program
+    }
+
+    /// Ends all the program started, where it ran in an environment, and waits until none of it is left.
+    pub(super) fn end_the_rest(&self) {
+        if let Some(job) = &self.job {
+            group::end_job(job);
+        }
     }
 }
 
@@ -222,7 +229,7 @@ fn begin(
         // SAFETY: the handle is open and may end the program.
         unsafe { TerminateProcess(program.as_raw_handle(), 1) };
     })?;
-    Ok(Started { program, _job: job })
+    Ok(Started { program, job })
 }
 
 /// Waits until the program has ended, and says how.

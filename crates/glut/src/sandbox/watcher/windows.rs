@@ -9,9 +9,9 @@ use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -26,6 +26,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{Answer, MOST_NEW_FOLDERS, Refusals, Rules};
+use crate::group::Group;
 use crate::paths::Real as _;
 use crate::win::owned;
 
@@ -35,12 +36,17 @@ const MOST_TOPS: usize = 63;
 const KEPT: usize = 64 * 1024;
 /// How long until something refused that could not be moved, open as it was in the command, is tried again.
 const AGAIN: Duration = Duration::from_millis(50);
+/// How long a command may hold open what is refused, and so keep it where the owner's programs find it. A virus scanner
+/// has let go of a new file by then.
+const HELD: Duration = Duration::from_secs(3);
 
 /// A watch over a command's folders, until it is stopped.
 #[derive(Debug)]
 pub struct Watcher {
     /// Set when the watch is to end.
     end: Arc<OwnedHandle>,
+    /// The command, once it runs.
+    command: Arc<OnceLock<Group>>,
     thread: Option<JoinHandle<Vec<String>>>,
 }
 
@@ -56,9 +62,12 @@ impl Watcher {
             }
         }
         let end = Arc::new(event().ok()?);
+        let command = Arc::default();
         let mut watch = Watch {
+            command: Arc::clone(&command),
             blind: tops.len().saturating_sub(MOST_TOPS),
             dropped: false,
+            ended: false,
             stuck: Vec::new(),
             refusals: Refusals::new(rules, quarantine),
         };
@@ -77,8 +86,14 @@ impl Watcher {
             .ok()?;
         Some(Watcher {
             end,
+            command,
             thread: Some(thread),
         })
+    }
+
+    /// Tells the watch which command it is over: it ends one that holds open what no command may make.
+    pub fn over(&self, command: Group) {
+        let _ = self.command.set(command);
     }
 
     /// Stops the watch once it has taken what is waiting, and returns its notes.
@@ -196,7 +211,8 @@ impl Top {
         if answered == 0 {
             return Err(io::Error::last_os_error());
         }
-        let units = len as usize / size_of::<u32>();
+        // Rounded up: the last name may end in the middle of a number, and would lose its last letter.
+        let units = (len as usize).div_ceil(size_of::<u32>());
         Ok((units > 0).then(|| {
             read(&self.answers[..units.min(self.answers.len())])
                 .into_iter()
@@ -252,12 +268,15 @@ fn read(answer: &[u32]) -> Vec<OsString> {
 /// The watch's own state, on its thread.
 struct Watch {
     refusals: Refusals,
-    /// What is refused and could not be moved yet.
-    stuck: Vec<PathBuf>,
+    /// What is refused and could not be moved yet, since when.
+    stuck: Vec<(PathBuf, Instant)>,
+    command: Arc<OnceLock<Group>>,
     /// Folders the watch could not follow: only the check after the command sees into them.
     blind: usize,
     /// More was made at once than the system kept.
     dropped: bool,
+    /// The command was ended for what it held open.
+    ended: bool,
 }
 
 impl Watch {
@@ -372,20 +391,32 @@ impl Watch {
             return Answer::Allowed;
         };
         let answer = self.refusals.answer(folder, name);
-        if matches!(answer, Answer::Stuck(_)) && !self.stuck.iter().any(|stuck| stuck == path) {
-            self.stuck.push(path.to_path_buf());
+        if matches!(answer, Answer::Stuck(_)) && !self.stuck.iter().any(|(stuck, _)| stuck == path)
+        {
+            self.stuck.push((path.to_path_buf(), Instant::now()));
         }
         answer
     }
 
-    /// Tries once more to move what is refused and still there; the `last` time says what stays.
+    /// Tries once more to move what is refused and still there, and ends a command that holds it open; the `last` time
+    /// says what stays.
     fn try_again(&mut self, last: bool) {
-        for path in std::mem::take(&mut self.stuck) {
-            if let Answer::Stuck(err) = self.refuse(&path)
-                && last
-            {
+        for (path, since) in std::mem::take(&mut self.stuck) {
+            let Answer::Stuck(err) = self.refusals.answer_at(&path) else {
+                continue;
+            };
+            if last {
                 self.refusals.tell_stuck(&path, &err);
+                continue;
             }
+            self.stuck.push((path, since));
+        }
+        let held = self.stuck.iter().find(|(_, since)| since.elapsed() > HELD);
+        if let (Some((path, _)), Some(command)) = (held, self.command.get())
+            && !std::mem::replace(&mut self.ended, true)
+        {
+            self.refusals.tell_ended(path);
+            command.kill();
         }
     }
 }

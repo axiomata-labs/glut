@@ -32,6 +32,7 @@ use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK,
 
 use super::scan::Found;
 use super::{Policy, rules};
+use crate::paths::Real as _;
 use environment::Environment;
 use places::Places;
 
@@ -147,7 +148,8 @@ pub fn serve_helper() -> Option<i32> {
         Some(STARTER_FLAG) => starter(args),
         Some(HELPER_FLAG) => helper(args),
         _ => {
-            if let Ok(program) = std::env::current_exe() {
+            // As it really lies: compared with the places commands write, which are.
+            if let Ok(program) = std::env::current_exe().and_then(|program| program.real()) {
                 let _ = PROGRAM.set(program);
             }
             return None;
@@ -228,7 +230,7 @@ fn starter(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     let Some(port) = plan.proxy else {
         let command =
             start::within(&fence, command, None).map_err(|err| cannot_start(command, &err))?;
-        return start::ended(&command).map_err(|err| format!("cannot wait for the command: {err}"));
+        return whole(&command);
     };
     let unmade = |err: std::io::Error| format!("the relay cannot be made: {err}");
     let (mut outside, inside) = relay::sides().map_err(unmade)?;
@@ -244,7 +246,15 @@ fn starter(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     outside.meet(helper.program(), inside).map_err(unmade)?;
     let served = Arc::clone(&helper);
     std::thread::spawn(move || outside.serve(served.program(), port));
-    start::ended(&helper).map_err(|err| format!("cannot wait for the command: {err}"))
+    whole(&helper)
+}
+
+/// How `command` ended, with nothing of what it started left: only then may its environment go, which would leave what
+/// still runs without its walls.
+fn whole(command: &start::Started) -> Result<i32, String> {
+    let code = start::ended(command);
+    command.end_the_rest();
+    code.map_err(|err| format!("cannot wait for the command: {err}"))
 }
 
 /// Inside the sandbox: `--glut-sandbox-helper <port> -- <the command's line>`.

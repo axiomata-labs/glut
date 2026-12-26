@@ -381,6 +381,13 @@ struct Ready {
     sandbox: Option<Arc<Sandbox>>,
 }
 
+/// Tells a command's `watch` that it runs as `group`.
+fn tell(watch: Option<&crate::sandbox::scan::Watch>, group: &Group) {
+    if let Some(watch) = watch {
+        watch.over_command(group);
+    }
+}
+
 /// Settles a command's watch ([`crate::sandbox::scan::Watch`]) off the async threads — it walks the folders — and
 /// returns its note. Begun, it finishes though the caller is dropped meanwhile.
 async fn settled(watch: Option<crate::sandbox::scan::Watch>) -> Option<String> {
@@ -851,6 +858,7 @@ impl Session {
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
         // Dropped with this future (the run timed out or was stopped while waiting here): the group goes with it.
         let group = Guard(Group::of(child.id()));
+        tell(watch.as_ref(), &group.0);
         let output = Arc::new(Mutex::new(Capture::keep_ends(MAX_FOREGROUND_BYTES)));
         let mut reader = collect(&mut child, Arc::clone(&output));
         let start = Arc::new(Mutex::new(Capture::keep_head(MAX_START_BYTES)));
@@ -1090,6 +1098,7 @@ impl Session {
             .map_err(|err| format!("the hook could not start: {err}"))?;
         // The group goes whichever way this future ends (B3: a dropped hook is a note, never a stop).
         let group = Guard(Group::of(child.id()));
+        tell(watch.as_ref(), &group.0);
         // Written from a task of its own: a payload larger than the pipe's buffer must not deadlock against a
         // hook that reads its stdin late; killing the group on any way out closes the pipe under it.
         let writer = child.stdin.take().map(|mut stdin| {
@@ -1203,6 +1212,7 @@ impl Session {
         let mut child = spawn_as_one(process)
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
         let group = Group::of(child.id());
+        tell(watch.as_ref(), &group);
         let output = Arc::new(Mutex::new(Capture::keep_tail(MAX_JOB_BYTES)));
         let ended = Arc::new(Mutex::new(None));
         let mut reader = collect(&mut child, Arc::clone(&output));
@@ -2291,7 +2301,7 @@ mod tests {
                  echo x > \"$env:TEMP\\t\"; 'TMP'; \
                  echo x > \"$env:CARGO_HOME\\c\"; 'CACHE'; \
                  $null = mkdir sub\\deep; Remove-Item -Recurse sub; 'REMOVED'; \
-                 if ($env:TEMP -like '*\\.git\\glut-home\\tmp') {{ 'PRIVATE' }}"
+                 if ($env:TEMP.Replace('/', '\\') -like '*\\.git\\glut-home\\tmp') {{ 'PRIVATE' }}"
             ),
         );
         let (_, text) = bash(&tools, &tries).await;

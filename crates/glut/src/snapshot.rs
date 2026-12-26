@@ -1581,6 +1581,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// Anybody may put a junction in a folder's place on Windows, and git takes one for a folder: an undo through it
+    /// would write where it leads, and a snapshot would keep what lies there.
+    #[cfg(windows)]
+    #[test]
+    fn no_snapshot_goes_through_a_junction() {
+        let base = temp("junction");
+        let [work, outside, store] = ["work", "outside", "store"].map(|name| base.join(name));
+        for folder in [work.join("src"), work.join("docs"), outside.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(work.join("src/profile.ps1"), "planted").unwrap();
+        std::fs::write(work.join("docs/a.txt"), "a").unwrap();
+        std::fs::write(outside.join("secret.txt"), "the owner's").unwrap();
+        let junction = |at: &str| {
+            let made = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([work.join(at), outside.clone()])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        let mut snaps = Snapshots::open(&store, &work, "run").unwrap();
+        snaps.take(1).unwrap().unwrap();
+        std::fs::remove_dir_all(work.join("src")).unwrap();
+        junction("src");
+        junction("way");
+        let second = snaps.take(2);
+        let own = store_of(&store, &work);
+        let held = in_index(&own, &work, &own.join("index-run")).unwrap();
+        println!("{second:?} {held:?}");
+        let restored = restore_all(&store, &work, "run", None);
+        let outside_now: Vec<_> = std::fs::read_dir(&outside)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        println!("{restored:?} {outside_now:?}");
+        assert!(
+            !held.iter().any(|path| path.ends_with("secret.txt")),
+            "{held:?}"
+        );
+        assert_eq!(outside_now, ["secret.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "the owner's"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.join("src/profile.ps1")).unwrap(),
+            "planted"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     /// Started below the folder it works in (`glut run --cwd ..`, the window from a terminal there), Glut's git sees
     /// all of it.
     #[test]

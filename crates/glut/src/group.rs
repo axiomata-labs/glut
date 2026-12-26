@@ -25,6 +25,12 @@ pub fn apart(command: &mut Command) {
 #[derive(Clone)]
 pub struct Group(Arc<Mutex<Option<system::Known>>>);
 
+impl std::fmt::Debug for Group {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Group")
+    }
+}
+
 impl Group {
     /// The group of the program `id`, started after [`lead`]; none where it is gone already.
     pub fn of(id: Option<u32>) -> Self {
@@ -115,7 +121,7 @@ mod system {
 }
 
 #[cfg(windows)]
-pub(crate) use system::job_of;
+pub(crate) use system::{end_job, job_of};
 
 #[cfg(windows)]
 mod system {
@@ -129,8 +135,10 @@ mod system {
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
         CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread,
@@ -194,6 +202,40 @@ mod system {
             return Err(io::Error::last_os_error());
         }
         Ok(job)
+    }
+
+    /// How long a program that was ended may still be in a call: into a drive that does not answer, say. None of its own
+    /// code runs any more by then.
+    const LAST_CALLS: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Ends all that runs in `job`, and waits until it is gone: to be ended is only asked for, and what is in the middle
+    /// of a call goes on until that is done.
+    pub(crate) fn end_job(job: &OwnedHandle) {
+        // SAFETY: the handle is the job's.
+        unsafe { TerminateJobObject(job.as_raw_handle(), super::STOPPED) };
+        let asked = std::time::Instant::now();
+        while asked.elapsed() < LAST_CALLS && running(job).is_ok_and(|count| count > 0) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// How many programs run in `job`.
+    fn running(job: &OwnedHandle) -> io::Result<u32> {
+        let mut counted = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the structure this class fills, by its size.
+        let told = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut counted).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if told == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(counted.ActiveProcesses)
     }
 
     /// Gives `job` the limits `flags`, and no other.

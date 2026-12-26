@@ -141,6 +141,17 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   a link to another machine goes to the quarantine (`scan::names_a_machine`). DPAPI opens inside the box: a program's
   key file counts as a secret (`sandbox/app_keys.rs`). No sandbox on Windows 10 and Windows Server: every command no
   rule allows is asked there.
+- **The Windows sandbox is the system's own, and Glut stands on both sides of it** (`crates/glut/src/sandbox/windows/`):
+  Windows 11 alone has it (`environment::ready`), Windows Server and 10 have none — a test that is meant to meet it calls
+  `sandboxed()`, and on GitHub's `windows-11-arm` its absence is a failure (`GLUT_EXPECT_SANDBOX`). The format of what
+  the system is told is written by hand (`spec.rs`, from Microsoft's mxc 1.3.0): a right is only ever left out of it. The
+  *starter* outside holds what is held (`Policy::stays`: rules go by path, as Seatbelt's), hands the command this
+  program's variables by hand (else Windows gives it the owner's usual ones) and lets it run only once its job has it;
+  the *helper* inside is the only way to the proxy. An exit code is 32 bits wide there: hand it on whole. Paths of
+  another machine are never opened (`paths::Real`, `is_remote`): the system would sign the owner in there.
+- **PowerShell is read by a reader of its own** (`permissions/powershell.rs`): what it does not surely know is
+  `UNREADABLE` and is asked in Auto too. A new cmdlet or parameter goes into `cmdlets.rs` with a sample that PowerShell's
+  own parser has answered (`powershell/fixtures/`).
 - **Git looks into every repository an index names** (security audit 2026-12-25): where an entry of mode 160000 has a
   `.git` beside it, `status`, `diff`, `describe --dirty` and the second `add --all` start `git status` in it, which runs
   the filters its `config` names — and a command may have put both there. So Glut's own git never does: every `status`

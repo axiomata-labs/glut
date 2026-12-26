@@ -12836,6 +12836,7 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
+        crate::permissions::powershell::IS_THE_SHELL.set(cfg!(windows));
         let dir = crate::plugins::testing::scratch("run-auto-loss")
             .real()
             .unwrap();
@@ -12976,6 +12977,7 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
+        crate::permissions::powershell::IS_THE_SHELL.set(cfg!(windows));
         let files = [
             (".gitignore", "*.local\n"),
             ("late.local", "as it was"),
@@ -13042,6 +13044,7 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
+        crate::permissions::powershell::IS_THE_SHELL.set(cfg!(windows));
         let large = "x".repeat(usize::try_from(snapshot::MAX_FILE_BYTES).unwrap() + 1);
         let files = [
             (".gitignore", "data/\n.env*\n*.local\n"),

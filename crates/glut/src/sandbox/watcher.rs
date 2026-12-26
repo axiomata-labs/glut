@@ -84,6 +84,25 @@ impl Refusals {
         Answer::Gone
     }
 
+    /// [`Refusals::answer`] for a name at its full path.
+    #[cfg(windows)]
+    fn answer_at(&mut self, path: &Path) -> Answer {
+        match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => self.answer(folder, name),
+            _ => Answer::Allowed,
+        }
+    }
+
+    /// Says that the command was ended, since it kept `path` where it was.
+    #[cfg(windows)]
+    fn tell_ended(&mut self, path: &Path) {
+        self.tell(format!(
+            "[refused by the sandbox: the command made {}, which no command may, and held it open so that it could not \
+             be moved away; Glut ended the command]\n",
+            path.display()
+        ));
+    }
+
     /// Says that `path` could not be moved away.
     fn tell_stuck(&mut self, path: &Path, err: &std::io::Error) {
         self.tell(format!(

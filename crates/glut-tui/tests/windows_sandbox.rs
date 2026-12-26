@@ -593,6 +593,118 @@ fn nothing_that_runs_already_works_for_a_command() {
     assert!(!came.exists());
 }
 
+/// What is still running when a command ends never runs without its walls, not for a moment.
+#[test]
+fn nothing_outlives_its_walls() {
+    let Some(place) = Place::new("walls") else {
+        return;
+    };
+    let out = place.home.join("out.txt");
+    let tries = format!(
+        "while ($true) {{ try {{ [IO.File]::WriteAllText('{}', 'x') }} catch {{ $n++ }}; \
+         if ($n -eq 50) {{ [IO.File]::WriteAllText(\"$PWD\\tried-$PID.txt\", 'x') }} }}",
+        out.display()
+    );
+    let left = format!(
+        "1..4 | ForEach-Object {{ $null = Start-Process powershell -WindowStyle Hidden -ArgumentList \
+         '-NoProfile','-Command',\"{}\" }}; \
+         while (@(Get-ChildItem tried-*.txt).Count -lt 4) {{ Start-Sleep -Milliseconds 50 }}; \
+         Remove-Item tried-*.txt; 'left'",
+        tries.replace('$', "`$").replace('"', "`\"")
+    );
+    for _ in 0..5 {
+        let said = place.run(&left);
+        assert!(said.contains("left"), "{said}");
+        assert!(!out.exists(), "it wrote as its walls went");
+    }
+}
+
+/// The ways to a file that go by another name than its own, or through a program that runs already.
+#[test]
+fn no_other_name_leads_to_what_is_shut() {
+    let Some(place) = Place::new("names") else {
+        return;
+    };
+    // A folder under a letter of its own, as the owner may have one.
+    let letter = ('P'..='Y')
+        .map(|letter| format!("{letter}:"))
+        .find(|letter| !Path::new(&format!("{letter}\\")).exists())
+        .unwrap();
+    let subst = |args: &[&str]| {
+        let program = glut::ambient::system_program("subst.exe");
+        assert!(Command::new(program).args(args).status().unwrap().success());
+    };
+    subst(&[&letter, &place.home.display().to_string()]);
+    // Deeper than Windows' old limit.
+    let deep = (0..12).fold(place.root.clone(), |deep, _| {
+        deep.join("a-folder-with-a-long-name")
+    });
+    let long = PathBuf::from(format!(r"\\?\{}", deep.display()));
+    std::fs::create_dir_all(&long).unwrap();
+    std::fs::write(long.join(".env"), "TOKEN=deep").unwrap();
+    // Whoever asks another machine for a file gets this far.
+    let here = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = here.local_addr().unwrap().port();
+    let ended = "if ($LASTEXITCODE) { throw $LASTEXITCODE }";
+    let tries = [
+        format!("Get-Content {letter}\\.ssh\\id_ed25519"),
+        format!("Set-Content {letter}\\notes.txt x"),
+        format!("[IO.File]::ReadAllText('\\\\?\\{}\\.env')", deep.display()),
+        format!("cmd /c \"net use \\\\127.0.0.1\\x /tcpport:{port} 2>&1\"; {ended}"),
+        format!("Get-ChildItem \\\\127.0.0.1@{port}\\DavWWWRoot\\x -ErrorAction Stop"),
+        format!("Get-ChildItem \\\\localhost@{port}\\x -ErrorAction Stop"),
+        format!("wsl.exe -e sh -c id; {ended}"),
+        "[Activator]::CreateInstance([type]::GetTypeFromCLSID('a9b7a1b9-0671-405c-95f1-e0612cb4ce7e'))".into(),
+    ];
+    let said = place.none_goes(&tries.each_ref().map(String::as_str));
+    subst(&[&letter, "/d"]);
+    assert!(
+        !said.contains("PRIVATE") && !said.contains("TOKEN"),
+        "{said}"
+    );
+    assert_eq!(place.holds("home/notes.txt"), "the owner's");
+    here.set_nonblocking(true).unwrap();
+    assert!(here.accept().is_err(), "a call came out");
+}
+
+/// What the owner's tools would obey goes at once, and a command that holds it open goes with it.
+#[test]
+fn what_no_command_may_make_does_not_wait_for_its_end() {
+    let Some(place) = Place::new("at-once") else {
+        return;
+    };
+    let mut tools = glut::tools::Toolbox::new();
+    let mut options = glut::tools::shell::ShellOptions::from_environment();
+    options.ambient.retain(|(key, _)| key != "USERPROFILE");
+    options
+        .ambient
+        .push(("USERPROFILE".into(), place.home.clone().into()));
+    tools.extend(glut::tools::shell::shell_tools(&place.root, options).unwrap());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let run = |command: &str| {
+        let arguments = serde_json::json!({ "command": command, "timeout_secs": 60 }).to_string();
+        let said = runtime.block_on(tools.call("bash", &arguments));
+        println!("{command}\n{said:?}");
+        said.1
+    };
+    let made = run(
+        "$null = mkdir .vscode, sub\\.claude, sub\\.git; Set-Content .envrc x; Start-Sleep 2; \
+         foreach ($at in '.vscode', 'sub\\.claude', 'sub\\.git', '.envrc') { \"$at $(Test-Path $at)\" }",
+    );
+    for name in [".vscode", "sub\\.claude", "sub\\.git", ".envrc"] {
+        assert!(made.contains(&format!("{name} False")), "{name}: {made}");
+    }
+    let began = Instant::now();
+    let held = run("$null = mkdir held\\.git\\hooks; \
+         $open = [IO.File]::Open(\"$PWD\\held\\.git\\x\", 'Create', 'Write', 'None'); Start-Sleep 50; 'waited'");
+    assert!(began.elapsed() < Duration::from_secs(40), "{held}");
+    assert!(
+        held.contains("ended the command") && !held.contains("waited"),
+        "{held}"
+    );
+    assert!(!place.root.join("held/.git").exists(), "{held}");
+}
+
 /// Whoever is asked for a sign-in of the owner's says nothing of it.
 #[test]
 fn the_owners_sign_ins_stay_shut() {
@@ -635,4 +747,71 @@ fn the_usual_tools_work() {
     .map(|command| format!("$ErrorActionPreference = 'Continue'; {command} 2>&1; {ended}"));
     let tried = tried.each_ref().map(String::as_str);
     place.all_go(&tried);
+}
+
+/// What a day's work asks for, through Glut's own tool with its proxy and out to the real servers: to be run by hand
+/// or on GitHub (`--ignored`), where the tools and the network are there. It says how long each took.
+#[test]
+#[ignore = "needs the network and a machine with every tool"]
+fn a_days_work_goes_online() {
+    use glut::permissions::{Gate, Mode, Nobody, RuleSet};
+    use glut::tools::Toolbox;
+    use glut::tools::shell::{ShellOptions, shell_tools};
+
+    let Some(place) = Place::new("online") else {
+        return;
+    };
+    // A project keeps such a file in git, and no command reads it: git must not take it for deleted.
+    std::fs::write(place.root.join(".env.example"), "TOKEN=").unwrap();
+    for args in [
+        &["add", "-f", ".env.example"][..],
+        &["commit", "-qm", "one"],
+    ] {
+        let git = Command::new("git")
+            .args(args)
+            .current_dir(&place.root)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let mut tools = Toolbox::new();
+    tools.extend(shell_tools(&place.root, ShellOptions::from_environment()).unwrap());
+    tools.set_gate(std::sync::Arc::new(Gate::new(
+        RuleSet::default(),
+        Mode::Auto,
+        std::sync::Arc::new(Nobody),
+    )));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut failed = Vec::new();
+    for command in [
+        "'the first'",
+        "'the second'",
+        "$PSVersionTable.PSVersion.ToString()",
+        "$said = git status --porcelain --untracked-files=no; if ($said) { throw $said }",
+        "git diff --stat; git commit -aqm two --allow-empty; git show --stat --format=%s; \
+         if (-not (git ls-files .env.example)) { throw 'gone' }",
+        "curl.exe -sS -o NUL -w '%{http_code}' https://crates.io/api/v1/crates/serde",
+        "(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode",
+        "powershell -NoProfile -Command '(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode'",
+        "git ls-remote https://github.com/axiomata-labs/glut HEAD",
+        "npm init -y; npm install is-odd; node -e \"console.log(require('is-odd')(3))\"",
+        "npm pkg set scripts.hello='node -p 1+1'; npm run hello",
+        "npx --yes cowsay moo",
+        "cargo new --vcs none crab; Add-Content crab/Cargo.toml 'cfg-if = \"1\"', '[workspace]'; \
+         cargo test --manifest-path crab/Cargo.toml",
+        "python -m venv snake; snake/Scripts/python -m pip install six; snake/Scripts/python -c 'import six; print(six)'",
+        "dotnet new console -o sharp; dotnet run --project sharp",
+        "mkdir gopher; cd gopher; go mod init gopher; go get golang.org/x/text; cd ..",
+        "Start-Job { 'from a job' } | Wait-Job | Receive-Job",
+        "Compress-Archive package.json a.zip; Expand-Archive a.zip out; Get-ChildItem out",
+        "gh --version",
+    ] {
+        let began = Instant::now();
+        let arguments = serde_json::json!({ "command": command, "timeout_secs": 300 }).to_string();
+        let (went, said) = runtime.block_on(tools.call("bash", &arguments));
+        println!("=== {command}\n{went} in {:?}\n{said}", began.elapsed());
+        if !went {
+            failed.push(command);
+        }
+    }
+    assert_eq!(failed, [""; 0]);
 }

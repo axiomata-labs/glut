@@ -173,8 +173,10 @@ Every shell command, hook, background job and language server Glut starts goes t
   kernel keyring; `bpf`, `perf_event_open`, `userfaultfd`; access to another process's memory or files
   (`process_vm_*`, `pidfd_getfd`, `kcmp`); calls of a foreign architecture (killed) and x32 calls. A helper a command
   could write is refused. Bubblewrap is only taken from system paths, never from a project's `PATH`.
+- **Windows 11:** a security environment the system itself makes for each command
+  ([on Windows](#on-windows)).
 
-What a sandboxed command may do, on both systems:
+What a sandboxed command may do, on every system:
 
 **Write** only in the working folder (and folders you added beside it), the temporary folders, the package caches
 (`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. Within those:
@@ -241,7 +243,29 @@ folders for `.env` files and guarded paths; a search past 500,000 entries runs n
 inotify watch moves a newly made protected name (a new `.git`, `.cargo/config.toml`, `.envrc`, a git folder's
 `config` or `hooks`) to `~/.glut/quarantine`; after the command a second search does the same. Nothing is deleted.
 
-**No sandbox, no fence.** On a system without a sandbox (another OS, Linux without user namespaces or bubblewrap) or
+### On Windows
+
+Windows 11 has a sandbox of its own since 24H2 and its updates of September 2026: the system starts a program in an
+environment that says which folders it reads and writes, and shuts the rest. Glut asks for it with nothing opened that
+a command does not need: no network, no clipboard, no window of another program, no session of yours to end. Two of
+Glut's own programs stand around the command. The *starter*, outside, puts it into a job before its first instruction
+runs, so all it started ends with it. The *helper*, inside, has no right the command has not; it hands `127.0.0.1:<port>`
+on to the run's proxy over a pipe it was started with, which is the only way out.
+
+- **What runs already works for no command.** The Task Scheduler, WMI, the Explorer, the service manager, BITS and the
+  Run keys of the registry refuse it, and your other programs cannot be ended.
+- **Rules go by path, as on macOS.** So Glut searches the folders before every command, as on Linux, and while it runs
+  holds every `.env` file, protected name and git folder in its place, with each folder on the way: none of them is
+  renamed or replaced. A second name of such a file (a hard link) is shut with it.
+- **What is not there yet is watched for, as on Linux**, and moved to `~/.glut/quarantine` the moment it appears.
+- **Your sign-ins** in the Credential Manager stay shut, and with them the key files of Electron apps and browsers, which
+  Windows would else open for any program of yours. There is no list of programs that may have them, as macOS has for
+  the Keychain.
+- **No link to another machine is followed** (`\\server\share`), by Glut or for a command: Windows would sign you in there.
+
+An older Windows and Windows Server have no such sandbox. There Glut runs in WSL2, with the Linux one.
+
+**No sandbox, no fence.** On a system without a sandbox (Windows 10, Linux without user namespaces or bubblewrap) or
 with `sandbox.enabled: false`, commands are judged by the rules and asked in every mode, `auto` too.
 `/sandbox required on` refuses every command and hook in that case, including the escape.
 
@@ -494,6 +518,11 @@ created after a job started stays readable to that job; folders the search skips
 with `CACHEDIR.TAG`, `node_modules/` with a lockfile, a virtualenv) are not searched for `.env` files; past the
 watch's limit of 4,096 folders only the check after the command sees new names. Things that existed at start are
 mounted as they were: a change from outside (your own `git config`) is left alone.
+
+**Windows: the same window, and what is new.** A protected name a command makes stands until the watch has moved it, as
+on Linux, and `/sandbox git read-only` closes that for git folders here too. The sandbox itself is young: Microsoft calls
+its interface experimental. A folder that names another machine in a `.git` file (`gitdir: //server/…`) is followed by git
+itself; only an archive or a clone brings one.
 
 **macOS: what a path rule cannot see.** Seatbelt judges each write by the path it names; it has no mounts and no
 watch while a command runs. So on macOS Glut also searches the working folder before every command and checks it

@@ -444,6 +444,17 @@ impl Watch {
         watch
     }
 
+    /// Tells the watch which program it is over, once that runs: on Windows a command that holds open what no command
+    /// may make keeps it from being moved, and is ended. Elsewhere nothing held open stays where it is.
+    pub fn over_command(&self, command: &crate::group::Group) {
+        #[cfg(windows)]
+        if let Some(watcher) = &self.watcher {
+            watcher.over(command.clone());
+        }
+        #[cfg(not(windows))]
+        let _ = command;
+    }
+
     /// What each index names now in the folders of `policy`: in those `found`, and in those there when they were last
     /// searched whole.
     fn names(policy: &super::Policy, found: &Found) -> Named {
