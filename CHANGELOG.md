@@ -234,6 +234,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **The first error in a Rust file is told.** rust-analyzer says "no errors" while it still loads a project and often
   never takes that back, so the model heard nothing of what its first edits broke. Glut now asks it for the errors once
   the project is loaded, and tells those of files edited before that with the next edit.
+- **Go and .NET work inside the sandbox.** `go get` and `dotnet add package` could not write where they keep what they
+  fetch, and a `dotnet` that was new on the machine, or just updated, did not start at all. Commands now fill
+  `~/go/pkg/mod` and `~/.nuget/packages` like the other package caches — not `~/go/bin` or `~/.dotnet`, whose programs
+  you run yourself. See [what a command may write](docs/security.md#the-os-sandbox).
 - **The first `npm install` on a fresh machine goes on Linux too.** Commands write the package caches, but no command
   could make one that was not there yet. Glut makes the empty folder for the package managers you have.
 - **An edit over several lines finds its place in a file with Windows' line ends** (`\r\n`), where it never did, and

@@ -19,7 +19,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -37,6 +37,7 @@ use crate::model::ToolSpec;
 use crate::paths::Real as _;
 use crate::permissions::{Access, Gate};
 use crate::programs;
+use crate::sandbox::dotnet::{self, DotnetHome};
 use crate::sandbox::proxy::Proxy;
 
 /// Set in every command Glut runs: the commands that keep a key or a sign-in (`glut providers key|add|login|…`,
@@ -399,6 +400,8 @@ pub(crate) struct Session {
     policy: Option<crate::sandbox::Policy>,
     /// The proxy and the profile naming its port, made with the first sandboxed command.
     sandbox: OnceCell<Arc<Sandbox>>,
+    /// The folder .NET keeps its own files in, made with the first sandboxed command; `None` where it could not be.
+    dotnet: OnceLock<Option<DotnetHome>>,
     /// The same for each subagent beside the turn (#135): its connections go through a proxy that speaks for it.
     sandboxes_apart: tokio::sync::Mutex<Vec<(Arc<Apart>, Arc<Sandbox>)>>,
     jobs: Mutex<Vec<Job>>,
@@ -517,10 +520,14 @@ impl Session {
                     &settings.deny_read,
                 );
                 policy.local_binding = settings.allow_local_binding;
-                if !cfg!(target_os = "macos") {
-                    let has = |program: &str| programs::find(program, &root).is_some();
-                    crate::sandbox::places::make_caches(&home, has);
-                }
+                // Whoever moved Go's folder wants none in their home.
+                let mut names = options.ambient.iter().map(|(name, _)| name);
+                let moved = names
+                    .any(|name| ambient::is(name, "GOPATH") || ambient::is(name, "GOMODCACHE"));
+                let has = |program: &str| {
+                    !(program == "go" && moved) && programs::find(program, &root).is_some()
+                };
+                crate::sandbox::places::make_caches(&home, has);
                 // Before its first command, which says it again: the owner's profile may run sooner.
                 programs::commands_write(policy.writable.iter().chain([&root]));
                 Some(policy)
@@ -546,6 +553,7 @@ impl Session {
             scratch,
             snapshot: OnceCell::new(),
             sandbox: OnceCell::new(),
+            dotnet: OnceLock::new(),
             sandboxes_apart: tokio::sync::Mutex::default(),
             cwd: Mutex::new(root.clone()),
             root,
@@ -833,6 +841,11 @@ impl Session {
             git.push(NO_NEW_LINKS);
         }
         self.family.hand(&mut process, command, purpose);
+        let dotnet = if sandbox.is_some() {
+            self.for_dotnet()
+        } else {
+            Vec::new()
+        };
         // PowerShell and `cmd` begin where they are started; the others are told in their script.
         let begins = match self.family {
             Family::PowerShell => cwd,
@@ -841,6 +854,7 @@ impl Session {
         process
             .env_clear()
             .envs(self.env.iter().cloned())
+            .envs(dotnet)
             .envs(self.confinement.environment())
             .envs(proxy_env)
             .env("AXH_COMMAND", command)
@@ -859,17 +873,6 @@ impl Session {
             // organisation sets goes before this.
             process.env("PSExecutionPolicyPreference", "RemoteSigned");
         }
-        if cfg!(windows) && sandbox.is_some() {
-            // It reads a number of its own for that from the registry, opened to write: refused, no `dotnet` starts.
-            process.env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
-            // Nor does one that is new here: it writes down in the home folder that it greeted the owner, changed their
-            // `PATH` and made a certificate, none of which a command may do for them.
-            process.envs([
-                ("DOTNET_NOLOGO", "1"),
-                ("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0"),
-                ("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0"),
-            ]);
-        }
         group::lead(process.as_std_mut());
         Ok(Ready {
             process,
@@ -877,6 +880,16 @@ impl Session {
             held,
             sandbox,
         })
+    }
+
+    /// What a sandboxed command is told of .NET.
+    fn for_dotnet(&self) -> Vec<(OsString, OsString)> {
+        let home = self.home();
+        let own = self.dotnet.get_or_init(|| {
+            // Without one .NET says itself what it could not write.
+            DotnetHome::make(&self.scratch, home.as_deref()?).ok()
+        });
+        dotnet::environment(own.as_ref(), home.as_deref(), &self.env)
     }
 
     /// The owner's home folder, as the cleaned environment names it, else as Glut's own does.

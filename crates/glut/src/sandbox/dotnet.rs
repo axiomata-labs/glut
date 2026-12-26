@@ -1,0 +1,188 @@
+//! What .NET's program writes in a home folder that no command writes.
+//!
+//! An SDK that runs for a user for the first time notes that in `~/.dotnet`, `dotnet new` keeps what it knows of its
+//! templates in `~/.templateengine`, and refused either, it ends. Neither is opened: `~/.dotnet` holds programs that
+//! lie on the `PATH`. So the commands of a session get a folder of their own for all that (`DOTNET_CLI_HOME`), made
+//! with the first and gone with the session; NuGet's packages stay where they always are, for every project.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::places;
+use crate::paths::Real as _;
+use crate::{ambient, own};
+
+/// Where .NET is told to keep its own files.
+const HOME: &str = "DOTNET_CLI_HOME";
+
+/// Where NuGet is told to keep the packages it fetched.
+const PACKAGES: &str = "NUGET_PACKAGES";
+
+/// The packages' own place below the home folder, a cache commands write.
+pub(super) const PACKAGES_PLACE: &str = ".nuget/packages";
+
+/// What a `dotnet` that is new somewhere does unasked and no command may do for the owner: greet them, change their
+/// `PATH`, make a certificate, and tell its maker of its use before they read that it does.
+const FLAGS: [(&str, &str); 4] = [
+    ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+    ("DOTNET_NOLOGO", "1"),
+    ("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0"),
+    ("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0"),
+];
+
+/// A session's own folder for .NET, removed when dropped.
+#[derive(Debug)]
+pub(crate) struct DotnetHome(PathBuf);
+
+impl DotnetHome {
+    /// Makes it in the temporary folder for the owner whose home is `home`. It is put together in `scratch`, which no
+    /// command writes, and moved in whole: a command that puts a link where it is to be has nothing made behind it.
+    ///
+    /// # Errors
+    ///
+    /// What the system says, also where something lies in its place.
+    pub(crate) fn make(scratch: &Path, home: &Path) -> io::Result<Self> {
+        let made = scratch.join("dotnet");
+        own::make_dir_all(&made.join(".nuget"))?;
+        #[cfg(unix)]
+        lead_to_settings(&home.join(".nuget"), &made.join(".nuget"));
+        #[cfg(windows)]
+        let _ = home;
+        let mut name = scratch.file_name().unwrap_or_default().to_os_string();
+        name.push("-dotnet");
+        let place = std::env::temp_dir().real()?.join(name);
+        std::fs::rename(&made, &place)?;
+        Ok(DotnetHome(place))
+    }
+}
+
+impl Drop for DotnetHome {
+    fn drop(&mut self) {
+        // Of a link put in its place the link alone goes.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Links from `its` to what the owner's `.nuget` holds beside the packages: the feeds they set up and the programs that
+/// sign in there, which NuGet looks for in .NET's folder. (On Windows the feeds lie elsewhere.) Where there are no
+/// settings yet NuGet writes its own first ones, and cannot in the owner's.
+#[cfg(unix)]
+fn lead_to_settings(owners: &Path, its: &Path) {
+    for entry in std::fs::read_dir(owners).into_iter().flatten().flatten() {
+        let (name, path) = (entry.file_name(), entry.path());
+        let none_yet = name == "NuGet" && !path.join("NuGet.Config").is_file();
+        if name != "packages" && !none_yet {
+            // One that is missing is a feed NuGet does not find, and it says so.
+            let _ = std::os::unix::fs::symlink(path, its.join(name));
+        }
+    }
+}
+
+/// What a sandboxed command is told of .NET, its own folder being `own`: never over what the owner's `env` says of the
+/// folders.
+pub(crate) fn environment(
+    own: Option<&DotnetHome>,
+    home: Option<&Path>,
+    env: &[(OsString, OsString)],
+) -> Vec<(OsString, OsString)> {
+    let is_said = |name: &str| env.iter().any(|(key, _)| ambient::is(key, name));
+    let mut told: Vec<(OsString, OsString)> =
+        FLAGS.map(|(name, on)| (name.into(), on.into())).into();
+    let Some(DotnetHome(own)) = own.filter(|_| !is_said(HOME)) else {
+        return told;
+    };
+    told.push((HOME.into(), own.into()));
+    // Not told, NuGet would keep them in that folder too, and fetch each one anew in every session.
+    let packages = home.and_then(|home| places::opened(&home.join(PACKAGES_PLACE), home).ok());
+    if let Some(packages) = packages.filter(|place| place.is_dir() && !is_said(PACKAGES)) {
+        told.push((PACKAGES.into(), packages.into()));
+    }
+    told
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::temp;
+    use super::*;
+
+    /// The value `name` has in `told`.
+    fn value(told: &[(OsString, OsString)], name: &str) -> Option<PathBuf> {
+        let said = told.iter().find(|(key, _)| key == name);
+        said.map(|(_, value)| value.into())
+    }
+
+    #[test]
+    fn a_session_has_a_folder_for_dotnet_and_the_packages_stay_the_owners() {
+        let top = temp("dotnet");
+        let (home, scratch) = (top.join("home"), top.join("glut-shell-test-dotnet"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        let own = DotnetHome::make(&scratch, &home).unwrap();
+        let place = own.0.clone();
+        assert!(place.join(".nuget").is_dir() && !place.starts_with(&scratch));
+        // No packages yet: they lie in the session's folder.
+        let told = environment(Some(&own), Some(&home), &[]);
+        assert_eq!(value(&told, HOME), Some(place.clone()));
+        assert_eq!(value(&told, PACKAGES), None);
+        std::fs::create_dir_all(home.join(PACKAGES_PLACE)).unwrap();
+        let told = environment(Some(&own), Some(&home), &[]);
+        assert_eq!(value(&told, PACKAGES), Some(home.join(PACKAGES_PLACE)));
+        // What the owner says of either stands.
+        let theirs = [(PACKAGES.into(), "elsewhere".into())];
+        let told = environment(Some(&own), Some(&home), &theirs);
+        assert_eq!(value(&told, PACKAGES), None);
+        assert_eq!(value(&told, HOME), Some(place.clone()));
+        let theirs = [(HOME.into(), "elsewhere".into())];
+        let told = environment(Some(&own), Some(&home), &theirs);
+        assert_eq!(told.len(), FLAGS.len());
+        assert_eq!(environment(None, Some(&home), &[]).len(), FLAGS.len());
+        drop(own);
+        assert!(!place.exists());
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn what_lies_in_its_place_is_not_followed() {
+        let top = temp("dotnet-link");
+        let scratch = top.join(format!("glut-shell-test-link-{}", std::process::id()));
+        let elsewhere = top.join("Documents");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut name = scratch.file_name().unwrap().to_os_string();
+        name.push("-dotnet");
+        let place = std::env::temp_dir().real().unwrap().join(name);
+        own::link(&elsewhere, &place).unwrap();
+        assert!(DotnetHome::make(&scratch, &top).is_err());
+        // Nor by the end of a session whose folder a command put a link for.
+        drop(DotnetHome(place.clone()));
+        assert!(place.symlink_metadata().is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(elsewhere.is_dir());
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nuget_finds_the_owners_feeds_but_not_where_there_are_none_yet() {
+        let top = temp("dotnet-feeds");
+        let (owners, its) = (top.join("home/.nuget"), top.join("its"));
+        std::fs::create_dir_all(owners.join("NuGet")).unwrap();
+        std::fs::create_dir_all(owners.join("packages")).unwrap();
+        std::fs::create_dir_all(owners.join("plugins")).unwrap();
+        std::fs::create_dir_all(&its).unwrap();
+        let names = || {
+            let found = std::fs::read_dir(&its).unwrap().flatten();
+            let mut names: Vec<_> = found.map(|entry| entry.file_name()).collect();
+            names.sort();
+            names
+        };
+        lead_to_settings(&owners, &its);
+        assert_eq!(names(), ["plugins"]);
+        std::fs::write(owners.join("NuGet/NuGet.Config"), "<configuration/>").unwrap();
+        lead_to_settings(&owners, &its);
+        assert_eq!(names(), ["NuGet", "plugins"]);
+        assert!(its.join("NuGet/NuGet.Config").is_file());
+        std::fs::remove_dir_all(top).unwrap();
+    }
+}

@@ -23,6 +23,7 @@ pub mod built;
 pub mod bwrap;
 pub mod choices;
 pub(crate) mod container;
+pub(crate) mod dotnet;
 pub(crate) mod held;
 pub mod links;
 #[cfg(target_os = "linux")]
@@ -55,11 +56,15 @@ use crate::paths::Real as _;
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Folders below the home folder a command may write: package caches a build fills.
-const HOME_WRITABLE: [&str; 13] = [
+const HOME_WRITABLE: [&str; 16] = [
     ".cargo/registry",
     ".cargo/git",
     ".npm",
     ".cache",
+    // Go's modules, and what its checksum database said last (signed, so a command cannot make it up).
+    "go/pkg/mod",
+    "go/pkg/sumdb",
+    dotnet::PACKAGES_PLACE,
     "Library/Caches",
     ".rustup/tmp",
     // Windows', where each program has a folder of its own beside others'.
@@ -373,7 +378,7 @@ impl Confined {
 }
 
 /// The variables that send a command's temporary files and the package managers' caches below a confined home.
-const CONFINED_PLACES: [(&str, &str); 17] = [
+const CONFINED_PLACES: [(&str, &str); 20] = [
     ("TMPDIR", "tmp"),
     ("TMP", "tmp"),
     ("TEMP", "tmp"),
@@ -390,6 +395,9 @@ const CONFINED_PLACES: [(&str, &str); 17] = [
     ("GOCACHE", "go-build"),
     ("GOMODCACHE", "go-mod"),
     ("GOPATH", "go"),
+    ("DOTNET_CLI_HOME", "dotnet"),
+    ("NUGET_PACKAGES", "nuget"),
+    ("NUGET_HTTP_CACHE_PATH", "nuget-http"),
     ("SCCACHE_DIR", "sccache"),
 ];
 

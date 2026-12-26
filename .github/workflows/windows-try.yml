@@ -6,12 +6,63 @@ name: Windows try
 on:
   push:
     branches: [windows]
-    paths: ["crates/glut-tui/tests/windows_sandbox.rs", "crates/glut/src/programs.rs", ".github/workflows/windows-try.yml"]
+    paths: ["crates/glut-tui/tests/windows_sandbox.rs", "crates/glut/src/programs.rs", "crates/glut-tui/tests/packages.rs", ".github/workflows/windows-try.yml"]
 
 permissions:
   contents: read
 
 jobs:
+  # Go and .NET as on a machine that never ran either, in the sandbox of each system.
+  packages:
+    name: packages (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: glut
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/Axiomata-Foundation
+          path: Axiomata-Foundation
+          persist-credentials: false
+      - name: Foundation from the checkout beside
+        run: |
+          mkdir -p glut/.cargo
+          printf '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]\naxiomata-files = { path = "../Axiomata-Foundation/crates/axiomata-files" }\n' \
+            > glut/.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: glut
+          cache-on-failure: true
+      - if: runner.os == 'Linux'
+        name: bubblewrap, and Ubuntu's rule against unprivileged namespaces lifted for this machine
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: build
+        working-directory: glut
+        run: cargo test --locked -p glut-tui --test packages --no-run
+      - if: ${{ !cancelled() }}
+        name: Go and .NET
+        working-directory: glut
+        run: |
+          command -v go dotnet
+          cargo test --locked -p glut-tui --test packages --no-fail-fast -- --nocapture --test-threads 1 --include-ignored
+
   try:
     runs-on: windows-11-arm
     timeout-minutes: 30

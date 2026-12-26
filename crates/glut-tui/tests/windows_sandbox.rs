@@ -955,15 +955,14 @@ fn a_days_work_goes_online() {
          cargo test --manifest-path crab/Cargo.toml",
         "python -m venv snake; snake/Scripts/python -m pip install six; snake/Scripts/python -c 'import six; print(six)'",
         "dotnet new console -o sharp; dotnet run --project sharp",
-        "mkdir gopher; cd gopher; go mod init gopher; go get golang.org/x/text; cd ..",
+        "mkdir gopher; cd gopher; go mod init gopher; cd ..; go -C gopher get golang.org/x/text",
         "Start-Job { 'from a job' } | Wait-Job | Receive-Job",
         "Compress-Archive package.json a.zip; Expand-Archive a.zip out; Get-ChildItem out",
     ] {
         let began = Instant::now();
         let (went, said) = glut.run(command);
         println!("=== {command}\n{went} in {:?}\n{said}", began.elapsed());
-        // On a machine that never ran it, it writes in the home folder first, which no command does.
-        if !went && !command.starts_with("dotnet") {
+        if !went {
             failed.push(command);
         }
     }

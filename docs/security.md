@@ -179,8 +179,13 @@ Every shell command, hook, background job and language server Glut starts goes t
 What a sandboxed command may do, on every system:
 
 **Write** only in the working folder (and folders you added beside it), the temporary folders, the package caches
-(`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. On Linux and Windows, where a sandbox
-opens only what is there, Glut makes the empty cache of a package manager you have before the first command. Within those:
+(`~/.cargo/registry`, `~/.npm`, `~/.cache`, Go's `~/go/pkg/mod`, NuGet's `~/.nuget/packages`, …) and the repository's
+git folder. On Linux and Windows, where a sandbox opens only what is there, Glut makes the empty cache of a package
+manager you have before the first command, on macOS those of Go and .NET. If yours lies elsewhere (`GOPATH`,
+`GOMODCACHE`, `NUGET_PACKAGES`), name it in `sandbox.allowWrite`. Programs such a tool installs for you (`~/go/bin`,
+`~/.dotnet/tools`) no command writes. What `dotnet` itself keeps in your home folder goes to a temporary folder of the
+session instead (`DOTNET_CLI_HOME`, where you have not set it), so templates you added with `dotnet new install` are not
+found there, nor on Windows NuGet's plugins in `~/.nuget/plugins`. Within those:
 
 - **A link opens nothing.** Where one of those places, or one you named in `sandbox.allowWrite`, is a link or has one on
   its way, commands do not write there, and Glut says so as the session begins: a command could have put it in the
@@ -512,6 +517,10 @@ projects (on Linux their `.env` files too), documents, and tokens of tools that 
 has to read (`~/.yarnrc.yml`, `~/.bundle/config`, composer's and nuget's settings). Add those to `sandbox.denyRead`.
 The other way round, a program that takes its keys from such a place does not find them in a command: `dotnet run` runs
 without the project's user secrets.
+
+**Package caches are shared with your own builds.** Commands fill them, as your terminal does, and a package that lies
+there is not checked again: one a command changed is what your next build outside the sandbox uses, in any project. If
+that is too much, let the work run in a container (`glut run --container`), or empty the cache afterwards.
 
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 

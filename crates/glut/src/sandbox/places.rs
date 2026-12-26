@@ -132,6 +132,16 @@ const CACHES: &[(&str, &[&str])] = if cfg!(windows) {
         ("AppData/Local/pnpm-cache", &["pnpm"]),
         ("AppData/Local/pnpm/store", &["pnpm"]),
         ("AppData/Local/go-build", &["go"]),
+        ("go/pkg/mod", &["go"]),
+        ("go/pkg/sumdb", &["go"]),
+        (super::dotnet::PACKAGES_PLACE, &["dotnet"]),
+    ]
+} else if cfg!(target_os = "macos") {
+    // The rules go by the path alone there, but no command makes the folder above one of these.
+    &[
+        ("go/pkg/mod", &["go"]),
+        ("go/pkg/sumdb", &["go"]),
+        (super::dotnet::PACKAGES_PLACE, &["dotnet"]),
     ]
 } else {
     &[
@@ -139,12 +149,15 @@ const CACHES: &[(&str, &[&str])] = if cfg!(windows) {
         (".cargo/git", &["cargo"]),
         (".npm", &["npm"]),
         (".cache", &["python3", "uv", "yarn", "pnpm", "go"]),
+        ("go/pkg/mod", &["go"]),
+        ("go/pkg/sumdb", &["go"]),
+        (super::dotnet::PACKAGES_PLACE, &["dotnet"]),
     ]
 };
 
 /// Makes the caches below `home` that the package managers here (`has`) have not filled yet: a sandbox that takes a list
 /// of places opens only what is there, and no command makes a folder in the home folder — the first `npm install` would
-/// fail. (On macOS the rules go by the path alone.)
+/// fail.
 pub(crate) fn make_caches(home: &Path, has: impl Fn(&str) -> bool) {
     for (cache, programs) in CACHES {
         let Ok(place) = opened(&home.join(cache), home) else {
@@ -215,19 +228,23 @@ mod tests {
         let home = temp("places-caches");
         let elsewhere = home.join("Documents");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::create_dir_all(home.join(".cargo")).unwrap();
-        link(&elsewhere, home.join(".cargo/git")).unwrap();
-        make_caches(&home, |program| program == "cargo");
-        assert!(home.join(".cargo/registry").is_dir());
-        let [npm, uv] = if cfg!(windows) {
-            ["AppData/Local/npm-cache", "AppData/Local/uv/cache"]
+        std::fs::create_dir_all(home.join("go/pkg")).unwrap();
+        link(&elsewhere, home.join("go/pkg/sumdb")).unwrap();
+        make_caches(&home, |program| program == "go");
+        assert!(home.join("go/pkg/mod").is_dir());
+        assert!(home.join("go/pkg/sumdb").is_symlink());
+        assert!(!home.join(".nuget").exists() && !home.join("go/bin").exists());
+        make_caches(&home, |program| program == "dotnet");
+        assert!(home.join(".nuget/packages").is_dir());
+        let npm = home.join(if cfg!(windows) {
+            "AppData/Local/npm-cache"
         } else {
-            [".npm", ".cache"]
-        };
-        assert!(!home.join(npm).exists() && !home.join(uv).exists());
+            ".npm"
+        });
+        assert!(!npm.exists());
         make_caches(&home, |program| program == "npm");
-        assert!(home.join(npm).is_dir() && !home.join(uv).exists());
-        assert!(home.join(".cargo/git").is_symlink());
+        // On macOS npm makes its own: it lies in the home folder itself, where the rules let it.
+        assert_eq!(npm.is_dir(), !cfg!(target_os = "macos"));
         std::fs::remove_dir_all(home).unwrap();
     }
 
