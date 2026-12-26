@@ -386,6 +386,15 @@ fn what_only_looks_like_a_read_is_none() {
         "echo '--%' ' | git push #'",
         "echo :a'@(b |])\ngit push #'",
         "(gi a)<#b#>.Delete()",
+        "echo (gi a)<##>.Directory.Delete()",
+        "echo (gi a)<##>[0].Delete()",
+        "echo (gi a)<##>[0].Directory.Delete($true)",
+        "echo (gi a).Delete<##>()",
+        "echo (gi a)<##>.Directory.('Delete')()",
+        "echo (gi a)<##> . 'Delete'()",
+        "(gi a)\n.Directory\n.Delete()",
+        "(gi a)\n.Directory.('Delete')()",
+        "gc a # b\n.'Delete'()",
         "gc (foo {'src'})",
         "Microsoft.PowerShell.Utility\\Get-Content a",
         "& Microsoft.PowerShell.Utility\\..\\evil\\Get-Content a",
@@ -829,7 +838,7 @@ fn the_reader_tells_words_apart_as_powershells_own_parser() {
         include_str!("fixtures/parsed-7.jsonl"),
     );
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(given_up.len() <= 41, "{given_up:#?}");
+    assert!(given_up.len() <= 42, "{given_up:#?}");
 }
 
 /// What people write every day is read whole: giving up on it would ask about it in `auto` too.

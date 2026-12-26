@@ -89,9 +89,7 @@ const OF_PARAMETERS: [&str; 3] = ["cmdletbinding", "outputtype", "alias"];
 const PARTS: [&str; 5] = ["begin", "process", "end", "clean", "dynamicparam"];
 
 /// The operators that stand before a value, not between two: what else begins with a dash is a command's name.
-const BEFORE_A_VALUE: [&str; 9] = [
-    "not", "bnot", "join", "split", "csplit", "isplit", "replace", "creplace", "ireplace",
-];
+const BEFORE_A_VALUE: [&str; 6] = ["not", "bnot", "join", "split", "csplit", "isplit"];
 
 /// Methods of a text that only answer another one: a filter's (`{ $_.Name.EndsWith('.rs') }`).
 const OF_TEXTS: [&str; 18] = [
@@ -1939,6 +1937,10 @@ impl Reader {
 
     /// Passes over what joins a member to the value just read (`.`, `?.`, `::`); `false` where none follows.
     fn joins_member(&mut self) -> bool {
+        if self.starts_with("<#") {
+            // What stands behind a comment may still belong to the value: a member, an index.
+            self.lose();
+        }
         let begins = self.at;
         self.blank(true);
         let apart = self.at > begins;
@@ -1951,17 +1953,19 @@ impl Reader {
             return false;
         };
         if apart {
-            // A comment between parts nothing, and a line that begins with a member goes on with the one before
-            // (PowerShell 7): said where it calls one, `.venv\\Scripts\\python` is a program.
-            let name = self.name_ahead(sign);
-            let calls = match self.peek_at(sign + name) {
-                Some('(' | '{') => true,
-                Some(c) => name == 0 && (is_quote(c) || c == '$'),
-                None => false,
-            };
             let between = &self.chars[begins..self.at];
-            let goes_on = between.contains(&'#') || between.iter().any(|c| is_newline(*c));
-            if !goes_on || !calls {
+            let goes_on = if between.iter().any(|c| is_newline(*c)) {
+                // A line that begins with a member goes on with the one before (PowerShell 7), but
+                // `.venv\\Scripts\\python` and `. "x.ps1"` start a program.
+                let name = self.name_ahead(sign);
+                let behind = self.peek_at(sign + name);
+                let of_path = matches!(behind, Some('\\' | '/' | '-'));
+                sign == 2 || self.names_a_member(sign) && !(name > 0 && of_path)
+            } else {
+                // A comment parts nothing.
+                between.contains(&'#')
+            };
+            if !goes_on {
                 self.at = begins;
                 return false;
             }
