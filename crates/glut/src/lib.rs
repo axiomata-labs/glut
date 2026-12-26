@@ -33,6 +33,7 @@ pub mod hooks;
 pub mod images;
 pub mod inside;
 pub mod journal;
+pub mod junctions;
 pub mod keychain;
 pub mod lang;
 pub mod lean;

@@ -790,6 +790,13 @@ impl Session {
         if cfg!(windows) && sandbox.is_some() {
             // It reads a number of its own for that from the registry, opened to write: refused, no `dotnet` starts.
             process.env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+            // Nor does one that is new here: it writes down in the home folder that it greeted the owner, changed their
+            // `PATH` and made a certificate, none of which a command may do for them.
+            process.envs([
+                ("DOTNET_NOLOGO", "1"),
+                ("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0"),
+                ("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0"),
+            ]);
         }
         group::lead(process.as_std_mut());
         Ok(Ready {

@@ -261,6 +261,10 @@ on to the run's proxy over a pipe it was started with, which is the only way out
 - **Your sign-ins** in the Credential Manager stay shut, and with them the key files of Electron apps and browsers, which
   Windows would else open for any program of yours. There is no list of programs that may have them, as macOS has for
   the Keychain.
+- **A junction leads Glut nowhere.** Any command may put one in a folder's place, and Git for Windows takes it for the
+  folder: it would record what lies behind it, write there and delete there. Glut's own git leaves out what a junction
+  leads to, in its snapshots, its undo and wherever it takes over the work of a copy. An undo takes away the junctions
+  made since, and one that stands where a recorded folder was: the junction alone, what it leads to stays as it is.
 - **No link to another machine is followed** (`\\server\share`), by Glut or for a command: Windows would sign you in there.
 
 An older Windows and Windows Server have no such sandbox. There Glut runs in WSL2, with the Linux one.
@@ -496,6 +500,8 @@ host you allowed (or every host, in `auto`), an MCP tool, a `git push` you appro
 which go to the model provider. Commands can read everything on the machine except the read-deny list: other
 projects (on Linux their `.env` files too), documents, and tokens of tools that list does not know, or that a build
 has to read (`~/.yarnrc.yml`, `~/.bundle/config`, composer's and nuget's settings). Add those to `sandbox.denyRead`.
+The other way round, a program that takes its keys from such a place does not find them in a command: `dotnet run` runs
+without the project's user secrets.
 
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 

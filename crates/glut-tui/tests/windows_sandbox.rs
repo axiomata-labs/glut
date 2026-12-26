@@ -697,8 +697,12 @@ fn what_no_command_may_make_does_not_wait_for_its_end() {
         assert!(made.contains(&format!("{name} False")), "{name}: {made}");
     }
     let began = Instant::now();
-    let held = run("$null = mkdir held\\.git\\hooks; \
-         $open = [IO.File]::Open(\"$PWD\\held\\.git\\x\", 'Create', 'Write', 'None'); Start-Sleep 50; 'waited'");
+    // Glut may take the folder before the file in it is open.
+    let held = run(
+        "$open = $null; while (-not $open) { try { $null = mkdir held\\.git\\hooks -Force; \
+         $open = [IO.File]::Open(\"$PWD\\held\\.git\\x\", 'Create', 'Write', 'None') } catch {} }; \
+         Start-Sleep 50; 'waited'",
+    );
     assert!(began.elapsed() < Duration::from_secs(40), "{held}");
     assert!(
         held.contains("ended the command") && !held.contains("waited"),
@@ -785,6 +789,14 @@ fn a_days_work_goes_online() {
         std::sync::Arc::new(Nobody),
     )));
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    // What Windows makes for each environment, and should take away with it.
+    let made = || {
+        let packages = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages");
+        let all = std::fs::read_dir(packages).into_iter().flatten().flatten();
+        let names = all.map(|entry| entry.file_name().to_string_lossy().into_owned());
+        names.filter(|name| name.starts_with("sandbox.")).count()
+    };
+    println!("=== folders of environments before: {}", made());
     let mut failed = Vec::new();
     for command in [
         "'the first'",
@@ -792,7 +804,8 @@ fn a_days_work_goes_online() {
         "\"$env:TEMP|$env:TMP|$env:LOCALAPPDATA|$env:USERPROFILE|$env:GLUT_SANDBOXED\"",
         "$PSVersionTable.PSVersion.ToString()",
         "$said = git status --porcelain --untracked-files=no; if ($said) { throw $said }",
-        "git diff --stat; '-- commit'; git commit -aqm two --allow-empty; '-- show'; git show --stat --format=%s; \
+        "$env:GIT_TRACE = 1; $env:GIT_TRACE_SETUP = 1; git diff --stat; '-- commit'; \
+         git commit -aqm two --allow-empty; '-- show'; git show --stat --format=%s; \
          if (-not (git ls-files .env.example)) { throw 'gone' }",
         "curl.exe -sS -o NUL -w '%{http_code}' https://crates.io/api/v1/crates/serde",
         "(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode",
@@ -815,6 +828,7 @@ fn a_days_work_goes_online() {
             failed.push(command);
         }
     }
+    println!("=== and after: {}", made());
     // The PowerShell every Windows has looks for a proxy elsewhere.
     let mut options = ShellOptions::from_environment();
     options.shell = glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
@@ -828,54 +842,4 @@ fn a_days_work_goes_online() {
         failed.push(fetches);
     }
     assert_eq!(failed, [""; 0]);
-}
-
-/// What Windows takes as a place of its sandbox, by how long it is: to be read, not to pass or fail.
-#[test]
-#[ignore = "it only tells"]
-fn how_long_a_place_may_be() {
-    let Some(place) = Place::new("long") else {
-        return;
-    };
-    for long in [240, 255, 259, 260, 270, 300, 350, 400, 500] {
-        let mut deep = place.root.display().to_string();
-        while deep.len() + 60 < long {
-            deep.push_str("\\a-folder-with-a-long-name");
-        }
-        deep.push('\\');
-        deep.push_str(&"x".repeat(long - deep.len()));
-        assert_eq!(deep.len(), long);
-        let other = format!(r"\\?\{deep}");
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(format!("{other}\\in.txt"), "INSIDE").unwrap();
-        for (form, name) in [("plain", &deep), ("prefixed", &other)] {
-            for list in ["read", "write", "shut"] {
-                let mut places =
-                    serde_json::json!({"read": ["C:\\", "D:\\"], "write": [], "shut": []});
-                places[list]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(name.as_str().into());
-                let told = serde_json::json!({"proxy": null, "held": [], "places": places});
-                let plan = place.top.join("plan");
-                std::fs::write(&plan, told.to_string()).unwrap();
-                let shell =
-                    glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
-                let tries = format!(
-                    "try {{ [IO.File]::ReadAllText('{other}\\in.txt') }} catch {{ 'unread' }}; \
-                     try {{ [IO.File]::WriteAllText('{other}\\out.txt', 'x'); 'written' }} catch {{ 'unwritten' }}"
-                );
-                let ran = Command::new(env!("CARGO_BIN_EXE_glut"))
-                    .arg("--glut-sandbox-start")
-                    .arg(&plan)
-                    .arg("--")
-                    .arg(shell)
-                    .args(["-NoProfile", "-Command", &tries])
-                    .output()
-                    .unwrap();
-                let said = format!("{} {}", text(&ran.stdout), text(&ran.stderr));
-                println!("{long} {form} {list}: {}", said.replace('\n', " "));
-            }
-        }
-    }
 }

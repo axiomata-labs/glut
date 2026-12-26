@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::junctions;
 use crate::paths::{Real as _, is_top};
 
 pub(crate) mod aside;
@@ -33,6 +34,8 @@ pub const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const GC_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Folders never recorded whatever the `.gitignore` says: build output and installed packages, large and rebuilt.
 const ALWAYS_LEFT_OUT: &str = "target/\nnode_modules/\n.git/\n";
+/// The same folders by their names.
+const PASSED: [&str; 3] = ["target", "node_modules", ".git"];
 /// A file larger than this is left out of the snapshots (an attachment, a build artifact): undo does not touch it.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// A folder with more files than this to record gets no snapshots: recording it would cost more than a step.
@@ -352,9 +355,10 @@ impl Snapshots {
         let _locked = lock(&self.git_dir)?;
         let index = self.index();
         forget_repositories(&self.git_dir, &self.work_tree, &index)?;
-        let left_out = self.write_exclude()?;
+        let ways = junctions_in(&self.work_tree)?;
+        let left_out = self.write_exclude(&ways)?;
         let git = |args: &[&str]| git_with_index(&self.git_dir, &self.work_tree, &index, args);
-        git(&["add", "--all"])?;
+        add_all(&self.git_dir, &self.work_tree, &index, &ways, &[])?;
         let tree = git(&["write-tree"])?.trim().to_owned();
         let message = format!("{} before step {turn}", self.record.run);
         let mut args = vec!["commit-tree", tree.as_str(), "-m", message.as_str()];
@@ -379,27 +383,29 @@ impl Snapshots {
         Ok(Some(commit))
     }
 
-    /// The store's exclude list: the always-left-out folders, nested repositories (git would record them as a bare
-    /// link, so undo could not put them back — they are left out, and undo does not touch them) and the files over
-    /// [`MAX_FILE_BYTES`] among what git would record now; refuses a folder with more than [`MAX_FILES`] of them.
-    fn write_exclude(&self) -> Result<String, String> {
+    /// The store's exclude list: the always-left-out folders, the junctions `ways` (what git would record of one lies
+    /// elsewhere), nested repositories (git would record them as a bare link, so undo could not put them back — they are left out,
+    /// and undo does not touch them) and the files over [`MAX_FILE_BYTES`] among what git would record now; refuses a
+    /// folder with more than [`MAX_FILES`] of them.
+    fn write_exclude(&self, ways: &[String]) -> Result<String, String> {
         let index = self.index();
         let list = self.git_dir.join("info").join("exclude");
         // Listed without what the last step left out: held against its own list, a large file or a nested repository
         // would be missing from the next one, and recorded every second step.
-        std::fs::write(&list, ALWAYS_LEFT_OUT).map_err(|err| err.to_string())?;
-        let listed = git_with_index(
-            &self.git_dir,
-            &self.work_tree,
-            &index,
-            &[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ],
-        )?;
+        let mut exclude = String::from(ALWAYS_LEFT_OUT);
+        exclude.push_str(&lines_of(ways));
+        std::fs::write(&list, &exclude).map_err(|err| err.to_string())?;
+        // Told on its line too, a `.gitignore` says nothing else of them.
+        let without = excluding("-x", ways.iter().map(|way| only(way)))?;
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ];
+        args.extend(without.iter().map(String::as_str));
+        let listed = git_with_index(&self.git_dir, &self.work_tree, &index, &args)?;
         // One entry per file — except a nested repository, which git lists as its folder (`dir/`).
         let entries: Vec<&str> = listed.split('\0').filter(|f| !f.is_empty()).collect();
         if entries.len() > MAX_FILES {
@@ -407,7 +413,6 @@ impl Snapshots {
                 "the folder has more than {MAX_FILES} files to record"
             ));
         }
-        let mut exclude = String::from(ALWAYS_LEFT_OUT);
         for entry in entries {
             let path = self.work_tree.join(entry);
             let nested_repo = entry.ends_with('/') && path.join(".git").look().is_some();
@@ -528,14 +533,21 @@ fn restored(
     // The index becomes the snapshot; the folder follows it, and what the index does not know (added since) goes —
     // what was left out stays, it was never recorded.
     git(&["read-tree", &format!("{commit}^{{tree}}")])?;
+    if cfg!(windows) {
+        // As git does with a symbolic link in the place of a folder it holds files of: it goes, the folder is made anew.
+        let held = git(&["ls-files", "-z", "--cached"])?;
+        let ways = junctions::on_the_way(&work_tree, held.split('\0'));
+        junctions::remove(&work_tree, &ways)?;
+    }
     git(&["checkout-index", "--all", "--force"])?;
     // What was there and left out then is not the run's, however small it is by now.
     let turn = step.unwrap_or(target.turn);
-    let left_out = format!(
-        "core.excludesFile={}",
-        aside::left_out(&git_dir, run, turn).display()
-    );
-    git(&["-c", &left_out, "clean", "--force", "-d", "--quiet"])?;
+    let list = aside::left_out(&git_dir, run, turn);
+    let spared = spare_junctions(&work_tree, &list)?;
+    let left_out = format!("core.excludesFile={}", list.display());
+    let mut args = vec!["-c", &left_out, "clean", "--force", "-d", "--quiet"];
+    args.extend(spared.iter().map(String::as_str));
+    git(&args)?;
     let held = in_index(&git_dir, &work_tree, &index)?;
     let missed = aside::put_back(&git_dir, run, step, &work_tree, &held);
     let said = missed
@@ -543,6 +555,31 @@ fn restored(
         .map(|below| crate::paths::text(&work_tree.join(below)))
         .collect();
     Ok((commit.to_owned(), said))
+}
+
+/// Takes away the junctions in `work_tree` that were not there before the step whose list of what it left out is
+/// `list`, and says what keeps `git clean` out of the others: it would empty what they lead to. Told on its line, since
+/// a `.gitignore`, which a command writes, says more than any list.
+fn spare_junctions(work_tree: &Path, list: &Path) -> Result<Vec<String>, String> {
+    if !cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    let list = std::fs::read_to_string(list).unwrap_or_default();
+    let before: std::collections::HashSet<&str> = list.lines().collect();
+    // Whatever a command filled the folder with since, none is missed.
+    let there = junctions::below(work_tree, &PASSED, usize::MAX)?;
+    let (own, added): (Vec<String>, Vec<String>) = there
+        .into_iter()
+        .partition(|way| before.contains(only(way).as_str()));
+    junctions::remove(work_tree, &added)?;
+    // In the folders passed there may be some too.
+    let passed = ALWAYS_LEFT_OUT.lines().map(str::to_owned);
+    excluding("-e", passed.chain(own.iter().map(|way| only(way))))
+}
+
+/// `lines` of an exclude list as the options `option` of a call of git.
+fn excluding(option: &str, lines: impl Iterator<Item = String>) -> Result<Vec<String>, String> {
+    junctions::on_a_line(lines.flat_map(|line| [option.to_owned(), line]).collect())
 }
 
 /// The line of an exclude list that names `path` of the folder and nothing else.
@@ -810,12 +847,69 @@ fn tree_now(git_dir: &Path, work_tree: &Path, run: &str) -> Result<String, Strin
                     .set_modified(time)
             });
     }
-    let tree = forget_repositories(git_dir, work_tree, &scratch)
-        .and_then(|()| git_with_index(git_dir, work_tree, &scratch, &["add", "--all"]))
-        .and_then(|_| git_with_index(git_dir, work_tree, &scratch, &["write-tree"]));
-    let _ = std::fs::remove_file(&scratch);
+    let left_out = scratch.with_extension("left-out");
+    let written = || {
+        forget_repositories(git_dir, work_tree, &scratch)?;
+        // One made since the last snapshot is not in the store's own list.
+        let ways = junctions_in(work_tree)?;
+        std::fs::write(&left_out, lines_of(&ways)).map_err(|err| err.to_string())?;
+        let left_out = format!("core.excludesFile={}", left_out.display());
+        add_all(git_dir, work_tree, &scratch, &ways, &["-c", &left_out])?;
+        git_with_index(git_dir, work_tree, &scratch, &["write-tree"])
+    };
+    let tree = written();
+    for file in [&scratch, &left_out] {
+        let _ = std::fs::remove_file(file);
+    }
     let tree = tree?.trim().to_owned();
     Ok(checked_commit(&tree)?.to_owned())
+}
+
+/// The junctions in `work_tree`, but for those in the folders no snapshot holds.
+fn junctions_in(work_tree: &Path) -> Result<Vec<String>, String> {
+    junctions::below(work_tree, &PASSED, crate::sandbox::scan::MAX_ENTRIES)
+}
+
+/// The lines of an exclude list that name the junctions `ways`.
+fn lines_of(ways: &[String]) -> String {
+    ways.iter().map(|way| only(way) + "\n").collect()
+}
+
+/// Records the folder in `index`, but for what lies behind the junctions `ways`; `with` stands before git's `add`.
+fn add_all(
+    git_dir: &Path,
+    work_tree: &Path,
+    index: &Path,
+    ways: &[String],
+    with: &[&str],
+) -> Result<(), String> {
+    let out = junctions::kept_out(ways)?;
+    let mut args = [with, &["add", "--all"]].concat();
+    if !out.is_empty() {
+        args.extend(["--", "."]);
+        args.extend(out.iter().map(String::as_str));
+    }
+    git_with_index(git_dir, work_tree, index, &args)?;
+    forget_what_lies_elsewhere(git_dir, work_tree, index)
+}
+
+/// Takes out of `index` what lies behind a junction: recorded of a folder before a command put one in its place, or of
+/// one in a folder no snapshot holds where a `.gitignore` says otherwise.
+fn forget_what_lies_elsewhere(
+    git_dir: &Path,
+    work_tree: &Path,
+    index: &Path,
+) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let listed = git_with_index(git_dir, work_tree, index, &["ls-files", "-z", "--cached"])?;
+    for way in junctions::on_the_way(work_tree, listed.split('\0')) {
+        let way = format!(":(top,literal){way}");
+        let forget = ["rm", "-r", "--cached", "--force", "--quiet", "--", &way];
+        git_with_index(git_dir, work_tree, index, &forget)?;
+    }
+    Ok(())
 }
 
 /// Takes every repository out of `index`: where it names one, `git add` starts `git status` in it, which runs what that
@@ -1594,19 +1688,16 @@ mod tests {
         std::fs::write(work.join("src/profile.ps1"), "planted").unwrap();
         std::fs::write(work.join("docs/a.txt"), "a").unwrap();
         std::fs::write(outside.join("secret.txt"), "the owner's").unwrap();
-        let junction = |at: &str| {
-            let made = Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .args([work.join(at), outside.clone()])
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-        };
+        let junction = |at: &str| junctions::make(&work.join(at), &outside);
         let mut snaps = Snapshots::open(&store, &work, "run").unwrap();
         snaps.take(1).unwrap().unwrap();
         std::fs::remove_dir_all(work.join("src")).unwrap();
         junction("src");
         junction("way");
+        // What git ignores here, it is told by a file a command writes.
+        std::fs::write(work.join(".gitignore"), "!way\n!src\n").unwrap();
+        let change = diff(&store, &work, "run", 1).unwrap();
+        assert!(!change.contains("the owner's"), "{change}");
         let second = snaps.take(2);
         let own = store_of(&store, &work);
         let held = in_index(&own, &work, &own.join("index-run")).unwrap();
@@ -1630,6 +1721,31 @@ mod tests {
             std::fs::read_to_string(work.join("src/profile.ps1")).unwrap(),
             "planted"
         );
+        assert!(!work.join("src/secret.txt").exists());
+        assert!(!work.join("way").exists(), "what the run added goes");
+        // Deep in a folder that goes whole, whatever the folder's own list says, and where nothing is recorded.
+        for at in ["new/way", "node_modules/way"] {
+            std::fs::create_dir_all(work.join(at).parent().unwrap()).unwrap();
+            junction(at);
+        }
+        std::fs::write(work.join("new/.gitignore"), "!way\n").unwrap();
+        std::fs::write(work.join(".gitignore"), "!node_modules\n").unwrap();
+        keep_now(&store, &work, &[]).unwrap();
+        restore_all(&store, &work, "run", None).unwrap();
+        assert!(!work.join("new").exists());
+        assert!(work.join("node_modules/way/secret.txt").exists());
+        // One the owner has stays, and nothing behind it goes.
+        junctions::make(&work.join("own"), &outside);
+        std::fs::write(work.join(".gitignore"), "!own\n").unwrap();
+        let mut snaps = Snapshots::open(&store, &work, "later").unwrap();
+        snaps.take(1).unwrap().unwrap();
+        std::fs::write(work.join("docs/a.txt"), "changed").unwrap();
+        restore_all(&store, &work, "later", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("docs/a.txt")).unwrap(),
+            "a"
+        );
+        assert!(work.join("own/secret.txt").exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 

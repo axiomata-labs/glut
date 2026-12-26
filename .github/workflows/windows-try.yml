@@ -59,4 +59,7 @@ jobs:
           $env:GLUT_EXPECT_SANDBOX = '1'
           Copy-Item target/debug/glut.exe target/glut-helper.exe
           $env:GLUT_TEST_HELPER = (Get-Item target/glut-helper.exe).FullName
-          cargo test --locked -p glut --lib --no-fail-fast -- --nocapture junction run::tests::auto_ a_confined_command watcher group::
+          cargo test --locked -p glut --lib --no-fail-fast -- --nocapture junction run::tests::auto_ a_confined_command watcher group:: sandbox::windows everyday_powershell
+          $failed = $LASTEXITCODE
+          cargo test --locked -p glut-app --lib --no-fail-fast -- --nocapture junction
+          if ($failed -or $LASTEXITCODE) { throw 'some failed' }

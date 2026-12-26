@@ -185,7 +185,8 @@ fn behind_script(args: &[Word]) -> Vec<Word> {
 
 /// Whether what is written to the file `word` names is thrown away.
 fn is_thrown_away(word: &Word) -> bool {
-    let nul = || is_the_shell() && word.text.eq_ignore_ascii_case("nul");
+    // Windows' own, whatever shell writes there.
+    let nul = || (cfg!(windows) || is_the_shell()) && word.text.eq_ignore_ascii_case("nul");
     word.is_literal() && (word.text == "/dev/null" || nul())
 }
 

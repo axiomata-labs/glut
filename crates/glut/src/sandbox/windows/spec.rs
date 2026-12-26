@@ -6,7 +6,7 @@
 //! (0 for one left out, which then has its default), and everything of no fixed size lies behind the table, named by how
 //! far ahead it is. Numbers begin with their lowest byte and lie at a multiple of their size.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::places::Places;
 
@@ -114,9 +114,7 @@ impl Out {
         self.number(u32::try_from(paths.len()).map_err(|_| "too many places to hold")?);
         let all: Vec<_> = paths.map(|path| (path, self.ahead())).collect();
         for (path, from) in all {
-            let text = path
-                .to_str()
-                .filter(|text| !text.is_empty() && !text.contains('\0'))
+            let text = whole(path)
                 .ok_or_else(|| format!("{} is no name the sandbox can be told", path.display()))?;
             self.leads(from)?;
             self.number(u32::try_from(text.len()).map_err(|_| "too long a path to hold")?);
@@ -124,6 +122,24 @@ impl Out {
         }
         Ok(())
     }
+}
+
+/// `path` in the form that means it letter by letter (`\\?\C:\…`): any other Windows takes for at most 259 letters, and
+/// without the dots and blanks a name may end in. `None` for one that is no text, or that does not begin with a drive or
+/// another machine.
+fn whole(path: &Path) -> Option<String> {
+    let text = path.to_str().filter(|text| !text.contains('\0'))?;
+    if text.starts_with(r"\\?\") {
+        return Some(text.to_owned());
+    }
+    // The form takes a slash for a letter of a name.
+    let text = text.replace('/', r"\");
+    if let Some(there) = text.strip_prefix(r"\\") {
+        return (!there.starts_with(['.', '?'])).then(|| format!(r"\\?\UNC\{there}"));
+    }
+    let drive =
+        matches!(text.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic());
+    drive.then(|| format!(r"\\?\{text}"))
 }
 
 #[cfg(test)]
@@ -201,11 +217,15 @@ mod tests {
         let limits = root.field(3).unwrap();
         assert_eq!(limits % 8, 0);
         assert_eq!(told[limits..limits + 8], UI_LIMITS.to_le_bytes());
-        assert_eq!(root.texts(4), [r"C:\w"]);
-        assert_eq!(root.texts(5), [r"C:\", r"C:\w\.git\config"]);
+        assert_eq!(root.texts(4), [r"\\?\C:\w"]);
+        assert_eq!(root.texts(5), [r"\\?\C:\", r"\\?\C:\w\.git\config"]);
         assert_eq!(
             root.texts(6),
-            [r"C:\Users\Jürgen\.ssh", r"C:\w\.env", r"C:\w\a\.env"]
+            [
+                r"\\?\C:\Users\Jürgen\.ssh",
+                r"\\?\C:\w\.env",
+                r"\\?\C:\w\a\.env"
+            ]
         );
         let network = root.table(7).unwrap();
         let out = network.table(1).unwrap();
@@ -214,6 +234,23 @@ mod tests {
         assert_eq!([0, 1, 2].map(|which| out.field(which)), [None; 3]);
         // The later fields of the schema are not there.
         assert_eq!([8, 9].map(|which| root.field(which)), [None; 2]);
+    }
+
+    #[test]
+    fn a_path_is_told_letter_by_letter() {
+        for (path, told) in [
+            ("C:/w/a.", Some(r"\\?\C:\w\a.")),
+            (r"\\?\C:\w\a ", Some(r"\\?\C:\w\a ")),
+            (r"\\there\share\a", Some(r"\\?\UNC\there\share\a")),
+            (r"\\?\UNC\there\share", Some(r"\\?\UNC\there\share")),
+            (r"C:a", None),
+            (r"\w", None),
+            ("w", None),
+            (r"\\.\pipe\a", None),
+            ("", None),
+        ] {
+            assert_eq!(whole(Path::new(path)).as_deref(), told, "{path}");
+        }
     }
 
     #[test]

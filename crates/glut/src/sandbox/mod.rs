@@ -89,7 +89,7 @@ const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 /// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
 /// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
 /// secrets of its agent sessions), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 155] = [
+const HOME_SECRETS: [&str; 162] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -120,6 +120,11 @@ const HOME_SECRETS: [&str; 155] = [
     ".local/share/opencode",
     ".config/opencode",
     ".claude",
+    "Library/Application Support/Claude",
+    ".config/Claude",
+    // What a .NET project keeps out of its folder for the same reason another has a `.env`.
+    ".microsoft/usersecrets",
+    ".config/filezilla",
     "Library/Application Support/Google",
     "Library/Application Support/Firefox",
     "Library/Application Support/BraveSoftware",
@@ -248,6 +253,9 @@ const HOME_SECRETS: [&str; 155] = [
     "AppData/Roaming/Slack",
     "AppData/Roaming/discord",
     "AppData/Roaming/Signal",
+    "AppData/Roaming/Claude",
+    "AppData/Roaming/Microsoft/UserSecrets",
+    "AppData/Roaming/FileZilla",
     "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
     "AppData/Local/nvim-data/shada",
     "_netrc",

@@ -3,8 +3,8 @@
 //!
 //! - the **starter**, outside the sandbox, which starts what runs inside with nothing of Glut's open to it, and hands
 //!   the connections of a command to the run's proxy;
-//! - the **helper**, inside, where a command that may go online finds that proxy ([`relay`]). It has no right the
-//!   command has not.
+//! - the **helper**, inside, which gives the command back the folders Windows named anew ([`NAMED_ANEW`]); where the
+//!   command may go online, it finds that proxy there ([`relay`]). It has no right the command has not.
 //!
 //! Each hands the command's line on as it was written ([`line`]) and ends as the command ended.
 
@@ -38,8 +38,16 @@ use places::Places;
 
 /// The first argument of a `glut` started as the starter; the file with its [`Plan`] follows.
 const STARTER_FLAG: &str = "--glut-sandbox-start";
-/// The first argument of a `glut` started as the helper: the proxy's port follows.
+/// The first argument of a `glut` started as the helper: the proxy's port follows, 0 where there is none.
 const HELPER_FLAG: &str = "--glut-sandbox-helper";
+/// What Windows names anew for a program it starts in an environment, whatever it was told: a folder made for this one
+/// command, so that the next one would find nothing of it, nor any cache. Each with the name the starter tells the
+/// helper the run's own by.
+const NAMED_ANEW: [(&str, &str); 3] = [
+    ("TEMP", "GLUT_SANDBOX_TEMP"),
+    ("TMP", "GLUT_SANDBOX_TMP"),
+    ("LOCALAPPDATA", "GLUT_SANDBOX_LOCALAPPDATA"),
+];
 /// The exit code of either where it could not start the command, as the Linux helper's.
 const FAILED: i32 = 125;
 
@@ -224,21 +232,28 @@ fn starter(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     let command = line::behind_dashes(&own)
         .filter(|line| !line.is_empty())
         .ok_or("no command to run")?;
+    for (name, told) in NAMED_ANEW {
+        if let Some(value) = std::env::var_os(name) {
+            // SAFETY: this program has one thread yet.
+            unsafe { std::env::set_var(told, value) };
+        }
+    }
     // Until this program ends, and it ends after the command.
     let _held = hold(&plan.held)?;
     let fence = Environment::new(&plan.places)?;
-    let Some(port) = plan.proxy else {
-        let command =
-            start::within(&fence, command, None).map_err(|err| cannot_start(command, &err))?;
-        return whole(&command);
-    };
-    let unmade = |err: std::io::Error| format!("the relay cannot be made: {err}");
-    let (mut outside, inside) = relay::sides().map_err(unmade)?;
     let glut = std::env::current_exe()
         .map_err(|err| format!("the helper's program is not known: {err}"))?;
     let mut line = quoted(&glut);
+    let port = plan.proxy.unwrap_or_default();
     line.extend(format!(" {HELPER_FLAG} {port} -- ").encode_utf16());
     line.extend(command);
+    if port == 0 {
+        let helper =
+            start::within(&fence, &line, None).map_err(|err| cannot_start(command, &err))?;
+        return whole(&helper);
+    }
+    let unmade = |err: std::io::Error| format!("the relay cannot be made: {err}");
+    let (mut outside, inside) = relay::sides().map_err(unmade)?;
     let helper = Arc::new(
         start::within(&fence, &line, Some(inside.answers.as_handle()))
             .map_err(|err| cannot_start(command, &err))?,
@@ -261,14 +276,27 @@ fn whole(command: &start::Started) -> Result<i32, String> {
 fn helper(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     let port = args.next().and_then(|port| port.to_str()?.parse().ok());
     let port: u16 = port.ok_or("the helper's arguments are not its own")?;
-    // SAFETY: the flag says this program is the helper, and nothing else ran here before.
+    for (name, told) in NAMED_ANEW {
+        if let Some(value) = std::env::var_os(told) {
+            // SAFETY: this program has one thread yet.
+            unsafe {
+                std::env::set_var(name, value);
+                std::env::remove_var(told);
+            }
+        }
+    }
+    let own = own_line();
+    let command = line::behind_dashes(&own).ok_or("no command to run")?;
+    if port == 0 {
+        let command = start::start(command).map_err(|err| cannot_start(command, &err))?;
+        return start::ended(&command).map_err(|err| format!("cannot wait for the command: {err}"));
+    }
+    // SAFETY: the flag says this program is the helper, and nothing has read its input.
     let relay = unsafe { relay::Listening::new() };
     let relay = relay.map_err(|err| format!("the relay cannot listen: {err}"))?;
     let here = relay
         .port()
         .map_err(|err| format!("the relay cannot listen: {err}"))?;
-    let own = own_line();
-    let command = line::behind_dashes(&own).ok_or("no command to run")?;
     // The proxy's port is this machine's; in here the relay stands for it.
     let [theirs, ours] = [port, here].map(|port| format!("http://127.0.0.1:{port}"));
     for (name, _) in std::env::vars_os().filter(|(_, value)| *value == *theirs) {

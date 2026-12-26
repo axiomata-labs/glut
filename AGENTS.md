@@ -133,14 +133,17 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   know it asks about; a cmdlet counts as a reader by its entry alone, with every parameter that writes, runs or reaches
   another machine left out. The POSIX reader stays for `bash -c`. The tool keeps the name `bash`; hooks run through
   `cmd`. A test with a command writes it for both shells (`tools::shell::testing`).
-- **Windows' sandbox** (`sandbox/windows.rs`, `windows/{start,relay,places,line}.rs`, glut-notes/plans/windows-probe):
-  the call that makes the box is still to be written, until then `ready()` says there is none. A starter outside makes
-  the box, a helper inside brings the way to the proxy through a handle it inherits — the box itself has no network at
-  all. The system holds paths; Glut closes the three things it does not: a folder on the way to a held name is kept
-  open without the right to delete (`Dir::hold_in_place`), every other name of a held file is held (`held::names_of`),
-  a link to another machine goes to the quarantine (`scan::names_a_machine`). DPAPI opens inside the box: a program's
-  key file counts as a secret (`sandbox/app_keys.rs`). No sandbox on Windows 10 and Windows Server: every command no
-  rule allows is asked there.
+- **Windows' sandbox holds paths, and Glut closes the three things it does not** (glut-notes/plans/windows-probe): a
+  folder on the way to a held name is kept open without the right to delete (`Dir::hold_in_place`), every other name of
+  a held file is held (`held::names_of`), a link to another machine goes to the quarantine (`scan::names_a_machine`).
+  DPAPI opens inside the box: a program's key file counts as a secret (`sandbox/app_keys.rs`). A program started in it
+  finds a `TEMP` and `LOCALAPPDATA` of Windows' own: the helper gives the run's back (`windows.rs` `NAMED_ANEW`). No
+  sandbox on Windows 10 and Windows Server: every command no rule allows is asked there.
+- **Git on Windows takes a junction for a folder** (security audit 2026-12-26, `crates/glut/src/junctions.rs`): anybody
+  makes one, a sandboxed command too, and git records, writes and deletes what lies behind it. Glut's own git runs
+  outside the sandbox: a new call of it over a folder a command writes looks for them first (`below`, `on_the_way`) and
+  leaves out what they lead to, or takes the junction away before git writes there (`remove`: it alone, never what it
+  leads to).
 - **The Windows sandbox is the system's own, and Glut stands on both sides of it** (`crates/glut/src/sandbox/windows/`):
   Windows 11 alone has it (`environment::ready`), Windows Server and 10 have none — a test that is meant to meet it calls
   `sandboxed()`, and on GitHub's `windows-11-arm` its absence is a failure (`GLUT_EXPECT_SANDBOX`). The format of what

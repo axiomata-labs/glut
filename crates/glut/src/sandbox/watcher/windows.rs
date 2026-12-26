@@ -72,19 +72,19 @@ impl Watcher {
             stuck: Vec::new(),
             refusals: Refusals::new(rules, quarantine),
         };
-        // Asked before the command starts: nothing it makes comes before.
-        let mut followed = Vec::new();
-        for top in tops.into_iter().take(MOST_TOPS) {
-            match Top::follow(top.clone()) {
-                Ok(top) => followed.push(top),
-                Err(err) => watch.lose(&top, &err),
-            }
-        }
         let ends = Arc::clone(&end);
+        let (follows, followed) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("glut-sandbox-watch".into())
-            .spawn(move || watch.run(followed, &ends))
+            .spawn(move || {
+                // Asked here: the system takes back what a thread has asked when that thread ends.
+                let tops = watch.follow(tops);
+                let _ = follows.send(());
+                watch.run(tops, &ends)
+            })
             .ok()?;
+        // Before the command starts: nothing it makes comes before.
+        followed.recv().ok()?;
         Some(Watcher {
             end,
             command,
@@ -283,6 +283,18 @@ struct Watch {
 }
 
 impl Watch {
+    /// The first [`MOST_TOPS`] of `tops`, each asked for what is made there from now on.
+    fn follow(&mut self, tops: Vec<PathBuf>) -> Vec<Top> {
+        let mut followed = Vec::new();
+        for top in tops.into_iter().take(MOST_TOPS) {
+            match Top::follow(top.clone()) {
+                Ok(top) => followed.push(top),
+                Err(err) => self.lose(&top, &err),
+            }
+        }
+        followed
+    }
+
     /// Answers what is made in `tops` until `end` is set, then once more what is waiting.
     fn run(mut self, mut tops: Vec<Top>, end: &OwnedHandle) -> Vec<String> {
         loop {
@@ -449,7 +461,10 @@ mod tests {
         let (top, root) = (top.real().unwrap(), root.real().unwrap());
         let found = super::super::super::scan::search(&root, &[], &[]);
         let rules = Rules::new(&root, &[], &[], &found);
-        let watcher = Watcher::start(rules, vec![root.clone(), root.join("sub")], away).unwrap();
+        let tops = vec![root.clone(), root.join("sub")];
+        // It goes on when the thread that started it has ended.
+        let starts = std::thread::spawn(move || Watcher::start(rules, tops, away));
+        let watcher = starts.join().unwrap().unwrap();
         let gone = |path: &Path| {
             for _ in 0..200 {
                 if std::fs::symlink_metadata(path).is_err() {

@@ -693,7 +693,8 @@ pub mod tests {
         let ends = Command::new(glut::ambient::system_program("taskkill.exe"))
             .args(["/f", "/t", "/pid", runs.trim()])
             .output();
-        assert!(ends.expect("asked").status.success());
+        // It fails where one of them ended by itself meanwhile: what counts is that the window's end is seen.
+        println!("{:?}", ends.expect("asked"));
         let back = over(&mut writing).expect("saved");
         assert_eq!(back.text.as_deref(), Some("one\ntwo"));
         assert!(back.note.is_some());

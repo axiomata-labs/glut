@@ -1635,7 +1635,11 @@ pub fn take_over(tree: &Tree) -> Result<String, Stopped> {
         .filter(|change| change.now.is_some())
         .map(|change| change.path.as_str())
         .collect();
-    let own = overwritten(&tree.repo, &brought)?;
+    // Git would write through a junction, and delete there, wherever that is.
+    let changed = early.iter().map(|change| change.path.as_str());
+    let led = glut::junctions::on_the_way(&tree.repo.top, changed);
+    let mut own: Vec<String> = led.iter().map(|way| crate::text::clean(way)).collect();
+    own.extend(overwritten(&tree.repo, &brought)?);
     if !own.is_empty() {
         return Err(tr!(
             merge_overwrites,
@@ -1790,6 +1794,9 @@ pub fn remove(tree: &Tree, force: bool) -> Result<(), String> {
         if !ours {
             return Err(tr!(not_glut_worktree, place = tree.place.display()));
         }
+        // Git empties what a junction leads to, where it empties the folder.
+        let ways = glut::junctions::below(&tree.place, &[], usize::MAX)?;
+        glut::junctions::remove(&tree.place, &ways)?;
         let place = tree.place.to_string_lossy().into_owned();
         let mut args = vec!["worktree", "remove"];
         if force {
@@ -2200,7 +2207,32 @@ fn add_all(pin: &Pin) -> Result<(), String> {
             git_alone(pin, &["update-index", how, "-z", "--stdin"], Some(paths))?;
         }
     }
-    git_alone(pin, &["add", "--all"], None).map(drop)
+    // A command put a junction there: what git would take in through it is none of the folder's, but the owner's keys.
+    let most = glut::sandbox::scan::MAX_ENTRIES;
+    let ways = glut::junctions::below(pin.work_tree, &[".git", "node_modules"], most);
+    // Where they cannot be told, what came in through one goes out again.
+    let out = ways.and_then(|ways| glut::junctions::kept_out(&ways));
+    let out = out.unwrap_or_default();
+    let mut args = vec!["add", "--all"];
+    if !out.is_empty() {
+        args.extend(["--", "."]);
+        args.extend(out.iter().map(String::as_str));
+    }
+    git_alone(pin, &args, None)?;
+    if cfg!(windows) {
+        let held = git_alone(pin, &["ls-files", "--cached", "-z"], None)?;
+        let held = String::from_utf8_lossy(&held);
+        let ways = glut::junctions::on_the_way(pin.work_tree, held.split('\0'));
+        let led = held.split_terminator('\0');
+        let led: Vec<&str> = led
+            .filter(|path| glut::junctions::leads(&ways, path))
+            .collect();
+        if !led.is_empty() {
+            let forget = ["update-index", "--force-remove", "-z", "--stdin"];
+            git_alone(pin, &forget, Some((led.join("\0") + "\0").into_bytes()))?;
+        }
+    }
+    Ok(())
 }
 
 /// A repository an index or a tree names: its commit and its path, as git wrote them.
@@ -2624,6 +2656,21 @@ pub fn apply_after(
         git_alone_there(&repo, args, Some(patch))
             .map_err(|reason| tr!(arena_conflict, reason = reason))
     };
+    // Git would write through a junction, wherever that is.
+    if cfg!(windows) {
+        // The files of these very bytes, as git writes them and not as they are shown.
+        let named = ["apply", "--numstat", "-z", "-"];
+        let named = git_alone(&repo, &named, Some(patch.clone()))?;
+        let named = String::from_utf8_lossy(&named);
+        let named = named
+            .split('\0')
+            .filter_map(|entry| entry.splitn(3, '\t').nth(2));
+        let ways = glut::junctions::on_the_way(&tree.repo.top, named);
+        if let Some(way) = ways.first() {
+            let reason = format!("{} leads elsewhere", crate::text::clean(way));
+            return Err(tr!(arena_conflict, reason = reason));
+        }
+    }
     goes_in(&["apply", "--check", "--binary", "-"], patch.clone())?;
     before(&taking)?;
     goes_in(&["apply", "--binary", "-"], patch)?;
@@ -3222,6 +3269,55 @@ mod tests {
             Path::new("a.txt")
         );
         remove(&tree, true).unwrap();
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// Git takes a junction for a folder: a copy's work would hold the owner's keys, or be written over them, and a
+    /// worktree that goes would take them along.
+    #[cfg(windows)]
+    #[test]
+    fn no_work_comes_goes_or_is_removed_through_a_junction() {
+        let (home, top) = repo("junction");
+        let outside = top.parent().unwrap().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("notes.txt"), "the owner's").unwrap();
+        let alone = || {
+            let there = std::fs::read_dir(&outside).unwrap();
+            let there: Vec<_> = there.map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(there, ["notes.txt"]);
+        };
+        let repo = pinned(&top);
+        let head_then = head(&repo).unwrap();
+        let tree = clone_for_arena(&home, &repo, "glut/arena-1").unwrap();
+        let start = mirror(&tree).unwrap().start;
+        glut::junctions::make(&tree.place.join("way"), &outside);
+        std::fs::create_dir_all(tree.place.join("sub")).unwrap();
+        std::fs::write(tree.place.join("sub/c.txt"), "new\n").unwrap();
+        let now = written(&tree).unwrap();
+        assert_eq!(
+            taking(&tree, &start, Some(&now)).unwrap().files,
+            ["sub/c.txt"]
+        );
+        glut::junctions::make(&top.join("sub"), &outside);
+        let why = apply(&tree, &start, &now, &head_then).unwrap_err();
+        assert!(why.contains("sub leads elsewhere"), "{why}");
+        alone();
+        remove(&tree, true).unwrap();
+        alone();
+        std::fs::remove_dir(top.join("sub")).unwrap();
+        // What the owner's folder holds behind one is in no copy either.
+        glut::junctions::make(&top.join("way"), &outside);
+        let tree = clone_for_arena(&home, &repo, "glut/arena-2").unwrap();
+        mirror(&tree).unwrap();
+        assert!(!tree.place.join("way").exists());
+        remove(&tree, true).unwrap();
+        std::fs::remove_dir(top.join("way")).unwrap();
+        // A session's worktree, which git removes.
+        let tree = add(&home, &repo, "glut/own").unwrap();
+        glut::junctions::make(&tree.place.join("way"), &outside);
+        remove(&tree, true).unwrap();
+        assert!(!tree.place.exists());
+        alone();
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 
