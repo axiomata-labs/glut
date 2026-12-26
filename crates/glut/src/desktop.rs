@@ -1,16 +1,21 @@
 //! What Glut asks of Windows' desktop, where the other systems have a program to ask: the clipboard, what the owner set
-//! for the whole system, and a page or a picture opened in the program they use for it.
+//! for the whole system, and a page or a picture opened in the program they use for it. And what a program with a window
+//! of its own needs there, so that the commands it starts open none.
 
 use std::ffi::{OsStr, c_void};
 use std::io;
-use std::time::Duration;
+use std::os::windows::process::CommandExt as _;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+use windows_sys::Win32::System::Console::{AttachConsole, GetConsoleCP};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SystemParametersInfoW,
@@ -23,6 +28,52 @@ const UNICODE_TEXT: u32 = 13;
 /// How often another program is waited for that has the clipboard open, and how long each time.
 const TRIES: usize = 10;
 const APART: Duration = Duration::from_millis(10);
+
+/// How long a program may take to have the console it was started with.
+const CONSOLE_COMES: Duration = Duration::from_secs(5);
+
+/// Whether this program has a console, seen or not.
+pub(crate) fn has_console() -> bool {
+    // SAFETY: takes nothing; without a console there is no code page.
+    unsafe { GetConsoleCP() != 0 }
+}
+
+/// Gives a program with a window of its own a console nobody sees, as every command it starts would else open one on
+/// the screen. To be called first thing in its `main`, before anything starts a program.
+///
+/// Only a program without a window gets such a console from Windows: one is started for it, and this one joins it.
+///
+/// # Errors
+///
+/// What the system says; the commands run all the same, each in a window of its own.
+pub fn take_unseen_console() -> io::Result<()> {
+    if has_console() {
+        return Ok(());
+    }
+    // It waits for its input, which nobody gives it, and ends with it.
+    let mut other = Command::new(crate::ambient::system_program("cmd.exe"))
+        .args(["/d", "/q", "/k"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let until = Instant::now() + CONSOLE_COMES;
+    let joined = loop {
+        // SAFETY: takes the number of a process, which its handle here keeps from being another's.
+        if unsafe { AttachConsole(other.id()) } != 0 {
+            break Ok(());
+        }
+        let why = io::Error::last_os_error();
+        if Instant::now() > until || !matches!(other.try_wait(), Ok(None)) {
+            break Err(why);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    drop(other.stdin.take());
+    let _ = other.wait();
+    joined
+}
 
 /// The clipboard, open for this program alone until dropped.
 struct Clipboard;

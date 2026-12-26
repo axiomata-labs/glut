@@ -602,12 +602,12 @@ fn a_todo_begun_for_one_project_waits_there(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn what_failed_is_told_until_it_is_closed_or_left(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt as _;
     let (mut opened, work) = opened("fault", Some("- [ ] one\n"), cx);
     opened.sends("/todo");
     let file = work.project.join("TODO.md");
-    let read_only = std::fs::Permissions::from_mode(0o444);
-    std::fs::set_permissions(&file, read_only).expect("read-only");
+    let mut rights = file.metadata().expect("the list").permissions();
+    rights.set_readonly(true);
+    std::fs::set_permissions(&file, rights).expect("read-only");
     opened.clicks("todo");
     assert_eq!(work.todos(), "- [ ] one\n", "the owner's own word");
     assert!(opened.fault().is_some());

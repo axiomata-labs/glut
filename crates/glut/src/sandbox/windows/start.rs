@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     UpdateProcThreadAttribute, WaitForSingleObject,
@@ -117,6 +117,11 @@ pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<OwnedHa
     startup.lpAttributeList = attributes.list.as_mut_ptr().cast::<c_void>();
     // The call may write into the line.
     let mut line: Vec<u16> = line.iter().copied().chain([0]).collect();
+    let mut flags = EXTENDED_STARTUPINFO_PRESENT;
+    if !crate::desktop::has_console() {
+        // A program with a window of its own is the helper: what it starts would open a console on the screen.
+        flags |= CREATE_NO_WINDOW;
+    }
     let mut started = PROCESS_INFORMATION::default();
     // SAFETY: the line ends with a zero, the structure says its own size, and all it names lives through the call.
     let made = unsafe {
@@ -126,7 +131,7 @@ pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<OwnedHa
             null(),
             null(),
             i32::from(!handed.is_empty()),
-            EXTENDED_STARTUPINFO_PRESENT,
+            flags,
             null(),
             null(),
             (&raw const startup).cast(),

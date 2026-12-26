@@ -39,8 +39,14 @@ serde_json.workspace = true
 image = { workspace = true, features = ["tiff", "bmp"] }
 # When a session was last worked in, by the owner's days.
 chrono.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 # The login shell of `login_path.rs` ends with all it started.
 rustix = { workspace = true, features = ["process"] }
+
+[build-dependencies]
+# The program's icon and version on Windows (`build.rs`); GPUI brings its manifest by the same crate.
+embed-resource = "3.0.12"
 
 [dev-dependencies]
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.

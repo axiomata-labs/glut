@@ -7,6 +7,9 @@
 //! glut-gui look --page <page> --shot <file.png>   # built with `--features shots`: a page with samples, as a picture
 //! ```
 
+// Started from the desktop, a program for the console would open one beside the window.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod arena;
 mod asks;
 mod blank;
@@ -21,6 +24,7 @@ mod folds;
 mod form;
 mod history;
 mod live;
+#[cfg(unix)]
 mod login_path;
 mod look;
 mod menus;
@@ -123,10 +127,15 @@ fn main() -> ExitCode {
     if let Some(code) = glut::sandbox::serve_helper() {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    #[cfg(windows)]
+    if let Err(reason) = glut::desktop::take_unseen_console() {
+        eprintln!("glut-gui: {reason}");
+    }
     // The system starts a plan with the program that made it: this one too.
     if let Some(run) = glut_app::scheduled::run_asked(std::env::args_os().skip(1)) {
         return run_plan(run);
     }
+    #[cfg(unix)]
     login_path::adopt();
     let home = match glut::permissions::settings::home_dir() {
         Ok(home) => home,

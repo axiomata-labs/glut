@@ -1,4 +1,4 @@
-# Glut in the terminal on Windows, while it is built on the branch `windows`: clippy and the tests on the kind of
+# Glut on Windows, in the terminal and in its window, while it is built on the branch `windows`: clippy and the tests on the kind of
 # Windows most people have (11, on ARM the only one GitHub offers) and on x86-64, where Glut has no sandbox (Windows
 # Server). It needs Axiomata-Foundation's branch of the same name; until that is there, the run says so and is skipped.
 name: Windows
@@ -20,11 +20,17 @@ env:
 
 jobs:
   gate:
-    name: gate (${{ matrix.os }})
+    name: ${{ matrix.part }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-11-arm, windows-latest]
+        part: [terminal, window]
+        include:
+          - part: terminal
+            crates: -p glut -p glut-app -p glut-tui
+          - part: window
+            crates: -p glut-gui
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -71,21 +77,22 @@ jobs:
         with:
           workspaces: glut
           cache-on-failure: true
+          key: ${{ matrix.part }}
       # Without `--locked`: Foundation's branch brings a dependency for Windows that the lock file learns of once it is
       # merged there.
       - if: steps.foundation.outputs.use == 'yes'
         name: clippy
         working-directory: glut
-        run: cargo clippy -p glut -p glut-app -p glut-tui --all-targets -- -D warnings
+        run: cargo clippy ${{ matrix.crates }} --all-targets -- -D warnings
       - if: steps.foundation.outputs.use == 'yes' && !cancelled()
         name: tests
-        # They take five minutes; a test that hangs is named in the log.
-        timeout-minutes: 25
+        # They take five minutes, and the window's build twenty; a test that hangs is named in the log.
+        timeout-minutes: 45
         working-directory: glut
-        run: cargo test -p glut -p glut-app -p glut-tui --no-fail-fast
+        run: cargo test ${{ matrix.crates }} --no-fail-fast
       # What a release will hold, made from the tests' own build; the script is tried in both PowerShells, a second
       # time while the program runs.
-      - if: steps.foundation.outputs.use == 'yes' && !cancelled()
+      - if: steps.foundation.outputs.use == 'yes' && matrix.part == 'terminal' && !cancelled()
         name: install.ps1
         timeout-minutes: 15
         working-directory: glut
@@ -124,3 +131,43 @@ jobs:
           pwsh -NoProfile -File scripts/install.ps1 -From $dist -To "$env:RUNNER_TEMP/never" 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0 -or (Test-Path "$env:RUNNER_TEMP/never")) { throw 'a wrong sum was taken' }
           exit 0
+      # The window itself, on the machine's own desktop: that it opens, stays, and that nothing else does (a console).
+      - if: steps.foundation.outputs.use == 'yes' && matrix.part == 'window' && !cancelled()
+        name: the window
+        timeout-minutes: 40
+        working-directory: glut
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p glut-gui --features shots
+          if ($LASTEXITCODE) { throw 'no build' }
+          $shots = New-Item -ItemType Directory "$env:RUNNER_TEMP/shots"
+          $env:GLUT_HOME = "$(New-Item -ItemType Directory "$env:RUNNER_TEMP/home")"
+          $work = New-Item -ItemType Directory "$env:RUNNER_TEMP/work"
+          git -C $work init -q
+          foreach ($page in 'conversation', 'ask') {
+            $look = Start-Process target/debug/glut-gui.exe "look --page $page --shot $shots/$page.png" -PassThru -Wait
+            if ($look.ExitCode -or -not (Test-Path "$shots/$page.png")) { throw "no picture of ${page}: $($look.ExitCode)" }
+          }
+          $before = (Get-Process | Where-Object MainWindowTitle).Id
+          $window = Start-Process target/debug/glut-gui.exe "`"$work`"" -PassThru
+          Start-Sleep 20
+          $opened = Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -notin $before }
+          $opened | Format-Table Id, Name, MainWindowTitle | Out-String
+          Get-CimInstance Win32_Process -Filter "ParentProcessId=$($window.Id)" | Format-Table Name, CommandLine | Out-String
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $picture = [System.Drawing.Bitmap]::new($size.Width, $size.Height)
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($size.Location, [System.Drawing.Point]::Empty, $size.Size)
+          $picture.Save("$shots/desktop.png")
+          if ($window.HasExited) { throw "it ended: $($window.ExitCode)" }
+          $window.Refresh()
+          if (-not $window.MainWindowHandle) { throw 'no window' }
+          if ($opened | Where-Object Id -ne $window.Id) { throw 'something else opened a window' }
+          Stop-Process $window
+      - if: matrix.part == 'window' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
