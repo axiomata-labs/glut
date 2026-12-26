@@ -1,0 +1,38 @@
+# Asks PowerShell's own parsers (5.1 and 7) what texts made at random run, for Glut's reader to be held against
+# (fuzz/powershell). A new number in fuzz/powershell/round makes a new round; the answers hang on the run.
+name: PowerShell's parser, texts made at random
+
+on:
+  push:
+    branches: [windows]
+    paths: ["fuzz/powershell/**", ".github/workflows/powershell-fuzz.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  ask:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the texts
+        shell: bash
+        run: python fuzz/powershell/texts.py "$(cat fuzz/powershell/round)${{ matrix.part }}" 25000 texts.jsonl
+      - name: PowerShell 5.1
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File fuzz\powershell\ask.ps1 %CD%\texts.jsonl %CD%\answers-5.jsonl
+      - name: PowerShell 7
+        shell: cmd
+        run: pwsh -NoProfile -File fuzz\powershell\ask.ps1 %CD%\texts.jsonl %CD%\answers-7.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: answers-${{ matrix.part }}
+          path: answers-*.jsonl
+          retention-days: 3
