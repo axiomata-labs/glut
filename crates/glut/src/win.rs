@@ -70,8 +70,9 @@ pub(crate) fn program(id: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Owne
     owned(unsafe { OpenProcess(access, 0, id) })
 }
 
-/// The user the program `process` runs as: a [`TOKEN_USER`], the user's number behind it, at most 68 bytes.
-struct User([u64; 32]);
+/// The user the program `process` runs as: a [`TOKEN_USER`], the user's number behind it, at most 68 bytes. It points to
+/// that number by its address, so it stays where the system wrote it.
+struct User(Box<[u64; 32]>);
 
 impl User {
     fn of(process: HANDLE) -> io::Result<Self> {
@@ -81,7 +82,7 @@ impl User {
             return Err(io::Error::last_os_error());
         }
         let token = owned(token)?;
-        let mut buffer = [0_u64; 32];
+        let mut buffer = Box::new([0_u64; 32]);
         let mut len = 0;
         // SAFETY: the buffer and its length belong together.
         let read = unsafe {
@@ -89,7 +90,7 @@ impl User {
                 token.as_raw_handle(),
                 TokenUser,
                 buffer.as_mut_ptr().cast(),
-                size_of_val(&buffer) as u32,
+                size_of_val(&*buffer) as u32,
                 &raw mut len,
             )
         };

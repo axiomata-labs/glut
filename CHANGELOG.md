@@ -219,6 +219,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - `glut::edits` holds the one rule by which an edit is made, for a surface that shows the change before.
 - `glut::paths` writes and compares paths in one form on every system: `text`, `slashed`, `short`, `leads_away`,
   `is_same_name`, `is_within`, and `Real::real` in place of `canonicalize`.
+- What the systems do each in their own way has one place each: `ambient` (the owner's home and temporary folder), `own`
+  (files and folders of the owner alone), `lock`, `group` (a command with all it started), `processes`, `wire` (the
+  socket or pipe between Glut's windows) and, on Windows alone, `desktop` and `powershell`. A provider's key lies in
+  Windows' Credential Manager there (`providers::secrets`).
 
 ## [0.4.0] — 2026-12-26
 
