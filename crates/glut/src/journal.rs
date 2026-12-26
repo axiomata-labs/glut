@@ -133,7 +133,7 @@ impl Journal {
         options.create_new(true).append(true).read(true);
         let file = own::open(&path, &options)
             .map_err(|err| format!("cannot start the journal {}: {err}", path.display()))?;
-        if let Err(err) = file.try_lock() {
+        if let Err(err) = crate::lock::take(&file) {
             // Made but not ours: a file without its `start` line would only lie around.
             let _ = std::fs::remove_file(&path);
             return Err(format!("cannot lock the journal {}: {err}", path.display()));
@@ -185,7 +185,7 @@ impl Journal {
 fn lock_patiently(file: &File) -> Result<(), std::fs::TryLockError> {
     let deadline = std::time::Instant::now() + LOCK_PATIENCE;
     loop {
-        match file.try_lock() {
+        match crate::lock::take(file) {
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(LOCK_RETRY);
             }
@@ -211,10 +211,17 @@ pub fn open(dir: &Path, run: &str) -> Result<(Journal, Recorded), String> {
     // A torn tail goes before anything is appended: the next line would otherwise be glued onto it, and a second
     // loss would find the journal damaged in the middle.
     if file.metadata().map(|meta| meta.len()).unwrap_or(0) > good {
-        file.set_len(good)
+        cut(&path, good)
             .map_err(|err| format!("cannot mend the journal {}: {err}", path.display()))?;
     }
     Ok((Journal { file, path }, recorded))
+}
+
+/// Cuts the file at `path` to `length` bytes, opened anew: on Windows one opened to be added to may not be cut.
+fn cut(path: &Path, length: u64) -> std::io::Result<()> {
+    let mut options = own::options();
+    options.write(true);
+    own::open(path, &options)?.set_len(length)
 }
 
 /// Reads the journal of `run` without taking it over: no lock, nothing mended — for an export (TUI T54), which may
@@ -384,7 +391,7 @@ pub fn list(dir: &Path) -> Vec<Unfinished> {
                 return None;
             };
             // A shared lock fails while the run holds its exclusive one.
-            let running = file.try_lock_shared().is_err();
+            let running = crate::lock::share(&file).is_err();
             Some(Unfinished {
                 run,
                 meta,

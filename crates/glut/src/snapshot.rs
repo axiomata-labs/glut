@@ -1088,8 +1088,7 @@ fn lock(git_dir: &Path) -> Result<File, String> {
         .write(true)
         .open(git_dir.join("lock"))
         .map_err(|err| format!("cannot lock the snapshot store: {err}"))?;
-    file.lock()
-        .map_err(|err| format!("cannot lock the snapshot store: {err}"))?;
+    crate::lock::wait_for(&file).map_err(|err| format!("cannot lock the snapshot store: {err}"))?;
     Ok(file)
 }
 

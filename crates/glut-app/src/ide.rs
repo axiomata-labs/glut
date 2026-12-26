@@ -655,12 +655,13 @@ pub(crate) mod tests {
         let home = std::env::temp_dir().join(format!("glut-ide-{}", std::process::id()));
         let dir = dir(&home);
         glut::own::make_dir_closed(&dir).unwrap();
+        let project = if cfg!(windows) { "C:/w" } else { "/w" };
         let write = |name: &str, pid: u32, mode: u32, token: &str| {
             let path = dir.join(name);
             std::fs::write(
                 &path,
                 json!({"version": 1, "port": 4000, "pid": pid, "ideName": "Neovim",
-                "workspaceFolders": ["/w"], "authToken": token})
+                "workspaceFolders": [project], "authToken": token})
                 .to_string(),
             )
             .unwrap();
@@ -690,7 +691,7 @@ pub(crate) mod tests {
         write("odd.json", std::process::id(), 0o600, "0123\r\nX-Evil: 1");
         let found = found_in(&home);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(fitting_in(&home, Path::new("/w/src")).len(), 1);
+        assert_eq!(fitting_in(&home, &Path::new(project).join("src")).len(), 1);
         assert!(fitting_in(&home, Path::new("/elsewhere")).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }

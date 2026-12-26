@@ -5,6 +5,7 @@ use std::ffi::{OsStr, c_void};
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::path::{Component, Path, Prefix};
 
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -45,6 +46,27 @@ impl Drop for Local {
 /// `text` in UTF-16 with the zero the system's calls end it by.
 pub(crate) fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
+}
+
+/// `path` in UTF-16 for a call that makes or asks about what lies there: whole, in the one form (`\\?\C:\…`) in which
+/// Windows takes more than 260 signs.
+///
+/// # Errors
+///
+/// What the system says of an empty path.
+pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    let whole = std::path::absolute(path)?;
+    let kind = match whole.components().next() {
+        Some(Component::Prefix(prefix)) => Some(prefix.kind()),
+        _ => None,
+    };
+    let text = wide(whole.as_os_str());
+    let (begins, rest) = match kind {
+        Some(Prefix::Disk(_)) => (r"\\?\", &text[..]),
+        Some(Prefix::UNC(..)) => (r"\\?\UNC\", &text[2..]),
+        _ => ("", &text[..]),
+    };
+    Ok(begins.encode_utf16().chain(rest.iter().copied()).collect())
 }
 
 /// The handle a call gave, ours to close, or why there is none.
@@ -205,7 +227,7 @@ impl Rights {
 /// Whether nobody but the user this process runs as, the system and the administrators is named in the rights of the
 /// file or folder `path`: as an entry of its own, or one it takes from its folder.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) fn is_closed(path: &std::path::Path) -> bool {
+pub(crate) fn is_closed(path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, SE_FILE_OBJECT,
@@ -253,6 +275,8 @@ pub(crate) fn is_closed(path: &std::path::Path) -> bool {
         return false;
     }
     let list = Local(text.cast()).text();
+    // The administrator every Windows is born with has a short name in such a list.
+    let born = if ours.ends_with("-500") { "LA" } else { "SY" };
     // `D:P(A;OICI;FA;;;SY)(…)`: whom an entry names is its last part.
     let named: Vec<&str> = list
         .split('(')
@@ -262,5 +286,5 @@ pub(crate) fn is_closed(path: &std::path::Path) -> bool {
     !named.is_empty()
         && named
             .iter()
-            .all(|who| [ours.as_str(), "SY", "BA"].contains(who))
+            .all(|who| [ours.as_str(), born, "SY", "BA"].contains(who))
 }

@@ -42,7 +42,7 @@ fn lock(home: &Path) -> Option<File> {
     let dir = home.join(glut::providers::DIR);
     glut::providers::make_private_dir(&dir).ok()?;
     let file = open(&dir.join(LOCK), true)?;
-    file.lock().ok()?;
+    glut::lock::wait_for(&file).ok()?;
     Some(file)
 }
 

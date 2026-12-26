@@ -124,6 +124,38 @@ fn names_a_machine(slashed: &str, text: &str) -> bool {
     }) || slashed.contains("/??/")
 }
 
+/// Whether Windows opens something else than what `path`, `/` between its parts, says: a `\` parts names too, a `:`
+/// names a drive or a file's stream (`.git::$INDEX_ALLOCATION` is `.git`), dots and spaces at a name's end go, and
+/// `GIT~1` is the short name of another. For paths that come from elsewhere, where any name may stand (a branch's).
+pub fn is_read_otherwise(path: &str) -> bool {
+    cfg!(windows) && reads_otherwise(path)
+}
+
+/// [`is_read_otherwise`] on Windows.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn reads_otherwise(path: &str) -> bool {
+    path.contains(['\\', ':'])
+        || path.split('/').any(|part| {
+            let up = [".", ".."].contains(&part);
+            !up && part.ends_with(['.', ' ']) || is_short(part)
+        })
+}
+
+/// Whether `name` has the shape of the short names Windows gives beside the long ones: `PROGRA~1`, `OPENCO~2.JSO`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn is_short(name: &str) -> bool {
+    let (stem, end) = name.split_once('.').unwrap_or((name, ""));
+    let Some((begins, number)) = stem.split_once('~') else {
+        return false;
+    };
+    stem.len() <= 8
+        && !begins.is_empty()
+        && !number.is_empty()
+        && number.bytes().all(|digit| digit.is_ascii_digit())
+        && end.len() <= 3
+        && !end.contains('.')
+}
+
 /// The machine a path (`/` between its parts) names, in small letters; `None` for one on this machine's drives. What
 /// Windows takes as it stands (`//?/`) is a drive, a share or some device of the system's.
 fn machine(path: &str) -> Option<String> {
@@ -286,6 +318,35 @@ mod tests {
         let here = std::env::temp_dir();
         assert_eq!(named_in(&here, "a/b"), Some(here.join("a/b")));
         assert_eq!(named_in(&here, "//server/a").is_none(), cfg!(windows));
+    }
+
+    #[test]
+    fn a_name_windows_reads_as_another_is_known() {
+        for path in [
+            "src/GIT~1/config",
+            "openco~2.jso",
+            ".git./config",
+            "a/.envrc ",
+            ".env::$DATA",
+            "c:/a",
+            r"a\..\..\b",
+        ] {
+            assert!(reads_otherwise(path), "{path}");
+            assert_eq!(is_read_otherwise(path), cfg!(windows), "{path}");
+        }
+        for path in [
+            "src/main.rs",
+            "../a/./b",
+            "a b/c.d.e",
+            "~/a",
+            "notes~",
+            "a~b",
+            "backup~2024-11-01.tar",
+            "longname~1",
+            "",
+        ] {
+            assert!(!reads_otherwise(path), "{path}");
+        }
     }
 
     #[test]

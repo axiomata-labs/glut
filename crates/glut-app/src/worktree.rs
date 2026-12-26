@@ -1028,7 +1028,7 @@ const SUBAGENTS: &str = "glut-subagent";
 /// nothing takes it for one.
 pub fn hold(tree: &Tree) -> Option<File> {
     let file = crate::held::open(&store_of(&tree.place).join(SUBAGENTS), true)?;
-    file.try_lock().ok()?;
+    glut::lock::take(&file).ok()?;
     Some(file)
 }
 
@@ -1078,7 +1078,7 @@ pub fn unheld(home: &Path, grace: Duration, now: SystemTime) -> Vec<Unheld> {
             let held = crate::held::open(&store.path().join(SUBAGENTS), false)?;
             let made = held.metadata().and_then(|meta| meta.modified()).ok()?;
             let old = now.duration_since(made).is_ok_and(|age| age >= grace);
-            (old && held.try_lock().is_ok()).then_some(Unheld { place, _held: held })
+            (old && glut::lock::take(&held).is_ok()).then_some(Unheld { place, _held: held })
         })
         .collect()
 }
@@ -1395,13 +1395,16 @@ fn contents<'a>(pin: &Pin, ids: impl Iterator<Item = &'a str>) -> Result<Vec<Vec
 /// Whether the link at `path` to `to` leads out of the folder both are read in, or to a [`protected`] name. A `..` that
 /// follows a name counts as out: that name may be another link.
 fn leads_out(path: &str, to: &str) -> bool {
+    // On Windows a link's `\` parts names as `/` does.
+    let to = &*glut::paths::slashed(to);
+    if glut::paths::is_full(to) || glut::paths::is_read_otherwise(to) {
+        return true;
+    }
     let mut at: Vec<&str> = path.split('/').collect();
     at.pop();
     let mut named = false;
     for part in to.split('/').filter(|part| *part != ".") {
         match part {
-            // An absolute path starts with nothing; a doubled slash is none.
-            "" if at.is_empty() && !named && to.starts_with('/') => return true,
             "" => {}
             ".." if named || at.pop().is_none() => return true,
             ".." => {}
@@ -1411,7 +1414,7 @@ fn leads_out(path: &str, to: &str) -> bool {
             }
         }
     }
-    to.starts_with('/') || protected(&at.join("/"))
+    protected(&at.join("/"))
 }
 
 /// `path` as the owner's disk compares it: APFS tells neither the cases nor the two ways to write an accent apart. For
@@ -1938,9 +1941,11 @@ fn key_name(name: &str) -> bool {
         || KEY_ENDINGS.iter().any(|ending| name.ends_with(ending))
 }
 
-/// Whether git's `path` stays below the folder it is read in: no empty, `.` or `..` part, not absolute.
+/// Whether git's `path` stays below the folder it is read in: no empty, `.` or `..` part, not absolute, nor one the
+/// system reads as another.
 fn plain_relative(path: &str) -> bool {
     !path.starts_with('/')
+        && !glut::paths::is_read_otherwise(path)
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
@@ -2633,6 +2638,8 @@ pub mod testing {
         plain(&repo, &["init", "-q", "-b", "main"]).unwrap();
         plain(&repo, &["config", "user.email", "test@example.com"]).unwrap();
         plain(&repo, &["config", "user.name", "Test"]).unwrap();
+        // Git for Windows would write `\r\n` into every file it checks out.
+        plain(&repo, &["config", "core.autocrlf", "false"]).unwrap();
         commit(&repo, "a.txt", "one\n");
         (root.join("home"), repo)
     }
@@ -2935,7 +2942,9 @@ mod tests {
         );
         let shown = taking(&tree, &mirrored.start, None).unwrap();
         assert_eq!(shown.files, ["a.txt", "b.txt", "run.sh"]);
-        assert_eq!(shown.executable, ["run.sh"], "said before it is taken");
+        // Windows' disk does not say what may be started.
+        let startable: &[&str] = if cfg!(windows) { &[] } else { &["run.sh"] };
+        assert_eq!(shown.executable, startable, "said before it is taken");
         assert_eq!(
             apply(&tree, &mirrored.start, &written(&tree).unwrap(), &head_then)
                 .unwrap()
@@ -3192,7 +3201,10 @@ mod tests {
         std::fs::create_dir_all(&owner).unwrap();
         std::fs::write(
             owner.join(".gitconfig"),
-            format!("[filter \"x\"]\n\tclean = touch {}\n", mark.display()),
+            format!(
+                "[filter \"x\"]\n\tclean = touch {}\n",
+                glut::paths::text(&mark)
+            ),
         )
         .unwrap();
         std::fs::write(tree.place.join(".gitattributes"), "* filter=x\n").unwrap();
@@ -3222,7 +3234,7 @@ mod tests {
         }
         commit(dir, "f.txt", "one\n");
         std::fs::write(dir.join(".gitattributes"), "* filter=x\n").unwrap();
-        let clean = format!("touch {}; cat", mark.display());
+        let clean = format!("touch {}; cat", glut::paths::text(mark));
         plain(dir, &["config", "filter.x.clean", &clean]).unwrap();
         std::fs::write(dir.join("f.txt"), "two\n").unwrap();
     }
@@ -3244,7 +3256,13 @@ mod tests {
         let tree = clone_for_arena(&home, &owner, "glut/arena-1").unwrap();
         let start = mirror(&tree).unwrap().start;
         assert!(!mark.exists(), "the owner's changes were read without it");
-        for name in ["own", "deep/er/theirs", "line\nbreak"] {
+        // No name on Windows holds a line break.
+        let odd = if cfg!(windows) {
+            "odd name"
+        } else {
+            "line\nbreak"
+        };
+        for name in ["own", "deep/er/theirs", odd] {
             planted(&tree.place.join(name), &mark);
         }
         let _ = std::fs::remove_file(&mark);

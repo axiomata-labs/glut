@@ -11122,9 +11122,12 @@ pub(crate) mod tests {
         let file = dir.join("a shot.png");
         std::fs::write(&file, TINY_PNG).unwrap();
         type_text(&mut app, "what is");
-        app.on_terminal(TermEvent::Paste(
-            file.display().to_string().replace(' ', "\\ "),
-        ));
+        // As the system's terminals write a path with a space.
+        app.on_terminal(TermEvent::Paste(if cfg!(windows) {
+            format!("\"{}\"", file.display())
+        } else {
+            file.display().to_string().replace(' ', "\\ ")
+        }));
         // Read beside the screen (T47): a message waits until it is in.
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.working() && app.input.images().is_empty());

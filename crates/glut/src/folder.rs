@@ -464,7 +464,6 @@ mod system {
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, Metadata, OpenOptions};
     use std::io;
-    use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
     use std::path::Path;
@@ -598,7 +597,7 @@ mod system {
     }
 
     pub(super) fn free_space(path: &Path) -> io::Result<u64> {
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let path = crate::win::wide_path(path)?;
         let mut free = 0;
         // SAFETY: the path ends with a zero, and the number is written to a value of this function's.
         let told = unsafe {
@@ -764,9 +763,11 @@ mod tests {
         std::fs::set_permissions(&closed, rights).unwrap();
         let like = closed.metadata().unwrap();
         let made = folder.new_file(name("made")).unwrap();
-        assert_ne!(state(&made.metadata().unwrap()).0, state(&like).0);
+        // By its path: a file opened for writing alone may not be looked at on Windows.
+        let rights = || state(&own.0.join("made").metadata().unwrap()).0;
+        assert_ne!(rights(), state(&like).0);
         set_file_rights(&made, &like).unwrap();
-        assert_eq!(state(&made.metadata().unwrap()).0, state(&like).0);
+        assert_eq!(rights(), state(&like).0);
         assert!(free_space(&own.0).unwrap() > 0);
     }
 

@@ -624,7 +624,7 @@ fn parse<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, String> {
 /// it. Anything else is the disk's alone, through the root's guard: the editor opens a path as it likes and follows
 /// links, so it is never handed one the root did not judge.
 fn plain_path(root: &Root, path: &str) -> Option<std::path::PathBuf> {
-    let target = root.resolve(path).ok()?;
+    let target = paths::plain(root.resolve(path).ok()?);
     let full = paths::folder(root).join(path);
     let plain = target == full && full.real().ok()? == full;
     let file = full.symlink_metadata().is_ok_and(|meta| meta.is_file());
@@ -1977,6 +1977,8 @@ mod tests {
 
         // What the working folder keeps out, the folder beside it keeps out too; nothing leads out of it.
         crate::own::link(&work, vault.join("out")).unwrap();
+        // Another folder by its case, but on Windows.
+        let another = if cfg!(windows) { "other" } else { "vault" };
         for (tool, args) in [
             (
                 "write_file",
@@ -1987,7 +1989,10 @@ mod tests {
                 json!({"path": "~/Vault/.envrc", "content": "x"}),
             ),
             ("read_file", json!({"path": "~/Vault/out/anything"})),
-            ("read_file", json!({"path": "~/Vault/../vault/note.md"})),
+            (
+                "read_file",
+                json!({"path": format!("~/Vault/../{another}/note.md")}),
+            ),
             ("read_file", json!({"path": "~/elsewhere.md"})),
         ] {
             let (ok, text) = call(tool, args.clone()).await;

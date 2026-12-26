@@ -1324,8 +1324,11 @@ const ENV_TEMPLATES: [&str; 5] = ["example", "sample", "template", "dist", "defa
 
 /// Whether the sandbox keeps a command from making `path`, read from the top of the working folder: for what else may
 /// bring one in, a branch merged there. By its names alone — a git folder of another name shows only in what lies
-/// beside it.
+/// beside it. On Windows no path either that the system reads as another: the name it says is not the one it opens.
 pub fn keeps_out(path: &str) -> bool {
+    if crate::paths::is_read_otherwise(path) {
+        return true;
+    }
     let parts: Vec<String> = path.split('/').map(folded).collect();
     let mut packages = false;
     for part in &parts {

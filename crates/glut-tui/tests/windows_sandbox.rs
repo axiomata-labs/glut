@@ -102,7 +102,7 @@ fn what_is_held_stays_until_the_command_has_ended() {
     let top = top.real().unwrap();
     let held = ["app", "app/deep", "app/deep/.env"].map(|below| top.join(below));
     let line = format!(
-        r#"cmd /d /s /c "cd /d "{}"& echo x>app\deep\new.txt& ren app gone& ren app\deep gone& ren app\deep\.env gone& del app\deep\.env& dir /b /s""#,
+        r#"cmd /d /s /c "cd /d "{}"& echo x>app\deep\new.txt& ren app gone& ren app\deep gone& ren app\deep\.env gone& del app\deep\.env>nul& dir /b /s""#,
         top.display()
     );
     let ran = through_the_starter("held", None, &held, &line);

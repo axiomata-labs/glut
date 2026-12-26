@@ -11125,7 +11125,15 @@ mod tests {
         const CAP: u64 = 64;
         talk.config.budget.max_tokens = Some(CAP);
         let first = talk.turn("go").await;
-        let spent = talk.beside().outstanding(None);
+        // The subagent's two steps take no time but the machine's own.
+        let begun = std::time::Instant::now();
+        let spent = loop {
+            let spent = talk.beside().outstanding(None);
+            if spent.usage.budgeted_tokens() >= 16 || begun.elapsed().as_secs() >= 10 {
+                break spent;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        };
         assert_eq!(spent.usage.budgeted_tokens(), 16, "no `Ended` told of it");
         assert_eq!(spent.cost_usd, None, "without prices nobody knows");
         talk.config.budget.max_tokens = Some(left(&talk, CAP, &[&first]));
@@ -12518,10 +12526,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("notes.txt"), "eins\nzwei\n").unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: own_shell().into(),
             profile: false,
             ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME")
+                .filter(|(key, _)| cfg!(windows) || key == "PATH" || key == "HOME")
                 .collect(),
             sandbox: None,
             direct: Vec::new(),
@@ -12589,15 +12597,16 @@ mod tests {
     async fn a_plugin_s_command_and_read_go_the_model_s_way_and_the_card_names_the_plugin() {
         let asks = Arc::new(PluginAsks::default());
         let (dir, tools) = plugin_box("way", Mode::Default, asks.clone());
+        let making = either(
+            "touch made.txt && echo ran",
+            "New-Item made.txt > $null; echo ran",
+        );
+        let making = json!({"command": making}).to_string();
         let (seen, events) = plugin_run(
             &dir,
             &tools,
             vec![
-                calls(&[(
-                    "c1",
-                    "plugin__test__run",
-                    r#"{"command":"touch made.txt && echo ran"}"#,
-                )]),
+                calls(&[("c1", "plugin__test__run", making.as_str())]),
                 calls(&[("c2", "plugin__test__peek", r#"{"path":"notes.txt"}"#)]),
             ],
         )
@@ -12724,14 +12733,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_plugin_s_command_starts_in_the_run_s_folder_and_moves_no_command_of_the_model_s() {
         let (dir, tools) = plugin_box("cd", Mode::Auto, Arc::new(PluginAsks::default()));
+        let place = either("pwd", "$pwd.Path");
+        let command = |text: String| json!({"command": text}).to_string();
+        let (where_then_on, place) = (command(format!("{place}; cd sub")), command(place));
         let (seen, _) = plugin_run(
             &dir,
             &tools,
             vec![
                 calls(&[("c1", "bash", r#"{"command":"cd sub"}"#)]),
-                calls(&[("c2", "plugin__test__run", r#"{"command":"pwd; cd sub"}"#)]),
-                calls(&[("c3", "plugin__test__run", r#"{"command":"pwd"}"#)]),
-                calls(&[("c4", "bash", r#"{"command":"pwd"}"#)]),
+                calls(&[("c2", "plugin__test__run", where_then_on.as_str())]),
+                calls(&[("c3", "plugin__test__run", place.as_str())]),
+                calls(&[("c4", "bash", place.as_str())]),
             ],
         )
         .await;
@@ -12740,7 +12752,7 @@ mod tests {
             assert_eq!(result_of(&seen, id).trim_end(), top, "{id}: {seen:?}");
         }
         assert!(
-            result_of(&seen, "c4").trim_end().ends_with("/sub"),
+            Path::new(result_of(&seen, "c4").trim_end()) == dir.join("sub"),
             "the model's shell stays where it went: {seen:?}"
         );
         let _ = std::fs::remove_dir_all(dir);

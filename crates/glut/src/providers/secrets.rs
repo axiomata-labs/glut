@@ -297,7 +297,7 @@ impl FileStore {
         let mut options = crate::own::options();
         options.create(true).truncate(false).write(true);
         crate::own::open(&dir.join(".credentials.lock"), &options)
-            .and_then(|file| file.lock().map(|()| file))
+            .and_then(|file| crate::lock::wait_for(&file).map(|()| file))
             .map_err(|err| self.fail(err.to_string()))
     }
 }

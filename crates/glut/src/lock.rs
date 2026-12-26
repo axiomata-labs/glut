@@ -34,6 +34,7 @@ pub fn share(file: &File) -> Result<(), TryLockError> {
 }
 
 #[cfg(unix)]
+#[expect(clippy::disallowed_methods, reason = "the one place a file is locked")]
 mod system {
     use super::{File, TryLockError, io};
 

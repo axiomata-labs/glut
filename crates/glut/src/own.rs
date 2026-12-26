@@ -172,6 +172,29 @@ pub fn is_closed(path: impl AsRef<Path>) -> bool {
     crate::win::is_closed(path)
 }
 
+/// Gives the file or folder at `path` the time `time` as its last change, for a test.
+///
+/// # Errors
+///
+/// What the system says.
+#[cfg(any(test, feature = "testing"))]
+pub fn set_modified(path: impl AsRef<Path>, time: std::time::SystemTime) -> io::Result<()> {
+    #[cfg(unix)]
+    let file = File::open(path)?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+        OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    file.set_modified(time)
+}
+
 /// Makes the link `at` to `to` for a test; Windows tells one to a folder from one to a file.
 ///
 /// # Errors
@@ -317,7 +340,7 @@ mod system {
     pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
         let rights = win::Rights::of(OURS_ALONE)?;
         let attributes = rights.attributes();
-        let path = win::wide(dir.as_os_str());
+        let path = win::wide_path(dir)?;
         // SAFETY: the path ends with a zero, and the rights live through the call.
         if unsafe { CreateDirectoryW(path.as_ptr(), &raw const attributes) } == 0 {
             return Err(io::Error::last_os_error());

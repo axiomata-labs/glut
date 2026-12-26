@@ -6,7 +6,7 @@ name: Windows
 on:
   push:
     branches: [windows]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/install.ps1", ".github/workflows/windows.yml"]
 
 permissions:
   contents: read
@@ -70,6 +70,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: glut
+          cache-on-failure: true
       # Without `--locked`: Foundation's branch brings a dependency for Windows that the lock file learns of once it is
       # merged there.
       - if: steps.foundation.outputs.use == 'yes'
@@ -82,3 +83,44 @@ jobs:
         timeout-minutes: 25
         working-directory: glut
         run: cargo test -p glut -p glut-app -p glut-tui --no-fail-fast
+      # What a release will hold, made from the tests' own build; the script is tried in both PowerShells, a second
+      # time while the program runs.
+      - if: steps.foundation.outputs.use == 'yes' && !cancelled()
+        name: install.ps1
+        timeout-minutes: 15
+        working-directory: glut
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p glut-tui
+          if ($LASTEXITCODE) { throw 'no build' }
+          $target = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          New-Item -ItemType Directory "$dist/glut-$target" | Out-Null
+          Copy-Item target/debug/glut.exe "$dist/glut-$target/"
+          Compress-Archive "$dist/glut-$target" "$dist/glut-$target.zip"
+          $sum = (Get-FileHash "$dist/glut-$target.zip").Hash.ToLower()
+          "0000  another.zip`n$sum  glut-$target.zip" | Set-Content "$dist/SHA256SUMS"
+          $path = { (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+          Set-ItemProperty HKCU:\Environment Path '%USERPROFILE%\mine;C:\other' -Type ExpandString
+          foreach ($shell in 'powershell', 'pwsh') {
+            $to = Join-Path $env:RUNNER_TEMP "In stall $shell"
+            $text = "& ([scriptblock]::Create((Get-Content -Raw scripts/install.ps1))) -From '$dist' -To '$to'; glut --version"
+            & $shell -NoProfile -Command $text
+            if ($LASTEXITCODE) { throw "$shell failed" }
+            $running = Start-Process "$to/glut.exe" 'watch' -PassThru -WindowStyle Hidden
+            & $shell -NoProfile -File scripts/install.ps1 -From $dist -To $to
+            if ($LASTEXITCODE) { throw "$shell failed over a program that runs" }
+            "still running: $(-not $running.HasExited)"
+            Stop-Process $running -ErrorAction SilentlyContinue
+            Get-ChildItem $to | ForEach-Object Name
+          }
+          $now = & $path
+          $now
+          $expected = '%USERPROFILE%\mine;C:\other;' +
+            "$env:RUNNER_TEMP\In stall powershell;$env:RUNNER_TEMP\In stall pwsh"
+          if ($now -ne $expected) { throw 'the PATH is another' }
+          '1111  glut-x86_64-pc-windows-msvc.zip', '1111  glut-aarch64-pc-windows-msvc.zip' | Set-Content "$dist/SHA256SUMS"
+          pwsh -NoProfile -File scripts/install.ps1 -From $dist -To "$env:RUNNER_TEMP/never" 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or (Test-Path "$env:RUNNER_TEMP/never")) { throw 'a wrong sum was taken' }
+          exit 0

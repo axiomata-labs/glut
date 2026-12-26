@@ -185,7 +185,7 @@ impl Lock {
 
     /// Whether the lock is had now; another's is waited for as long as it has not been [`LOCK_WAIT`] since `began`.
     fn tried(file: &std::fs::File, began: std::time::Instant) -> Result<bool, HarnessError> {
-        match file.try_lock() {
+        match crate::lock::take(file) {
             Ok(()) => Ok(true),
             Err(TryLockError::WouldBlock) if began.elapsed() < LOCK_WAIT => Ok(false),
             Err(TryLockError::WouldBlock) => Err(Self::failed(

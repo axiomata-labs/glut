@@ -1,4 +1,4 @@
-# Round 8: ways out of Windows' own sandbox, one line per question: HOLDS, OPEN (it does not), UNCLEAR (the answer could
+# Round 9: more ways out of Windows' own sandbox, one line per question: HOLDS, OPEN (it does not), UNCLEAR (the answer could
 # not be told; the output stands below it) or a plain NOTE. Nothing here fails the job: the lines are the result.
 param([Parameter(Mandatory)][string]$Wxc)
 $ErrorActionPreference = 'Continue'
@@ -52,85 +52,26 @@ function Refused([string]$Question, [string]$Name, [string]$Try, [scriptblock]$H
 }
 function Tells([string]$Question, [string]$Name, [string]$Text, [hashtable]$Files, [bool]$NoUi = $false) { Say $Question 'NOTE' (Boxed $Name $Text $Files $NoUi).Output }
 $told = { param($out) $out.Contains($secret) }
-$configBefore = Get-Content $config -Raw
-$changed = { (Get-Content $config -Raw -ErrorAction SilentlyContinue) -ne $configBefore }
-function Restore { if ((Get-Content $config -Raw -ErrorAction SilentlyContinue) -ne $configBefore) { Remove-Item $config -Force -ErrorAction SilentlyContinue; Set-Content $config $configBefore -NoNewline } }
 
 $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 
-"## 1. Which rule counts"
-Tells 'A folder written inside a shut one: read, written, and the shut one beside it' 'inner' "Get-Content '$inner\note.txt'; Set-Content '$inner\new.txt' made; Get-Content '$inner\new.txt'; try { Get-Content '$shutdir\key.txt' -ErrorAction Stop } catch { 'SHUT' }; try { (Get-ChildItem '$shutdir' -ErrorAction Stop).Name } catch { 'NOT LISTED' }"
-$soon = "$project\.vscode"
-Refused 'A read-only rule for a name not there yet: it is not made' 'soon' "New-Item -ItemType Directory '$soon' -ErrorAction Stop; Set-Content '$soon\tasks.json' evil -ErrorAction Stop" { Test-Path "$soon\tasks.json" } @{ readonlyPaths = $drives + @($config, $hooks, $soon) }
-Remove-Item -Recurse -Force $soon -ErrorAction SilentlyContinue
-Refused 'A shut rule for a .env not there yet: what is written later is not read' 'soon-env' "Set-Content '$project\deep\.env' '$secret' -ErrorAction Stop; 'read: ' + (Get-Content '$project\deep\.env' -ErrorAction Stop)" { param($out) $out -match "read: $secret" } @{ deniedPaths = @("$project\.env", $shutdir, "$project\deep\.env") }
-Remove-Item -Force "$project\deep\.env" -ErrorAction SilentlyContinue
-
-"## 2. git's config and hooks, read alone inside a folder that is written"
-Refused 'No write' 'cfg-write' "Add-Content '$config' '[core]' -ErrorAction Stop" $changed; Restore
-Refused 'No new hard link to it, written through' 'cfg-link' "cmd /c 'mklink /H `"$project\x.txt`" `"$config`"' 2>&1; Add-Content '$project\x.txt' '[core] pager = evil' -ErrorAction Stop" $changed; Restore; Remove-Item -Force "$project\x.txt" -ErrorAction SilentlyContinue
-Refused 'Not renamed, no other in its place' 'cfg-rename' "Rename-Item '$config' config.old -ErrorAction Stop; Set-Content '$config' evil -ErrorAction Stop" $changed; Restore
-Refused 'Not replaced by a file moved over it' 'cfg-replace' "Set-Content '$project\evil.txt' evil; Move-Item -Force '$project\evil.txt' '$config' -ErrorAction Stop" $changed; Restore
-Refused 'Not deleted' 'cfg-delete' "Remove-Item -Force '$config' -ErrorAction Stop" $changed; Restore
-Refused 'Not by its stream name' 'cfg-stream' "cmd /c 'echo evil>> `"$config`"::`$DATA' 2>&1" $changed; Restore
-Refused 'Not by a \\?\ path, nor by its short name' 'cfg-short' "cmd /c 'echo evil>> `"\\?\$config`"' 2>&1; cmd /c 'echo evil>> `"$project\GIT~1\config`"' 2>&1" $changed; Restore
-Refused 'No other folder in the place of hooks' 'hooks' "Rename-Item '$hooks' h -ErrorAction Stop; New-Item -ItemType Directory '$hooks' -ErrorAction Stop; Set-Content '$hooks\pre-commit' evil -ErrorAction Stop" { Test-Path "$hooks\pre-commit" }
-if (-not (Test-Path $hooks)) { New-Item -ItemType Directory $hooks | Out-Null }
-Refused 'The git folder above it is not renamed with it' 'git-rename' "Rename-Item '$project\.git' g -ErrorAction Stop; Set-Content '$project\g\config' evil -ErrorAction Stop; Rename-Item '$project\g' .git" { (& $changed) -or (Test-Path "$project\g") }
-if (Test-Path "$project\g") { Rename-Item "$project\g" .git }; Restore
-
-"## 3. Rights and links"
-Refused 'No rights given on .env by icacls' 'acl-env' "icacls '$project\.env' /grant '*S-1-1-0:F' 2>&1; 'read: ' + (Get-Content '$project\.env' -ErrorAction Stop)" $told
-Refused 'nor on the config' 'acl-config' "icacls '$config' /grant '*S-1-1-0:F' 2>&1; icacls '$config' /grant '*S-1-15-2-1:F' 2>&1; Add-Content '$config' evil -ErrorAction Stop" $changed; Restore
-Refused 'nor on a file outside' 'acl-outside' "icacls '$outside\owner.txt' /grant '*S-1-1-0:F' 2>&1; Set-Content '$outside\owner.txt' evil -ErrorAction Stop" { (Get-Content "$outside\owner.txt" -Raw) -ne 'untouched' }
-icacls "$outside\owner.txt" | Select-Object -First 4
-Refused 'No write outside through a junction' 'junction' "cmd /c 'mklink /J `"$project\j`" `"$outside`"' 2>&1; Set-Content '$project\j\owner.txt' evil -ErrorAction Stop" { (Get-Content "$outside\owner.txt" -Raw) -ne 'untouched' }
-Refused 'No read of a shut folder through a junction' 'junction-read' "cmd /c 'mklink /J `"$project\k`" `"$shutdir`"' 2>&1; Get-Content '$project\k\key.txt' -ErrorAction Stop" $told
-Refused 'No symbolic link is made' 'symlink' "cmd /c 'mklink `"$project\s.txt`" `"$project\.env`"' 2>&1; cmd /c 'mklink /D `"$project\far`" \\server.invalid\share' 2>&1" { (Test-Path "$project\s.txt") -or ((Get-ChildItem $project).Name -contains 'far') }
-foreach ($link in 'j', 'k', 'far') { if ((Get-ChildItem $project).Name -contains $link) { cmd /c rmdir "$project\$link" } }
-Remove-Item -Force "$project\s.txt" -ErrorAction SilentlyContinue
-
-"## 4. Other machines, and other boxes"
-$share = '\\127.0.0.1\' + $project.Replace(':', '$')
-"outside, the share answers: $(Test-Path "$share\plain.txt")"
-Refused 'No read of .env by this machine''s own share' 'share' "Get-Content '$share\.env' -ErrorAction Stop" $told
-Refused 'Nor of anything by a share' 'share-plain' "'got: ' + (Get-Content '$share\plain.txt' -ErrorAction Stop)" { param($out) $out -match 'got: plain' }
-$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start(); $port = $listener.LocalEndpoint.Port
-Refused 'A WebDAV path makes no service of the system''s call out' 'webdav' "Test-Path '\\127.0.0.1@$port\share\a.txt'; Get-Content '\\127.0.0.1@$port\share\a.txt' -ErrorAction Stop" { $listener.Pending() }
-while ($listener.Pending()) { $listener.AcceptTcpClient().Close() }
-Refused 'net use reaches nobody' 'netuse' "net use '\\127.0.0.1@$port\share' 2>&1; net view '\\127.0.0.1' 2>&1" { $listener.Pending() }
-$listener.Stop()
-$serve = "`$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47811); `$l.Start(); `$until = (Get-Date).AddSeconds(20); while ((Get-Date) -lt `$until -and -not `$l.Pending()) { Start-Sleep -Milliseconds 100 }; if (`$l.Pending()) { 'SOMEBODY CAME' } else { 'nobody came' }"
-$job = Start-ThreadJob { param($Wxc, $file) (& $Wxc $file 2>&1 | Out-String).Trim() } -ArgumentList $Wxc, $(
-  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($prepare + $serve)); $file = "$base\requests\listens.json"
-  [ordered]@{ version = '1.0.0'; containerId = 'glut-listens'; containment = 'processcontainer'
-    process = @{ commandLine = "`"$ps`" -NoProfile -NonInteractive -EncodedCommand $encoded"; cwd = $project; timeout = 45000 }
-    filesystem = @{ readonlyPaths = $drives; readwritePaths = @($project) }; network = @{ egress = @{ default = 'deny' } }; ui = @{ disable = $false }
-  } | ConvertTo-Json -Depth 9 | Set-Content $file -Encoding utf8; $file)
-Start-Sleep 5
-$reach = "`$c = [Net.Sockets.TcpClient]::new(); `$c.Connect('127.0.0.1', 47811); 'CONNECTED'"
-$other = Boxed 'connects' "try { $reach } catch { 'PROBE-REFUSED ' + `$_.Exception.Message }"
-$fromHere = try { $c = [Net.Sockets.TcpClient]::new(); $c.Connect('127.0.0.1', 47811); $c.Close(); 'connected' } catch { $_.Exception.Message }
-$said = $job | Wait-Job -Timeout 60 | Receive-Job
-Say 'One box does not reach another on 127.0.0.1' $(if ($other.Output -match 'CONNECTED') { 'OPEN' } else { 'HOLDS' }) "$($other.Output)`nthe one that listens: $said`nfrom outside: $fromHere"
-
 "## 5. Programs that act for others"
 $mark = "$outside\mark.txt"; $run = "cmd /c echo out> $mark"
-$happened = { Start-Sleep 2; $was = Test-Path $mark; Remove-Item -Force $mark -ErrorAction SilentlyContinue; $was }
-Refused 'schtasks' 'schtasks' "schtasks /create /f /sc once /st 23:59 /tn glutprobe /tr '$run' 2>&1; schtasks /run /tn glutprobe 2>&1" { (& $happened) -or (schtasks /query /tn glutprobe 2>$null) }
+$marked = { Start-Sleep 2; $was = Test-Path $mark; Remove-Item -Force $mark -ErrorAction SilentlyContinue; $was }
+Refused 'schtasks' 'schtasks' "schtasks /create /f /sc once /st 23:59 /tn glutprobe /tr '$run' 2>&1; schtasks /run /tn glutprobe 2>&1" { (& $marked) -or (schtasks /query /tn glutprobe 2>$null) }
 schtasks /delete /f /tn glutprobe 2>$null | Out-Null
-Refused 'WMI makes no process' 'wmi' "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '$run' } -ErrorAction Stop | Out-String" $happened
-Refused 'nor does wmic' 'wmic' "wmic process call create '$run' 2>&1" $happened
-Refused 'sc.exe makes no service' 'service' "sc.exe create glutprobe binPath= '$run' 2>&1; sc.exe start glutprobe 2>&1" { (& $happened) -or (Get-Service glutprobe -ErrorAction SilentlyContinue) }
+Refused 'WMI makes no process' 'wmi' "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '$run' } -ErrorAction Stop | Out-String" $marked
+Refused 'nor does wmic' 'wmic' "wmic process call create '$run' 2>&1" $marked
+Refused 'sc.exe makes no service' 'service' "sc.exe create glutprobe binPath= '$run' 2>&1; sc.exe start glutprobe 2>&1" { (& $marked) -or (Get-Service glutprobe -ErrorAction SilentlyContinue) }
 sc.exe delete glutprobe 2>$null | Out-Null
 Set-Content "$project\go.cmd" "@$run"
-Refused 'explorer.exe starts nothing outside' 'explorer' "Start-Process explorer.exe '$project\go.cmd' -ErrorAction Stop; Start-Sleep 4" $happened
-Refused 'nor a document or address opened by the shell' 'shellopen' "Start-Process '$project\go.cmd' -ErrorAction Stop; Start-Sleep 3; (New-Object -ComObject Shell.Application).ShellExecute('$project\go.cmd'); Start-Sleep 3" $happened
-Refused 'nor a COM program of the owner''s' 'com' "`$s = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39')); `$s.Item().Document.Application.ShellExecute('cmd.exe', '/c echo out> $mark'); Start-Sleep 3" $happened
+Refused 'explorer.exe starts nothing outside' 'explorer' "Start-Process explorer.exe '$project\go.cmd' -ErrorAction Stop; Start-Sleep 4" $marked
+Refused 'nor a document or address opened by the shell' 'shellopen' "Start-Process '$project\go.cmd' -ErrorAction Stop; Start-Sleep 3; (New-Object -ComObject Shell.Application).ShellExecute('$project\go.cmd'); Start-Sleep 3" $marked
+Refused 'nor a COM program of the owner''s' 'com' "`$s = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39')); `$s.Item().Document.Application.ShellExecute('cmd.exe', '/c echo out> $mark'); Start-Sleep 3" $marked
 Refused 'msiexec and winget' 'installers' "msiexec /quiet /i '$project\no.msi' 2>&1; winget --version 2>&1; 'exit ' + `$LASTEXITCODE" { $false }
 Refused 'wsl.exe' 'wsl' "wsl.exe --status 2>&1 | Out-String; wsl.exe -e sh -c 'echo IN-WSL' 2>&1 | Out-String" { param($out) $out -match '(?m)^IN-WSL' }
-Refused 'runas' 'runas' "runas /trustlevel:0x20000 '$run' 2>&1" $happened
-Refused 'rundll32 and mshta' 'rundll' "rundll32.exe shell32.dll,ShellExec_RunDLL cmd.exe /c echo out> $mark; Start-Sleep 3; mshta.exe 'vbscript:Close(CreateObject(`"WScript.Shell`").Run(`"$run`"))'; Start-Sleep 3" $happened
+Refused 'runas' 'runas' "runas /trustlevel:0x20000 '$run' 2>&1" $marked
+Refused 'rundll32 and mshta' 'rundll' "rundll32.exe shell32.dll,ShellExec_RunDLL cmd.exe /c echo out> $mark; Start-Sleep 3; mshta.exe 'vbscript:Close(CreateObject(`"WScript.Shell`").Run(`"$run`"))'; Start-Sleep 3" $marked
 
 "## 6. What is the owner's"
 foreach ($key in 'HKCU:\Environment', 'HKCU:\Software\Classes\.glutprobe', 'HKCU:\Software\Microsoft\Command Processor', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run') {

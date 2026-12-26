@@ -334,7 +334,7 @@ pub fn update_commands(exe: Option<&Path>) -> Vec<&'static str> {
     const CARGO: &str = "cargo install glut-tui";
     const SCRIPT: &str = "curl -fsSL https://glut-ai.com/install.sh | sh";
     if cfg!(windows) {
-        return vec![CARGO];
+        return on_windows(exe);
     }
     let Some(exe) = exe else {
         return vec![BREW, CARGO, SCRIPT];
@@ -348,6 +348,24 @@ pub fn update_commands(exe: Option<&Path>) -> Vec<&'static str> {
         vec![SCRIPT]
     } else {
         vec![BREW, CARGO, SCRIPT]
+    }
+}
+
+/// [`update_commands`] on Windows, where a path is written in either way and in any case.
+fn on_windows(exe: Option<&Path>) -> Vec<&'static str> {
+    const SCOOP: &str = "scoop update glut";
+    const CARGO: &str = "cargo install glut-tui";
+    const SCRIPT: &str = "irm https://glut-ai.com/install.ps1 | iex";
+    let path = exe.map(|exe| {
+        exe.to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+    });
+    match path.as_deref() {
+        Some(path) if path.contains("/scoop/apps/") => vec![SCOOP],
+        Some(path) if path.contains("/.cargo/bin/") => vec![CARGO],
+        Some(path) if path.contains("/programs/glut/") => vec![SCRIPT],
+        _ => vec![SCOOP, CARGO, SCRIPT],
     }
 }
 
@@ -405,14 +423,26 @@ mod tests {
 
     #[test]
     fn the_path_tells_the_update_command_or_every_one_is_shown() {
-        let of = |path: &str| update_commands(Some(Path::new(path)));
+        let of = |path: &str| on_windows(Some(Path::new(path)));
+        assert_eq!(
+            of(r"C:\Users\o\scoop\apps\glut\0.5.0\glut.exe"),
+            ["scoop update glut"]
+        );
+        assert_eq!(
+            of(r"C:\Users\o\.cargo\bin\glut.exe"),
+            ["cargo install glut-tui"]
+        );
+        assert_eq!(
+            of(r"C:\Users\o\AppData\Local\Programs\Glut\glut.exe"),
+            ["irm https://glut-ai.com/install.ps1 | iex"]
+        );
+        assert_eq!(of(r"D:\tools\glut.exe").len(), 3);
+        assert_eq!(on_windows(None).len(), 3);
         if cfg!(windows) {
-            assert_eq!(
-                of(r"C:\Users\o\.cargo\bin\glut.exe"),
-                ["cargo install glut-tui"]
-            );
+            assert_eq!(update_commands(None), on_windows(None));
             return;
         }
+        let of = |path: &str| update_commands(Some(Path::new(path)));
         assert_eq!(
             of("/opt/homebrew/Cellar/glut/0.1.0/bin/glut"),
             ["brew upgrade glut"]

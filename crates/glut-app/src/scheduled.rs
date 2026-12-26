@@ -1659,13 +1659,23 @@ mod tests {
             "{refused:?}"
         );
         assert!(inside.1.0.borrow().is_empty(), "nothing installed");
-        let tmp = std::env::temp_dir();
-        let path = format!(
-            "/usr/bin:{}:bin:{}:/bin",
-            plan.folder.join(".venv/bin").display(),
-            tmp.join("x").display()
-        );
-        assert_eq!(path_outside(&path, &places), "/usr/bin:/bin");
+        let tools = ["/usr/bin", "/bin"].map(|dir| {
+            if cfg!(windows) {
+                PathBuf::from(format!("C:{dir}"))
+            } else {
+                dir.into()
+            }
+        });
+        let path = std::env::join_paths([
+            &tools[0],
+            &plan.folder.join(".venv/bin"),
+            Path::new("bin"),
+            &std::env::temp_dir().join("x"),
+            &tools[1],
+        ])
+        .unwrap();
+        let outside = path_outside(&path.to_string_lossy(), &places);
+        assert_eq!(std::env::split_paths(&outside).collect::<Vec<_>>(), tools);
         // Given again, rules join the plan's; --replace takes their place.
         add_here(
             &home,

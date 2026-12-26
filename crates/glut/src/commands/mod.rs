@@ -732,12 +732,14 @@ mod tests {
             registry.expand("hello").is_none() && registry.expand("").is_none(),
             "text without a slash is no command at all"
         );
-        let there = if cfg!(windows) {
-            "/Windows is full"
-        } else {
-            "/usr is full"
-        };
-        for path in [there, "/app/data/in.csv holds the rows"] {
+        // A folder at the top of the drive this runs on, whatever the system calls its own.
+        let here = std::env::current_dir().unwrap();
+        let top = here.components().find_map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        });
+        let there = format!("/{} is full", top.unwrap());
+        for path in [there.as_str(), "/app/data/in.csv holds the rows"] {
             assert!(registry.expand(path).is_none(), "{path}");
         }
         let unknown = problem(&registry, "/nope everything");

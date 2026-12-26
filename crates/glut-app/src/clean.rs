@@ -561,7 +561,7 @@ fn locked<T>(home: &Path, pass: impl FnOnce() -> T) -> Result<T, String> {
         .write(true)
         .open(&path)
         .map_err(|err| format!("{}: {err}", path.display()))?;
-    match file.try_lock() {
+    match glut::lock::take(&file) {
         Ok(()) => Ok(pass()),
         Err(std::fs::TryLockError::WouldBlock) => Err(tr!(clean_busy).to_owned()),
         Err(std::fs::TryLockError::Error(err)) => Err(format!("{}: {err}", path.display())),
@@ -778,8 +778,6 @@ pub fn keep_command(home: &Path, kind: Option<&str>, term: Option<&str>) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-
     use super::*;
 
     #[test]
@@ -800,8 +798,7 @@ mod tests {
         let checks = crate::bench::checks_dir(&home);
         glut::own::link(&elsewhere, &checks).unwrap();
         let later = SystemTime::now() + BENCH_GRACE + Duration::from_secs(60);
-        let young = std::fs::File::open(bench.join("young")).unwrap();
-        young.set_modified(later).unwrap();
+        glut::own::set_modified(bench.join("young"), later).unwrap();
         let dry = arena(&home, true, later);
         assert_eq!(dry.freeable_count, 1);
         assert!(bench.join("old").exists(), "a dry run removes nothing");
@@ -851,12 +848,7 @@ mod tests {
 
     fn aged(path: &Path, days: u64) {
         let past = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-        File::options()
-            .read(true)
-            .open(path)
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
+        glut::own::set_modified(path, past).unwrap();
     }
 
     fn session_with_image(home: &Path, image: &Path) -> Session {

@@ -2,4 +2,7 @@ disallowed-methods = [
     { path = "std::path::Path::canonicalize", reason = "a path has one form in Glut: `glut::paths::Real::real`" },
     { path = "std::fs::canonicalize", reason = "a path has one form in Glut: `glut::paths::Real::real`" },
     { path = "axiomata_files::Root::path", reason = "a path has one form in Glut: `glut::paths::folder`" },
+    { path = "std::fs::File::lock", reason = "on Windows it keeps others from reading: `glut::lock::wait_for`" },
+    { path = "std::fs::File::try_lock", reason = "on Windows it keeps others from reading: `glut::lock::take`" },
+    { path = "std::fs::File::try_lock_shared", reason = "on Windows others cannot write then: `glut::lock::share`" },
 ]

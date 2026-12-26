@@ -491,7 +491,12 @@ async fn auto_asks_where_powershell_would_lose_something() {
         ),
         (
             "Remove-Item -LiteralPath oth*r, other -Recurse",
-            "a repository of its own",
+            // Windows takes no such name, which says nothing of what lies there.
+            if cfg!(windows) {
+                "does not show"
+            } else {
+                "a repository of its own"
+            },
         ),
         ("$env:GIT_DIR = 'x'; git reset --hard", "it"),
     ] {

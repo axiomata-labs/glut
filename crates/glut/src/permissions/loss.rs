@@ -2361,6 +2361,7 @@ pub(super) fn born(path: &std::path::Path, meta: &std::fs::Metadata) -> Option<S
 mod tests {
     use super::super::seen;
     use super::*;
+    use crate::paths;
     use crate::snapshot::Snapshots;
 
     fn weight(command: &str) -> Option<Weight> {
@@ -2577,10 +2578,8 @@ mod tests {
                 return None;
             }
             let all = [taken.aside, taken.maybe, taken.likely, taken.perhaps];
-            let below = |path: PathBuf| {
-                let below = path.strip_prefix(&self.ground.here).unwrap_or(&path);
-                below.to_string_lossy().into_owned()
-            };
+            let below =
+                |path: PathBuf| paths::text(path.strip_prefix(&self.ground.here).unwrap_or(&path));
             Some(all.into_iter().flatten().map(below).collect())
         }
 
@@ -2618,7 +2617,6 @@ mod tests {
             ": \"${OUT_OF_NOTHING:=dist}\"; rm -rf \"$OUT_OF_NOTHING\"",
             "rm -rf $(find . -name '*.pyc')",
             "rm -rf $(find old -name node_modules -type d | head -1)",
-            "for d in */; do (cd \"$d\" && rm -rf dist); done",
             "find . -type d -empty -not -path './.git/*' -delete",
             "rm -rf \"${TMPDIR:-/tmp}/not-there\"",
             "rsync -a --delete src/ notes/",
@@ -2636,6 +2634,9 @@ mod tests {
         ] {
             assert_eq!(project.loses(kept), None, "{kept}");
         }
+        // Windows takes no `*` in a name, which says nothing of what lies there: asked about.
+        let in_each = project.loses("for d in */; do (cd \"$d\" && rm -rf dist); done");
+        assert_eq!(in_each.is_some(), cfg!(windows), "{in_each:?}");
         for (lost, names) in [
             ("rm -rf data", "data"),
             ("rm -rf data/results.csv", "data/results.csv"),
@@ -2802,10 +2803,7 @@ mod tests {
         project.git(&["add", "-f", "data/results.csv"]);
         let index = project.ground.here.join(".git/index");
         let later = SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::File::open(&index)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
+        crate::own::set_modified(&index, later).unwrap();
         assert_eq!(project.loses("git restore ."), None);
         std::fs::write(project.ground.here.join("data/results.csv"), "12").unwrap();
         for lost in ["git restore .", "git reset --hard", "git -C src checkout ."] {
@@ -2976,7 +2974,8 @@ mod tests {
         std::fs::write(&other, "x").unwrap();
         let mut project = project;
         project.ground.since = SystemTime::now() + std::time::Duration::from_secs(60);
-        assert!(project.asks(&format!("rm {}", other.display())).is_some());
+        let other = paths::text(&other);
+        assert!(project.asks(&format!("rm {other}")).is_some());
     }
 
     /// A path whose end does not show takes no more than what begins like it, a value read in from elsewhere may be
@@ -3016,7 +3015,7 @@ mod tests {
             let said = seen::read_in(command, Some(here.clone()));
             let gone = super::taken(&said, &[], &project.ground);
             assert_eq!(gone.gone, None, "{command}");
-            let first = gone.aside.first().map(|path| path.to_string_lossy());
+            let first = gone.aside.first().map(|path| paths::text(path));
             match taken {
                 Some(taken) => assert!(first.unwrap().ends_with(taken), "{command}"),
                 None => assert_eq!(first, None, "{command}"),
@@ -3290,8 +3289,7 @@ mod tests {
     #[test]
     fn what_is_written_in_an_unknown_folder_is_kept_as_well() {
         let project = Project::new("nowhere");
-        let whole = project.ground.here.join("data/results.csv");
-        let whole = whole.display();
+        let whole = paths::text(&project.ground.here.join("data/results.csv"));
         for command in [
             format!("cd \"$D\"; echo x > {whole}"),
             format!("cd \"$D\"; echo x >> {whole}"),
@@ -3625,7 +3623,13 @@ mod tests {
     fn a_deletion_is_seen_through_names_options_and_moves() {
         let mut project = Project::new("hidden");
         let here = project.ground.here.clone();
-        let nested = here.join("c# [x]! *");
+        // No name on Windows holds a `*`.
+        let odd = if cfg!(windows) {
+            "c# [x]! $"
+        } else {
+            "c# [x]! *"
+        };
+        let nested = here.join(odd);
         std::fs::create_dir_all(&nested).unwrap();
         project.git(&["init", "-q", nested.to_str().unwrap()]);
         std::fs::write(nested.join("only.c"), "x").unwrap();
@@ -3638,8 +3642,8 @@ mod tests {
         for lost in [
             "rsync -a --delete src/ data/ --exclude keep",
             "rsync -a --delete --unheard-of src/ data/ keep",
-            "rm -rf 'c# [x]! *'",
-            "rm -rf 'c# [x]! *'/only.c",
+            &format!("rm -rf '{odd}'"),
+            &format!("rm -rf '{odd}'/only.c"),
             "find . -name '*.pack' -o -name master -delete",
             "find . -name description -delete",
             "find . -delete -name '*.pyc'",
@@ -3668,7 +3672,9 @@ mod tests {
         }
         if any_name {
             assert!(project.loses("rm -rf DATA").is_some());
-            assert!(project.loses("rm -rf M\u{e4}rz").is_some());
+            // APFS takes the two ways to write an accent for one, Windows does not.
+            let any_accent = here.join("M\u{e4}rz").exists();
+            assert_eq!(project.loses("rm -rf M\u{e4}rz").is_some(), any_accent);
             assert_eq!(project.loses("rm -rf SRC"), None);
         }
         for kept in [

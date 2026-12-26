@@ -1443,12 +1443,17 @@ pub fn notify(title: &str, text: &str) {
         .status();
 }
 
-/// A plan for the tests of the tab and the screen: every hour in `/projects/app`, asking.
+/// A plan for the tests of the tab and the screen: every hour in `/projects/app` (on Windows of its first drive),
+/// asking.
 #[cfg(any(test, feature = "testing"))]
 pub fn sample(name: &str) -> Plan {
     Plan {
         name: name.to_owned(),
-        folder: PathBuf::from("/projects/app"),
+        folder: if cfg!(windows) {
+            "C:/projects/app".into()
+        } else {
+            "/projects/app".into()
+        },
         task: "run the tests".to_owned(),
         when: When::Every { minutes: 60 },
         provider: "p".to_owned(),
@@ -1921,14 +1926,25 @@ mod tests {
         assert!(running(&home, "tests").is_some_and(|since| since <= Utc::now()));
         assert_eq!(stop(&home, "tests"), Ok(false), "never this Glut itself");
         // Another process has it, as a run launchd started.
-        let mut other = std::process::Command::new("/bin/sleep")
-            .arg("30")
+        let mut other = if cfg!(windows) {
+            std::process::Command::new("ping")
+        } else {
+            std::process::Command::new("/bin/sleep")
+        };
+        let mut other = other
+            .args(if cfg!(windows) {
+                &["-n", "30", "127.0.0.1"][..]
+            } else {
+                &["30"]
+            })
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let file = dir(&home).join("tests.lock");
         std::fs::write(&file, other.id().to_string()).unwrap();
         assert_eq!(stop(&home, "tests"), Ok(true));
-        assert_eq!(other.wait().unwrap().code(), None, "ended by the signal");
+        let ended = other.wait().unwrap();
+        assert!(!ended.success(), "ended by the signal: {ended}");
         // Over: the number that still stands there may be anyone's.
         drop(lock);
         // A process another test starts right now may hold a copy of the lock's file for a moment.
