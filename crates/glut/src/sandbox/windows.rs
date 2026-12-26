@@ -19,7 +19,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Write as _;
 use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::io::AsRawHandle as _;
+use std::os::windows::io::AsHandle as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
@@ -37,7 +37,7 @@ use places::Places;
 
 /// The first argument of a `glut` started as the starter; the file with its [`Plan`] follows.
 const STARTER_FLAG: &str = "--glut-sandbox-start";
-/// The first argument of a `glut` started as the helper: the proxy's port and the numbers of its two handles follow.
+/// The first argument of a `glut` started as the helper: the proxy's port follows.
 const HELPER_FLAG: &str = "--glut-sandbox-helper";
 /// The exit code of either where it could not start the command, as the Linux helper's.
 const FAILED: i32 = 125;
@@ -227,40 +227,32 @@ fn starter(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     let fence = Environment::new(&plan.places)?;
     let Some(port) = plan.proxy else {
         let command =
-            start::within(&fence, command, &[]).map_err(|err| cannot_start(command, &err))?;
+            start::within(&fence, command, None).map_err(|err| cannot_start(command, &err))?;
         return start::ended(&command).map_err(|err| format!("cannot wait for the command: {err}"));
     };
-    let (outside, inside) =
-        relay::sides().map_err(|err| format!("the relay cannot be made: {err}"))?;
+    let unmade = |err: std::io::Error| format!("the relay cannot be made: {err}");
+    let (mut outside, inside) = relay::sides().map_err(unmade)?;
     let glut = std::env::current_exe()
         .map_err(|err| format!("the helper's program is not known: {err}"))?;
-    let [answers, asks] = relay::handed(&inside).map(|handle| handle.as_raw_handle().addr());
     let mut line = quoted(&glut);
-    line.extend(format!(" {HELPER_FLAG} {port} {answers} {asks} -- ").encode_utf16());
+    line.extend(format!(" {HELPER_FLAG} {port} -- ").encode_utf16());
     line.extend(command);
     let helper = Arc::new(
-        start::within(&fence, &line, &relay::handed(&inside))
+        start::within(&fence, &line, Some(inside.answers.as_handle()))
             .map_err(|err| cannot_start(command, &err))?,
     );
-    // Only the helper holds these ends now: closed there, the relay hears that it has ended.
-    drop(inside);
+    outside.meet(helper.program(), inside).map_err(unmade)?;
     let served = Arc::clone(&helper);
     std::thread::spawn(move || outside.serve(served.program(), port));
     start::ended(&helper).map_err(|err| format!("cannot wait for the command: {err}"))
 }
 
-/// Inside the sandbox: `--glut-sandbox-helper <port> <answers> <asks> -- <the command's line>`.
-fn helper(args: impl Iterator<Item = OsString>) -> Result<i32, String> {
-    let numbers: Vec<usize> = args
-        .take(3)
-        .filter_map(|number| number.to_str()?.parse().ok())
-        .collect();
-    let [port, answers, asks] = *numbers else {
-        return Err("the helper's arguments are not its own".into());
-    };
-    let [answers, asks] = [answers, asks].map(std::ptr::with_exposed_provenance_mut);
-    // SAFETY: the starter opened both for this program and named them on its line; nothing else ran here before.
-    let relay = unsafe { relay::Listening::new(answers, asks) };
+/// Inside the sandbox: `--glut-sandbox-helper <port> -- <the command's line>`.
+fn helper(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
+    let port = args.next().and_then(|port| port.to_str()?.parse().ok());
+    let port: u16 = port.ok_or("the helper's arguments are not its own")?;
+    // SAFETY: the flag says this program is the helper, and nothing else ran here before.
+    let relay = unsafe { relay::Listening::new() };
     let relay = relay.map_err(|err| format!("the relay cannot listen: {err}"))?;
     let here = relay
         .port()
@@ -268,12 +260,12 @@ fn helper(args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     let own = own_line();
     let command = line::behind_dashes(&own).ok_or("no command to run")?;
     // The proxy's port is this machine's; in here the relay stands for it.
-    let [theirs, ours] = [port, usize::from(here)].map(|port| format!("http://127.0.0.1:{port}"));
+    let [theirs, ours] = [port, here].map(|port| format!("http://127.0.0.1:{port}"));
     for (name, _) in std::env::vars_os().filter(|(_, value)| *value == *theirs) {
         // SAFETY: this program has one thread yet.
         unsafe { std::env::set_var(name, &ours) };
     }
-    let command = start::start(command, &[]).map_err(|err| cannot_start(command, &err))?;
+    let command = start::start(command).map_err(|err| cannot_start(command, &err))?;
     std::thread::spawn(|| relay.serve());
     start::ended(&command).map_err(|err| format!("cannot wait for the command: {err}"))
 }

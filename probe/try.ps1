@@ -41,7 +41,7 @@ foreach ($ways in 'none', 'list', 'std', 'own', 'quiet', 'list,std', 'list,std,o
   Ask "starts with $ways" "`"$Try`" start $ways -- `"$Try`" look `"$looks`""; Looks
   Ask "starts cmd with $ways" "`"$Try`" start $ways -- cmd /d /c echo grandchild"
 }
-Ask 'the helper alone' "`"$Glut`" --glut-sandbox-helper 1 0 0 -- cmd /d /c echo never"
+Ask 'the helper alone' "`"$Glut`" --glut-sandbox-helper 1 -- cmd /d /c echo never"
 Ask 'whole: cmd' 'cmd /d /c "echo here %http_proxy%& exit 7"' $port
 Ask 'whole: looks' "`"$Try`" look `"$looks`"" $port; Looks
 Ask 'whole: powershell' 'powershell -NoLogo -NoProfile -NonInteractive -Command "$env:http_proxy; exit 9"' $port

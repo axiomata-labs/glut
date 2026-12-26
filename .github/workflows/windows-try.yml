@@ -52,3 +52,10 @@ jobs:
       - name: ask
         working-directory: glut
         run: ./probe/try.ps1 -Glut (Get-Item target/debug/glut.exe).FullName -Try (Get-Item probe/try/target/debug/glut-try.exe).FullName
+      # With what every attempt was refused by.
+      - if: ${{ !cancelled() }}
+        name: the sandbox's own tests
+        working-directory: glut
+        env:
+          GLUT_EXPECT_SANDBOX: "1"
+        run: cargo test --locked -p glut-tui --test windows_sandbox --no-fail-fast -- --nocapture --test-threads 1

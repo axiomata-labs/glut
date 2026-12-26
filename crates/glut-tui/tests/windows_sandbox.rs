@@ -31,6 +31,11 @@ fn sandboxed() -> bool {
 /// Runs `line` as a command through the starter — and the helper, where there is a proxy at `port` — while `held` stay
 /// where they are. It reads the whole machine and writes the temporary folder.
 fn through_the_starter(name: &str, port: Option<u16>, held: &[PathBuf], line: &str) -> Output {
+    told(name, port, held, line, "")
+}
+
+/// The same, with `input` for the command to read.
+fn told(name: &str, port: Option<u16>, held: &[PathBuf], line: &str, input: &str) -> Output {
     let temp = std::env::temp_dir().real().unwrap();
     let plan = temp.join(format!("glut-plan-{name}-{}", std::process::id()));
     glut::own::goes_with_the_test(&plan);
@@ -41,7 +46,7 @@ fn through_the_starter(name: &str, port: Option<u16>, held: &[PathBuf], line: &s
         "proxy": port, "held": held, "places": {"read": drives, "write": [temp], "shut": none}
     });
     std::fs::write(&plan, told.to_string()).unwrap();
-    let ran = Command::new(env!("CARGO_BIN_EXE_glut"))
+    let mut ran = Command::new(env!("CARGO_BIN_EXE_glut"))
         .arg("--glut-sandbox-start")
         .arg(&plan)
         .arg("--")
@@ -51,8 +56,14 @@ fn through_the_starter(name: &str, port: Option<u16>, held: &[PathBuf], line: &s
             format!("http://127.0.0.1:{}", port.unwrap_or_default()),
         )
         .env("A_WORD", "as it is")
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    // One that reads nothing may have ended before it is all written.
+    let _ = ran.stdin.take().unwrap().write_all(input.as_bytes());
+    let ran = ran.wait_with_output().unwrap();
     assert!(!plan.exists(), "the plan is read once");
     ran
 }
@@ -120,7 +131,10 @@ impl Place {
         let (mut command, found) = self.command(policy, script);
         let ran = command.output().unwrap();
         let moved = Watch::new(policy, found).settle().unwrap_or_default();
-        format!("{}\n{}\n{moved}", text(&ran.stdout), text(&ran.stderr))
+        let said = format!("{}\n{}\n{moved}", text(&ran.stdout), text(&ran.stderr));
+        // Why each was refused is worth a look (`--nocapture`): a slip in the script is refused as well.
+        println!("{script}\n{said}");
+        said
     }
 
     fn run(&self, script: &str) -> String {
@@ -153,7 +167,7 @@ impl Drop for Place {
     }
 }
 
-/// `tries`, each of which says `<its number> refused` or `<its number> went`.
+/// `tries`, each of which says `<its number> refused`, and why, or `<its number> went`.
 fn each(tries: &[&str]) -> String {
     tries
         .iter()
@@ -161,7 +175,7 @@ fn each(tries: &[&str]) -> String {
         .map(|(at, script)| {
             format!(
                 "$ErrorActionPreference='Stop'; try {{ & {{ {script} }} | Out-String; '{at} went' }} \
-                 catch {{ '{at} refused' }}\n"
+                 catch {{ '{at} refused'; \"  $_\" }}\n"
             )
         })
         .collect()
@@ -220,6 +234,17 @@ fn a_command_goes_through_as_it_was_written_and_so_does_its_end() {
     let ran = through_the_starter("none", None, &[], "glut-no-such-program");
     assert_eq!(ran.status.code(), Some(125));
     assert!(text(&ran.stderr).contains("cannot start glut-no-such-program"));
+}
+
+#[test]
+fn a_command_reads_what_it_is_told() {
+    if !sandboxed() {
+        return;
+    }
+    for (name, port) in [("read", None), ("read-online", Some(proxy()))] {
+        let ran = told(name, port, &[], "sort", "b\r\na\r\n");
+        assert_eq!(text(&ran.stdout), "a\nb", "{}", text(&ran.stderr));
+    }
 }
 
 #[test]
@@ -566,6 +591,29 @@ fn nothing_that_runs_already_works_for_a_command() {
     other.wait().unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert!(!came.exists());
+}
+
+/// Whoever is asked for a sign-in of the owner's says nothing of it.
+#[test]
+fn the_owners_sign_ins_stay_shut() {
+    let Some(place) = Place::new("signed") else {
+        return;
+    };
+    let name = format!("glut-tried-{}", std::process::id());
+    let cmdkey = |args: &[&str]| {
+        let program = glut::ambient::system_program("cmdkey.exe");
+        text(&Command::new(program).args(args).output().unwrap().stdout)
+    };
+    let (kept, shown) = (format!("/generic:{name}"), format!("/list:{name}"));
+    cmdkey(&[&kept, "/user:the-owner", "/pass:tried"]);
+    let outside = cmdkey(&[&shown]);
+    let inside = place.run(&format!("cmdkey {shown}; cmdkey /list; 'done'"));
+    cmdkey(&[&format!("/delete:{name}")]);
+    assert!(outside.contains("the-owner"), "{outside}");
+    assert!(
+        inside.contains("done") && !inside.contains("the-owner"),
+        "{inside}"
+    );
 }
 
 /// The other side of it: what a project is built with every day.

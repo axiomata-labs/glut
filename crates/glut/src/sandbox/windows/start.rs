@@ -124,34 +124,35 @@ impl Started {
     }
 }
 
-/// Starts the program of the command line `line` with this one's input, output and error, with `more` beside them and
-/// with nothing else that is open here.
-pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<Started> {
-    begin(None, line, more)
+/// Starts the program of the command line `line` with this one's input, output and error, and with nothing else that is
+/// open here.
+pub(super) fn start(line: &[u16]) -> io::Result<Started> {
+    begin(None, line, None)
 }
 
-/// As [`start`], in the environment `fence`, which has to outlive it. What is left of it ends with it.
+/// As [`start`], in the environment `fence`, which has to outlive it, with another `input` where one is given. What is
+/// left of it ends with it.
 pub(super) fn within(
     fence: &Environment,
     line: &[u16],
-    more: &[BorrowedHandle],
+    input: Option<BorrowedHandle>,
 ) -> io::Result<Started> {
-    begin(Some(fence), line, more)
+    begin(Some(fence), line, input)
 }
 
 fn begin(
     fence: Option<&Environment>,
     line: &[u16],
-    more: &[BorrowedHandle],
+    input: Option<BorrowedHandle>,
 ) -> io::Result<Started> {
     // SAFETY: takes no pointers.
-    let standard = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+    let mut standard = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
         .map(|which| unsafe { GetStdHandle(which) });
+    if let Some(input) = input {
+        standard[0] = input.as_raw_handle();
+    }
     let mut handed: Vec<HANDLE> = Vec::new();
-    for handle in standard
-        .into_iter()
-        .chain(more.iter().map(BorrowedHandle::as_raw_handle))
-    {
+    for handle in standard {
         // One named twice makes the whole list invalid, as output and error in one pipe are.
         if !handle.is_null() && handle != INVALID_HANDLE_VALUE && !handed.contains(&handle) {
             hand_on(handle, true)?;
