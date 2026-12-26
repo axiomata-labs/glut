@@ -1,7 +1,8 @@
 # Installing Glut
 
 Glut is one program, `glut`, for macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and, as a preview,
-Windows 11 (x86_64 and arm64); on an older Windows it runs in WSL2.
+Windows 11 (x86_64 and arm64); on an older Windows it runs in WSL2. [The window](#the-window) is a second one, for the
+same sessions, and comes with it when you ask for it.
 
 ## The install script
 
@@ -48,6 +49,30 @@ scoop install axiomata-labs/glut
 scoop update glut          # later
 ```
 
+## The window
+
+Glut's window shows the same sessions as the terminal, with the same settings, rules and sandbox. Each of these installs
+or updates both, in one version:
+
+```sh
+curl -fsSL https://glut-ai.com/install.sh | sh -s -- --window      # macOS, Linux
+brew install axiomata-labs/tap/glut-window                         # macOS, Linux
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Window
+scoop install axiomata-labs/glut-window                            # with the bucket above
+```
+
+- **macOS** 13 or later: the script puts `Glut.app` into `/Applications`, or into the `Applications` folder of your home
+  where that one needs a password. Homebrew keeps the app in its own folder and says the line that puts it among yours.
+- **Linux**: Glut stands among your desktop's programs; the program is `~/.local/bin/glut-gui`. It needs glibc 2.35 or
+  later (Ubuntu 22.04, Debian 12, Fedora 36), Wayland or X11, and a Vulkan driver, which a desktop's Mesa brings. On a
+  system without glibc, such as Alpine, Glut runs in the terminal alone.
+- **Windows**: Glut stands in the Start menu; the program lies beside `glut.exe`.
+
+`glut-gui <folder>` in a terminal opens it on that folder.
+
 ## Cargo
 
 ```sh
@@ -63,6 +88,9 @@ git clone https://github.com/axiomata-labs/glut
 cd glut
 cargo install --path crates/glut-tui --locked
 ```
+
+The window from a checkout: `cargo run --release -p glut-gui`, or on macOS `scripts/build-app.sh --install` for
+`Glut.app`.
 
 ## The first start on macOS
 
@@ -163,8 +191,13 @@ glut sandbox show     # the sandbox on this system, and whether git folders are 
 
 ```sh
 rm "$(command -v glut)"      # or: brew uninstall glut / cargo uninstall glut-tui
+rm -r /Applications/Glut.app # the window on macOS (or in ~/Applications); or: brew uninstall glut-window
 rm -rf ~/.glut               # your settings, sessions, snapshots — only if you want them gone
 ```
+
+The window on Linux is `~/.local/bin/glut-gui`, with `com.glut-ai.glut-gui.desktop` in `~/.local/share/applications` and
+`com.glut-ai.glut-gui.png` in `~/.local/share/icons/hicolor/256x256/apps`; on Windows `glut-gui.exe` beside `glut.exe`,
+with `Glut` in the Start menu.
 
 Provider keys live in the macOS Keychain under the service `glut` (on Linux in `~/.glut/credentials.json`, readable
 only by you); `glut providers remove <id>` before you uninstall removes a key, *Keychain Access* does too.
