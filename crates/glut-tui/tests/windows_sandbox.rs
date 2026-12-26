@@ -7,11 +7,15 @@ use std::net::TcpListener;
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glut::paths::Real as _;
+use glut::permissions::{Gate, Mode, Nobody, RuleSet};
 use glut::sandbox::Policy;
 use glut::sandbox::scan::{Found, Watch, search};
+use glut::tools::Toolbox;
+use glut::tools::shell::{ShellOptions, shell_tools};
 
 /// Whether the sandbox is here. Where it is meant to be (`GLUT_EXPECT_SANDBOX`, set for Windows 11 on GitHub), its
 /// absence is a failure; a Windows Server and an older Windows have none.
@@ -755,77 +759,52 @@ fn the_usual_tools_work() {
     place.all_go(&tried);
 }
 
-/// Asks Windows for the real name of each place it is told, in every form there is: git, Python and Node do so before
-/// they go there.
-const NAMES: &str = r#"
-import ctypes, sys
-import ctypes.wintypes as w
-k = ctypes.WinDLL('kernel32', use_last_error=True)
-k.CreateFileW.restype = w.HANDLE
-k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
-k.GetFinalPathNameByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
-# Who may ask the one that knows the drives' names.
-a = ctypes.WinDLL('advapi32', use_last_error=True)
-a.GetKernelObjectSecurity.argtypes = [w.HANDLE, w.DWORD, w.LPVOID, w.DWORD, ctypes.POINTER(w.DWORD)]
-a.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
-    w.LPVOID, w.DWORD, w.DWORD, ctypes.POINTER(w.LPWSTR), w.LPVOID]
-for access in (0, 0x80, 0x100080, 0x20000, 0x80000000):
-    handle = k.CreateFileW(r'\\.\MountPointManager', access, 3, None, 3, 0, None)
-    if handle in (None, w.HANDLE(-1).value):
-        print('the drives', hex(access), 'not opened', ctypes.get_last_error())
-        continue
-    print('the drives', hex(access), 'opened')
-    if access == 0x20000:
-        rules, size, text = ctypes.create_string_buffer(4096), w.DWORD(), w.LPWSTR()
-        a.GetKernelObjectSecurity(handle, 0x14, rules, 4096, ctypes.byref(size))
-        a.ConvertSecurityDescriptorToStringSecurityDescriptorW(rules, 1, 0x14, ctypes.byref(text), None)
-        print('the drives', text.value)
-for letter in ('C:', 'D:'):
-    text = ctypes.create_unicode_buffer(1024)
-    told = k.QueryDosDeviceW(letter, text, 1024)
-    print(letter, text.value if told else 'error %d' % ctypes.get_last_error())
-for place in sys.argv[1:]:
-    for access in (0, 0x80000000):
-        handle = k.CreateFileW(place, access, 7, None, 3, 0x02000000, None)
-        if handle in (None, w.HANDLE(-1).value):
-            print(place, hex(access), 'not opened', ctypes.get_last_error())
-            continue
-        for form in (0, 1, 2, 4, 8, 10):
-            text = ctypes.create_unicode_buffer(1024)
-            told = k.GetFinalPathNameByHandleW(handle, text, 1024, form)
-            print(place, hex(access), form, text.value if told else 'error %d' % ctypes.get_last_error())
-"#;
-
+/// Windows says no folder's real name in there on another drive than its own (error 5, whatever is asked for), and a git
+/// that makes symbolic links asks for it before it compares anything. GitHub's machines keep the project on `D:`.
 #[test]
-fn a_place_has_its_real_name_in_there_too() {
-    let Some(place) = Place::new("names") else {
+fn git_compares_on_every_drive() {
+    let Some(place) = Place::new("compares") else {
         return;
     };
-    std::fs::write(place.root.join("names.py"), NAMES).unwrap();
     std::fs::write(place.root.join("a.txt"), "a").unwrap();
-    let git = |args: &[&str]| {
+    for args in [
+        &["config", "core.symlinks", "true"][..],
+        &["add", "a.txt"],
+        &["commit", "-qm", "one"],
+    ] {
         let mut git = Command::new("git");
-        let said = git.args(args).current_dir(&place.root).output();
-        println!("outside, git {args:?}: {said:?}");
-    };
-    git(&["add", "a.txt", "names.py"]);
-    git(&["commit", "-qm", "one"]);
-    std::fs::write(place.root.join("a.txt"), "b, which is longer").unwrap();
-    for links in ["core.symlinks=true", "core.symlinks=false"] {
-        git(&["-c", links, "diff", "--stat"]);
+        let said = git.args(args).current_dir(&place.root).output().unwrap();
+        assert!(said.status.success(), "{}", text(&said.stderr));
     }
-    git(&["config", "--show-origin", "--get-all", "core.symlinks"]);
-    let python = Command::new("python")
-        .arg("names.py")
-        .current_dir(&place.root)
-        .output();
-    println!("outside: {}", text(&python.unwrap().stdout));
-    let said = place.run(
-        "$ErrorActionPreference = 'Continue'; python names.py . a.txt .git C:\\ C:\\Windows D:\\ $env:USERPROFILE 2>&1; \
-         node -e \"console.log(require('fs').realpathSync.native('.'))\" 2>&1; \
-         foreach ($links in 'true', 'false') { \"with $links\"; git -c core.symlinks=$links diff --stat 2>&1 }",
-    );
-    assert_eq!(said.matches("1 file changed").count(), 2, "{said}");
+    std::fs::write(place.root.join("a.txt"), "b, which is longer").unwrap();
+    let said = through_glut(&place, ShellOptions::from_environment()).run("git diff --stat");
+    assert!(said.0 && said.1.contains("1 file changed"), "{}", said.1);
+}
+
+/// Glut's own `bash`, as a run has it.
+struct Glut {
+    tools: Toolbox,
+    runtime: tokio::runtime::Runtime,
+}
+
+fn through_glut(place: &Place, options: ShellOptions) -> Glut {
+    let mut tools = Toolbox::new();
+    tools.extend(shell_tools(&place.root, options).unwrap());
+    tools.set_gate(Arc::new(Gate::new(
+        RuleSet::default(),
+        Mode::Auto,
+        Arc::new(Nobody),
+    )));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    Glut { tools, runtime }
+}
+
+impl Glut {
+    /// Whether `command` went, and what it said.
+    fn run(&self, command: &str) -> (bool, String) {
+        let arguments = serde_json::json!({ "command": command, "timeout_secs": 300 }).to_string();
+        self.runtime.block_on(self.tools.call("bash", &arguments))
+    }
 }
 
 /// What a day's work asks for, through Glut's own tool with its proxy and out to the real servers: to be run by hand
@@ -833,10 +812,6 @@ fn a_place_has_its_real_name_in_there_too() {
 #[test]
 #[ignore = "needs the network and a machine with every tool"]
 fn a_days_work_goes_online() {
-    use glut::permissions::{Gate, Mode, Nobody, RuleSet};
-    use glut::tools::Toolbox;
-    use glut::tools::shell::{ShellOptions, shell_tools};
-
     let Some(place) = Place::new("online") else {
         return;
     };
@@ -854,14 +829,7 @@ fn a_days_work_goes_online() {
             .status();
         assert!(git.unwrap().success());
     }
-    let mut tools = Toolbox::new();
-    tools.extend(shell_tools(&place.root, ShellOptions::from_environment()).unwrap());
-    tools.set_gate(std::sync::Arc::new(Gate::new(
-        RuleSet::default(),
-        Mode::Auto,
-        std::sync::Arc::new(Nobody),
-    )));
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let glut = through_glut(&place, ShellOptions::from_environment());
     // What Windows makes for each environment, and should take away with it.
     let made = || {
         let packages = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages");
@@ -893,8 +861,7 @@ fn a_days_work_goes_online() {
         "Compress-Archive package.json a.zip; Expand-Archive a.zip out; Get-ChildItem out",
     ] {
         let began = Instant::now();
-        let arguments = serde_json::json!({ "command": command, "timeout_secs": 300 }).to_string();
-        let (went, said) = runtime.block_on(tools.call("bash", &arguments));
+        let (went, said) = glut.run(command);
         println!("=== {command}\n{went} in {:?}\n{said}", began.elapsed());
         // On a machine that never ran it, it writes in the home folder first, which no command does.
         if !went && !command.starts_with("dotnet") {
@@ -905,11 +872,8 @@ fn a_days_work_goes_online() {
     // The PowerShell every Windows has looks for a proxy elsewhere.
     let mut options = ShellOptions::from_environment();
     options.shell = glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
-    let mut older = Toolbox::new();
-    older.extend(shell_tools(&place.root, options).unwrap());
     let fetches = "$PSVersionTable.PSVersion.Major; (Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode";
-    let arguments = serde_json::json!({ "command": fetches }).to_string();
-    let (went, said) = runtime.block_on(older.call("bash", &arguments));
+    let (went, said) = through_glut(&place, options).run(fetches);
     println!("=== Windows PowerShell: {fetches}\n{said}");
     if !went || !said.contains("200") {
         failed.push(fetches);
