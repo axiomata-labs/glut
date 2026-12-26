@@ -3418,7 +3418,20 @@ mod tests {
             &tree.pin(),
             &["add", "--all", "--renormalize"],
         ));
-        assert!(mark.exists(), "the owner's git would have");
+        let asked = |args: &[&str]| {
+            let (mut command, _) = super::pinned(&tree.pin(), args);
+            command
+                .env(glut::ambient::HOME, &owner)
+                .env_remove("XDG_CONFIG_HOME");
+            format!("{command:?}\n{:?}\n", command.output())
+        };
+        assert!(
+            mark.exists(),
+            "the owner's git would have: {}{}{}",
+            asked(&["config", "--show-origin", "--get", "filter.x.clean"]),
+            asked(&["check-attr", "-a", "b.txt"]),
+            asked(&["-c", "alias.w=!type -a touch git sh; env", "w"]),
+        );
         remove(&tree, true).unwrap();
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }

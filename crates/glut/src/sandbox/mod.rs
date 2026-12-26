@@ -2186,7 +2186,7 @@ pub(crate) mod tests {
     /// Where the file system tells no case apart, `cat .env` opens an `.ENV`.
     #[test]
     fn a_secret_is_one_in_any_case() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("case-home"), temp("case-root"));
@@ -2206,7 +2206,7 @@ pub(crate) mod tests {
     /// command would write the owner's `.zshrc`, or any folder of theirs (security audit 2026-12-26).
     #[test]
     fn a_link_in_place_of_a_cache_opens_nothing() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("cache-link-home"), temp("cache-link-root"));
@@ -2260,7 +2260,7 @@ pub(crate) mod tests {
     /// A single file the owner opened is written as a program does it: another renamed over it, or made anew.
     #[test]
     fn a_file_the_owner_opened_may_be_replaced() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("one-file-home"), temp("one-file-root"));
@@ -2291,7 +2291,7 @@ pub(crate) mod tests {
     /// session, whose places are long known, writes nothing where that leads.
     #[test]
     fn a_link_on_the_way_made_meanwhile_opens_nothing() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("way-home"), temp("way-root"));

@@ -838,6 +838,14 @@ fn a_days_work_goes_online() {
         names.filter(|name| name.starts_with("sandbox.")).count()
     };
     println!("=== folders of environments before: {}", made());
+    for _ in 0..3 {
+        let began = Instant::now();
+        let git = glut::programs::own("git", &place.root);
+        println!("=== {:?} found in {:?}", git.get_program(), began.elapsed());
+    }
+    let folders = std::env::split_paths(&std::env::var_os("PATH").unwrap()).count();
+    let kept = glut::programs::path(&place.root);
+    println!("=== of {folders} folders: {kept:?}");
     let mut failed = Vec::new();
     for command in [
         "'the first'",

@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::ambient;
 use crate::paths::{self, Real as _};
@@ -105,17 +106,16 @@ pub fn find(name: &str, folder: &Path) -> Option<PathBuf> {
     if is_path(name) {
         return None;
     }
-    let written = Written::by_commands(folder);
+    let judged = judged(folder);
     let names = ambient::files_of(name);
-    let dirs = written.kept(&ambient_path()).into_iter();
-    dirs.flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|file| is_program(file) && !written.leads_there(file))
+    let files = judged.kept.iter();
+    let mut files = files.flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+    files.find(|file| is_program(file) && !judged.written.leads_there(file))
 }
 
 /// The `PATH` for Glut's own programs: without the folders a command may write as it works in `folder`.
 pub fn path(folder: &Path) -> OsString {
-    let kept = Written::by_commands(folder).kept(&ambient_path());
-    std::env::join_paths(kept)
+    std::env::join_paths(&judged(folder).kept)
         .ok()
         .filter(|path| !path.is_empty())
         .unwrap_or_else(systems)
@@ -133,7 +133,8 @@ fn server_beside(command: &str, path: &OsStr, written: &Written) -> Result<Optio
         ambient::program(command)
     } else {
         let names = ambient::files_of(command);
-        let dirs = std::env::split_paths(path).filter(|dir| is_here(dir));
+        let dirs = std::env::split_paths(path);
+        let dirs = dirs.filter(|dir| is_here(dir) && !paths::leads_elsewhere(dir));
         let mut files = dirs.flat_map(|dir| names.iter().map(move |name| dir.join(name)));
         match files.find(|file| is_program(file)) {
             Some(file) => file,
@@ -215,10 +216,10 @@ fn ambient_path() -> OsString {
     std::env::var_os("PATH").unwrap_or_default()
 }
 
-/// Whether the folder `dir` of a `PATH` may be looked into: not one that hangs on the folder Glut runs in, nor one of
-/// another machine, by its name or by a link on the way, where even that signs the user in.
+/// Whether the folder `dir` of a `PATH` may be looked for: not one that hangs on the folder Glut runs in, nor one of
+/// another machine, where even that signs the user in. (A link to one is [`paths::Real::real`]'s to refuse.)
 fn is_here(dir: &Path) -> bool {
-    dir.is_absolute() && !paths::is_remote(&dir.to_string_lossy()) && !paths::leads_elsewhere(dir)
+    dir.is_absolute() && !paths::is_remote(&dir.to_string_lossy())
 }
 
 /// Whether `dir` is the top of a repository that is not another's (`/etc` of `root`'s): no command writes one of those.
@@ -260,6 +261,65 @@ fn lies(path: &Path) -> Option<PathBuf> {
     real.ok()
 }
 
+/// How long what was found of the folders of the `PATH` stands. To look at each of them takes longer on Windows than
+/// git itself, and one step asks git many times. A folder kept stays one meanwhile: no command writes there, nor where a
+/// link on the way to it lies, and where one begins to the question is another ([`Asked`]). What the owner installs is
+/// found that much later.
+const STANDS: Duration = Duration::from_secs(10);
+
+/// What was last found, for as long as it [stands](STANDS).
+static JUDGED: Mutex<Vec<Arc<Judged>>> = Mutex::new(Vec::new());
+
+/// All that says which folders are kept.
+#[derive(PartialEq, Eq)]
+struct Asked {
+    folder: PathBuf,
+    home: Option<PathBuf>,
+    known: BTreeSet<PathBuf>,
+    path: OsString,
+}
+
+struct Judged {
+    asked: Asked,
+    at: Instant,
+    written: Written,
+    kept: Vec<PathBuf>,
+}
+
+/// The folders of the `PATH` as commands that work in `folder` leave them.
+fn judged(folder: &Path) -> Arc<Judged> {
+    let asked = Asked {
+        folder: folder.to_path_buf(),
+        home: ambient::home(),
+        known: known(),
+        path: ambient_path(),
+    };
+    let stand = || JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut before = stand();
+    before.retain(|one| one.at.elapsed() < STANDS);
+    if let Some(same) = before.iter().find(|one| one.asked == asked) {
+        return Arc::clone(same);
+    }
+    drop(before);
+    let at = Instant::now();
+    let places = asked.known.iter().cloned().collect();
+    let written = Written::over(folder, asked.home.as_deref(), places);
+    let judged = Arc::new(Judged {
+        kept: written.kept(&asked.path),
+        written,
+        at,
+        asked,
+    });
+    stand().push(Arc::clone(&judged));
+    judged
+}
+
+/// The folders the commands of this program's sessions write in by now.
+fn known() -> BTreeSet<PathBuf> {
+    let known = WORKED_IN.lock().unwrap_or_else(PoisonError::into_inner);
+    known.clone()
+}
+
 /// Where commands write, or may have in a session before this one.
 struct Written {
     /// Every place in which all is written, resolved.
@@ -273,10 +333,8 @@ struct Written {
 impl Written {
     /// By commands that work in `folder`, and all that this program's sessions ran.
     fn by_commands(folder: &Path) -> Self {
-        let home = ambient::home();
-        let known = WORKED_IN.lock().unwrap_or_else(PoisonError::into_inner);
-        let known: Vec<PathBuf> = known.iter().cloned().collect();
-        Self::over(folder, home.as_deref(), known)
+        let known = known().into_iter().collect();
+        Self::over(folder, ambient::home().as_deref(), known)
     }
 
     fn over(folder: &Path, home: Option<&Path>, mut places: Vec<PathBuf>) -> Self {
@@ -318,8 +376,13 @@ impl Written {
     /// Whether `path` lies where a command writes, or leads there, or a link on its way does: what such a one names is
     /// the command's choice. So does what leads nowhere: a command may be the one to make it.
     fn leads_there(&self, path: &Path) -> bool {
+        lies(path).is_none_or(|real| self.holds(&real)) || self.hangs_there(path)
+    }
+
+    /// Whether a link on the way along `path` lies where a command writes.
+    fn hangs_there(&self, path: &Path) -> bool {
         let links = crate::sandbox::links::on_the_way(path);
-        lies(path).is_none_or(|real| self.holds(&real)) || links.iter().any(|link| self.holds(link))
+        links.iter().any(|link| self.holds(link))
     }
 
     /// Where the folder `dir` of a `PATH` leads, where no command writes it nor installs its programs.
@@ -334,7 +397,8 @@ impl Written {
         let environment = real
             .parent()
             .is_some_and(|top| top.join("pyvenv.cfg").exists());
-        (!installed && !environment && !self.leads_there(dir)).then_some(real)
+        let theirs = installed || environment || self.holds(&real) || self.hangs_there(dir);
+        (!theirs).then_some(real)
     }
 
     /// The folders of `path` no command writes, each where it really lies: a link could be another's by the time a
@@ -517,11 +581,11 @@ mod tests {
         for dir in [&site.join(".venv/bin"), &bin] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let theirs = with_end(site.join(".venv/bin/npx"));
+        let theirs = with_end(site.join(".venv").join("bin").join("npx"));
         for name in ["npx", "uvx"] {
             program(bin.join(name));
         }
-        let path = joined(&[site.join(".venv/bin"), bin.clone()]);
+        let path = joined(&[site.join(".venv").join("bin"), bin.clone()]);
         let own = |name: &str| Found {
             program: with_end(bin.join(name)),
             path: bin.clone().into(),
@@ -545,6 +609,16 @@ mod tests {
             Ok(Some(own("npx")))
         );
         assert_eq!(start("no-such-program"), Ok(None));
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn what_was_found_stands_until_a_command_writes_elsewhere() {
+        let top = top("programs-stand");
+        let first = judged(&top);
+        assert!(!Arc::ptr_eq(&first, &judged(&top.join("below"))));
+        commands_write([&top.join("beside")]);
+        assert!(!Arc::ptr_eq(&first, &judged(&top)));
         std::fs::remove_dir_all(top).unwrap();
     }
 

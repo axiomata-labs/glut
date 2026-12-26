@@ -601,7 +601,8 @@ mod tests {
     #[test]
     fn a_folder_kept_from_before_is_no_link_by_now() {
         let base = temp("kept").real().unwrap();
-        let (home, work) = (base.join("home"), base.join("home/work"));
+        let home = base.join("home");
+        let work = home.join("work");
         for made in ["work/sub", "Documents/sub", "beside"] {
             std::fs::create_dir_all(home.join(made)).unwrap();
         }

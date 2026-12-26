@@ -2279,7 +2279,13 @@ mod tests {
             let why = cheaper().unwrap_err();
             assert!(why.contains("Documents"), "{why}");
             if back {
-                std::fs::remove_file(at).unwrap();
+                // There a link to a folder is one itself.
+                let gone = if cfg!(windows) {
+                    std::fs::remove_dir(at)
+                } else {
+                    std::fs::remove_file(at)
+                };
+                gone.unwrap();
                 std::fs::create_dir_all(at).unwrap();
             }
         }
