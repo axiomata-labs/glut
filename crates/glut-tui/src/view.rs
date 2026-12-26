@@ -939,13 +939,15 @@ fn draw_picture(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.width < 12 || area.height < 6 {
         return;
     }
+    let title = tr!(picture_title, label = image.label());
+    let title = match app.pictures_around(&image) {
+        (at, all) if all.len() > 1 => format!(" ← {}/{} → {title} ", at + 1, all.len()),
+        _ => format!(" {title} "),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::glow())
-        .title(Span::styled(
-            format!(" {} ", tr!(picture_title, label = image.label())),
-            theme::glow(),
-        ));
+        .title(Span::styled(title, theme::glow()));
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);

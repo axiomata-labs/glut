@@ -8187,10 +8187,47 @@ impl App {
         }
     }
 
-    /// A key while an image is shown whole: ⎋ closes it, `o` opens it in the system's viewer.
+    /// Where among the stream's images `shown` stands, counted from 0, and all of them.
+    pub fn pictures_around(
+        &self,
+        shown: &glut::images::Image,
+    ) -> (usize, Vec<&glut::images::Image>) {
+        let images = self
+            .transcript
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                crate::transcript::Kind::Picture(image) => Some(image),
+                _ => None,
+            });
+        let images: Vec<_> = images.collect();
+        let at = images.iter().position(|image| *image == shown);
+        (at.unwrap_or_default(), images)
+    }
+
+    /// The next image of the stream whole, or the one before.
+    fn turn_picture(&mut self, forward: bool) {
+        let Some(shown) = &self.picture_view else {
+            return;
+        };
+        let (at, images) = self.pictures_around(shown);
+        let to = if forward {
+            at.checked_add(1)
+        } else {
+            at.checked_sub(1)
+        };
+        if let Some(image) = to.and_then(|to| images.get(to)) {
+            self.picture_view = Some((*image).clone());
+        }
+    }
+
+    /// A key while an image is shown whole: ⎋ closes it, ← → show the one before and after, `o` opens it in the
+    /// system's viewer.
     fn on_picture_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.picture_view = None,
+            KeyCode::Left | KeyCode::PageUp => self.turn_picture(false),
+            KeyCode::Right | KeyCode::PageDown => self.turn_picture(true),
             KeyCode::Char('o') => {
                 let Some(image) = self.picture_view.clone() else {
                     return;
@@ -11118,6 +11155,25 @@ pub(crate) mod tests {
         );
         app.picture_view = app.image_of(picture);
         assert!(wide_screen(&mut app).contains("⎋ closes · o opens it"));
+        // Alone there is nothing to turn to; with another, ← and → go from one to the other, and not beyond.
+        app.on_terminal(key(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.picture_view, app.image_of(picture));
+        assert!(!wide_screen(&mut app).contains("1/1"));
+        let mut second = app.image_of(picture).unwrap();
+        second.number = 9;
+        let second = crate::transcript::Kind::Picture(second);
+        app.transcript.push(second);
+        for (turn, number, place) in [
+            (KeyCode::Left, 1, "← 1/2 →"),
+            (KeyCode::Right, 9, "← 2/2 →"),
+            (KeyCode::Right, 9, "← 2/2 →"),
+            (KeyCode::PageUp, 1, "← 1/2 →"),
+        ] {
+            app.on_terminal(key(turn, KeyModifiers::NONE));
+            let shown = app.picture_view.as_ref().map(|image| image.number);
+            assert_eq!(shown, Some(number), "{turn:?}");
+            assert!(wide_screen(&mut app).contains(place), "{turn:?}");
+        }
         app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.picture_view.is_none());
         // The next image numbers on, and a mark deleted takes its image out.

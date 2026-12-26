@@ -214,6 +214,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   are meant — for an edit, where it wrote. It follows what an agent or you change in it; Escape closes it again. A key
   copies it, another opens it in your own editor at that line, as a double click on a line does. Only files in the
   session's folders are shown, up to 2 MB, and nothing the system would start.
+- **Page through the pictures in the terminal**: where one is shown large (a click on it, or ⏎ while reading), ← and →
+  go to the one before and the next, and the frame says which of how many it is.
 
 ### Fixed
 
