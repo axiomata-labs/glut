@@ -966,7 +966,7 @@ pub const TEXTS: Texts = Texts {
     about_title: "关于 Glut",
     about_newest: "Glut 尚未发现更新的版本。",
     about_newer: "Glut {version} 已发布",
-    about_newer_how: "安装方法见 glut-ai.com。你现在的版本可继续使用。",
+    about_newer_how: "在终端中运行以下命令即可安装。在此之前，你现在的版本可继续使用。",
     about_open: "打开 glut-ai.com",
     about_look: "检查新版本",
     about_look_about: "每天一次：Glut 查看 glut-ai.com，插件查看各自的来源。Glut 从不自行更新。",

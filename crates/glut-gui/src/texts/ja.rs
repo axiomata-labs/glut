@@ -966,7 +966,7 @@ pub const TEXTS: Texts = Texts {
     about_title: "Glut について",
     about_newest: "新しいバージョンは見つかっていません。",
     about_newer: "Glut {version} が公開されました",
-    about_newer_how: "インストール方法は glut-ai.com にあります。今のバージョンもそのまま使えます。",
+    about_newer_how: "ターミナルで次を実行するとインストールできます。それまでは今のバージョンをそのまま使えます。",
     about_open: "glut-ai.com を開く",
     about_look: "新しいバージョンを確認",
     about_look_about: "1 日 1 回、Glut は glut-ai.com、プラグインは入手元を確認します。Glut が自動で更新されることはありません。",

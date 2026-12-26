@@ -966,7 +966,7 @@ pub const TEXTS: Texts = Texts {
     about_title: "Acerca de",
     about_newest: "Glut no conoce ninguna versión más reciente.",
     about_newer: "Ya está Glut {version}",
-    about_newer_how: "En glut-ai.com se explica cómo instalarlo. Lo que tienes ahora sigue funcionando.",
+    about_newer_how: "Instálalo con esto en una terminal. Lo que tienes ahora sigue funcionando hasta entonces.",
     about_open: "Abrir glut-ai.com",
     about_look: "Buscar versiones nuevas",
     about_look_about: "Una vez al día: Glut en glut-ai.com y tus plugins allí de donde vienen. Glut nunca se actualiza solo.",

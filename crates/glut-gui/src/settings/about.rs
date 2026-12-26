@@ -2,15 +2,17 @@
 //! newer one is out, whether Glut looks for one, and what each version brought.
 
 use glut_app::news::{self, NEWS};
-use glut_app::version::CURRENT;
-use gpui_kit::component::v_flex;
+use glut_app::version::{self, CURRENT};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use schimmer::parts::{
-    Card, Disclosure, Divider, Key, Markdown, Notice, NoticeTone, SettingRow, Switch, grown,
+    Card, CopyKey, Disclosure, Divider, Key, Markdown, Notice, NoticeTone, SettingRow, Switch,
+    grown,
 };
 
 use super::{Section, SettingsPage};
 use crate::texts::{fill, t};
+use crate::window::mono_of;
 
 /// Where a newer Glut is.
 pub const SITE: &str = "https://glut-ai.com";
@@ -37,6 +39,8 @@ pub(super) struct Itself {
     looks: bool,
     /// The newer version there is.
     newer: Option<String>,
+    /// What brings it, typed in a terminal: one line, or one for each way this Glut may have come.
+    brought_by: Vec<&'static str>,
     /// The earlier versions whose news stand open.
     open: Vec<&'static str>,
 }
@@ -45,6 +49,10 @@ impl SettingsPage {
     /// Whether Glut looks for newer versions, and which it heard of.
     pub fn know_itself(&mut self, looks: bool, newer: Option<String>, cx: &mut Context<Self>) {
         self.itself.looks = looks;
+        self.itself.brought_by = match newer {
+            Some(_) => version::update_commands(version::running_exe().as_deref()),
+            None => Vec::new(),
+        };
         self.itself.newer = newer;
         cx.notify();
     }
@@ -73,10 +81,13 @@ impl SettingsPage {
             let notice = Notice::new("about-newer", NoticeTone::Info, title);
             let site = Key::new("about-site", texts.about_open)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(AskedAbout::Site)));
+            let commands = self.itself.brought_by.iter().enumerate();
+            let commands = commands.map(|(nth, command)| command_line(nth, command, cx));
             // Under its words, not beside them: a small window leaves both no room there.
             v_flex()
                 .gap(grown(NOTICE_GAP))
                 .child(notice.text(texts.about_newer_how))
+                .children(commands)
                 .child(div().child(site))
         });
         let looks = Switch::new("about-look", texts.about_look)
@@ -122,6 +133,28 @@ impl SettingsPage {
         }
         cards
     }
+}
+
+/// A line to type in a terminal, whole, with a key that copies it.
+fn command_line(nth: usize, command: &'static str, cx: &App) -> Div {
+    let texts = t();
+    let copy = CopyKey::new(("about-copy", nth), command, texts.menu_copy, texts.copied);
+    // Typed as it stands: JetBrains Mono would draw `--` as one long stroke.
+    let mut letters = font(mono_of(cx));
+    letters.features = FontFeatures::disable_ligatures();
+    h_flex()
+        .w_full()
+        .gap(grown(NOTICE_GAP))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font(letters)
+                .text_sm()
+                .debug_selector(move || format!("about-command-{nth}"))
+                .child(command),
+        )
+        .child(copy)
 }
 
 /// What a version brought, a line each.

@@ -966,7 +966,7 @@ pub const TEXTS: Texts = Texts {
     about_title: "Über Glut",
     about_newest: "Eine neuere Version kennt Glut nicht.",
     about_newer: "Glut {version} ist da",
-    about_newer_how: "Wie du es einspielst, steht auf glut-ai.com. Was du jetzt hast, läuft weiter.",
+    about_newer_how: "Das hier im Terminal spielt es ein. Was du jetzt hast, läuft bis dahin weiter.",
     about_open: "glut-ai.com öffnen",
     about_look: "Nach neuen Versionen sehen",
     about_look_about: "Einmal am Tag: für Glut bei glut-ai.com, für deine Plugins dort, woher sie kommen. Glut aktualisiert sich nie selbst.",

@@ -328,13 +328,25 @@ async fn fetch() -> Option<String> {
 }
 
 /// How this Glut was installed, as far as its own path tells: the command that updates it, or every one when the
-/// path says nothing.
+/// path says nothing. The window's (`glut-gui`) brings the terminal's program along: both share what they keep.
 pub fn update_commands(exe: Option<&Path>) -> Vec<&'static str> {
     const BREW: &str = "brew upgrade glut";
     const CARGO: &str = "cargo install glut-tui";
     const SCRIPT: &str = "curl -fsSL https://glut-ai.com/install.sh | sh";
+    const WINDOW_BREW: &str = "brew upgrade glut glut-window";
+    const WINDOW_SCRIPT: &str = "curl -fsSL https://glut-ai.com/install.sh | sh -s -- --window";
     if cfg!(windows) {
         return on_windows(exe);
+    }
+    if exe.is_some_and(|exe| exe.ends_with("glut-gui")) {
+        let path = exe.map(Path::to_string_lossy).unwrap_or_default();
+        return if path.contains("/Cellar/") {
+            vec![WINDOW_BREW]
+        } else if path.contains("/Applications/") || path.contains("/.local/bin/") {
+            vec![WINDOW_SCRIPT]
+        } else {
+            vec![WINDOW_BREW, WINDOW_SCRIPT]
+        };
     }
     let Some(exe) = exe else {
         return vec![BREW, CARGO, SCRIPT];
@@ -356,12 +368,24 @@ fn on_windows(exe: Option<&Path>) -> Vec<&'static str> {
     const SCOOP: &str = "scoop update glut";
     const CARGO: &str = "cargo install glut-tui";
     const SCRIPT: &str = "irm https://glut-ai.com/install.ps1 | iex";
+    const WINDOW_SCOOP: &str = "scoop update glut glut-window";
+    const WINDOW_SCRIPT: &str =
+        "& ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Window";
     let path = exe.map(|exe| {
         exe.to_string_lossy()
             .replace('\\', "/")
             .to_ascii_lowercase()
     });
     match path.as_deref() {
+        Some(path) if path.ends_with("/glut-gui.exe") => {
+            if path.contains("/scoop/apps/") {
+                vec![WINDOW_SCOOP]
+            } else if path.contains("/programs/glut/") {
+                vec![WINDOW_SCRIPT]
+            } else {
+                vec![WINDOW_SCOOP, WINDOW_SCRIPT]
+            }
+        }
         Some(path) if path.contains("/scoop/apps/") => vec![SCOOP],
         Some(path) if path.contains("/.cargo/bin/") => vec![CARGO],
         Some(path) if path.contains("/programs/glut/") => vec![SCRIPT],
@@ -437,6 +461,15 @@ mod tests {
             ["irm https://glut-ai.com/install.ps1 | iex"]
         );
         assert_eq!(of(r"D:\tools\glut.exe").len(), 3);
+        assert_eq!(
+            of(r"C:\Users\o\scoop\apps\glut-window\0.6.0\glut-gui.exe"),
+            ["scoop update glut glut-window"]
+        );
+        assert_eq!(
+            of(r"C:\Users\o\AppData\Local\Programs\Glut\glut-gui.exe"),
+            ["& ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Window"]
+        );
+        assert_eq!(of(r"D:\tools\glut-gui.exe").len(), 2);
         assert_eq!(on_windows(None).len(), 3);
         if cfg!(windows) {
             assert_eq!(update_commands(None), on_windows(None));
@@ -453,6 +486,19 @@ mod tests {
             "curl -fsSL https://glut-ai.com/install.sh | sh"
         );
         assert_eq!(of("/srv/tools/glut").len(), 3);
+        let script = "curl -fsSL https://glut-ai.com/install.sh | sh -s -- --window";
+        for path in [
+            "/Applications/Glut.app/Contents/MacOS/glut-gui",
+            "/Users/o/Applications/Glut.app/Contents/MacOS/glut-gui",
+            "/home/o/.local/bin/glut-gui",
+        ] {
+            assert_eq!(of(path), [script]);
+        }
+        assert_eq!(
+            of("/opt/homebrew/Cellar/glut-window/0.6.0/Glut.app/Contents/MacOS/glut-gui"),
+            ["brew upgrade glut glut-window"]
+        );
+        assert_eq!(of("/srv/tools/glut-gui").len(), 2);
         assert_eq!(update_commands(None).len(), 3);
     }
 
