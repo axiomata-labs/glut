@@ -210,6 +210,37 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 
+## [0.4.1] — 2026-12-26
+
+Security fixes for 0.4.0 and nothing else. The gaps are in every version before this one. Please update.
+
+### Security
+
+- **A command could open a folder of yours to the next session.** Commands write the package caches (`~/.npm`,
+  `~/.cache`, `~/Library/Caches`, cargo's and rustup's), and on macOS one could put a link in the place of such a folder,
+  or of cargo's lock beside them. The next session followed it: its commands wrote wherever it led, into your
+  `~/Documents` or a start-up file of your shell. On Linux this took a folder of `sandbox.allowWrite` that lies in one a
+  command writes. A place that is a link, or has one on its way, is no longer written, and Glut says so as the session
+  begins; if the link is yours, name the folder it leads to in `sandbox.allowWrite`. To see whether one lies there:
+  `ls -ld ~/.npm ~/.cache ~/Library/Caches ~/.cargo/registry ~/.cargo/git ~/.cargo/.package-cache ~/.rustup/tmp | grep ^l`
+  names the links, and only those you made should be there.
+- **A command could have Glut run a program of its choice** where a folder of the project lies on your `PATH`: with Glut
+  started from an activated `.venv`, or by `npm run`. A `git` put there ran outside the sandbox before Glut's next
+  change, and so could an editor you opened from Glut, a program your shell's start-up files call, or an MCP server named
+  without a path. Glut takes none of these from a folder commands write any more, nor through a link into one. Your
+  commands find their programs as before.
+- **A folder Glut remembers is opened only as the folder it was.** A command could put a link in the place of a plan's
+  folder, or of a kept session's, a loop's or a resumed run's, and whoever went on there worked where it led. Glut
+  now says where it leads, and does not start.
+- **A `.env` is one in any case**: `.ENV` and `prod.Env` were open to commands.
+
+### Changed
+
+- An MCP server named without a path does not start where the first program of that name lies in a folder commands
+  write, such as the project's `.venv`: name it by its full path if it is the one you mean.
+- A plan with a folder beside it that is reached through a link of your own says so and does not run: add the folder
+  by where it really lies.
+
 ## [0.4.0] — 2026-12-26
 
 This version closes gaps in the sandbox that every version before it has. Please update.
@@ -789,6 +820,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.4.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.1
 [0.4.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.0
 [0.3.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.3.0
 [0.2.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.2.2
