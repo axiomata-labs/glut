@@ -14,12 +14,14 @@ use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
+use super::environment::{self, Environment};
+use crate::group;
 use crate::win::owned;
 
 /// What a program is started with beside its command line; what it names lives as long as the list.
@@ -85,9 +87,39 @@ pub(super) fn hand_on(handle: HANDLE, on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// A running program.
+pub(super) struct Started {
+    program: OwnedHandle,
+    /// Where it was started in an environment, what holds all it started: closed, it ends them.
+    _job: Option<OwnedHandle>,
+}
+
+impl Started {
+    pub(super) fn program(&self) -> &OwnedHandle {
+        &self.program
+    }
+}
+
 /// Starts the program of the command line `line` with this one's input, output and error, with `more` beside them and
 /// with nothing else that is open here.
-pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<OwnedHandle> {
+pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<Started> {
+    begin(None, line, more)
+}
+
+/// As [`start`], in the environment `fence`, which has to outlive it. What is left of it ends with it.
+pub(super) fn within(
+    fence: &Environment,
+    line: &[u16],
+    more: &[BorrowedHandle],
+) -> io::Result<Started> {
+    begin(Some(fence), line, more)
+}
+
+fn begin(
+    fence: Option<&Environment>,
+    line: &[u16],
+    more: &[BorrowedHandle],
+) -> io::Result<Started> {
     // SAFETY: takes no pointers.
     let standard = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
         .map(|which| unsafe { GetStdHandle(which) });
@@ -102,9 +134,12 @@ pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<OwnedHa
             handed.push(handle);
         }
     }
-    let mut attributes = Attributes::new(1)?;
+    let mut attributes = Attributes::new(2)?;
     if !handed.is_empty() {
         attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handed)?;
+    }
+    if let Some(fence) = fence {
+        attributes.set(environment::ATTRIBUTE, std::slice::from_ref(fence.handle()))?;
     }
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -121,6 +156,11 @@ pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<OwnedHa
     if !crate::desktop::has_console() {
         // A program with a window of its own is the helper: what it starts would open a console on the screen.
         flags |= CREATE_NO_WINDOW;
+    }
+    if fence.is_some() {
+        // A console of its own: into one it shared with the owner's terminal it could write what the shell there then
+        // reads as typed. And it stands still until its job holds it.
+        flags |= CREATE_NO_WINDOW | CREATE_SUSPENDED;
     }
     let mut started = PROCESS_INFORMATION::default();
     // SAFETY: the line ends with a zero, the structure says its own size, and all it names lives through the call.
@@ -141,12 +181,26 @@ pub(super) fn start(line: &[u16], more: &[BorrowedHandle]) -> io::Result<OwnedHa
     if made == 0 {
         return Err(io::Error::last_os_error());
     }
-    drop(owned(started.hThread));
-    owned(started.hProcess)
+    let thread = owned(started.hThread);
+    let program = owned(started.hProcess)?;
+    let job = fence.map(|_| {
+        let job = group::job_of(&program)?;
+        // SAFETY: the handle is open and may resume the thread.
+        if unsafe { ResumeThread(thread?.as_raw_handle()) } == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    });
+    let job = job.transpose().inspect_err(|_| {
+        // It stands still and would for ever, or runs where nobody could end what it starts.
+        // SAFETY: the handle is open and may end the program.
+        unsafe { TerminateProcess(program.as_raw_handle(), 1) };
+    })?;
+    Ok(Started { program, _job: job })
 }
 
-/// Waits until `program` has ended, and says how.
-pub(super) fn ended(program: &OwnedHandle) -> io::Result<i32> {
+/// Waits until the program has ended, and says how.
+pub(super) fn ended(Started { program, .. }: &Started) -> io::Result<i32> {
     let mut code = 0;
     // SAFETY: the handle is this program's own, with every right.
     let told = unsafe {

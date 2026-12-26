@@ -115,6 +115,9 @@ mod system {
 }
 
 #[cfg(windows)]
+pub(crate) use system::job_of;
+
+#[cfg(windows)]
 mod system {
     use std::io;
     use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
@@ -152,13 +155,7 @@ mod system {
         pub(super) fn of(id: u32) -> Option<Self> {
             // Whoever started it still holds the program, so its id is no other's.
             let program = win::program(id, PROCESS_SET_QUOTA | PROCESS_TERMINATE).ok()?;
-            let held = job().and_then(|job| {
-                // SAFETY: both handles are open.
-                if unsafe { AssignProcessToJobObject(job.as_raw_handle(), program.as_raw_handle()) }
-                    == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
+            let held = job_of(&program).and_then(|job| {
                 resume(id)?;
                 Ok(Known(job))
             });
@@ -186,11 +183,16 @@ mod system {
         }
     }
 
-    /// A new job whose programs end when its last handle is closed: they go with Glut too, however it ends.
-    fn job() -> io::Result<OwnedHandle> {
+    /// A new job with `program` in it, and all it starts from then on. They end when the job's last handle is closed:
+    /// they go with Glut too, however it ends.
+    pub(crate) fn job_of(program: &OwnedHandle) -> io::Result<OwnedHandle> {
         // SAFETY: no name and no list of rights: a job only this process knows.
         let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
         limit(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        // SAFETY: both handles are open.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), program.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(job)
     }
 

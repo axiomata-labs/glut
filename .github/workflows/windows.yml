@@ -1,6 +1,6 @@
 # Glut on Windows, in the terminal and in its window, while it is built on the branch `windows`: clippy and the tests
-# on the kind of Windows most people have (11, on ARM the only one GitHub offers) and on x86-64, where Glut has no
-# sandbox (Windows Server).
+# on the kind of Windows most people have (11, on ARM the only one GitHub offers), whose sandbox is required to be
+# there, and on x86-64, where Glut has none (Windows Server).
 name: Windows
 
 on:
@@ -68,7 +68,15 @@ jobs:
         # They take five minutes, and the window's build twenty; a test that hangs is named in the log.
         timeout-minutes: 45
         working-directory: glut
-        run: cargo test ${{ matrix.crates }} --locked --no-fail-fast
+        env:
+          GLUT_EXPECT_SANDBOX: ${{ matrix.os == 'windows-11-arm' && '1' || '' }}
+        run: |
+          # A helper of its own, for the tests' build of `glut` is written anew while they run.
+          cargo build -p glut-tui --locked
+          mkdir -p "$RUNNER_TEMP/helper" && cp target/debug/glut.exe "$RUNNER_TEMP/helper/"
+          [ -n "$GLUT_EXPECT_SANDBOX" ] || unset GLUT_EXPECT_SANDBOX
+          GLUT_TEST_HELPER="$RUNNER_TEMP/helper/glut.exe" \
+            cargo test ${{ matrix.crates }} --locked --no-fail-fast
       # What a release will hold, made from the tests' own build; the script is tried in both PowerShells, a second
       # time while the program runs.
       - if: matrix.part == 'terminal' && !cancelled()

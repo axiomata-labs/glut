@@ -8,9 +8,11 @@
 //!
 //! Each hands the command's line on as it was written ([`line`]) and ends as the command ended.
 
+mod environment;
 mod line;
 mod places;
 mod relay;
+mod spec;
 mod start;
 
 use std::ffi::{OsStr, OsString};
@@ -30,6 +32,7 @@ use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK,
 
 use super::scan::Found;
 use super::{Policy, rules};
+use environment::Environment;
 use places::Places;
 
 /// The first argument of a `glut` started as the starter; the file with its [`Plan`] follows.
@@ -52,19 +55,37 @@ struct Plan {
     /// lie open.
     held: Vec<PathBuf>,
     /// What the command reads and writes.
-    #[serde(default)]
     places: Places,
 }
 
-/// Whether Windows can make the environment a command runs in; the error says why not.
+/// Uses `program` as both (a test's own build of `glut`).
+pub fn use_helper(program: PathBuf) {
+    let _ = PROGRAM.set(program);
+}
+
+/// The program that serves as both, where one said it does — in the tests of this crate and those around it, a built
+/// `glut` named by `GLUT_TEST_HELPER`, as on Linux.
+fn helper_program() -> Option<&'static Path> {
+    #[cfg(any(test, feature = "testing"))]
+    if PROGRAM.get().is_none()
+        && let Some(program) = std::env::var_os("GLUT_TEST_HELPER")
+    {
+        let _ = PROGRAM.set(PathBuf::from(program));
+    }
+    PROGRAM.get().map(PathBuf::as_path)
+}
+
+/// Whether a command can run in the sandbox here; the error says why not.
 pub(super) fn ready() -> Result<(), &'static str> {
-    // The starter does not ask for one yet ([`start`]).
-    Err("Glut has no sandbox for Windows yet")
+    if helper_program().is_none() {
+        return Err("this program does not serve the sandbox's helper");
+    }
+    environment::ready()
 }
 
 /// The process running `program` under `policy` over what the search before it `found`: the starter, told all of it.
 pub(super) fn command(policy: &Policy, program: &Path, found: &Found) -> Result<Command, String> {
-    let glut = PROGRAM.get().ok_or("no helper for the sandbox")?;
+    let glut = helper_program().ok_or("no helper for the sandbox")?;
     policy.can_run(found, glut)?;
     let names = |path: &Path| {
         let file = crate::own::open_to_look(path)?;
@@ -196,8 +217,10 @@ fn starter(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
         .ok_or("no command to run")?;
     // Until this program ends, and it ends after the command.
     let _held = hold(&plan.held)?;
+    let fence = Environment::new(&plan.places)?;
     let Some(port) = plan.proxy else {
-        let command = start::start(command, &[]).map_err(|err| cannot_start(command, &err))?;
+        let command =
+            start::within(&fence, command, &[]).map_err(|err| cannot_start(command, &err))?;
         return start::ended(&command).map_err(|err| format!("cannot wait for the command: {err}"));
     };
     let (outside, inside) =
@@ -209,12 +232,13 @@ fn starter(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
     line.extend(format!(" {HELPER_FLAG} {port} {answers} {asks} -- ").encode_utf16());
     line.extend(command);
     let helper = Arc::new(
-        start::start(&line, &relay::handed(&inside)).map_err(|err| cannot_start(command, &err))?,
+        start::within(&fence, &line, &relay::handed(&inside))
+            .map_err(|err| cannot_start(command, &err))?,
     );
     // Only the helper holds these ends now: closed there, the relay hears that it has ended.
     drop(inside);
     let served = Arc::clone(&helper);
-    std::thread::spawn(move || outside.serve(&served, port));
+    std::thread::spawn(move || outside.serve(served.program(), port));
     start::ended(&helper).map_err(|err| format!("cannot wait for the command: {err}"))
 }
 
