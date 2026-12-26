@@ -135,6 +135,8 @@ pub(crate) fn environment(
     if cfg!(target_os = "linux") {
         told.push((RUNTIME.into(), own.join("runtime").into()));
     }
+    // What a feed answered lately, on Windows beside the caches in `AppData`: of no use to the next session.
+    told.push(("NUGET_HTTP_CACHE_PATH".into(), own.join("feeds").into()));
     if is_said(HOME) {
         return told;
     }
@@ -194,6 +196,10 @@ mod tests {
         let runtime = cfg!(target_os = "linux").then(|| place.join("runtime"));
         assert_eq!(value(&told, RUNTIME), runtime);
         assert!(own::is_closed(place.join("runtime")));
+        assert_eq!(
+            value(&told, "NUGET_HTTP_CACHE_PATH"),
+            Some(place.join("feeds"))
+        );
         let told = environment(None, Some(&home), &[]);
         assert!(
             [HOME, PACKAGES, RUNTIME]
