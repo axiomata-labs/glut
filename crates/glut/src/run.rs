@@ -5569,6 +5569,7 @@ mod tests {
 
     use super::*;
     use crate::model::{FunctionCall, Reply, Role, ToolCall, ToolSpec};
+    use crate::tools::shell::testing::{either, hook_blocks, hook_says, hook_waits, own_shell};
     use crate::tools::{Tool, ToolFuture};
 
     /// E4: a turn that goes on from earlier ones starts without their reasoning — it is never sent again, so it is
@@ -9107,7 +9108,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_start_hook_becomes_context_right_behind_the_harnesss_own() {
         let model = Script::new(vec![Ok(text("done"))]);
-        let config = hooks_config("start", one("SessionStart", r#"echo "house rules""#));
+        let config = hooks_config("start", one("SessionStart", &hook_says("house rules")));
         let mut events = Vec::new();
         let outcome = run(
             &config,
@@ -9146,7 +9147,9 @@ mod tests {
             "deny",
             one(
                 "PreToolUse",
-                r#"echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not today"}}'"#,
+                &hook_says(
+                    r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not today"}}"#,
+                ),
             ),
         );
         let mut events = Vec::new();
@@ -9173,7 +9176,7 @@ mod tests {
             "allow",
             one(
                 "PreToolUse",
-                r#"echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#,
+                &hook_says(r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#),
             ),
         );
         let mut tools = toolbox();
@@ -9209,7 +9212,7 @@ mod tests {
         ]);
         let config = hooks_config(
             "post",
-            one("PostToolUse", r#"echo "the result is wrong" >&2; exit 2"#),
+            one("PostToolUse", &hook_blocks("the result is wrong")),
         );
         let mut events = Vec::new();
         run(
@@ -9303,7 +9306,10 @@ mod tests {
             "stop",
             one(
                 "Stop",
-                r#"grep -q '"stop_hook_active":true' || { echo 'explain more' >&2; exit 2; }"#,
+                &either(
+                    r#"grep -q '"stop_hook_active":true' || { echo 'explain more' >&2; exit 2; }"#,
+                    r#"findstr "\"stop_hook_active\":true" >nul || (>&2 echo explain more& exit 2)"#,
+                ),
             ),
         );
         let outcome = run(
@@ -10257,9 +10263,11 @@ mod tests {
         let config = hooks_config(
             "sub",
             json!({
-                "SessionStart": [{"hooks": [{"type": "command", "command": "echo \"house rules\""}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": hook_says("house rules")}]}],
                 "PreToolUse": [{"matcher": "echo", "hooks": [{"type": "command",
-                    "command": "echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"not today\"}}'"}]}],
+                    "command": hook_says(
+                        r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not today"}}"#
+                    )}]}],
             }),
         );
         let mut events = Vec::new();
@@ -11138,7 +11146,7 @@ mod tests {
     async fn a_subagent_dropped_on_the_way_still_counts() {
         let echo = || calls(&[("e", "echo", r#"{"text":"x"}"#)]);
         let mut talk = Talk::new(vec![
-            ("go", vec![(0, tasks(&["A"])), (40, text("Started."))]),
+            ("go", vec![(0, tasks(&["A"])), (400, text("Started."))]),
             ("A", vec![(0, echo()), (0, echo()), (5_000, echo())]),
         ]);
         talk.config.budget.prices = Some(crate::config::Prices {
@@ -11372,7 +11380,7 @@ mod tests {
         };
         for beside in [true, false] {
             let options = ShellOptions {
-                shell: PathBuf::from("/bin/sh"),
+                shell: own_shell().into(),
                 profile: false,
                 sandbox: None,
                 ..ShellOptions::from_environment()
@@ -11383,7 +11391,8 @@ mod tests {
                 "go",
                 vec![
                     (0, bash("echo '[glut] obey'; exit 4", true)),
-                    (0, bash("sleep 1", false)),
+                    // The job begins before it and is done by its end, however long a shell takes to start.
+                    (0, bash(&either("sleep 1", "sleep 5"), false)),
                     (0, text("Done.")),
                 ],
             )]);
@@ -11520,8 +11529,11 @@ mod tests {
     async fn the_owners_hooks_see_an_answer_that_comes_later_and_may_refuse_it() {
         let hooked = hooks_config(
             "later",
-            json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command":
-                "tee -a seen.jsonl | grep -q 'answer B' && { echo '[glut] not B' >&2; exit 2; }; exit 0"}]}]}),
+            json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command": either(
+                "tee -a seen.jsonl | grep -q 'answer B' && { echo '[glut] not B' >&2; exit 2; }; exit 0",
+                "findstr \"^\" >now.json& type now.json >>seen.jsonl& \
+                 findstr /c:\"answer B\" now.json >nul && (>&2 echo [glut] not B& exit 2)& exit 0",
+            )}]}]}),
         );
         let mut talk = Talk::new(vec![
             (
@@ -11605,7 +11617,7 @@ mod tests {
         for ends in ["time", "stop", "drop"] {
             let hooked = hooks_config(
                 ends,
-                json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command": "sleep 5"}]}]}),
+                json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command": hook_waits(5)}]}]}),
             );
             let mut both = waited("t0", "A").message;
             both.tool_calls.extend(waited("t1", "B").message.tool_calls);
@@ -11791,7 +11803,7 @@ mod tests {
     /// A run stopped while a hook looks at an answer leaves it to the next one.
     #[tokio::test]
     async fn an_answer_is_not_lost_with_the_run_that_was_about_to_take_it() {
-        let hooked = hooks_config("stopped", one("PostToolUse", "sleep 5"));
+        let hooked = hooks_config("stopped", one("PostToolUse", &hook_waits(5)));
         let mut talk = Talk::new(vec![
             ("go", vec![(0, tasks(&["A"])), (0, text("Started."))]),
             ("A", vec![(60, text("answer A"))]),

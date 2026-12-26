@@ -905,6 +905,7 @@ impl Trust {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::testing::full;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -923,14 +924,19 @@ mod tests {
 
     #[test]
     fn glut_home_overrides_home_and_both_must_be_absolute() {
-        let own = home_from_env(Some("/scratch/glut".into()), Some("/Users/owner".into())).unwrap();
-        assert_eq!(own, PathBuf::from("/scratch/glut"));
+        let (glut, owner) = (full("/scratch/glut"), full("/Users/owner"));
+        let (glut, owner) = (
+            || Some(OsString::from(&glut)),
+            || Some(OsString::from(&owner)),
+        );
+        let own = home_from_env(glut(), owner()).unwrap();
+        assert_eq!(own, PathBuf::from(full("/scratch/glut")));
         // An empty override (an unset-looking variable) counts as absent, not as "" below the drive root.
-        let fallback = home_from_env(Some(OsString::new()), Some("/Users/owner".into())).unwrap();
-        assert_eq!(fallback, PathBuf::from("/Users/owner"));
-        assert!(home_from_env(None, Some("/Users/owner".into())).is_ok());
+        let fallback = home_from_env(Some(OsString::new()), owner()).unwrap();
+        assert_eq!(fallback, PathBuf::from(full("/Users/owner")));
+        assert!(home_from_env(None, owner()).is_ok());
         for (glut, home) in [
-            (Some("relative/glut".into()), Some("/Users/owner".into())),
+            (Some("relative/glut".into()), owner()),
             (None, Some("relative".into())),
             (None, None),
         ] {
@@ -940,39 +946,26 @@ mod tests {
             );
         }
         // A valid GLUT_HOME never consults HOME, whatever HOME says.
-        assert!(home_from_env(Some("/scratch/glut".into()), Some("relative".into())).is_ok());
+        assert!(home_from_env(glut(), Some("relative".into())).is_ok());
     }
 
     #[test]
     fn the_user_s_home_is_home_where_glut_s_is_moved_and_glut_s_own_otherwise() {
-        let glut = Path::new("/scratch/glut");
-        let moved = user_home_from_env(
-            Some("/scratch/glut".into()),
-            Some("/Users/owner".into()),
-            glut,
-        );
+        let (glut, owner) = (full("/scratch/glut"), full("/Users/owner"));
+        let (glut, owner) = (Path::new(&glut), Path::new(&owner));
+        let of = |glut_home: Option<&Path>, home: Option<&Path>, glut: &Path| {
+            user_home_from_env(glut_home.map(Into::into), home.map(Into::into), glut)
+        };
         assert_eq!(
-            moved,
-            PathBuf::from("/Users/owner"),
+            of(Some(glut), Some(owner), glut),
+            owner,
             "a `~` the owner writes is the owner's"
         );
-        assert_eq!(
-            user_home_from_env(None, Some("/Users/owner".into()), Path::new("/Users/owner")),
-            PathBuf::from("/Users/owner")
-        );
+        assert_eq!(of(None, Some(owner), owner), owner);
         // An empty override is none; a HOME that is not absolute leaves Glut's own.
-        assert_eq!(
-            user_home_from_env(Some(OsString::new()), Some("/Users/owner".into()), glut),
-            glut
-        );
-        assert_eq!(
-            user_home_from_env(Some("/scratch/glut".into()), Some("relative".into()), glut),
-            glut
-        );
-        assert_eq!(
-            user_home_from_env(Some("/scratch/glut".into()), None, glut),
-            glut
-        );
+        assert_eq!(of(Some(Path::new("")), Some(owner), glut), glut);
+        assert_eq!(of(Some(glut), Some(Path::new("relative")), glut), glut);
+        assert_eq!(of(Some(glut), None, glut), glut);
     }
 
     #[test]

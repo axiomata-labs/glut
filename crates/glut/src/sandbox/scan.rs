@@ -1367,7 +1367,7 @@ mod tests {
             std::fs::write(root.join(file), "").unwrap();
         }
         // A link to a folder named so closes nothing, one to a file closes that — which `.env` itself is already.
-        crate::own::link("/usr", root.join("a/.env.dir")).unwrap();
+        crate::own::link(std::env::temp_dir(), root.join("a/.env.dir")).unwrap();
         crate::own::link(root.join(".env"), root.join("a/b/.env")).unwrap();
         crate::own::link("environment", root.join("a/keys.env")).unwrap();
         let found = search(&root, &[], &[]);
@@ -1408,7 +1408,7 @@ mod tests {
         let after = search(&root, &[], &[root.join(".git")]);
         let new = appeared(&before, &after);
         // Replaced under the same name: the sandbox had it mounted, so the owner did it (`git config`), and it stays.
-        // So does a link that leads elsewhere now on macOS, where no command changes one; on Linux Glut had put it back.
+        // So does a link that leads elsewhere now where no command changes one; on Linux Glut had put it back.
         std::fs::remove_file(root.join(".git/config")).unwrap();
         std::fs::write(root.join(".git/config"), "[core]").unwrap();
         crate::own::link("/a", root.join(".envrc")).unwrap();
@@ -1423,7 +1423,7 @@ mod tests {
         let replaced = appeared(&linked, &search(&root, &[], &[root.join(".git")]));
         assert_eq!(
             replaced.is_empty(),
-            cfg!(target_os = "macos"),
+            !cfg!(target_os = "linux"),
             "{replaced:?}"
         );
         std::fs::remove_file(root.join(".envrc")).unwrap();
@@ -1439,11 +1439,8 @@ mod tests {
         let moved = quarantine(&new, &held);
         assert!(moved.iter().all(|(_, to)| to.is_ok()), "{moved:?}");
         assert!(!root.join("sub/.git").exists());
-        assert!(
-            held.join(root.strip_prefix("/").unwrap())
-                .join("sub/.git/hooks")
-                .is_dir()
-        );
+        let below = held.join(folder::as_below(&root));
+        assert!(below.join("sub/.git/hooks").is_dir());
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(held).unwrap();
     }
@@ -1797,11 +1794,11 @@ mod tests {
         }
         at.made(std::ffi::OsStr::new(".git")).unwrap();
         let said = watch.settle().unwrap_or_default();
-        assert!(
-            said.contains("Glut moved it to") && said.contains("/too-long-"),
-            "{said}"
-        );
-        assert!(at.folder(std::ffi::OsStr::new(".git")).is_ok());
+        assert!(said.contains("Glut moved it to"), "{said}");
+        // Windows takes a path of that length, so the repository alone went.
+        assert_eq!(said.contains("/too-long-"), !cfg!(windows), "{said}");
+        let is_there = at.folder(std::ffi::OsStr::new(".git")).is_ok();
+        assert_eq!(is_there, !cfg!(windows));
         let after = search(&root, &[], &[]);
         assert!(after.unreadable.is_empty(), "it stands there no more");
         for dir in [root, home] {
@@ -1856,7 +1853,8 @@ mod tests {
         assert!(!rules.refuses(&root.join("src"), "refs"));
         assert!(!rules.refuses(&root.join("a"), "objects"));
         let held = folder();
-        assert!(quarantine(&new, &held).iter().all(|(_, to)| to.is_ok()));
+        let moved = quarantine(&new, &held);
+        assert!(moved.iter().all(|(_, to)| to.is_ok()), "{moved:?}");
         assert!(!is_git_folder(&root.join("docs")) && !is_git_folder(&root.join("half")));
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(held).unwrap();

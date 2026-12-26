@@ -437,6 +437,7 @@ mod tests {
 
     use super::*;
     use crate::tools::shell::ShellOptions;
+    use crate::tools::shell::testing::{either, hook_blocks, hook_says, hook_waits, own_shell};
 
     /// A session for a scratch folder, without a profile, over the test process's own PATH and HOME.
     fn session(tag: &str) -> (PathBuf, Session) {
@@ -447,10 +448,10 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let ambient: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
-            .filter(|(key, _)| key == "PATH" || key == "HOME")
+            .filter(|(key, _)| cfg!(windows) || key == "PATH" || key == "HOME")
             .collect();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: own_shell().into(),
             profile: false,
             ambient,
             sandbox: None,
@@ -548,7 +549,9 @@ mod tests {
         let deny = hooks(one(
             "PreToolUse",
             Some("Bash"),
-            r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"not today"}}' "#,
+            &hook_says(
+                r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"not today"}}"#,
+            ),
         ));
         let (outcome, events) = fire(
             HookEvent::PreToolUse,
@@ -570,7 +573,9 @@ mod tests {
         let allow = hooks(one(
             "PreToolUse",
             None,
-            r#"echo '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"let it pass"}}' "#,
+            &hook_says(
+                r#"{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"let it pass"}}"#,
+            ),
         ));
         let (outcome, events) = fire(
             HookEvent::PreToolUse,
@@ -592,7 +597,7 @@ mod tests {
         let elsewhere = hooks(one(
             "PreToolUse",
             Some("Write"),
-            r#"echo '{"decision":"block","reason":"no"}'"#,
+            &hook_says(r#"{"decision":"block","reason":"no"}"#),
         ));
         let (outcome, _) = fire(
             HookEvent::PreToolUse,
@@ -608,13 +613,13 @@ mod tests {
     #[tokio::test]
     async fn exit_2_blocks_with_stderr_and_session_start_only_ever_adds_context() {
         let (_dir, session) = session("exit2");
-        let block = hooks(one("PreToolUse", None, r#"echo "no way" >&2; exit 2"#));
+        let block = hooks(one("PreToolUse", None, &hook_blocks("no way")));
         let (outcome, _) = fire(HookEvent::PreToolUse, "bash", &block, &session, json!({})).await;
         assert!(outcome.blocked);
         assert_eq!(outcome.context.as_deref(), Some("no way"));
 
         // The same exit code is context for SessionStart, never a block (D3).
-        let start = hooks(one("SessionStart", None, r#"echo "morning" >&2; exit 2"#));
+        let start = hooks(one("SessionStart", None, &hook_blocks("morning")));
         let (outcome, _) = fire(
             HookEvent::SessionStart,
             "startup",
@@ -633,7 +638,9 @@ mod tests {
         let json_context = hooks(one(
             "SessionStart",
             None,
-            r#"echo '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"from json"}}'"#,
+            &hook_says(
+                r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"from json"}}"#,
+            ),
         ));
         let (outcome, _) = fire(
             HookEvent::SessionStart,
@@ -645,7 +652,7 @@ mod tests {
         .await;
         assert_eq!(outcome.context.as_deref(), Some("from json"));
 
-        let plain = hooks(one("SessionStart", None, r#"echo "plain text""#));
+        let plain = hooks(one("SessionStart", None, &hook_says("plain text")));
         let (outcome, _) = fire(
             HookEvent::SessionStart,
             "startup",
@@ -657,7 +664,7 @@ mod tests {
         assert_eq!(outcome.context.as_deref(), Some("plain text"));
 
         // B3: a hook that ends some other way is a note, and the run goes on.
-        let broken = hooks(one("SessionStart", None, "kill -9 $$"));
+        let broken = hooks(one("SessionStart", None, &either("kill -9 $$", "exit 9")));
         let (outcome, events) = fire(
             HookEvent::SessionStart,
             "startup",
@@ -668,9 +675,10 @@ mod tests {
         .await;
         assert!(!outcome.blocked && outcome.context.is_none());
         assert!(
-            events.iter().any(
-                |e| matches!(e, Event::Hook { note: Some(note), .. } if note.contains("signal"))
-            )
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Hook { note: Some(note), .. }
+                    if note.contains(&either("signal", "exit code 9"))))
         );
     }
 
@@ -678,7 +686,7 @@ mod tests {
     async fn a_broken_hook_is_a_note_and_the_run_goes_on_and_the_first_block_ends_the_event() {
         let (_dir, session) = session("broken");
         // A hook running into its timeout: a note, not a block, and the group is gone with it.
-        let slow = hooks(one("PreToolUse", None, "sleep 30"));
+        let slow = hooks(one("PreToolUse", None, &hook_waits(30)));
         let stdin = payload(
             "glut-test",
             Path::new("/w"),
@@ -708,7 +716,7 @@ mod tests {
 
         // The first block short-circuits the rest of the event: the second hook never runs.
         let two = hooks(json!({"PreToolUse": [
-            {"hooks": [{"type": "command", "command": r#"echo '{"decision":"block","reason":"first"}'"#}]},
+            {"hooks": [{"type": "command", "command": hook_says(r#"{"decision":"block","reason":"first"}"#)}]},
             {"hooks": [{"type": "command", "command": "echo second"}]}
         ]}));
         let mut events = Vec::new();
@@ -751,7 +759,7 @@ mod tests {
         let stubborn = hooks(one(
             "Stop",
             Some("NothingMatchesThis"),
-            "echo stop it >&2; exit 2",
+            &hook_blocks("stop it"),
         ));
         let (outcome, _) = fire(
             HookEvent::Stop,

@@ -657,13 +657,14 @@ mod tests {
         ] {
             assert_eq!(server(none), None, "{none}");
         }
-        let home = std::env::var(crate::ambient::HOME).unwrap();
+        let home = crate::ambient::home().unwrap();
         let Some(ServerConfig::Stdio { command, args, .. }) = server("~/bin/one ~/data --at=~/x")
         else {
             panic!("a command");
         };
-        assert_eq!(command, format!("{home}/bin/one"));
-        assert_eq!(args, [format!("{home}/data"), "--at=~/x".to_owned()]);
+        assert_eq!(std::path::Path::new(&command), home.join("bin/one"));
+        assert_eq!(std::path::Path::new(&args[0]), home.join("data"));
+        assert_eq!(args[1], "--at=~/x");
     }
 
     #[test]

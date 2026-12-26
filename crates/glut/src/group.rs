@@ -63,6 +63,12 @@ impl Group {
     }
 }
 
+/// The code a program [`Group::kill`] ended leaves on Windows: the one ⌃C gives it there, for it was ended from outside
+/// too.
+#[cfg(windows)]
+pub(crate) const STOPPED: u32 =
+    windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT.cast_unsigned();
+
 /// Finishes its group when dropped, whichever way the code holding it ends.
 pub struct Guard(pub Group);
 
@@ -166,7 +172,7 @@ mod system {
 
         pub(super) fn kill(&self) {
             // SAFETY: the handle is this job's own.
-            unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+            unsafe { TerminateJobObject(self.0.as_raw_handle(), super::STOPPED) };
         }
 
         pub(super) fn let_go(&self) {

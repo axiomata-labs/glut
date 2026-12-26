@@ -2773,6 +2773,8 @@ mod tests {
         }
     }
 
+    /// Seatbelt's, which Windows has none of.
+    #[cfg(not(windows))]
     #[test]
     fn a_profile_names_what_stays_and_past_its_most_holds_every_folder() {
         let (root, home) = (PathBuf::from("/w/project"), PathBuf::from("/h"));

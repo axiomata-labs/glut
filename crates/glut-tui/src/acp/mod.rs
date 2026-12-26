@@ -1839,7 +1839,8 @@ fn message_of(home: &Path, blocks: &[Value], first: u32) -> (String, Vec<glut::i
 fn link_text(uri: &str) -> String {
     let path = uri.strip_prefix("file://").unwrap_or(uri);
     // `file:///C:/a` is `C:/a`.
-    let drive = path.strip_prefix('/').filter(|_| cfg!(windows));
+    let drive = path.strip_prefix('/');
+    let drive = drive.filter(|path| cfg!(windows) && glut::paths::is_full(path));
     let path = drive.unwrap_or(path).replace(['\n', '\r'], " ");
     let plain = crate::transcript::clean(&crate::transcript::cut(&path, 1_000));
     glut::planning::unforged(plain)
@@ -2420,12 +2421,12 @@ fn tool_call(cwd: &Path, id: &str, name: &str, arguments: &str) -> Value {
 
 /// A path the model named, as the editor needs it: absolute.
 fn absolute(cwd: &Path, path: &str) -> String {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        path.display().to_string()
-    } else {
-        cwd.join(path).display().to_string()
+    let path = cwd.join(path);
+    if cfg!(windows) {
+        // Written one way: the folder is the system's own, the model writes `/`.
+        return path.components().collect::<PathBuf>().display().to_string();
     }
+    path.display().to_string()
 }
 
 fn text_block(text: &str) -> Value {
@@ -2691,14 +2692,18 @@ mod tests {
 
     #[test]
     fn an_edit_shows_as_a_diff_at_its_file() {
+        let (folder, file) = match cfg!(windows) {
+            true => (r"C:\w", r"C:\w\src\a.rs"),
+            false => ("/w", "/w/src/a.rs"),
+        };
         let call = tool_call(
-            Path::new("/w"),
+            Path::new(folder),
             "c1",
             "edit_file",
             r#"{"path":"src/a.rs","old_string":"x","new_string":"y"}"#,
         );
         assert_eq!(call["kind"], "edit");
-        assert_eq!(call["locations"][0]["path"], "/w/src/a.rs");
+        assert_eq!(call["locations"][0]["path"], file);
         assert_eq!(call["content"][0]["type"], "diff");
         assert_eq!(call["content"][0]["oldText"], "x");
         assert_eq!(call["content"][0]["newText"], "y");

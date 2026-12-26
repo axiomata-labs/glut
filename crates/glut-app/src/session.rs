@@ -1779,6 +1779,17 @@ fn beside(
 #[cfg(any(test, feature = "testing"))]
 static TEST_HOMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The folder the test sessions work in: `/tmp`, on Windows one of its own beside their homes.
+#[cfg(any(test, feature = "testing"))]
+fn tests_folder() -> PathBuf {
+    if !cfg!(windows) {
+        return "/tmp".into();
+    }
+    let folder = std::env::temp_dir().join("glut-tui-tests");
+    let _ = std::fs::create_dir_all(&folder);
+    folder
+}
+
 /// A session that talks to nothing, for the screen's tests.
 #[cfg(any(test, feature = "testing"))]
 pub fn for_tests() -> (Parts, Engine) {
@@ -1811,7 +1822,7 @@ pub fn for_tests() -> (Parts, Engine) {
             std::process::id(),
             TEST_HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         )),
-        config: RunConfig::new("/tmp"),
+        config: RunConfig::new(tests_folder()),
         tools: Toolbox::new(),
         sink: SharedSink::new(Box::new(Nowhere)),
         owner_windows: HashMap::new(),

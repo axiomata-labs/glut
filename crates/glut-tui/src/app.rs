@@ -12955,7 +12955,7 @@ pub(crate) mod tests {
             if done(app) {
                 return;
             }
-            assert!(began.elapsed() < Duration::from_secs(10), "nothing came");
+            assert!(began.elapsed() < Duration::from_secs(60), "nothing came");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }

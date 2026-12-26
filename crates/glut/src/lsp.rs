@@ -564,6 +564,7 @@ fn offset(text: &str, (line, column): (u32, u32)) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::testing::full;
 
     #[test]
     fn a_symbol_is_found_by_its_line_and_name_as_a_whole_word_first() {
@@ -665,14 +666,17 @@ mod tests {
             { "uri": uri(&root.join("src/a.rs")), "range": { "start": { "line": 3, "character": 4 } } },
             { "uri": uri(&root.join("src/a.rs")), "range": { "start": { "line": 0, "character": 7 } } },
             { "uri": uri(&root.join("secret.rs")), "range": { "start": { "line": 0, "character": 0 } } },
-            { "uri": "file:///elsewhere/lib.rs", "range": { "start": { "line": 9, "character": 0 } } }
+            { "uri": uri(Path::new(&full("/elsewhere/lib.rs"))), "range": { "start": { "line": 9, "character": 0 } } }
         ]);
         let found = places(&answer);
         assert_eq!(found.len(), 4);
         let shown = show_places(&found, &root, 0, &|rel| rel != "secret.rs");
         assert_eq!(
             shown,
-            "src/a.rs\n  1: struct Letter;\n  4: Letter\nsecret.rs:1\n/elsewhere/lib.rs:10"
+            format!(
+                "src/a.rs\n  1: struct Letter;\n  4: Letter\nsecret.rs:1\n{}:10",
+                full("/elsewhere/lib.rs")
+            )
         );
         // A definition shows the lines after it, and a link's target counts.
         let link = json!([{ "targetUri": uri(&root.join("src/a.rs")),
@@ -763,13 +767,13 @@ mod tests {
     #[test]
     fn a_rename_edits_documents_only_and_applies_from_the_end() {
         let answer = json!({ "documentChanges": [
-            { "textDocument": { "uri": "file:///p/a.rs", "version": 1 }, "edits": [
+            { "textDocument": { "uri": crate::diagnostics::uri_of(Path::new(&full("/p/a.rs"))), "version": 1 }, "edits": [
                 { "range": { "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 13 } }, "newText": "Note" },
                 { "range": { "start": { "line": 1, "character": 4 }, "end": { "line": 1, "character": 10 } }, "newText": "Note" }
             ] }
         ] });
         let files = workspace_edits(&answer).unwrap();
-        let edits = &files[Path::new("/p/a.rs")];
+        let edits = &files[Path::new(&full("/p/a.rs"))];
         assert_eq!(
             apply("struct Letter;\n    Letter\n", edits, Some("Letter")).unwrap(),
             "struct Note;\n    Note\n"

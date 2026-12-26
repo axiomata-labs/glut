@@ -358,13 +358,16 @@ mod tests {
         // A pipe is not waited for, a device not read.
         let index = repo.0.join("elsewhere/index");
         std::fs::remove_file(&index).unwrap();
-        let piped = std::process::Command::new("mkfifo").arg(&index).status();
-        assert!(piped.unwrap().success());
-        assert!(repo.settled().is_none());
-        std::fs::remove_file(&index).unwrap();
-        crate::own::link("/dev/zero", &index).unwrap();
-        assert!(repo.settled().is_none());
-        std::fs::remove_file(&index).unwrap();
+        #[cfg(unix)]
+        {
+            let piped = std::process::Command::new("mkfifo").arg(&index).status();
+            assert!(piped.unwrap().success());
+            assert!(repo.settled().is_none());
+            std::fs::remove_file(&index).unwrap();
+            crate::own::link("/dev/zero", &index).unwrap();
+            assert!(repo.settled().is_none());
+            std::fs::remove_file(&index).unwrap();
+        }
         for broken in [&b"DIRC"[..], b"DIRC\0\0\0\x02\0\0\0\x09", b"x"] {
             std::fs::write(repo.0.join("elsewhere/index"), broken).unwrap();
             assert!(repo.settled().is_none());

@@ -1664,6 +1664,10 @@ fn describe_exit(status: ExitStatus) -> String {
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
         return format!("killed by signal {signal}");
     }
+    #[cfg(windows)]
+    if status.code().map(i32::cast_unsigned) == Some(crate::group::STOPPED) {
+        return "stopped".into();
+    }
     match status.code() {
         Some(code) => format!("exit code {code}"),
         None => "ended".into(),
@@ -2032,8 +2036,48 @@ impl Tool for KillShell {
     }
 }
 
+/// The system's own shell, for the tests that start one.
+#[cfg(test)]
+pub(crate) mod testing {
+    /// The shell [`either`] says something for: `bash`, on Windows PowerShell.
+    pub(crate) fn own_shell() -> &'static str {
+        #[cfg(windows)]
+        return crate::powershell::program().to_str().unwrap();
+        #[cfg(not(windows))]
+        "/bin/bash"
+    }
+
+    /// The same command in the words of `bash` and of PowerShell: the one for [`own_shell`].
+    pub(crate) fn either(bash: &str, powershell: &str) -> String {
+        let command = if cfg!(windows) { powershell } else { bash };
+        command.to_owned()
+    }
+
+    /// The same for a hook, which `cmd` runs on Windows: it says `text`.
+    pub(crate) fn hook_says(text: &str) -> String {
+        either(&format!("echo '{text}'"), &format!("echo {text}"))
+    }
+
+    /// A hook that says `text` on its error channel and blocks.
+    pub(crate) fn hook_blocks(text: &str) -> String {
+        either(
+            &format!("echo '{text}' >&2; exit 2"),
+            &format!(">&2 echo {text}& exit 2"),
+        )
+    }
+
+    /// A hook that takes `seconds`.
+    pub(crate) fn hook_waits(seconds: u32) -> String {
+        either(
+            &format!("sleep {seconds}"),
+            &format!("ping -n {} 127.0.0.1 >nul", seconds + 1),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::{either, own_shell};
     use super::*;
     use crate::tools::Toolbox;
 
@@ -2056,7 +2100,7 @@ mod tests {
         ));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let mut ambient: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(key, _)| key == "PATH" || key == "HOME")
+            .filter(|(key, _)| cfg!(windows) || key == "PATH" || key == "HOME")
             .collect();
         ambient.extend(
             extra
@@ -2076,6 +2120,44 @@ mod tests {
         let mut tools = Toolbox::new();
         tools.extend(shell_tools(&dir, options).unwrap());
         (dir, tools)
+    }
+
+    /// How long, in seconds, a command is given that goes on and must have begun.
+    const BEGINS_WITHIN: u64 = if cfg!(windows) { 15 } else { 1 };
+
+    /// A command that starts another program, which goes on by itself, and writes its number into `file`.
+    fn starts_another(file: &Path) -> String {
+        let file = file.display();
+        either(
+            &format!("sleep 300 & echo $! > '{file}'; "),
+            &format!(
+                "$one = Start-Process ping '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru; \
+                 [IO.File]::WriteAllText('{file}', $one.Id); "
+            ),
+        )
+    }
+
+    /// The number a command wrote into `file`, once it did.
+    async fn number_in(file: &Path) -> u32 {
+        for _ in 0..600 {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            if let Ok(number) = text.trim().parse() {
+                return number;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no number in {}", file.display());
+    }
+
+    /// Whether the program `id` is gone, a moment given.
+    async fn is_gone(id: u32) -> bool {
+        for _ in 0..100 {
+            if crate::processes::has_ended(id) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
     }
 
     async fn bash(tools: &Toolbox, command: &str) -> (bool, String) {
@@ -2313,25 +2395,31 @@ mod tests {
 
     #[tokio::test]
     async fn back_to_top_starts_the_next_command_in_the_runs_folder() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         bash(&tools, "cd sub").await;
+        let here = either("pwd", "$PWD.Path");
+        assert!(bash(&tools, &here).await.1.trim_end().ends_with("sub"));
         tools.back_to_top();
-        let (ok, text) = bash(&tools, "pwd").await;
-        assert!(ok && !text.trim_end().ends_with("/sub"), "{text}");
+        let (ok, text) = bash(&tools, &here).await;
+        assert!(ok && !text.trim_end().ends_with("sub"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_command_answers_its_output_and_a_failure_its_exit_code() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
-        assert_eq!(
-            bash(&tools, "echo hi; echo oops >&2").await,
-            (true, "hi\noops\n".into())
+        let (_dir, tools) = setup(own_shell(), &[]);
+        let both = either(
+            "echo hi; echo oops >&2",
+            "echo hi; [Console]::Error.WriteLine('oops')",
         );
+        assert_eq!(bash(&tools, &both).await, (true, "hi\noops\n".into()));
         let (ok, text) = bash(&tools, "echo half; exit 3").await;
         assert!(!ok);
         assert_eq!(text, "error: half\n[exit code 3]");
-        assert_eq!(bash(&tools, "true").await, (true, "(no output)".into()));
+        assert_eq!(
+            bash(&tools, &either("true", "$null")).await,
+            (true, "(no output)".into())
+        );
         let (ok, text) = bash(&tools, "  ").await;
         assert!(!ok && text.contains("empty"));
     }
@@ -2560,58 +2648,63 @@ mod tests {
 
     #[tokio::test]
     async fn the_folder_carries_over_but_never_outside_the_working_folder() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let root = dir.real().unwrap();
+        let here = either("pwd -P", "$PWD.Path");
         bash(&tools, "cd sub").await;
         assert_eq!(
-            bash(&tools, "pwd -P").await.1,
+            bash(&tools, &here).await.1,
             format!("{}\n", root.join("sub").display())
         );
         let (_, text) = bash(&tools, "cd /").await;
         assert!(text.contains("outside the working folder"), "{text}");
-        assert_eq!(
-            bash(&tools, "pwd -P").await.1,
-            format!("{}\n", root.display())
-        );
+        assert_eq!(bash(&tools, &here).await.1, format!("{}\n", root.display()));
         // Variables do not carry over.
-        bash(&tools, "export AXH_X=1").await;
-        assert_eq!(bash(&tools, "echo \"[$AXH_X]\"").await.1, "[]\n");
+        bash(
+            &tools,
+            &either("export AXH_X=1", "$env:AXH_X = 1; $AXH_X = 1"),
+        )
+        .await;
+        let kept = either("echo \"[$AXH_X]\"", "echo \"[$env:AXH_X$AXH_X]\"");
+        assert_eq!(bash(&tools, &kept).await.1, "[]\n");
     }
 
     #[tokio::test]
     async fn the_environment_is_cleaned_of_stray_variables() {
-        let (_dir, tools) = setup("/bin/bash", &[("GLUT_API_KEY", "sk-secret"), ("LANG", "C")]);
-        let (_, env) = bash(&tools, "env").await;
+        let (_dir, tools) = setup(own_shell(), &[("GLUT_API_KEY", "sk-secret"), ("LANG", "C")]);
+        let every = either("env", "gci env: | % { $_.Name + '=' + $_.Value }");
+        let (_, env) = bash(&tools, &every).await;
         assert!(!env.contains("sk-secret"), "{env}");
         assert!(env.contains("LANG=C"));
     }
 
     #[tokio::test]
     async fn a_timeout_kills_the_command_and_its_children() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("child.pid");
-        let command = format!("sleep 300 & echo $! > {}; wait", pid_file.display());
+        let command = starts_another(&pid_file) + &either("wait", "sleep 300");
         let started = std::time::Instant::now();
         let (ok, text) = tools
             .call(
                 "bash",
-                &json!({"command": command, "timeout_secs": 1}).to_string(),
+                &json!({"command": command, "timeout_secs": BEGINS_WITHIN}).to_string(),
             )
             .await;
-        assert!(!ok && text.contains("timed out after 1 s"), "{text}");
-        assert!(started.elapsed() < Duration::from_secs(10));
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(crate::processes::has_ended(pid), "the child is gone");
+        let timed_out = format!("timed out after {BEGINS_WITHIN} s");
+        assert!(!ok && text.contains(&timed_out), "{text}");
+        assert!(started.elapsed() < Duration::from_secs(BEGINS_WITHIN + 9));
+        assert!(
+            is_gone(number_in(&pid_file).await).await,
+            "the child is gone"
+        );
     }
 
     #[tokio::test]
     async fn a_background_job_is_read_and_stopped() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
+        let ends = Arc::new(tokio::sync::Notify::new());
+        let ended = Arc::clone(&ends);
+        tools.on_job_end(Arc::new(move |_| ended.notify_one()));
         let (ok, text) = tools
             .call(
                 "bash",
@@ -2620,7 +2713,9 @@ mod tests {
             )
             .await;
         assert!(ok && text.contains("bg1"), "{text}");
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::timeout(Duration::from_secs(60), ends.notified())
+            .await
+            .unwrap();
         let (_, text) = tools.call("bash_output", r#"{"id":"bg1"}"#).await;
         assert!(
             text.starts_with("one\ntwo\n") && text.contains("[bg1 ended: exit code 0]"),
@@ -2639,14 +2734,15 @@ mod tests {
         assert_eq!(text, "bg2 was stopped");
         tokio::time::sleep(Duration::from_millis(300)).await;
         let (_, text) = tools.call("bash_output", r#"{"id":"bg2"}"#).await;
-        assert!(text.contains("bg2 ended: killed by signal 9"), "{text}");
+        let how = either("killed by signal 9", "stopped");
+        assert!(text.contains(&format!("bg2 ended: {how}")), "{text}");
         let (ok, _) = tools.call("bash_output", r#"{"id":"bg9"}"#).await;
         assert!(!ok);
     }
 
     #[tokio::test]
     async fn a_job_that_ends_by_itself_is_news_until_the_model_knows() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
         let heard: Arc<Mutex<Vec<EndedJob>>> = Arc::default();
         let listener = Arc::clone(&heard);
         tools.on_job_end(Arc::new(move |job| {
@@ -2663,8 +2759,8 @@ mod tests {
         };
         start("exit 3").await;
         start("sleep 300").await;
-        start("true").await;
-        for _ in 0..200 {
+        start(&either("true", "$null")).await;
+        for _ in 0..3_000 {
             if heard.lock().unwrap().len() == 2 {
                 break;
             }
@@ -2697,24 +2793,18 @@ mod tests {
 
     #[tokio::test]
     async fn jobs_end_with_the_run() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("job.pid");
-        let command = format!("echo $$ > {}; sleep 300", pid_file.display());
+        let command = starts_another(&pid_file) + "sleep 300";
         tools
             .call(
                 "bash",
                 &json!({"command": command, "run_in_background": true}).to_string(),
             )
             .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let pid = number_in(&pid_file).await;
         drop(tools);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(crate::processes::has_ended(pid));
+        assert!(is_gone(pid).await);
     }
 
     #[tokio::test]
@@ -2886,49 +2976,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_call_takes_the_command_and_its_children_with_it() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("dropped.pid");
-        let command = format!("sleep 300 & echo $! > {}; wait", pid_file.display());
+        let command = starts_another(&pid_file) + &either("wait", "sleep 300");
         let arguments = json!({"command": command}).to_string();
-        let call = tools.call("bash", &arguments);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(700), call)
-                .await
-                .is_err()
-        );
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(crate::processes::has_ended(pid));
+        let pid = tokio::select! {
+            (_, said) = tools.call("bash", &arguments) => panic!("it goes on: {said}"),
+            pid = number_in(&pid_file) => pid,
+        };
+        assert!(is_gone(pid).await);
     }
 
     #[tokio::test]
     async fn what_a_command_leaves_running_is_stopped_and_does_not_hold_the_call() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("left.pid");
         let started = std::time::Instant::now();
-        let (ok, text) = bash(
-            &tools,
-            &format!("sleep 300 & echo $! > {}; echo hi", pid_file.display()),
-        )
-        .await;
+        let (ok, text) = bash(&tools, &(starts_another(&pid_file) + "echo hi")).await;
         assert!(ok && text == "hi\n", "{text}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(crate::processes::has_ended(pid));
+        assert!(started.elapsed() < Duration::from_secs(BEGINS_WITHIN + 4));
+        assert!(is_gone(number_in(&pid_file).await).await);
     }
 
     #[tokio::test]
     async fn a_stopped_run_stops_a_waiting_command_and_a_timeout_keeps_the_output_so_far() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
         let stop = StopFlag::default();
         let later = Arc::clone(&stop);
         tokio::spawn(async move {
@@ -2939,13 +3011,15 @@ mod tests {
         let (ok, text) = tools
             .call_until("bash", r#"{"command":"sleep 30"}"#, &stop)
             .await;
-        assert!(!ok && text.contains("killed by signal 9"), "{text}");
+        let how = either("killed by signal 9", "stopped");
+        assert!(!ok && text.contains(&how), "{text}");
         assert!(started.elapsed() < Duration::from_secs(5));
 
         let (_, text) = tools
             .call(
                 "bash",
-                &json!({"command": "echo before; sleep 30", "timeout_secs": 1}).to_string(),
+                &json!({"command": "echo before; sleep 60", "timeout_secs": BEGINS_WITHIN})
+                    .to_string(),
             )
             .await;
         assert!(
@@ -2956,7 +3030,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_ninth_job_is_refused() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
         for _ in 0..MAX_JOBS {
             let (ok, _) = tools
                 .call(
@@ -2977,13 +3051,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_that_was_deleted_sends_the_next_command_home() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
+        let here = either("pwd -P", "$PWD.Path");
         bash(&tools, "cd sub").await;
         std::fs::remove_dir(dir.join("sub")).unwrap();
         // A gate looks where the command would start before it does: the word on it is not lost.
-        let access = tools.access_of("bash", r#"{"command": "pwd -P"}"#);
+        let access = tools.access_of("bash", &json!({"command": here}).to_string());
         assert!(matches!(access, Some(Access::Bash { folder, .. }) if folder.is_empty()));
-        let (ok, text) = bash(&tools, "pwd -P").await;
+        let (ok, text) = bash(&tools, &here).await;
         assert!(ok, "{text}");
         assert!(
             text.contains("is gone")
@@ -2992,6 +3067,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_shell_other_than_zsh_or_bash_runs_as_sh() {
         let (_dir, tools) = setup("/opt/homebrew/bin/fish", &[]);
@@ -3177,7 +3253,7 @@ mod tests {
         let ambient: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(key, _)| key == "PATH")
             .chain(std::iter::once((
-                "HOME".into(),
+                crate::ambient::HOME.into(),
                 dir.clone().into_os_string(),
             )))
             .collect();

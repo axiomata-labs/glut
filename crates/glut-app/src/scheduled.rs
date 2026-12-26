@@ -1926,8 +1926,8 @@ mod tests {
         };
         let long = format!("cargo test {}", "a".repeat(200));
         let too_long = format!("cargo test {}", "a".repeat(MOST_ASKED));
-        let beside = home.join("beside.md").display().to_string();
-        let within = folder.join("notes.md").display().to_string();
+        let beside = glut::paths::text(&home.join("beside.md"));
+        let within = glut::paths::text(&folder.join("notes.md"));
         for (tool, target) in [
             ("bash", format!("{long} && git push --force origin main")),
             ("bash", format!("{long} && ls")),

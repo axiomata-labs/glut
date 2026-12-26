@@ -179,7 +179,7 @@ mod tests {
         std::fs::create_dir(dir.join("real")).unwrap();
         crate::own::link(dir.join("real"), dir.join("link")).unwrap();
         for by in ["real", "link"] {
-            let given = format!(r#"{{"path":"{}/{by}/a.txt"}}"#, dir.display());
+            let given = serde_json::json!({"path": dir.join(by).join("a.txt")}).to_string();
             assert_eq!(
                 arguments("read_file", &given, &dir.join("link")),
                 r#"{"path":"a.txt"}"#,

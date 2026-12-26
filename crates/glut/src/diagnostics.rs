@@ -25,7 +25,7 @@ use axiomata_files::lsp::framing;
 use axiomata_files::lsp::servers::{self, Overrides, Resolution};
 use serde_json::{Value, json};
 
-use crate::paths::Real as _;
+use crate::paths::{self, Real as _};
 
 /// The longest an edit waits for the server's verdict.
 const WAIT_LIMIT: Duration = Duration::from_secs(4);
@@ -81,16 +81,32 @@ const SAFE_PROGRAMS: [&str; 9] = [
     "marksman",
 ];
 
+/// What the file of a program ends in after its name: on Windows npm's servers are started by a `.cmd`.
+const PROGRAM_ENDS: &[&str] = if cfg!(windows) {
+    &[".exe", ".cmd"]
+} else {
+    &[""]
+};
+
+/// Whether the program at `path` is one of [`SAFE_PROGRAMS`], by its file's name.
+fn is_safe(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let mut names = PROGRAM_ENDS
+        .iter()
+        .flat_map(|end| SAFE_PROGRAMS.map(|safe| format!("{safe}{end}")));
+    names.any(|safe| paths::is_same_name(&safe, name))
+}
+
 /// Whether the command line `line` starts one of the language servers Glut knows, by its whole path, as Glut starts
 /// them: for the words of a card that asks about it.
 pub fn starts_server(line: &str) -> bool {
-    SAFE_PROGRAMS.iter().any(|name| {
-        line.match_indices(&format!("/{name}")).any(|(at, found)| {
-            let (program, rest) = line.split_at(at + found.len());
-            let program = Path::new(program);
-            // A path may hold spaces: what stands before the name is one only if the program is there.
-            (rest.is_empty() || rest.starts_with(' ')) && program.is_absolute() && program.is_file()
-        })
+    // A path may hold spaces: what stands before one is a program only if it is there.
+    let ends = line.match_indices(' ').map(|(at, _)| at);
+    ends.chain([line.len()]).any(|end| {
+        let program = Path::new(&line[..end]);
+        is_safe(program) && program.is_absolute() && program.is_file()
     })
 }
 
@@ -697,10 +713,7 @@ impl Diagnostics {
         else {
             return None;
         };
-        let name = program.file_name()?.to_str()?;
-        SAFE_PROGRAMS
-            .contains(&name)
-            .then_some((path, language, server, program, args))
+        is_safe(&program).then_some((path, language, server, program, args))
     }
 
     /// The server `rel` needs that the gate has not allowed yet — for it to judge first; `None` when there is none

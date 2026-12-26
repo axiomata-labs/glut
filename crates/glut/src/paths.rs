@@ -35,6 +35,13 @@ pub fn plain(path: PathBuf) -> PathBuf {
     path
 }
 
+/// The folder `root` gives out, in the form of [`Real::real`]: to be used in place of its own `path`, which comes as
+/// the system resolved it. Compared with that one, no path a link leads to would ever lie in the folder.
+#[expect(clippy::disallowed_methods, reason = "the one place it is asked")]
+pub fn folder(root: &axiomata_files::Root) -> PathBuf {
+    plain(root.path().to_path_buf())
+}
+
 /// `path` as text, `/` between its parts.
 pub fn text(path: &Path) -> String {
     slashed(&path.to_string_lossy()).into_owned()
@@ -144,6 +151,19 @@ fn without_prefix(path: &str) -> Option<&str> {
     };
     let kept = !below.is_empty() && below.split('\\').any(taken_otherwise);
     (has_drive(rest) && !kept).then_some(rest)
+}
+
+/// Paths for tests, which name places that need not be there.
+#[cfg(test)]
+pub(crate) mod testing {
+    /// `path`, a full one on Unix (`/a/b`), as a full one of this system: on Windows on its first drive.
+    pub(crate) fn full(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.to_owned()
+        }
+    }
 }
 
 #[cfg(test)]

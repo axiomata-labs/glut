@@ -124,8 +124,8 @@ mod tests {
             note(&found[0], &deeper, Some(&deeper.join("AGENTS.md"))),
             format!(
                 "{} has 9 KB, about 2304 tokens on every turn — /init in {} shortens it",
-                guide.display(),
-                dir.display()
+                glut::paths::text(&guide),
+                glut::paths::text(&dir)
             )
         );
         checked.insert(guide.display().to_string(), 9 * 1024);

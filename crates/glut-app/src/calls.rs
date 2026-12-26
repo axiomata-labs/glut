@@ -370,7 +370,7 @@ mod tests {
     fn only_gluts_own_start_of_a_language_server_counts_as_one() {
         let folder = std::env::temp_dir().join(format!("glut servers {}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let program = folder.join("taplo");
+        let program = folder.join(if cfg!(windows) { "taplo.exe" } else { "taplo" });
         std::fs::write(&program, "").unwrap();
         let line = format!("{} lsp stdio", program.display());
         let asks = request("bash", &line);

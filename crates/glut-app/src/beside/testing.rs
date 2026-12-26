@@ -137,6 +137,7 @@ pub fn leaves_running(command: &str) -> Value {
 /// Gives `parts` a shell of its own, without a sandbox: only for commands that write nothing.
 pub fn with_shell(parts: &mut Parts) {
     let options = ShellOptions {
+        #[cfg(unix)]
         shell: "/bin/sh".into(),
         profile: false,
         sandbox: None,

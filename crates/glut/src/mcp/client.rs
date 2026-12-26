@@ -1226,6 +1226,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::tools::shell::testing::{either, own_shell};
 
     /// The environment the mock server reads its mode from, and the file it writes its own process id to.
     const MOCK_MODE: &str = "AXH_MCP_MOCK";
@@ -1293,13 +1294,17 @@ mod tests {
     #[tokio::test]
     async fn a_line_over_the_limit_is_an_error_and_the_next_one_is_read_whole() {
         // A line of exactly the limit, one a byte over it, then an ordinary one.
-        let script = format!(
-            "head -c {max} /dev/zero | tr '\\0' x; echo; head -c {over} /dev/zero | tr '\\0' y; echo; echo ok",
-            max = MAX_ANSWER_BYTES,
-            over = MAX_ANSWER_BYTES + 1,
+        let (max, over) = (MAX_ANSWER_BYTES, MAX_ANSWER_BYTES + 1);
+        let script = either(
+            &format!(
+                "head -c {max} /dev/zero | tr '\\0' x; echo; head -c {over} /dev/zero | tr '\\0' y; echo; echo ok"
+            ),
+            &format!(
+                "[Console]::Write('x' * {max} + \"`n\" + 'y' * {over} + \"`n\" + 'ok' + \"`n\")"
+            ),
         );
         let config = ServerConfig::Stdio {
-            command: "/bin/sh".into(),
+            command: own_shell().into(),
             args: vec!["-c".into(), script],
             env: BTreeMap::new(),
         };

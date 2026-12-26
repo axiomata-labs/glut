@@ -1280,7 +1280,7 @@ mod tests {
         );
         assert!(words[4].glob && !words[4].expands);
         // What the text itself says they become.
-        assert!(words[5].text.ends_with("/y") && words[5].text.starts_with('/'));
+        assert!(words[5].text.ends_with("/y") && crate::paths::is_full(&words[5].text));
         assert_eq!(texts(&words[6..8]), ["c", "d"]);
     }
 

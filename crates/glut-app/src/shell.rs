@@ -140,6 +140,9 @@ async fn bounded(mut stream: impl AsyncRead + Unpin) -> (Vec<u8>, bool) {
 fn joined(out: &(Vec<u8>, bool), err: &(Vec<u8>, bool), ending: &str) -> String {
     let text = |(bytes, more): &(Vec<u8>, bool)| {
         let mut text = String::from_utf8_lossy(bytes).into_owned();
+        if cfg!(windows) {
+            text = text.replace("\r\n", "\n");
+        }
         if *more {
             text.push_str(&format!(
                 "\n… more than {} KB, the rest left out\n",
@@ -272,28 +275,40 @@ mod tests {
     #[tokio::test]
     async fn a_command_runs_in_the_folder_and_brings_its_output_and_errors() {
         let cwd = std::env::temp_dir();
-        let ran = run("echo out; echo err >&2", &cwd).await;
+        let says_wrong = |text: &str| match cfg!(windows) {
+            true => format!("[Console]::Error.WriteLine('{text}')"),
+            false => format!("echo {text} >&2"),
+        };
+        let ran = run(&format!("echo out; {}", says_wrong("err")), &cwd).await;
         assert!(ran.ok);
         assert_eq!(ran.output, "out\nerr\n");
         let failed = run("exit 3", &cwd).await;
         assert!(!failed.ok);
         assert!(failed.output.contains('3'), "{:?}", failed.output);
         assert!(for_the_model("exit 3", &failed).contains("(it failed)"));
-        let only_errors = run("echo bad >&2", &cwd).await;
+        let only_errors = run(&says_wrong("bad"), &cwd).await;
         assert_eq!(only_errors.output, "bad\n");
     }
 
     #[tokio::test]
     async fn a_command_without_end_is_cut_and_stopped_with_all_it_started() {
         let cwd = std::env::temp_dir();
-        let flood = run("yes | head -c 200000", &cwd).await;
+        let much = match cfg!(windows) {
+            true => "'y' * 200000",
+            false => "yes | head -c 200000",
+        };
+        let flood = run(much, &cwd).await;
         assert!(
             flood.output.len() < MAX_OUTPUT + 200,
             "{}",
             flood.output.len()
         );
         assert!(flood.output.contains("the rest left out"));
-        let slow = run_within("sleep 30 & sleep 30", &cwd, Duration::from_millis(300)).await;
+        let waits = match cfg!(windows) {
+            true => "ping -n 30 127.0.0.1",
+            false => "sleep 30 & sleep 30",
+        };
+        let slow = run_within(waits, &cwd, Duration::from_millis(300)).await;
         assert!(!slow.ok);
         assert!(slow.output.contains("stopped after"), "{:?}", slow.output);
     }
@@ -345,11 +360,21 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let mark = folder.join("late");
         let at = folder.clone();
-        let running =
-            tokio::spawn(async move { run("(sleep 1; touch late) & sleep 5", &at).await });
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let command = match cfg!(windows) {
+            // The first `ping` ends after two seconds.
+            true => {
+                "[IO.File]::WriteAllText(\"$PWD\\begun\", ''); \
+                 cmd /c 'ping -n 3 127.0.0.1 >nul & echo late >late'; sleep 5"
+            }
+            false => "touch begun; (sleep 1; touch late) & sleep 5",
+        };
+        let running = tokio::spawn(async move { run(command, &at).await });
+        while !folder.join("begun").exists() {
+            assert!(!running.is_finished());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         running.abort();
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
         let late = mark.exists();
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(!late, "what it started went on without it");

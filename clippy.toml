@@ -1,4 +1,5 @@
 disallowed-methods = [
     { path = "std::path::Path::canonicalize", reason = "a path has one form in Glut: `glut::paths::Real::real`" },
     { path = "std::fs::canonicalize", reason = "a path has one form in Glut: `glut::paths::Real::real`" },
+    { path = "axiomata_files::Root::path", reason = "a path has one form in Glut: `glut::paths::folder`" },
 ]

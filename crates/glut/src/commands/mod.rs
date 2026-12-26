@@ -14,6 +14,7 @@ use axiomata_files::{EntryKind, LinkPolicy, Root, list_dir, read_text};
 
 use crate::config::Effort;
 use crate::error::HarnessError;
+use crate::paths;
 use crate::permissions::settings::{self, SandboxSettings};
 use crate::permissions::{Gate, Rule};
 
@@ -263,14 +264,14 @@ impl Registry {
         files: &mut usize,
     ) -> Result<(), HarnessError> {
         let listing = list_dir(root, folder)
-            .map_err(|err| refuse(&root.path().join(folder), err.to_string()))?;
+            .map_err(|err| refuse(&paths::folder(root).join(folder), err.to_string()))?;
         for entry in listing.entries {
             let path = if folder.is_empty() {
                 entry.name.clone()
             } else {
                 format!("{folder}/{}", entry.name)
             };
-            let full = root.path().join(&path);
+            let full = paths::folder(root).join(&path);
             if entry.kind == EntryKind::Dir {
                 if segments.len() + 1 > MAX_DEPTH {
                     return Err(refuse(
@@ -731,7 +732,12 @@ mod tests {
             registry.expand("hello").is_none() && registry.expand("").is_none(),
             "text without a slash is no command at all"
         );
-        for path in ["/usr is full", "/app/data/in.csv holds the rows"] {
+        let there = if cfg!(windows) {
+            "/Windows is full"
+        } else {
+            "/usr is full"
+        };
+        for path in [there, "/app/data/in.csv holds the rows"] {
             assert!(registry.expand(path).is_none(), "{path}");
         }
         let unknown = problem(&registry, "/nope everything");

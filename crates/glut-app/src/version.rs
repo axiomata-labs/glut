@@ -406,6 +406,13 @@ mod tests {
     #[test]
     fn the_path_tells_the_update_command_or_every_one_is_shown() {
         let of = |path: &str| update_commands(Some(Path::new(path)));
+        if cfg!(windows) {
+            assert_eq!(
+                of(r"C:\Users\o\.cargo\bin\glut.exe"),
+                ["cargo install glut-tui"]
+            );
+            return;
+        }
         assert_eq!(
             of("/opt/homebrew/Cellar/glut/0.1.0/bin/glut"),
             ["brew upgrade glut"]

@@ -488,9 +488,13 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::create_dir_all(cwd.join("inner")).unwrap();
+        // An iCloud Drive folder holds documents, the rest of the Library what runs; so does the temporary one below
+        // what Windows' programs keep.
+        let notes = Path::new(HOME_DOCUMENTS[0]).join("iCloud~md~obsidian/Notes");
+        let notes = notes.to_str().unwrap();
         for dir in [
             "Library/LaunchAgents",
-            "Library/Mobile Documents/iCloud~md~obsidian/Notes",
+            notes,
             ".config/nvim",
             "Projects/app",
             "Vault/.glut",
@@ -501,16 +505,7 @@ mod tests {
         assert_eq!(folder.shown, "~/Vault");
         assert_eq!(folder.real, vault);
         assert_eq!(check("../Vault/", &cwd, &home, &[]).unwrap().real, vault);
-        // An iCloud Drive folder holds documents, the rest of the Library what runs.
-        assert!(
-            check(
-                "~/Library/Mobile Documents/iCloud~md~obsidian/Notes",
-                &cwd,
-                &home,
-                &[]
-            )
-            .is_ok()
-        );
+        assert!(check(&format!("~/{notes}"), &cwd, &home, &[]).is_ok());
         for refused in [
             "/",
             "~",

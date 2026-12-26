@@ -1520,6 +1520,7 @@ mod tests {
         assert_eq!(files[1].0, units.join("glut-schedule-tests.service"));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_users_units_lie_in_the_xdg_config_folder_or_beside_the_home() {
         let home = Path::new("/home/o");
@@ -1758,6 +1759,7 @@ mod tests {
         assert_eq!(every_shown(1500), "1d1h");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_plans_agent_runs_it_at_its_times_with_nothing_read_as_markup() {
         let home = PathBuf::from("/Users/o");

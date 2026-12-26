@@ -80,7 +80,7 @@ fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
 /// Taken as it is, as the file is opened: trimmed here once more, ` x/a` would be judged as `x/a` and written as
 /// itself.
 fn real_path(root: &Root, path: &str) -> String {
-    let full = root.path().join(path);
+    let full = paths::folder(root).join(path);
     let mut existing = full.as_path();
     while !existing.exists() {
         match existing.parent() {
@@ -88,11 +88,11 @@ fn real_path(root: &Root, path: &str) -> String {
             None => return path.to_owned(),
         }
     }
-    match existing
-        .real()
-        .ok()
-        .and_then(|real| real.strip_prefix(root.path()).ok().map(Path::to_path_buf))
-    {
+    match existing.real().ok().and_then(|real| {
+        real.strip_prefix(paths::folder(root))
+            .ok()
+            .map(Path::to_path_buf)
+    }) {
         Some(inside) => {
             let rest = full.strip_prefix(existing).unwrap_or(Path::new(""));
             // Joined with nothing a path ends in `/`: a folder's does, a rule `News/**` holds for a search of it — a
@@ -115,7 +115,7 @@ fn real_path(root: &Root, path: &str) -> String {
 /// Refuses to change a file with more than one name: through a hard link, a change here is also a change to a file
 /// elsewhere — perhaps in a protected folder — that no rule was asked about.
 fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
-    let full = root.path().join(path);
+    let full = paths::folder(root).join(path);
     let Some(meta) = std::fs::symlink_metadata(&full)
         .ok()
         .filter(|meta| meta.is_file())
@@ -137,7 +137,7 @@ fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
 /// open a protected folder under another name.
 fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
     guard(path, dirs, files)?;
-    let full = root.path().join(path);
+    let full = paths::folder(root).join(path);
     // The deepest part of the path that exists, resolved; what lies below it does not exist yet and cannot be a link.
     let mut existing = full.as_path();
     while !existing.exists() {
@@ -147,7 +147,7 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
         }
     }
     if let Ok(real) = existing.real()
-        && let Ok(inside) = real.strip_prefix(root.path())
+        && let Ok(inside) = real.strip_prefix(paths::folder(root))
     {
         let rest = full
             .strip_prefix(existing)
@@ -162,7 +162,8 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
 fn guard_change(root: &Root, path: &str) -> Result<(), String> {
     guard_resolved(root, path, &PROTECTED_DIRS, &PROTECTED_FILES)?;
     refuse_hard_links(root, path)?;
-    if crate::sandbox::scan::makes_git_run(root.path(), Path::new(&real_path(root, path))) {
+    if crate::sandbox::scan::makes_git_run(&paths::folder(root), Path::new(&real_path(root, path)))
+    {
         return Err(format!(
             "{path} would make its folder a git repository, or change what git runs in one: the run may not write it. \
              Take another name, or leave it to the user"
@@ -181,7 +182,7 @@ fn guard_change(root: &Root, path: &str) -> Result<(), String> {
 /// Why the write may not go there, for the owner to read.
 pub fn guard_owner_write(root: &Root, path: &str) -> Result<(), String> {
     guard_change(root, path)?;
-    let mut at = root.path().to_path_buf();
+    let mut at = paths::folder(root);
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     for (index, part) in parts.iter().enumerate() {
         at.push(part);
@@ -282,7 +283,7 @@ impl Places {
                 .map_err(|err| format!("{}: {err}", folder.shown))?;
             // The folder itself turned into a link since it was given (a command in a folder above it): the root
             // would lead wherever the link does.
-            if root.path() != folder.real {
+            if paths::folder(&root) != folder.real {
                 return Err(format!(
                     "{} is no longer the folder it was when it was given",
                     folder.shown
@@ -611,7 +612,7 @@ fn parse<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, String> {
 /// links, so it is never handed one the root did not judge.
 fn plain_path(root: &Root, path: &str) -> Option<std::path::PathBuf> {
     let target = root.resolve(path).ok()?;
-    let full = root.path().join(path);
+    let full = paths::folder(root).join(path);
     let plain = target == full && full.real().ok()? == full;
     let file = full.symlink_metadata().is_ok_and(|meta| meta.is_file());
     (plain && file).then_some(full)
@@ -2076,9 +2077,9 @@ mod tests {
             let (ok, text) = write(refused).await;
             assert!(!ok, "{refused}: {text}");
         }
-        assert!(
-            !dir.join(" ").exists() && !dir.join(" fx").exists() && !dir.join("fx/HEAD").exists()
-        );
+        // A name of a blank alone Windows takes for the folder itself.
+        assert!(cfg!(windows) || !dir.join(" ").exists());
+        assert!(!dir.join(" fx").exists() && !dir.join("fx/HEAD").exists());
         // A repository there is, under a name of its own, and through a link.
         std::fs::create_dir_all(dir.join("own/refs")).unwrap();
         crate::own::link(dir.join("own"), dir.join("link")).unwrap();

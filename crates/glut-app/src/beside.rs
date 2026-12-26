@@ -809,7 +809,7 @@ mod tests {
             let began = Instant::now();
             while !done(self) {
                 assert!(
-                    began.elapsed() < Duration::from_secs(10),
+                    began.elapsed() < Duration::from_secs(60),
                     "{:?}",
                     self.steps
                 );
@@ -840,7 +840,8 @@ mod tests {
             (0, leaves_running("sleep 0.2; exit 3")),
             (0, says("Started.")),
         ];
-        script.extend((0..20).flat_map(|_| [(0, leaves_running("true")), (0, says("Again."))]));
+        let nothing = if cfg!(windows) { "$null" } else { "true" };
+        script.extend((0..20).flat_map(|_| [(0, leaves_running(nothing)), (0, says("Again."))]));
         let script = HashMap::from([("go", script)]);
         let mut talk = Talk::with(script, testing::with_shell).await;
         talk.turn("go").await;
