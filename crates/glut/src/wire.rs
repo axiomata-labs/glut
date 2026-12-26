@@ -144,9 +144,6 @@ mod system {
     const PIPES: &str = r"\\.\pipe\glut-";
     /// The longest name read from a line's file.
     const MOST_NAME: u64 = 256;
-    /// The user this runs as may do anything with the pipe, nobody else and no other machine may do anything.
-    /// A program of theirs that runs with less trust than usual, as a browser's pages do, neither reads nor writes it.
-    const OURS_ALONE: &str = "O:{user}D:P(A;;GA;;;{user})S:(ML;;NWNR;;;ME)";
     /// What a pipe keeps of one side's words until the other reads them.
     const KEPT: u32 = 128 * 1024;
     /// How long one waits before asking again where every end was taken for a moment.
@@ -173,7 +170,7 @@ mod system {
     }
 
     fn end(name: &str, first: bool) -> io::Result<NamedPipeServer> {
-        let rights = win::Rights::of(OURS_ALONE)?;
+        let rights = win::Rights::of(win::OURS_ALONE)?;
         let mut attributes = rights.attributes();
         // SAFETY: the attributes and the rights they point to live through the call.
         unsafe {

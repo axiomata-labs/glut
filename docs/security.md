@@ -596,7 +596,9 @@ Glut's fixed interface text, and a command the model runs is held by the sandbox
 
 **Language servers.** After an edit Glut asks only language servers on a fixed list that must not run the project's
 code, in the sandbox. A server that does run project code (a build script, a plugin) would be a gap; every new
-server needs an audit.
+server needs an audit. Where the first server on your `PATH` is one the project brings (an activated `.venv`), that one
+starts. Whatever it is, it only reads your project: it writes the temporary folder and the package caches, and nothing
+in your folders but what you opened yourself (`sandbox.allowWrite`).
 
 **Glut's own programs are not ones a command made.** Glut starts `git`, your editor and what opens a link outside the
 sandbox, and reads your shell's start-up files there once per session. For these it takes no program from a folder of

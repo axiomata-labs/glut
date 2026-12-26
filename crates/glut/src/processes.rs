@@ -133,7 +133,7 @@ mod system {
         }
     }
 
-    /// The event a program that waits to be asked to end is told by, made with rights for the user alone.
+    /// The event a program that waits to be asked to end is told by, made for the user alone.
     fn word_to(id: u32) -> Vec<u16> {
         win::wide(OsStr::new(&format!("Local\\glut-end-{id}")))
     }
@@ -141,7 +141,7 @@ mod system {
     pub(super) async fn asked_to_end() {
         let (tell, told) = tokio::sync::oneshot::channel();
         // Made before anything is waited for: whoever asks from now on is heard.
-        if let Ok(event) = Rights::of("D:P(A;;GA;;;{user})").and_then(|rights| {
+        if let Ok(event) = Rights::of(win::OURS_ALONE).and_then(|rights| {
             let (name, attributes) = (word_to(std::process::id()), rights.attributes());
             // SAFETY: the rights and the name live through the call.
             let made = unsafe { CreateEventW(&raw const attributes, 1, 0, name.as_ptr()) };
@@ -182,7 +182,11 @@ mod system {
         // SAFETY: the name ends with a zero and outlives the call.
         let event =
             unsafe { OpenEventW(EVENT_MODIFY_STATE | READ_CONTROL, 0, word_to(id).as_ptr()) };
-        let ours = |event: &OwnedHandle| win::is_ours(event.as_raw_handle(), SE_KERNEL_OBJECT);
+        // A command in the sandbox may have made one of this name, for the program to go on unasked.
+        let ours = |event: &OwnedHandle| {
+            let event = event.as_raw_handle();
+            win::is_ours(event, SE_KERNEL_OBJECT) && win::is_trusted(event, SE_KERNEL_OBJECT)
+        };
         if let Some(event) = win::owned(event).ok().filter(ours) {
             // SAFETY: the handle is open and may set the event.
             return match unsafe { SetEvent(event.as_raw_handle()) } {
@@ -292,6 +296,27 @@ mod tests {
         assert!(tokio::time::timeout(soon, &mut waits).await.is_err());
         ask_to_end(std::process::id()).unwrap();
         waits.await;
+    }
+
+    /// One of the name that anybody could have made, as a command in the sandbox may: the program is ended all the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_word_nobody_of_ours_waits_for_ends_no_less() {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        let mut command = std::process::Command::new("ping");
+        command.args(["-n", "60", "127.0.0.1"]);
+        let mut child = command.stdout(std::process::Stdio::null()).spawn().unwrap();
+        let name = format!("Local\\glut-end-{}", child.id());
+        let name = crate::win::wide(std::ffi::OsStr::new(&name));
+        // SAFETY: the name ends with a zero and lives through the call.
+        let made = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+        let made = crate::win::owned(made).unwrap();
+        ask_to_end(child.id()).unwrap();
+        assert!(!child.wait().unwrap().success());
+        // SAFETY: the handle is open.
+        let set = unsafe { WaitForSingleObject(made.as_raw_handle(), 0) } == 0;
+        assert!(!set, "that one was told instead");
     }
 
     #[cfg(windows)]

@@ -66,9 +66,10 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// The programs asked after an edit, by file name — never by the table's server id, which also stands for fallbacks
 /// (`pylsp` for "pyright", with plugins that run the project's config). A language server reads files the agent wrote
 /// and may run programs because of them (rust-analyzer: `cargo metadata`, which obeys the project's
-/// `.cargo/config.toml`; pyright: the interpreter a project's config names). So a server starts only where the run's
-/// gate would allow its command line, and only in the run's sandbox — writes inside the folder, no network — as a
-/// command of the run would ([`Diagnostics::launch`], `run.rs` `diagnostics_after`).
+/// `.cargo/config.toml`; pyright: the interpreter a project's config names), or be the project's itself (a virtual
+/// environment first on the `PATH`). So a server starts only where the run's gate would allow its command line, and
+/// only in the run's sandbox, where it changes nothing in the folder ([`Server::start`], [`Diagnostics::launch`],
+/// `run.rs` `diagnostics_after`).
 const SAFE_PROGRAMS: [&str; 9] = [
     "rust-analyzer",
     "pyright-langserver",
@@ -232,9 +233,12 @@ impl Server {
         root: &Path,
         policy: &crate::sandbox::Policy,
     ) -> Result<Self, String> {
-        // In the run's sandbox, as a command of the run; with a cleared environment. The `.env` files are covered as
-        // they stand when it starts (T59: Linux covers only what is there).
-        let found = crate::sandbox::scan::search(root, &policy.beside, &policy.git_dirs);
+        // In the run's sandbox, with a cleared environment. The `.env` files are covered as they stand when it starts
+        // (T59: Linux covers only what is there). It only reads: no watch stands over a program that runs for a whole
+        // session, so a `.git` or `.vscode` it made would be taken for the owner's (security audit 2026-12-26).
+        let mut found = crate::sandbox::scan::search(root, &policy.beside, &policy.git_dirs);
+        found.built.clear();
+        let policy = policy.clone().reading();
         let mut command = policy.command(program, root, &found, None)?;
         command.args(args);
         crate::ambient::clear(&mut command);
@@ -443,7 +447,10 @@ impl Server {
             .collect();
         for (uri, before) in open {
             let Some(path) = path_of(&uri) else { continue };
-            let now = read_capped(&path).unwrap_or_default();
+            // A link in its place by now may lead to what no command reads, and the server would be told it.
+            let still = path.real().is_ok_and(|real| uri_of(&real) == uri);
+            let now = still.then(|| read_capped(&path).ok()).flatten();
+            let now = now.unwrap_or_default();
             if now != before {
                 let language = language_of(&path).unwrap_or("plaintext");
                 self.sync(&path, language, &now)?;
@@ -1040,6 +1047,58 @@ mod tests {
         assert!(said.contains("rust-analyzer does not start: "), "{said}");
         assert!(said.contains("rust-toolchain.toml"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What starts by a server's name may be the project's own program, and no watch stands over it: it leaves nothing
+    /// there that a later command, or a tool of the owner's, would take for theirs.
+    #[test]
+    fn a_server_changes_nothing_in_the_project() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("glut-server-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        let root = dir.real().unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        // Outside of the project it says that it ran.
+        let ran = std::env::temp_dir().join(format!("glut-server-ran-{}", std::process::id()));
+        crate::own::goes_with_the_test(&ran);
+        let _ = std::fs::remove_file(&ran);
+        let (name, script) = if cfg!(windows) {
+            let ran = ran.display();
+            let script = format!(
+                "@echo x> made\r\n@mkdir sub\\.git\r\n@mkdir target\\new\r\n@echo x> \"{ran}\"\r\n"
+            );
+            ("taplo.cmd", script)
+        } else {
+            let ran = ran.display();
+            let script = format!(
+                "#!/bin/sh\ntouch made\nmkdir -p sub/.git\nmkdir target/new\ntouch '{ran}'\n"
+            );
+            ("taplo", script)
+        };
+        let program = root.join("bin").join(name);
+        std::fs::write(&program, script).unwrap();
+        #[cfg(unix)]
+        {
+            let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&program, runs).unwrap();
+        }
+        let policy = crate::sandbox::Policy::new(&root, &root.join("home"), &[], &[]);
+        let mut servers = Diagnostics::new(&root, policy);
+        servers.search = vec![root.join("bin")];
+        servers.allow("taplo");
+        let said = servers.ask("Cargo.toml", "textDocument/hover", |_, _| Ok(Value::Null));
+        let said = said.expect_err("it is no server");
+        assert!(ran.exists(), "it did not run: {said}");
+        for made in ["made", "sub", "target/new"] {
+            assert!(!root.join(made).exists(), "{made}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&ran);
     }
 
     /// Live against rust-analyzer when it is installed (T62): a definition, the uses, a hover and a rename's edits,

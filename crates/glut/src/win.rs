@@ -236,6 +236,10 @@ pub(crate) fn is_trusted(handle: HANDLE, kind: SE_OBJECT_TYPE) -> bool {
     }
 }
 
+/// The user this runs as may do anything with what is made, nobody else may do anything. A program of theirs that runs
+/// with less trust than usual, as a browser's pages do, neither reads nor writes it ([`is_trusted`]).
+pub(crate) const OURS_ALONE: &str = "O:{user}D:P(A;;GA;;;{user})S:(ML;;NWNR;;;ME)";
+
 /// Who may use something that is made.
 pub(crate) struct Rights(Local);
 

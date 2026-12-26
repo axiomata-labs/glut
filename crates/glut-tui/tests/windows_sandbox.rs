@@ -16,6 +16,7 @@ use glut::sandbox::Policy;
 use glut::sandbox::scan::{Found, Watch, search};
 use glut::tools::Toolbox;
 use glut::tools::shell::{ShellOptions, shell_tools};
+use glut::wire::{Line, Listener};
 
 /// Whether the sandbox is here. Where it is meant to be (`GLUT_EXPECT_SANDBOX`, set for Windows 11 on GitHub), its
 /// absence is a failure; a Windows Server and an older Windows have none.
@@ -119,7 +120,7 @@ impl Place {
 
     /// The command running `script` with Windows' own PowerShell in the sandbox of `policy`, and what was found before.
     fn command(&self, policy: &Policy, script: &str) -> (Command, Found) {
-        let shell = glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
+        let shell = powershell();
         let found = search(&policy.root, &policy.beside, &policy.git_dirs);
         let mut command = policy.command(&shell, &self.root, &found, None).unwrap();
         command
@@ -169,6 +170,11 @@ impl Drop for Place {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.top);
     }
+}
+
+/// Windows' own PowerShell.
+fn powershell() -> PathBuf {
+    glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe")
 }
 
 /// `tries`, each of which says `<its number> refused`, and why, or `<its number> went`.
@@ -595,6 +601,89 @@ fn nothing_that_runs_already_works_for_a_command() {
     other.wait().unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert!(!came.exists());
+}
+
+/// Glut's windows talk over pipes, and a run is asked to end by an event: a command gets on neither.
+#[test]
+fn no_command_gets_on_gluts_own_lines() {
+    let Some(place) = Place::new("lines") else {
+        return;
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _within = runtime.enter();
+    let line = place.home.join("one.sock");
+    let mut listener = Listener::bind(&line).unwrap();
+    let pipe = std::fs::read_to_string(&line).unwrap();
+    let pipe = pipe.strip_prefix(r"\\.\pipe\").unwrap();
+    let comes = runtime.spawn(async move { listener.accept().await.map(|_| listener) });
+    let ends = runtime.spawn(glut::processes::asked_to_end());
+    std::thread::sleep(Duration::from_millis(300));
+    let joins = |way: &str| {
+        format!(
+            "$p = [IO.Pipes.NamedPipeClientStream]::new('.', '{pipe}', '{way}'); $p.Connect(3000)"
+        )
+    };
+    let event = format!("Local\\glut-end-{}", std::process::id());
+    let ends_it = format!("[Threading.EventWaitHandle]::OpenExisting('{event}').Set()");
+    let (both, reads) = (joins("InOut"), joins("In"));
+    let tries = [&both[..], &reads, &ends_it];
+    place.none_goes(&tries);
+    assert!(!comes.is_finished(), "a command got on the line");
+    assert!(!ends.is_finished(), "a command ended this program");
+    // The same words from outside do what they say.
+    let mut outside = Command::new(powershell());
+    let ran = outside.args(["-NoProfile", "-Command", &each(&tries)]);
+    let said = text(&ran.output().unwrap().stdout);
+    assert_eq!(others(&said, &tries, "went"), [""; 0], "{said}");
+    runtime.block_on(comes).unwrap().unwrap();
+    runtime.block_on(ends).unwrap();
+}
+
+/// Names are there for everyone to take: what a command makes under one of Glut's is not taken for Glut's.
+#[test]
+fn what_a_command_makes_is_not_taken_for_gluts() {
+    let Some(place) = Place::new("names") else {
+        return;
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut other = Command::new("ping")
+        .args(["-n", "300", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pipe = format!("glut-tried-{}", std::process::id());
+    let script = format!(
+        "$said = foreach ($make in {{ $global:e = [Threading.EventWaitHandle]::new($false, 'ManualReset', \
+         'Local\\glut-end-{}') }}, {{ $global:p = [IO.Pipes.NamedPipeServerStream]::new('{pipe}') }}) {{ \
+         try {{ . $make; 'made' }} catch {{ \"refused: $_\" }} }}; \
+         Set-Content said.new $said; Move-Item said.new said.txt; \
+         for ($n = 0; $n -lt 300 -and -not (Test-Path go.txt); $n++) {{ Start-Sleep -Milliseconds 100 }}",
+        other.id()
+    );
+    let mut command = place.command(&place.policy(), &script).0;
+    let mut runs = command.stdout(Stdio::null()).spawn().unwrap();
+    let told = place.root.join("said.txt");
+    let began = Instant::now();
+    while !told.exists() {
+        assert!(began.elapsed() < Duration::from_secs(60), "it said nothing");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!(
+        "the event and the pipe: {}",
+        place.holds("project/said.txt")
+    );
+    let line = place.home.join("tried.sock");
+    std::fs::write(&line, format!(r"\\.\pipe\{pipe}")).unwrap();
+    let taken = runtime.block_on(async { Line::to(&line).await.is_ok_and(|line| line.is_ours()) });
+    let asked = glut::processes::ask_to_end(other.id());
+    std::thread::sleep(Duration::from_secs(1));
+    let ended = other.try_wait().unwrap().is_some();
+    std::fs::write(place.root.join("go.txt"), "").unwrap();
+    let _ = other.kill();
+    other.wait().unwrap();
+    runs.wait().unwrap();
+    assert!(!taken, "the command's pipe was taken for Glut's");
+    assert!(ended, "it was not ended: {asked:?}");
 }
 
 /// What is still running when a command ends never runs without its walls, not for a moment.

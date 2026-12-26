@@ -242,6 +242,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **A path stuck to an option is a path too**: `rg -f/etc/x` or `git diff -O../x` counted as a read in the project
   folder, and `grep -f.env x` got past a `Read(.env)` rule. Now they are asked about, or refused, as
   `--file=/etc/x` was.
+- **A language server changes nothing in your project.** It runs for a whole session, and nobody looked at what it left
+  there: on Linux, one that a project brings along itself (`.venv/bin`) could have made a repository whose settings your
+  own git runs. It never had to write: now it only reads.
 - **rust-analyzer starts from no toolchain a project brings along.** Under rustup, a `rust-toolchain.toml` that names a
   folder decides which program runs in its place: Glut reads the file first, does not start the server then, and says
   so where the model asks it.
