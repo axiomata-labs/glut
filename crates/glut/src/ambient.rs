@@ -75,18 +75,23 @@ fn find_on(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     program_in(&folders, name, ends)
 }
 
+/// What the file of the program the owner calls `name` may be called here, in the order the system looks for them.
+pub(crate) fn files_of(name: &str) -> Vec<String> {
+    files_ending(name, if cfg!(windows) { &PROGRAM_ENDS } else { &[] })
+}
+
+fn files_ending(name: &str, ends: &[&str]) -> Vec<String> {
+    let lower = name.to_ascii_lowercase();
+    if ends.is_empty() || ends.iter().any(|end| lower.ends_with(end)) {
+        return vec![name.to_owned()];
+    }
+    ends.iter().map(|end| format!("{name}{end}")).collect()
+}
+
 /// The first program called `name` in `folders`, its file ending in one of `ends` where there are any. No folder is
 /// looked at that hangs on the one Glut runs in, or lies on another machine.
 fn program_in(folders: &[PathBuf], name: &str, ends: &[&str]) -> Option<PathBuf> {
-    let has_end = |name: &str| {
-        let name = name.to_ascii_lowercase();
-        ends.iter().any(|end| name.ends_with(end))
-    };
-    let names: Vec<String> = if ends.is_empty() || has_end(name) {
-        vec![name.to_owned()]
-    } else {
-        ends.iter().map(|end| format!("{name}{end}")).collect()
-    };
+    let names = files_ending(name, ends);
     let named_by_path = Path::new(name).components().count() > 1;
     let here = [PathBuf::new()];
     let folders = if named_by_path { &here } else { folders };

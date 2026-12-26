@@ -826,8 +826,9 @@ fn names_a_machine(path: &Path) -> bool {
             .is_ok_and(|named| paths::is_elsewhere(&named.to_string_lossy(), path))
 }
 
-/// Whether `name` is one of the `.env` files.
-pub(super) fn is_env(name: &str) -> bool {
+/// Whether `name` is one of the `.env` files, in any case.
+pub fn is_env(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
     name == ".env"
         || name.starts_with(".env.")
         || (name.ends_with(".env") && name.len() > ".env".len())

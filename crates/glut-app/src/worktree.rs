@@ -370,7 +370,7 @@ fn git_alone_text(pin: &Pin, args: &[&str]) -> Result<String, String> {
 
 /// Git's command on the pinned folders, and how long it may take.
 fn pinned(pin: &Pin, args: &[&str]) -> (Command, Duration) {
-    let mut command = Command::new("git");
+    let mut command = glut::programs::own("git", pin.work_tree);
     command.current_dir(pin.work_tree);
     scrub(&mut command);
     command
@@ -400,7 +400,7 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// [`git_in`]'s command.
 fn unpinned(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = glut::programs::own("git", dir);
     command.current_dir(dir);
     scrub(&mut command);
     command.args(args);
@@ -930,7 +930,8 @@ pub fn add(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, String> {
     // Without it the folder's name says the branch, as it did before.
     let _ = std::fs::write(git_dir.join(MADE_ON), branch);
     Ok(Tree {
-        place,
+        // The owner's `~/.glut` may be a link of theirs: a session begins where it really lies.
+        place: place.opened().unwrap_or(place),
         branch: branch.to_owned(),
         git_dir,
         repo: repo.clone(),
@@ -967,7 +968,7 @@ pub fn clone_for_arena(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, S
     let into = git(&repo.pin(), &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
     let head = git(&repo.pin(), &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let outside = |args: &[&std::ffi::OsStr]| {
-        let mut command = Command::new("git");
+        let mut command = glut::programs::own("git", &repo.top);
         command.current_dir(&dir);
         scrub(&mut command);
         command
@@ -1976,12 +1977,7 @@ fn left_out(
 
 /// Whether `name` is one of the `.env` files the sandbox keeps from every command (`sandbox::scan`'s list).
 fn secret_name(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name == ".env"
-        || name.starts_with(".env.")
-        || (name.ends_with(".env") && name.len() > ".env".len())
-        || name == ".envrc"
-        || name.starts_with(".envrc.")
+    glut::sandbox::scan::is_env(name)
 }
 
 /// Whether `name` looks like a key or a credential file, which an arena's models, with the network open, never get.
@@ -2554,7 +2550,7 @@ pub fn check_copy(
     copy_files(&task.join("start"), place)?;
     let ends = line_ends(&tree.repo.pin());
     let scratch = |args: &[&str], input: Option<Vec<u8>>| {
-        let mut command = Command::new("git");
+        let mut command = glut::programs::own("git", place);
         command.current_dir(place);
         scrub(&mut command);
         command
@@ -3403,7 +3399,9 @@ mod tests {
         std::fs::write(tree.place.join(".gitattributes"), "* filter=x\n").unwrap();
         std::fs::write(tree.place.join("b.txt"), "b\n").unwrap();
         let staged = |(mut command, limit): (Command, Duration)| {
-            command.env("HOME", &owner).env_remove("XDG_CONFIG_HOME");
+            command
+                .env(glut::ambient::HOME, &owner)
+                .env_remove("XDG_CONFIG_HOME");
             run_bytes(command, limit, None).unwrap();
         };
         staged(alone(&tree.pin(), &["add", "--all"]));
@@ -3581,7 +3579,9 @@ mod tests {
         let repo = pinned(&top);
         assert_eq!(proposed_branch(&repo, 2), "glut/pane-2");
         let tree = add(&home, &repo, "glut/pane-2").unwrap();
-        assert!(tree.place.starts_with(home.join(DIR)) && tree.place.join("a.txt").exists());
+        // Where it really lies: a session begins in no folder a link leads to.
+        let dir = home.join(DIR).real().unwrap();
+        assert!(tree.place.starts_with(dir) && tree.place.join("a.txt").exists());
         assert_eq!(tree.into.as_deref(), Some("main"));
         assert_eq!(
             proposed_branch(&repo, 2),

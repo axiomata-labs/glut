@@ -284,20 +284,32 @@ impl Stdio {
     ///
     /// # Errors
     ///
-    /// [`HarnessError::Mcp`] when the config is not a stdio one or the process cannot be started.
+    /// [`HarnessError::Mcp`] when the config is not a stdio one, the process cannot be started, or its program is one a
+    /// command could have put there.
     pub fn spawn(server: &str, config: &ServerConfig) -> Result<Self, HarnessError> {
         let ServerConfig::Stdio { command, args, env } = config else {
             return Err(mcp_err(server, "not a stdio server"));
         };
-        let env = server_env(env);
-        // One of its own says where the program lies.
-        let path = env.iter().rfind(|(key, _)| crate::ambient::is(key, "PATH"));
-        let path = path.map(|(_, path)| path.as_os_str());
-        let mut program = Command::new(crate::ambient::program_on(command, path));
+        let vars = server_env(env);
+        let is_path = |key: &std::ffi::OsStr| crate::ambient::is(key, "PATH");
+        let path = vars.iter().rfind(|(key, _)| is_path(key));
+        let path = path.map(|(_, path)| path.clone()).unwrap_or_default();
+        // A `PATH` of its own in its entry is the owner's word on where its programs lie.
+        let found = if env.keys().any(|key| is_path(key.as_ref())) {
+            None
+        } else {
+            crate::programs::server(command, &path, &crate::programs::here())
+                .map_err(|why| mcp_err(server, why))?
+        };
+        let mut program = match &found {
+            Some(found) => Command::new(&found.program),
+            None => Command::new(crate::ambient::program_on(command, Some(&path))),
+        };
         program
             .args(args)
             .env_clear()
-            .envs(env)
+            .envs(vars)
+            .envs(found.map(|found| ("PATH", found.path)))
             .stdin(Piped::piped())
             .stdout(Piped::piped())
             .stderr(Piped::null())

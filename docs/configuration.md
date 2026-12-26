@@ -217,7 +217,7 @@ takes one back. `/rule` keeps an instruction for the model for the session; it i
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | boolean | `true` | Run commands in the OS sandbox (Seatbelt on macOS, bubblewrap on Linux) |
-| `allowWrite` | array of paths | `[]` | Extra places a command may write |
+| `allowWrite` | array of paths | `[]` | Extra places a command may write; a path through a link of yours opens nothing, name the folder it leads to |
 | `denyRead` | array of paths | `[]` | Extra places no command may read |
 | `allowLocalBinding` | boolean | `false` | Commands may listen on and connect to anything on localhost |
 
@@ -461,7 +461,8 @@ project's stdio server may not set variables that decide which code a program lo
 speaks OAuth, else with a token typed without echo. `glut mcp logout` revokes and forgets it. Tokens go to the secret
 store, never into the file.
 
-`glut mcp add <name> <url>` or `glut mcp add <name> -- <command> [args…]` adds a server to `~/.glut/mcp.json`;
+`glut mcp add <name> <url>` or `glut mcp add <name> -- <command> [args…]` adds a server to `~/.glut/mcp.json` (a
+program of the project's own, in a `.venv` say, by its full path);
 `glut mcp remove <name>` removes and signs it out; `glut mcp list` shows all servers and how each is signed in.
 `--mcp-config <file>` (on `glut` and `glut run`) adds servers from another file in the same shape;
 `--strict-mcp-config` uses that file alone.

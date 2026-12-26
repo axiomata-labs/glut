@@ -1191,15 +1191,17 @@ fn lock(git_dir: &Path) -> Result<File, String> {
 
 /// Makes the shadow store: a bare repository, used with a work tree only after (`git init` takes no `--work-tree`).
 fn init(git_dir: &Path) -> Result<(), String> {
-    let mut command = isolated(Command::new("git"));
+    let mut command = isolated(git_dir);
     command.args(["init", "--quiet", "--bare"]).arg(git_dir);
     run_limited(command, "init").map(drop)
 }
 
-/// `command` with a cleared environment — where programs and the user's folders are, and nothing that points git at the
-/// owner's config.
-fn isolated(mut command: Command) -> Command {
+/// Git for work in `folder`, never one a command put there, with a cleared environment — where programs and the user's
+/// folders are, and nothing that points it at the owner's config.
+fn isolated(folder: &Path) -> Command {
+    let mut command = crate::programs::own("git", folder);
     crate::ambient::clear(&mut command);
+    command.env("PATH", crate::programs::path(folder));
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", crate::own::nowhere())
@@ -1270,7 +1272,7 @@ const NO_INDEX: [&str; 2] = ["not a git repository", "must be run in a work tree
 /// started: so whose the folder is matters nothing here, as it need not to the owner's git (`safe.directory`).
 fn beside_the_store(folder: &Path, args: &[&str]) -> Command {
     let nowhere = crate::own::nowhere();
-    let mut command = isolated(Command::new("git"));
+    let mut command = isolated(folder);
     command
         .arg("-C")
         .arg(folder)
@@ -1310,7 +1312,7 @@ fn git_with_index(
 /// Git on the shadow store, cut off from the owner's own setup; with `index`, the run's own index file.
 fn git_command(git_dir: &Path, work_tree: &Path, index: Option<&Path>, args: &[&str]) -> Command {
     let nowhere = crate::own::nowhere();
-    let mut command = isolated(Command::new("git"));
+    let mut command = isolated(work_tree);
     // From its top: standing in a folder below, where Glut may have been started, git lists and restores only that.
     if work_tree.is_dir() {
         command.arg("-C").arg(work_tree);

@@ -14,7 +14,7 @@ use windows_sys::Win32::System::LibraryLoader::{
 use windows_sys::Win32::System::WindowsProgramming::IsApiSetImplemented;
 use windows_sys::core::{HRESULT, w};
 
-use super::places::Places;
+use super::lists::Places;
 use super::spec;
 
 /// What the calls lie in is there where Windows says it has this set of them.

@@ -45,7 +45,7 @@ $image.Save($png, [Drawing.Imaging.ImageFormat]::Png)
 #[cfg(not(windows))]
 pub fn from_clipboard() -> Result<Vec<u8>, String> {
     if cfg!(target_os = "macos") {
-        let out = Command::new("osascript")
+        let out = Command::new("/usr/bin/osascript")
             .args(["-e", "the clipboard as «class PNGf»"])
             .stdin(Stdio::null())
             .output()
@@ -64,7 +64,7 @@ pub fn from_clipboard() -> Result<Vec<u8>, String> {
             &["-selection", "clipboard", "-t", "image/png", "-o"],
         )
     };
-    let out = Command::new(program)
+    let out = glut::programs::own(program, &glut::programs::here())
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())

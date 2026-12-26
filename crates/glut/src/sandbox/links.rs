@@ -97,14 +97,21 @@ impl Link {
     }
 }
 
-/// The parts of `path` as they are gone through: its names and each `..`.
+/// Where each link lies that `path` (absolute) goes through, itself included.
+pub(crate) fn on_the_way(path: &Path) -> Vec<PathBuf> {
+    let link = Link::at(path, false);
+    let hops = link.into_iter().flat_map(|link| link.hops);
+    hops.map(|hop| hop.path).collect()
+}
+
 /// What a full path begins at: `/`, on Windows a drive's top or a share.
-fn top_of(path: &Path) -> PathBuf {
+pub(super) fn top_of(path: &Path) -> PathBuf {
     path.components()
         .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
         .collect()
 }
 
+/// The parts of `path` as they are gone through: its names and each `..`.
 fn parts(path: &Path) -> VecDeque<OsString> {
     path.components()
         .filter(|part| matches!(part, Component::Normal(_) | Component::ParentDir))

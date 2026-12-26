@@ -207,7 +207,7 @@ pub fn prepare(home: &Path, set: &str, task: &Task) -> Result<PathBuf, String> {
 /// Git in `dir` with nothing of the owner's around it: no global or system config, no attributes or ignore file, no
 /// hooks, no signing, an identity of its own, no `GIT_*` from the environment.
 fn git_alone(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let mut command = std::process::Command::new("git");
+    let mut command = glut::programs::own("git", dir);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             command.env_remove(&name);

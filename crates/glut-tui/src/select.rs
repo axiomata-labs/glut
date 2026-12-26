@@ -198,7 +198,7 @@ pub(crate) fn to_system(text: &str) -> std::io::Result<()> {
     if cfg!(test) {
         return Ok(());
     }
-    let mut child = Command::new("pbcopy")
+    let mut child = Command::new("/usr/bin/pbcopy")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

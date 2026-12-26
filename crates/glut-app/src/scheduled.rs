@@ -204,7 +204,9 @@ fn plan_places(plan: &Plan, home: &Path, deny_read: &[PathBuf]) -> Vec<PathBuf> 
         .chain(
             plan.folders
                 .iter()
-                .filter_map(|typed| glut::folders::check(typed, &plan.folder, home, deny_read).ok())
+                .filter_map(|kept| {
+                    glut::folders::check_kept(kept, &plan.folder, home, deny_read).ok()
+                })
                 .map(|folder| folder.real().to_path_buf()),
         )
         .collect()
@@ -296,15 +298,33 @@ pub fn keep(
     if !plan.folder.is_dir() {
         return Err(tr!(schedule_folder_gone, folder = plan.folder.display()));
     }
+    let (mut schedules, _changing) = Schedules::to_change(home)?;
+    let kept = schedules.get(&plan.name).cloned();
+    let had = |folder: &str| {
+        let kept = kept.as_ref();
+        kept.is_some_and(|kept| kept.folders.iter().any(|one| one == folder))
+    };
+    // What a change leaves as it was is still that folder: whoever changes the budget opens no other one by it.
+    if kept.as_ref().is_some_and(|kept| kept.folder == plan.folder) {
+        glut::folders::still(&plan.folder).map_err(|reason| crate::reasons::told(&reason))?;
+    }
     plan.folder = glut::folders::check_working(&plan.folder, home, &[])
         .map_err(|reason| crate::reasons::told(&reason))?;
     // Checked again at every run, against the sandbox's own list: here so a plan never made is said at once.
-    for typed in &plan.folders {
-        glut::folders::check(typed, &plan.folder, home, &[])
+    for typed in &mut plan.folders {
+        let check = if had(typed) {
+            glut::folders::check_kept
+        } else {
+            glut::folders::check
+        };
+        let checked = check(typed, &plan.folder, home, &[])
             .map_err(|reason| format!("{typed}: {}", crate::reasons::told(&reason)))?;
+        // Where it leads as the owner names it: a link that leads elsewhere by a run is not followed.
+        *typed = checked.shown().to_owned();
     }
-    let (mut schedules, _changing) = Schedules::to_change(home)?;
-    let kept = schedules.get(&plan.name).cloned();
+    // One given again, written another way, would stand beside itself, which no run starts with.
+    let mut met = std::collections::HashSet::new();
+    plan.folders.retain(|folder| met.insert(folder.clone()));
     let mut beside = false;
     match (making, &kept) {
         (Making::New, Some(_)) => return Err(tr!(schedule_name_taken, name = plan.name)),
@@ -1210,6 +1230,9 @@ fn launch_of(plan: &Plan, folder: PathBuf) -> Launch {
 
 /// The plan's one turn, and how it went.
 async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
+    if let Err(reason) = glut::folders::still(&plan.folder) {
+        return Attempt::ended(Outcome::Unstarted, crate::reasons::told(&reason));
+    }
     let Some(folder) = plan.folder.opened().ok().filter(|folder| folder.is_dir()) else {
         return Attempt::ended(
             Outcome::Unstarted,
@@ -1260,8 +1283,9 @@ async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
             tr!(schedule_auto_unsandboxed).to_owned(),
         );
     }
-    for typed in &plan.folders {
-        let added = glut::folders::check(typed, &folder, home, &deny_read).and_then(|checked| {
+    for kept in &plan.folders {
+        let checked = glut::folders::check_kept(kept, &folder, home, &deny_read);
+        let added = checked.and_then(|checked| {
             parts
                 .tools
                 .folders()
@@ -2202,6 +2226,64 @@ mod tests {
             ("push", plan.allow)
         );
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A command of another session's moved a plan's folder away and put a link there: the plan, with nobody at it,
+    /// would write what the link names.
+    #[tokio::test]
+    async fn a_plan_whose_folder_became_a_link_does_not_start() {
+        let home = home().real().unwrap();
+        for made in ["project", "notes", "Documents"] {
+            std::fs::create_dir_all(home.join(made)).unwrap();
+        }
+        let mut plan = schedule::sample("tests");
+        plan.folder = home.join("project");
+        let notes = home.join("notes");
+        plan.folders = vec![notes.display().to_string()];
+        assert_eq!(plan_places(&plan, &home, &[]), [plan.folder.clone(), notes]);
+        for folder in ["project", "notes"] {
+            std::fs::remove_dir_all(home.join(folder)).unwrap();
+            glut::own::link(home.join("Documents"), home.join(folder)).unwrap();
+        }
+        assert_eq!(plan_places(&plan, &home, &[]), [plan.folder.clone()]);
+        let ended = attempt(&home, &plan, glut::Cancel::default()).await;
+        assert!(matches!(ended.outcome, Outcome::Unstarted));
+        assert!(ended.said.contains("Documents"), "{}", ended.said);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Nor does a change of anything else of it take the link's folder for the plan's.
+    #[test]
+    fn a_changed_plan_keeps_its_folder_or_is_refused() {
+        let home = home().real().unwrap();
+        let (project, seen) = (home.join("project"), Seen::default());
+        for made in [&project, &home.join("notes"), &home.join("Documents")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let cwd = project.to_string_lossy().into_owned();
+        let notes = home.join("notes").to_string_lossy().into_owned();
+        let made = [
+            "tests", "--every", "1h", "--cwd", &cwd, "--folder", &notes, "x",
+        ];
+        add_here(&home, add_args(&made), &seen).unwrap();
+        let cheaper = || add_here(&home, add_args(&["tests", "--max-usd", "0.5"]), &seen);
+        cheaper().unwrap();
+        // Written another way it is the same.
+        let again = ["tests", "--folder", "../notes"];
+        add_here(&home, add_args(&again), &seen).unwrap();
+        let kept = Schedules::load(&home).unwrap();
+        assert_eq!(kept.get("tests").unwrap().folders.len(), 1);
+        for (at, back) in [(&project, true), (&home.join("notes"), false)] {
+            std::fs::remove_dir_all(at).unwrap();
+            glut::own::link(home.join("Documents"), at).unwrap();
+            let why = cheaper().unwrap_err();
+            assert!(why.contains("Documents"), "{why}");
+            if back {
+                std::fs::remove_file(at).unwrap();
+                std::fs::create_dir_all(at).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]

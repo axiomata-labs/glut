@@ -62,7 +62,7 @@ const ASKS: [Ask; 5] = [
     },
     Ask {
         words: "Which version does crates/glut/Cargo.toml name?",
-        wants: &["0.4.0"],
+        wants: &["0.4.1"],
         much: false,
     },
     Ask {

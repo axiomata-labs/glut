@@ -152,6 +152,12 @@ impl Place {
         place.cwd = place.cwd.real().map_err(
             |_| "git keeps nothing of this folder, so a copy of the repository has none of it",
         )?;
+        // Git may keep a link there where the session has a folder by now.
+        if !place.cwd.starts_with(&place.copy.tree.place) {
+            return Err(
+                "this folder is a link in the repository, which a copy does not follow".into(),
+            );
+        }
         let store = |root| glut::snapshot::store_of(root, &place.cwd);
         place.snapshots = parts.config.snapshots.as_deref().map(store);
         if !made.left_out.is_empty() {

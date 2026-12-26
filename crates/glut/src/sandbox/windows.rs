@@ -10,7 +10,7 @@
 
 mod environment;
 mod line;
-mod places;
+mod lists;
 mod relay;
 mod spec;
 mod start;
@@ -34,7 +34,7 @@ use super::scan::Found;
 use super::{Policy, rules};
 use crate::paths::Real as _;
 use environment::Environment;
-use places::Places;
+use lists::Places;
 
 /// The first argument of a `glut` started as the starter; the file with its [`Plan`] follows.
 const STARTER_FLAG: &str = "--glut-sandbox-start";

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::places::Places;
+use super::lists::Places;
 
 /// The limits of what a command does with the screen (`JOB_OBJECT_UILIMIT_*`), all there are: no window, menu or name of
 /// another program's, no clipboard, no setting of the system's, no other desktop, no end of the session, no input method,

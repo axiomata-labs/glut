@@ -51,6 +51,7 @@ pub mod plugins;
 #[cfg(windows)]
 pub mod powershell;
 pub mod processes;
+pub mod programs;
 pub mod project;
 pub mod prompt;
 pub mod providers;

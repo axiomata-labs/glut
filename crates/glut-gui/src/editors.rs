@@ -65,46 +65,43 @@ pub struct Terminal {
 
 /// The terminals there are, the one to use first where the owner named none.
 pub fn terminals() -> Vec<Terminal> {
-    let folders: Vec<PathBuf> = if cfg!(target_os = "macos") {
-        let own = std::env::var_os("HOME").map(|home| Path::new(&home).join("Applications"));
-        let all = ["/Applications", "/System/Applications/Utilities"].map(PathBuf::from);
-        all.into_iter().chain(own).collect()
-    } else {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path).collect()
-    };
-    found_in(&folders)
+    if !cfg!(target_os = "macos") {
+        let here = glut::programs::here();
+        return found(|name| glut::programs::find(program_of(name), &here));
+    }
+    let own = glut::ambient::home().map(|home| home.join("Applications"));
+    let all = ["/Applications", "/System/Applications/Utilities"].map(PathBuf::from);
+    let folders: Vec<PathBuf> = all.into_iter().chain(own).collect();
+    found(|name| app_in(&folders, name))
 }
 
-fn found_in(folders: &[PathBuf]) -> Vec<Terminal> {
+/// The terminals `place` has a place for.
+fn found(place: impl Fn(&str) -> Option<PathBuf>) -> Vec<Terminal> {
     let found = TERMINALS.iter().filter_map(|(name, handed)| {
-        let file = file_of(name);
-        // What the Store puts on the `PATH` (`wt.exe`) is a link only the system itself can follow.
-        let is_there = |place: &PathBuf| {
-            if cfg!(windows) {
-                place.is_absolute() && place.symlink_metadata().is_ok()
-            } else {
-                place.exists()
-            }
-        };
-        let mut places = folders.iter().map(|folder| folder.join(&file));
         Some(Terminal {
             name,
-            path: places.find(is_there)?,
+            path: place(name)?,
             handed: *handed,
         })
     });
     found.collect()
 }
 
-/// The file of the terminal called `name`.
-fn file_of(name: &str) -> String {
+/// What the program of the terminal called `name` is called.
+fn program_of(name: &str) -> &str {
     match name {
-        "Windows Terminal" => "wt.exe".to_owned(),
-        "Windows Console" => "conhost.exe".to_owned(),
-        _ if cfg!(target_os = "macos") => format!("{name}.app"),
-        _ => format!("{name}{}", std::env::consts::EXE_SUFFIX),
+        "Windows Terminal" => "wt.exe",
+        "Windows Console" => "conhost.exe",
+        name => name,
     }
+}
+
+/// The app `name` in the first of `folders` that has it.
+fn app_in(folders: &[PathBuf], name: &str) -> Option<PathBuf> {
+    let mut places = folders
+        .iter()
+        .map(|folder| folder.join(format!("{name}.app")));
+    places.find(|place| place.exists())
 }
 
 impl Terminal {
@@ -134,7 +131,10 @@ impl Terminal {
     fn command(&self, script: &Path) -> Command {
         if !cfg!(target_os = "macos") {
             let mut command = Command::new(&self.path);
-            command.args(self.handed.unwrap_or_default()).arg(script);
+            command
+                .args(self.handed.unwrap_or_default())
+                .arg(script)
+                .env("PATH", glut::programs::path(&glut::programs::here()));
             return command;
         }
         let mut command = Command::new("/usr/bin/open");
@@ -202,7 +202,7 @@ fn launch(
     let (program, args) = words.ok_or_else(|| tr!(editor_empty).to_string())?;
     let name = editing::name(template);
     let (command, script) = if editing::has_window(template) {
-        let mut command = Command::new(glut::ambient::program(&program));
+        let mut command = glut::programs::own(&program, folder);
         command.args(&args);
         (command, None)
     } else {
@@ -211,16 +211,16 @@ fn launch(
             runs: page.beside("runs", "", false)?,
             ended: page.beside("ended", "", false)?,
         };
-        let path = std::env::var("PATH").unwrap_or_default();
-        let program = match glut::ambient::find_program(&program) {
-            Some(place) if cfg!(windows) => place.to_string_lossy().into_owned(),
-            // Said here: what looks for it in the terminal would look in the folder it works in, too.
-            None if cfg!(windows) => {
-                let reason = std::io::Error::from_raw_os_error(2);
-                return Err(tr!(editor_unstartable, program = name, reason = reason).to_string());
-            }
-            _ => program,
-        };
+        // The terminal reads the owner's profile first: the script names what Glut found.
+        let path = glut::programs::path(folder).to_string_lossy().into_owned();
+        let program = glut::programs::named(&program, folder);
+        // Said here: what looks for it in the terminal would look in the folder it works in, too.
+        if cfg!(windows)
+            && let Err(reason) = program.symlink_metadata()
+        {
+            return Err(tr!(editor_unstartable, program = name, reason = reason).to_string());
+        }
+        let program = program.to_string_lossy().into_owned();
         let words = std::iter::once(&program).chain(&args);
         let script = script(words, &path, folder, &says);
         let ending = if cfg!(windows) { "ps1" } else { "command" };
@@ -645,8 +645,7 @@ pub mod tests {
     #[test]
     fn an_editor_in_a_console_brings_the_message_back() {
         let home = scratch("it's a console");
-        let system = glut::ambient::system_program("conhost.exe");
-        let terminals = found_in(&[system.parent().expect("its folder").to_path_buf()]);
+        let terminals = terminals();
         let console = terminals.last().expect("always there");
         assert_eq!(console.name, "Windows Console");
         let folder = home.join("pro ject");
@@ -805,9 +804,10 @@ pub mod tests {
         let home = scratch("found");
         let last = TERMINALS.len() - 1;
         for (name, _) in [TERMINALS[last], TERMINALS[1]] {
-            std::fs::create_dir_all(home.join(file_of(name))).expect("an app");
+            std::fs::create_dir_all(home.join(format!("{name}.app"))).expect("an app");
         }
-        let found = found_in(&[home.join("none"), home.clone()]);
+        let folders = [home.join("none"), home.clone()];
+        let found = found(|name| app_in(&folders, name));
         let names: Vec<_> = found.iter().map(|terminal| terminal.name).collect();
         assert_eq!(names, [TERMINALS[1].0, TERMINALS[last].0]);
         let command = found[0].command(Path::new("/a script"));

@@ -181,6 +181,12 @@ What a sandboxed command may do, on every system:
 **Write** only in the working folder (and folders you added beside it), the temporary folders, the package caches
 (`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. Within those:
 
+- **A link opens nothing.** Where one of those places, or one you named in `sandbox.allowWrite`, is a link or has one on
+  its way, commands do not write there, and Glut says so as the session begins: a command could have put it in the
+  folder's place to have your `~/Documents` opened next time. If the link is yours, name the folder it leads to in
+  `sandbox.allowWrite`. Your system's own links (`/tmp`, `/var`) are followed. A folder Glut remembers — of a session
+  you go on with, of a plan, a loop or a run you resume — is opened only as long as no link has come in its place or on
+  its way.
 - **Protected names at any depth, in any case** are never written: `.glut`, `.claude`, `.vscode`, `.helix`, `.zed`,
   `.cargo`, `.husky`, `.envrc`, `.mcp.json`, `opencode.json`, `.opencode`, `.axiomata`, `.hg`. These are files your next
   build, editor, shell or harness would obey. The one exception is a package's `.vscode` inside `node_modules`.
@@ -587,6 +593,23 @@ Glut's fixed interface text, and a command the model runs is held by the sandbox
 **Language servers.** After an edit Glut asks only language servers on a fixed list that must not run the project's
 code, in the sandbox. A server that does run project code (a build script, a plugin) would be a gap; every new
 server needs an audit.
+
+**Glut's own programs are not ones a command made.** Glut starts `git`, your editor and what opens a link outside the
+sandbox, and reads your shell's start-up files there once per session. For these it takes no program from a folder of
+your `PATH` that lies in a project (the folders of the open sessions, any git repository of yours, an activated `.venv`,
+`node_modules/.bin`), in a package cache or a temporary folder, nor through a link into one: a command could have put it
+there. Commands have your `PATH` as it is; an editor has the shorter one, for what it starts itself. An editor that lies
+only in such a folder is started by its full path (`/editor`). Repositories that are installed programs count as such by
+their usual places (Homebrew, `.pyenv` and its likes, `.nvm`, `.asdf`, `.fzf`). Two things Glut cannot know: a folder on
+your `PATH` without git and without a virtual environment that an earlier Glut worked in, and what your start-up files
+add to the `PATH` themselves before they call a program by its name — `./node_modules/.bin` there runs the project's, as
+in your own terminal.
+
+**An MCP server named without a path** is the first program of that name on your `PATH`, and where that one lies in such
+a folder the server does not start and says so: name it by its full path if it is the one you mean. What the program
+itself fetches is its own: `npx some-server` runs what lies in npm's cache, which commands may write. Install a server
+where no command writes if you want to rule that out. A server with a `PATH` in its own `env` is started by that one, as
+you wrote it. A command you let run outside the sandbox finds its programs on your `PATH` as it is, the project's first.
 
 **MCP servers and direct programs run unsandboxed.** Their power is whatever the program has; only the gate's
 decision on each call holds them. A project's server needs your approval once per configuration — read what it

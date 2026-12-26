@@ -52,17 +52,13 @@ pub fn open_in_browser(address: &str) -> bool {
     #[cfg(windows)]
     return crate::desktop::open(address.as_ref()).is_ok();
     #[cfg(unix)]
-    std::process::Command::new(if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    })
-    .arg(address)
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .status()
-    .is_ok_and(|status| status.success())
+    crate::programs::opener()
+        .arg(address)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// The client every request to an authorization server goes out with: no redirect followed (it would carry a code

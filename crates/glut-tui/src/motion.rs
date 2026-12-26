@@ -85,7 +85,7 @@ fn asked_of_macos() -> bool {
         return false;
     }
     let read = |domain: &str, key: &str| {
-        std::process::Command::new("defaults")
+        std::process::Command::new("/usr/bin/defaults")
             .args(["read", domain, key])
             .stderr(std::process::Stdio::null())
             .output()

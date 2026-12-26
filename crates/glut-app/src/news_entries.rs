@@ -18,6 +18,79 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.4.1",
+        en: &[
+            "A security release — please update. On macOS a command could put a link in the place of a package \
+             cache such as `~/.npm`, and the next session let its commands write wherever that link led. Links \
+             there open nothing any more, and Glut tells you when it finds one.",
+            "Started from an activated `.venv` or by `npm run`, Glut could run a `git` that a command had put into \
+             the project, outside the sandbox. It now takes its own programs, your editor and MCP servers from no \
+             folder that commands write.",
+            "Kept sessions, plans and loops open their folder only as long as it is still the same one. And a \
+             `.env` is closed to commands however it is spelled, `.ENV` too.",
+        ],
+        de: &[
+            "Eine Sicherheitsversion — bitte aktualisieren. Auf macOS konnte ein Befehl einen Paket-Cache wie \
+             `~/.npm` durch einen Link ersetzen, und in der nächsten Session durften Befehle dort schreiben, wohin \
+             der Link führte. Solche Links öffnen nichts mehr, und Glut sagt dir, wenn es einen findet.",
+            "Aus einer aktivierten `.venv` oder über `npm run` gestartet, konnte Glut ein `git` ausführen, das ein \
+             Befehl ins Projekt gelegt hatte, außerhalb der Sandbox. Seine eigenen Programme, deinen Editor und \
+             MCP-Server nimmt es jetzt aus keinem Ordner mehr, in den Befehle schreiben.",
+            "Gespeicherte Sessions, Pläne und Schleifen öffnen ihren Ordner nur, solange es noch derselbe ist. Und \
+             eine `.env` ist für Befehle gesperrt, egal wie sie geschrieben ist, auch als `.ENV`.",
+        ],
+        fr: &[
+            "Une version de sécurité — mettez à jour, s'il vous plaît. Sur macOS, une commande pouvait remplacer un \
+             cache de paquets comme `~/.npm` par un lien, et la session suivante laissait ses commandes écrire là \
+             où ce lien menait. Ces liens n'ouvrent plus rien, et Glut vous prévient s'il en trouve un.",
+            "Lancé depuis un `.venv` activé ou par `npm run`, Glut pouvait exécuter un `git` qu'une commande avait \
+             placé dans le projet, hors du bac à sable. Il ne prend plus ses propres programmes, votre éditeur ni \
+             les serveurs MCP dans un dossier où des commandes écrivent.",
+            "Les sessions gardées, les plans et les boucles n'ouvrent leur dossier que s'il est toujours le même. \
+             Et un `.env` est fermé aux commandes quelle que soit sa casse, `.ENV` aussi.",
+        ],
+        it: &[
+            "Una versione di sicurezza — aggiorna, per favore. Su macOS un comando poteva sostituire una cache di \
+             pacchetti come `~/.npm` con un link, e la sessione successiva lasciava scrivere i suoi comandi dove \
+             portava quel link. Questi link non aprono più nulla, e Glut ti avvisa quando ne trova uno.",
+            "Avviato da un `.venv` attivato o con `npm run`, Glut poteva eseguire un `git` messo nel progetto da un \
+             comando, fuori dalla sandbox. Ora non prende più i propri programmi, il tuo editor e i server MCP da \
+             nessuna cartella in cui scrivono i comandi.",
+            "Le sessioni salvate, i piani e i cicli aprono la loro cartella solo finché è ancora la stessa. E un \
+             `.env` è chiuso ai comandi comunque sia scritto, anche `.ENV`.",
+        ],
+        es: &[
+            "Una versión de seguridad: actualiza, por favor. En macOS, un comando podía sustituir una caché de \
+             paquetes como `~/.npm` por un enlace, y la sesión siguiente dejaba que sus comandos escribieran adonde \
+             llevara. Esos enlaces ya no abren nada, y Glut te avisa cuando encuentra uno.",
+            "Iniciado desde un `.venv` activado o con `npm run`, Glut podía ejecutar un `git` que un comando había \
+             puesto en el proyecto, fuera de la sandbox. Ahora no toma sus propios programas, tu editor ni los \
+             servidores MCP de ninguna carpeta en la que escriban los comandos.",
+            "Las sesiones guardadas, los planes y los bucles abren su carpeta solo mientras siga siendo la misma. Y \
+             un `.env` queda cerrado a los comandos se escriba como se escriba, también `.ENV`.",
+        ],
+        zh: &[
+            "安全更新，请尽快升级。在 macOS 上，命令可以把 `~/.npm` 这样的软件包缓存换成一个链接，下一个会话就会允许命令写入该链接指向的位置。这类链接现在不再打开任何位置，Glut 发现时会告诉你。",
+            "如果从已激活的 `.venv` 或通过 `npm run` 启动，Glut 可能会在沙箱之外运行命令放进项目里的 `git`。现在，Glut 自己的程序、你的编辑器和 MCP 服务器都不再取自命令可以写入的文件夹。",
+            "已保存的会话、计划和循环，只有在文件夹仍是原来那个时才会打开它。`.env` 无论大小写如何（包括 `.ENV`）都对命令关闭。",
+        ],
+        ja: &[
+            "セキュリティ更新です。アップデートしてください。macOS では、コマンドが `~/.npm` のようなパッケージキャッシュをリンクに置き換えることができ、次のセッションのコマンドがそのリンク先に書き込めました。こうしたリンクはもう何も開かず、見つかれば Glut が知らせます。",
+            "有効化した `.venv` や `npm run` から起動した場合、コマンドがプロジェクトに置いた `git` を、Glut がサンドボックスの外で実行することがありました。Glut 自身のプログラム、エディター、MCP サーバーを、コマンドが書き込めるフォルダーから取ることはなくなりました。",
+            "保存したセッション、プラン、ループは、フォルダーが元のままであるときだけそれを開きます。`.env` は `.ENV` のような書き方でもコマンドに対して閉じています。",
+        ],
+        pt: &[
+            "Uma versão de segurança — atualize, por favor. No macOS, um comando podia trocar um cache de pacotes \
+             como `~/.npm` por um link, e a sessão seguinte deixava seus comandos escreverem aonde ele levasse. \
+             Esses links não abrem mais nada, e o Glut avisa quando encontra um.",
+            "Iniciado de um `.venv` ativado ou pelo `npm run`, o Glut podia executar um `git` que um comando tinha \
+             posto no projeto, fora da sandbox. Agora ele não pega mais os próprios programas, o seu editor nem os \
+             servidores MCP de nenhuma pasta em que os comandos escrevem.",
+            "Sessões salvas, planos e loops só abrem a sua pasta enquanto ela ainda for a mesma. E um `.env` fica \
+             fechado aos comandos como quer que seja escrito, também `.ENV`.",
+        ],
+    },
+    Entry {
         version: "0.4.0",
         en: &[
             "Subagents work in the background. Glut hands out the work and goes on with you, and what they find comes \

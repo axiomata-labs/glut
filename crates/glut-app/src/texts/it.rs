@@ -510,6 +510,14 @@ pub const TEXTS: Texts = Texts {
             "{what} contiene la cartella di lavoro",
         ),
         (
+            "{what} leads to {path} by now, and a command could have made that link: if it is yours, open the folder it leads to",
+            "{what} ora porta a {path}, e quel link potrebbe averlo creato un comando: se è tuo, apri la cartella a cui porta",
+        ),
+        (
+            "{what} is {path} here, where commands write, and it would run outside the sandbox: name the program by its full path if it is the one you mean",
+            "{what} qui è {path}, dove i comandi scrivono, e girerebbe fuori dalla sandbox: se è quello giusto, indica il percorso completo",
+        ),
+        (
             "{what} lies in the working folder {place} already: the run reaches it as {path}/…",
             "{what} è già nella cartella di lavoro {place}: Glut la raggiunge come {path}/…",
         ),
