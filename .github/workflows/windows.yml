@@ -82,11 +82,15 @@ jobs:
           if ($LASTEXITCODE) { throw 'no build' }
           $target = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
           $dist = Join-Path $env:RUNNER_TEMP 'dist'
-          New-Item -ItemType Directory "$dist/glut-$target" | Out-Null
+          New-Item -ItemType Directory "$dist/glut-$target", "$dist/glut-window-$target" | Out-Null
           Copy-Item target/debug/glut.exe "$dist/glut-$target/"
-          Compress-Archive "$dist/glut-$target" "$dist/glut-$target.zip"
-          $sum = (Get-FileHash "$dist/glut-$target.zip").Hash.ToLower()
-          "0000  another.zip`n$sum  glut-$target.zip" | Set-Content "$dist/SHA256SUMS"
+          # The window's own package is made elsewhere (window-packages.yml): another program stands for it here.
+          Copy-Item target/debug/glut.exe "$dist/glut-window-$target/glut-gui.exe"
+          '0000  another.zip' | Set-Content "$dist/SHA256SUMS"
+          foreach ($name in "glut-$target", "glut-window-$target") {
+            Compress-Archive "$dist/$name" "$dist/$name.zip"
+            "$((Get-FileHash "$dist/$name.zip").Hash.ToLower())  $name.zip" | Add-Content "$dist/SHA256SUMS"
+          }
           $path = { (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
           Set-ItemProperty HKCU:\Environment Path '%USERPROFILE%\mine;C:\other' -Type ExpandString
           foreach ($shell in 'powershell', 'pwsh') {
@@ -95,9 +99,18 @@ jobs:
             & $shell -NoProfile -Command $text
             if ($LASTEXITCODE) { throw "$shell failed" }
             $running = Start-Process "$to/glut.exe" 'watch' -PassThru -WindowStyle Hidden
-            & $shell -NoProfile -File scripts/install.ps1 -From $dist -To $to
+            if (Test-Path "$to/glut-gui.exe") { throw 'the window came unasked' }
+            $menu = [Environment]::GetFolderPath('Programs')
+            Remove-Item "$menu/Glut.lnk" -ErrorAction SilentlyContinue
+            & $shell -NoProfile -File scripts/install.ps1 -From $dist -To $to -Window
             if ($LASTEXITCODE) { throw "$shell failed over a program that runs" }
             "still running: $(-not $running.HasExited)"
+            $entry = (New-Object -ComObject Shell.Application).NameSpace($menu).ParseName('Glut.lnk')
+            $leads = $entry.GetLink.Path
+            $named = $entry.ExtendedProperty('System.AppUserModel.ID')
+            "the Start menu: $leads as $named"
+            if ($leads -ne (Get-Item "$to/glut-gui.exe").FullName) { throw 'the entry leads elsewhere' }
+            if ($named -ne 'com.glut-ai.glut-gui') { throw 'the entry has another name' }
             Stop-Process $running -ErrorAction SilentlyContinue
             Get-ChildItem $to | ForEach-Object Name
           }

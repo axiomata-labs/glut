@@ -4,6 +4,7 @@ checksums, into %LOCALAPPDATA%\Programs\Glut (no administrator needed). glut-ai.
 carries it beside its binaries:
 
   irm https://glut-ai.com/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Window
   & ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Version 0.5.0 -To "$HOME\Tools"
 
 It runs in Windows PowerShell 5.1, which every Windows has, and in PowerShell 7. All of it stands in one block that is
@@ -11,11 +12,13 @@ called at the end: a download that breaks off runs nothing.
 #>
 & {
   param(
+    # Glut's window too, with an entry in the Start menu.
+    [switch]$Window,
     # That release instead of the newest.
     [string]$Version = '',
     # The folder for the program.
     [string]$To = (Join-Path $env:LOCALAPPDATA 'Programs\Glut'),
-    # A folder that holds the archive and SHA256SUMS already: nothing is downloaded.
+    # A folder that holds the archives and SHA256SUMS already: nothing is downloaded.
     [string]$From = '',
     # Leaves your PATH as it is.
     [switch]$NoPath
@@ -37,62 +40,147 @@ called at the end: a download that breaks off runs nothing.
     'ARM64' { 'aarch64-pc-windows-msvc' }
     default { throw "install.ps1: no prebuilt glut for $machine; build it with: cargo install glut-tui" }
   }
-  $archive = "glut-$target.zip"
   $releases = 'https://github.com/axiomata-labs/glut/releases'
   $base = if ($Version) { "$releases/download/v$Version" } else { "$releases/latest/download" }
 
   $work = Join-Path ([IO.Path]::GetTempPath()) ('glut-install-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory $work | Out-Null
   try {
+    # Both are here and whole before either is put in place: the window and the terminal share what they keep.
+    $names = @("glut-$target") + @(if ($Window) { "glut-window-$target" })
+    $files = @('SHA256SUMS') + @($names | ForEach-Object { "$_.zip" })
     if ($From) {
-      foreach ($name in $archive, 'SHA256SUMS') { Copy-Item -LiteralPath (Join-Path $From $name) $work }
+      foreach ($file in $files) { Copy-Item -LiteralPath (Join-Path $From $file) $work }
     } else {
       # Windows PowerShell would offer older ones.
       $tls = [Net.ServicePointManager]::SecurityProtocol
       [Net.ServicePointManager]::SecurityProtocol = $tls -bor [Net.SecurityProtocolType]::Tls12
-      Write-Host "glut: downloading $archive$(if ($Version) { " (v$Version)" })"
-      foreach ($name in $archive, 'SHA256SUMS') {
-        try { Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile (Join-Path $work $name) }
-        catch { throw "install.ps1: could not download $base/${name}: $($_.Exception.Message)" }
+      Write-Host "glut: downloading $($names -join ', ')$(if ($Version) { " (v$Version)" })"
+      foreach ($file in $files) {
+        try { Invoke-WebRequest -UseBasicParsing "$base/$file" -OutFile (Join-Path $work $file) }
+        catch { throw "install.ps1: could not download $base/${file}: $($_.Exception.Message)" }
       }
     }
 
-    $expected = Get-Content (Join-Path $work 'SHA256SUMS') | ForEach-Object {
-      $sum, $name = $_ -split '\s+\*?', 2
-      if ($name -eq $archive) { $sum }
-    } | Select-Object -First 1
-    if (-not $expected) { throw "install.ps1: SHA256SUMS names no $archive" }
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $work $archive)).Hash
-    if ($actual -ne $expected) {
-      throw "install.ps1: checksum mismatch for ${archive}: expected $expected, got $actual"
-    }
-
-    Expand-Archive -LiteralPath (Join-Path $work $archive) $work
-    $program = Join-Path $work "glut-$target\glut.exe"
-    if (-not (Test-Path -LiteralPath $program -PathType Leaf)) {
-      throw "install.ps1: the archive holds no glut-$target\glut.exe"
+    $programs = foreach ($name in $names) {
+      $archive = "$name.zip"
+      $expected = Get-Content (Join-Path $work 'SHA256SUMS') | ForEach-Object {
+        $sum, $file = $_ -split '\s+\*?', 2
+        if ($file -eq $archive) { $sum }
+      } | Select-Object -First 1
+      if (-not $expected) { throw "install.ps1: SHA256SUMS names no $archive" }
+      $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $work $archive)).Hash
+      if ($actual -ne $expected) {
+        throw "install.ps1: checksum mismatch for ${archive}: expected $expected, got $actual"
+      }
+      Expand-Archive -LiteralPath (Join-Path $work $archive) $work
+      $program = if ($name -eq "glut-$target") { "$name\glut.exe" } else { "$name\glut-gui.exe" }
+      if (-not (Test-Path -LiteralPath (Join-Path $work $program) -PathType Leaf)) {
+        throw "install.ps1: the archive holds no $program"
+      }
+      Join-Path $work $program
     }
 
     New-Item -ItemType Directory -Force $To | Out-Null
     $To = (Get-Item -LiteralPath $To).FullName
-    $installed = Join-Path $To 'glut.exe'
     # Programs an earlier update left because they still ran.
-    Get-ChildItem -LiteralPath $To -Filter 'glut.old-*.exe' | Remove-Item -Force -ErrorAction SilentlyContinue
-    # Windows writes over no program that runs, but renames it: a running glut goes on with its own.
-    $old = Join-Path $To ('glut.old-' + [guid]::NewGuid().ToString('N') + '.exe')
-    $had = Test-Path -LiteralPath $installed
-    if ($had) { Move-Item -LiteralPath $installed $old }
-    try { Copy-Item -LiteralPath $program $installed }
-    catch {
-      if ($had) { Move-Item -Force -LiteralPath $old $installed }
-      throw
+    'glut.old-*.exe', 'glut-gui.old-*.exe' | ForEach-Object { Get-ChildItem -LiteralPath $To -Filter $_ } |
+      Remove-Item -Force -ErrorAction SilentlyContinue
+    foreach ($program in $programs) {
+      $installed = Join-Path $To (Split-Path -Leaf $program)
+      # Windows writes over no program that runs, but renames it: a running glut goes on with its own.
+      $old = $installed -replace '\.exe$', ".old-$([guid]::NewGuid().ToString('N')).exe"
+      $had = Test-Path -LiteralPath $installed
+      if ($had) { Move-Item -LiteralPath $installed $old }
+      try { Copy-Item -LiteralPath $program $installed }
+      catch {
+        if ($had) { Move-Item -Force -LiteralPath $old $installed }
+        throw
+      }
+      if ($had) { Remove-Item -Force -LiteralPath $old -ErrorAction SilentlyContinue }
     }
-    if ($had) { Remove-Item -Force -LiteralPath $old -ErrorAction SilentlyContinue }
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
   }
+  $installed = Join-Path $To 'glut.exe'
   $says = try { & $installed --version } catch { 'glut' }
   Write-Host "glut: installed $says to $installed"
+
+  if ($Window) {
+    # The entry carries the name the window gives the system: else the taskbar shows a pinned Glut and an open one as
+    # two. Windows's own script object for links knows neither that name nor every letter a folder may have.
+    $code = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+public static class GlutLink {
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
+
+  [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellLinkW {
+    void GetPath(IntPtr a, int b, IntPtr c, uint d);
+    void GetIDList(out IntPtr a);
+    void SetIDList(IntPtr a);
+    void GetDescription(IntPtr a, int b);
+    void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string a);
+    void GetWorkingDirectory(IntPtr a, int b);
+    void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string a);
+    void GetArguments(IntPtr a, int b);
+    void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string a);
+    void GetHotkey(out short a);
+    void SetHotkey(short a);
+    void GetShowCmd(out int a);
+    void SetShowCmd(int a);
+    void GetIconLocation(IntPtr a, int b, out int c);
+    void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string a, int b);
+    void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string a, uint b);
+    void Resolve(IntPtr a, uint b);
+    void SetPath([MarshalAs(UnmanagedType.LPWStr)] string a);
+  }
+
+  [StructLayout(LayoutKind.Sequential)] struct Key { public Guid Format; public uint Id; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct Value { public ushort Kind, A, B, C; public IntPtr Text, Rest; }
+
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore {
+    void GetCount(out uint a);
+    void GetAt(uint a, out Key b);
+    void GetValue(ref Key a, out Value b);
+    void SetValue(ref Key a, ref Value b);
+    void Commit();
+  }
+
+  public static void Write(string link, string program, string says, string name) {
+    object made = new ShellLink();
+    IShellLinkW shell = (IShellLinkW)made;
+    shell.SetPath(program);
+    shell.SetDescription(says);
+    // PKEY_AppUserModel_ID, a text (VT_LPWSTR).
+    Key key = new Key { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
+    Value value = new Value { Kind = 31, Text = Marshal.StringToCoTaskMemUni(name) };
+    try {
+      IPropertyStore store = (IPropertyStore)made;
+      store.SetValue(ref key, ref value);
+      store.Commit();
+    } finally { Marshal.FreeCoTaskMem(value.Text); }
+    ((IPersistFile)made).Save(link, true);
+  }
+}
+'@
+    $installed = Join-Path $To 'glut-gui.exe'
+    Write-Host "glut: installed the window to $installed"
+    try {
+      if (-not ('GlutLink' -as [type])) { Add-Type -IgnoreWarnings -TypeDefinition $code }
+      $menu = [Environment]::GetFolderPath('Programs', 'Create')
+      [GlutLink]::Write((Join-Path $menu 'Glut.lnk'), $installed, 'Coding agent', 'com.glut-ai.glut-gui')
+      Write-Host 'glut: it stands as Glut in the Start menu'
+    } catch {
+      # A machine that lets no script compile (AppLocker): the window is there all the same.
+      Write-Host "glut: no entry in the Start menu ($($_.Exception.Message)); start it by its path"
+    }
+  }
 
   $onPath = {
     param($path)
