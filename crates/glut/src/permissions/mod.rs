@@ -555,6 +555,52 @@ pub fn normal_path(path: &str) -> String {
     }
 }
 
+/// Whether what is stuck to `option` is what a search looks for: no path, though it may read like one
+/// (`git log -S/v1`).
+fn looks_for(words: &[String], option: &str) -> bool {
+    let letters: &[char] = match words {
+        [first, sub, ..] if first == "git" && ["log", "show", "diff"].contains(&sub.as_str()) => {
+            &['S', 'G']
+        }
+        [first, ..] if first == "rg" => &['e', 'g'],
+        [first, ..] if first.ends_with("grep") => &['e'],
+        _ => &[],
+    };
+    option.starts_with(letters)
+}
+
+/// The paths `option` of a reading command (without its dash) may name: what stands behind its `=` or its `:`, and what
+/// is stuck to it (`-f/etc/x`, `-rnf../x`).
+fn in_option<'a>(words: &[String], option: &'a str) -> Vec<&'a str> {
+    let value = option.split_once('=').map(|(_, value)| value);
+    let mut paths: Vec<&str> = value.into_iter().collect();
+    if option.starts_with('-') || looks_for(words, option) {
+        return paths;
+    }
+    paths.extend(option.rsplit_once(':').map(|(_, value)| value));
+    let ends_name = |c: char| c == '/' || powershell::is_the_shell() && matches!(c, '\\' | ':');
+    let Some(at) = option.find(ends_name) else {
+        return paths;
+    };
+    let before = option[..at].trim_end_matches('.');
+    let begins = match before.find(|c: char| !c.is_ascii_alphanumeric()) {
+        // The value begins there at the latest, with a name of the folder at hand.
+        Some(begins) => begins,
+        // The letter of a drive, behind the option's own.
+        None if option[at..].starts_with(':') => before.len() - usize::from(before.len() > 1),
+        // Each letter before it may be an option of its own.
+        None => before.len(),
+    };
+    let stuck = &option[begins..];
+    if powershell::is_the_shell() && powershell::names_a_drive(stuck) {
+        paths.push(stuck);
+    } else {
+        // `-L1,5:src/a.rs`. A lone separator is what `cut -d/` splits at.
+        paths.extend(stuck.split(':').filter(|path| path.len() > 1));
+    }
+    paths
+}
+
 /// Whether `text` matches `pattern`, where `*` stands for any run of characters (none included).
 fn wildcard(pattern: &str, text: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
@@ -977,13 +1023,31 @@ impl RuleSet {
         if any_read_rule && words.first().map(String::as_str) == Some("xargs") {
             return Some("the command reads files by names a rule cannot see");
         }
+        // `grep -f.env x`: a name stuck to an option, wherever in it that begins.
+        let stuck = |word: &String| {
+            let option = word
+                .strip_prefix('-')
+                .filter(|option| !option.starts_with('-') && !looks_for(words, option));
+            option.is_some_and(|option| {
+                let begins = option.char_indices().skip(1);
+                begins
+                    .map(|(at, _)| &option[at..])
+                    .any(|name| self.read_held_back(&normal_path(&format!("{folder}/{name}"))))
+            })
+        };
+        if any_read_rule && words.iter().skip(1).any(stuck) {
+            return Some("the command reads a file a rule holds back");
+        }
         let opens = words.first().is_some_and(|first| first != "find");
-        let paths = words.iter().skip(1).chain(redirected).filter_map(|word| {
-            match word.strip_prefix('-') {
-                Some(option) => option.split_once('=').map(|(_, value)| value),
-                None => Some(word.as_str()),
-            }
-        });
+        let paths =
+            words
+                .iter()
+                .skip(1)
+                .chain(redirected)
+                .flat_map(|word| match word.strip_prefix('-') {
+                    Some(option) => in_option(words, option),
+                    None => vec![word.as_str()],
+                });
         for word in paths {
             // A folder beside the working one (T60c) reads as the working folder does, its rules included.
             if let Some(path) = beside.rule_path(word).filter(|_| !word.contains('$')) {
@@ -2956,7 +3020,7 @@ impl Gate {
             .flatten()
             .map(|word| word.text.as_str());
         if takes && words.chain([command]).any(paths::may_name_a_machine) {
-            return asked("it reaches another machine");
+            return asked(loss::FAR);
         }
         let loses = weights()
             .find(|weight| matches!(weight, loss::Weight::Loses(_)))
@@ -5307,6 +5371,8 @@ mod tests {
                 "cat .env",
                 "grep x < .env",
                 "grep --file=.env x",
+                "grep -f.env x",
+                "grep -rnf.env x",
                 "git show HEAD:.env",
                 // xargs opens files by names no rule sees (#169).
                 "find . -type f | xargs cat",
@@ -5324,12 +5390,33 @@ mod tests {
                 mode == Mode::Auto,
                 "{mode:?}: the lister's path is judged"
             );
-            let outside = gate.judge("bash", &bash("cat ~/.zshenv")).await;
-            assert_eq!(
-                outside.is_ok(),
-                mode == Mode::Auto,
-                "{mode:?}: outside the folder only auto reads freely"
-            );
+            for outside in [
+                "cat ~/.zshenv",
+                "grep -f/etc/words x",
+                "grep -rnf/etc/words x",
+                "grep -f../words x",
+                "grep -fa/../../words x",
+                "git diff -O/etc/order",
+                "git blame -S=/etc/revs a",
+            ] {
+                assert_eq!(
+                    gate.judge("bash", &bash(outside)).await.is_ok(),
+                    mode == Mode::Auto,
+                    "{mode:?}: outside the folder only auto reads freely: {outside}"
+                );
+            }
+            for inside in [
+                "cut -d/ -f2 a",
+                "sort -t/ -k2 a",
+                "git log -S/v1 -G'^/api' --format=%h -L1,5:src/a.rs",
+                "rg -g'!target/**' -e/v1 src",
+                "grep -f./words x",
+                "stat -f%z/%N a",
+                "git log --since='2 days ago' -n5 -- src/a.rs",
+            ] {
+                let judged = gate.judge("bash", &bash(inside)).await;
+                assert!(judged.is_ok(), "{mode:?}: {inside}: {judged:?}");
+            }
         }
         // Without a read rule xargs over listed names in the folder reads freely (#169).
         let plain = Gate::new(RuleSet::default(), Mode::Default, asker.clone());

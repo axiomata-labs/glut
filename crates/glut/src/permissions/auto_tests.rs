@@ -523,6 +523,19 @@ async fn auto_asks_where_powershell_would_lose_something() {
             },
         ),
         ("$env:GIT_DIR = 'x'; git reset --hard", "it"),
+        // Read otherwise than it stands.
+        (
+            "echo ${a`}'}; Remove-Item -Recurse -Force other #'",
+            "a command it hides",
+        ),
+        (
+            "echo \"$(echo `\"'`\"; Remove-Item -Recurse other; echo `\"'`\")\"",
+            "a command it hides",
+        ),
+        (
+            "echo \"$(echo a #)\"; Remove-Item -Recurse other; echo \"\n)\"",
+            "a command it hides",
+        ),
     ] {
         assert!(own.judge(command).await.is_err(), "{command}");
         let said = own.asked().unwrap_or_default();
@@ -569,6 +582,11 @@ async fn auto_keeps_what_powershell_takes() {
         "Start-Process git -RedirectStandardOutput data/results.csv",
         "cmd /c \"if exist data rd /s /q data\"",
         "Invoke-WebRequest https://x.y/z -OutFile data/results.csv",
+        "Copy-Item -- src/a.rs data/results.csv",
+        "Copy-Item -Path -x data/results.csv",
+        "'x' | Tee-Object -- data/results.csv",
+        "sort.exe src/a.rs /OUT data\\results.csv",
+        "echo \"$(rm data/results.csv)\"",
     ] {
         let auto = Auto::new("ps-keeps", &[]);
         let work = auto.dir.join("work");
@@ -592,6 +610,11 @@ async fn a_powershell_command_is_judged_part_by_part() {
         "gci -r *.rs | sls fn",
         "cargo test 2>&1 | Select-Object -Last 5",
         "Set-Content src\\a.rs x",
+        "rg -g!target\\** fn",
+        "rg -fwords.txt src",
+        "git log -S'\\server' '-L1,5:src/a.rs'",
+        "git log --format=%h:%s -- src",
+        "Get-Content -- src\\a.rs",
     ] {
         let judged = auto.judge(command).await;
         assert!(judged.is_ok(), "{command}: {judged:?} {:?}", auto.asked());
@@ -609,6 +632,17 @@ async fn a_powershell_command_is_judged_part_by_part() {
         "Get-Module -ListAvailable C:\\x",
         "Split-Path -Resolve \\\\server\\share\\x",
         "Join-Path \\\\server\\share x -Resolve",
+        "cat -Path:\\\\server\\share\\x -bogus",
+        "cat '-\\..\\..\\x'",
+        "'..\\..' | pushd; gc x",
+        "rg -f\\\\server\\s\\p x",
+        "rg -nfC:\\words x",
+        "rg -f..\\..\\words x",
+        "rg -f_\\..\\..\\words x",
+        "git blame -S\\\\server\\x src/a.rs",
+        "git diff -O\\\\server\\x",
+        "git log '-L1,5:..\\..\\x'",
+        "where.exe /r //server/share x",
         "findstr /c:password C:\\me\\secret.txt",
         "rg --files C:\\me",
         "rg --regexp=. \\me",

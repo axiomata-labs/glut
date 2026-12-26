@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use glut::paths::Real as _;
+
 /// The image files a paste names, when it names nothing else: a terminal's drop of files is their paths, spaces
 /// escaped or quoted. `None`: the paste is text.
 pub fn image_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
@@ -21,7 +23,7 @@ pub fn image_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
             // look at it would sign the user in there.
             let image = path.is_absolute()
                 && !glut::paths::is_remote(&path.to_string_lossy())
-                && path.is_file()
+                && path.look().is_some_and(|meta| meta.is_file())
                 && path
                     .extension()
                     .and_then(|extension| extension.to_str())

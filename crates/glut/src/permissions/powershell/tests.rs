@@ -118,6 +118,12 @@ fn words_are_told_apart_as_powershell_does() {
         ("rm a # b; rm c", "rm a"),
         ("rm <# x #> b", "rm b"),
         ("rm a#b", "rm a#b"),
+        ("rm -- a", "rm a"),
+        ("rm -- -Recurse", "rm ./-Recurse"),
+        ("rm '--' -Recurse", "rm -r ./--"),
+        ("cp -- a b", "cp a b"),
+        ("Copy-Item -Path -zz b", "cp ./-zz b"),
+        ("git checkout -- a", "git checkout -- a"),
         ("rm “a b”", "rm a b"),
         ("rm ‘a b’", "rm a b"),
         ("Remove-Item –Recurse a", "rm -r a"),
@@ -360,6 +366,39 @@ fn what_only_looks_like_a_read_is_none() {
         "New-Item l -Type sym -Value ..",
         "echo a -Bogus",
         "foo –-% a",
+        // Behind a `--` nothing is an option.
+        "Start-Process -FilePath:.\\evil.exe -- -whatif",
+        "'x' | Tee-Object -- -whatif",
+        "Copy-Item a b -- -whatif",
+        "Get-Content -Path -- a",
+        // What PowerShell reads otherwise than it stands.
+        "echo ${a`}'}; Remove-Item -Recurse -Force src #'",
+        "echo \"$(echo `\"'`\"; Remove-Item src; echo `\"'`\")\"",
+        "echo \"$(echo \"\"'\"\"; Remove-Item src; echo \"\"'\"\")\"",
+        "echo \"$(echo a #)\"; Remove-Item src; echo \"\n)\"",
+        "echo a$(echo a #); Remove-Item src; echo b\n)",
+        // A type at work behind a comparison, or named by a text.
+        "echo (1 -is [IO.StreamWriter]'data\\results.csv')",
+        "echo (1 -is [IO.StreamWriter] 'data\\results.csv')",
+        "echo ('data\\results.csv' -as 'IO.StreamWriter')",
+        "echo ('data\\results.csv' -As $t)",
+        "echo ('data\\results.csv' -as ('IO.' + 'StreamWriter'))",
+        // What a file or a command holds, by a variable's name.
+        "echo ${C:\\Users\\me\\.ssh\\id_rsa}",
+        "echo ${global:C:\\x}",
+        "echo ${Microsoft.PowerShell.Core\\Environment::NAME}",
+        "echo $function:prompt",
+        "${C:\\x} = 'y'",
+        "${C:\\x}++",
+        // Names handed over by the pipe.
+        "'\\\\server\\share' | ls",
+        "'..\\..\\x' | gi",
+        "'\\\\server\\share' | Resolve-Path",
+        "'C:\\x' | Get-Command",
+        "'{\"ComputerName\":\"server\"}' | ConvertFrom-Json | Get-Process",
+        "sort.exe in.txt /OUTPUT out.txt",
+        "sort.exe in.txt /ou out.txt",
+        "sort.exe in.txt /o:out.txt",
     ] {
         assert!(!reads(text), "{text}: {:?}", analyze(text));
     }
@@ -391,6 +430,14 @@ fn what_only_looks_like_a_read_is_none() {
         "rg TODO: src",
         "rg std::fs src",
         "findstr /s /i foo a.txt",
+        "Get-Content -- a.txt",
+        "gci | gi | select Name",
+        "echo ('5' -as 'int')",
+        "gci | ? { $_ -is [IO.FileInfo] -and $_.Length -gt 5 }",
+        "echo \"$(gc a | select -First 1) and $((gc b).Length)\"",
+        "echo \"$('a', 'b' -join \"`n\")\"",
+        "echo $script:x",
+        "sort.exe a.txt",
     ] {
         assert!(reads(text), "{text}: {:?}", analyze(text));
     }
@@ -448,6 +495,11 @@ fn what_hides_behind_another_name_is_told() {
         ("findstr /sic:password a.txt", "grep a.txt"),
         ("findstr -g:C:\\words a.txt", "grep C:/words a.txt"),
         ("findstr /f:list foo", "grep list"),
+        ("where.exe /r //server/share x", "which //server/share x"),
+        ("sort.exe a.txt /o b.txt", "tee b.txt"),
+        ("sort.exe /output b.txt a.txt", "tee b.txt"),
+        ("sort.exe a.txt /O:b.txt", "tee b.txt"),
+        ("cat -Path:\\\\server\\x -bogus", "cat //server/x $"),
     ] {
         assert_eq!(means(text).join("; "), meant, "{text}");
     }
@@ -728,5 +780,5 @@ fn the_reader_tells_words_apart_as_powershells_own_parser() {
         include_str!("fixtures/parsed-7.jsonl"),
     );
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(given_up.len() <= 16, "{given_up:#?}");
+    assert!(given_up.len() <= 31, "{given_up:#?}");
 }

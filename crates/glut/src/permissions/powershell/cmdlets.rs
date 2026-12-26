@@ -744,6 +744,15 @@ fn parameters(cmdlet: &Cmdlet) -> Vec<Takes> {
         .collect()
 }
 
+/// Whether `written` may stand for one of them, or for several.
+fn names_one(known: &[Takes], written: &str) -> bool {
+    let written = written.trim_start_matches('-').to_lowercase();
+    known.iter().any(|takes| {
+        let mut names = takes.short.iter().chain([&takes.name]);
+        names.any(|name| name.starts_with(&written))
+    })
+}
+
 /// The parameter PowerShell takes `written` for: by its name or a short one, else the only one that begins so.
 fn parameter<'a>(known: &'a [Takes], written: &str) -> Option<&'a Takes> {
     let written = written.trim_start_matches('-').to_lowercase();
@@ -807,6 +816,29 @@ impl Bound {
     }
 }
 
+/// Written alone and without quotes, it ends a cmdlet's parameters: what follows is a value, whatever it begins with.
+pub(super) const NO_MORE: &str = "--";
+
+/// A cmdlet's words without a [`NO_MORE`], those behind it as the values they are; and whether it stands where what
+/// PowerShell makes of it does not show.
+fn without_end(args: &[Arg]) -> (Vec<Arg>, bool) {
+    let is_end = |arg: &Arg| arg.parameter && arg.text == NO_MORE;
+    let Some(at) = args.iter().position(is_end) else {
+        return (args.to_vec(), false);
+    };
+    let (before, behind) = (&args[..at], &args[at + 1..]);
+    // `-Path -- x`, `-- -Path:x`.
+    let odd = before
+        .last()
+        .is_some_and(|arg| arg.listed || arg.parameter && arg.value.is_none())
+        || behind.iter().any(|arg| arg.value.is_some());
+    let values = behind.iter().map(|arg| Arg {
+        parameter: false,
+        ..arg.clone()
+    });
+    (before.iter().cloned().chain(values).collect(), odd)
+}
+
 /// `args` as PowerShell binds them to `cmdlet`; `None` where it knows one of them not, and runs nothing.
 fn bind(cmdlet: &Cmdlet, args: &[Arg]) -> Option<Bound> {
     let known = parameters(cmdlet);
@@ -842,10 +874,13 @@ fn bind(cmdlet: &Cmdlet, args: &[Arg]) -> Option<Bound> {
                     }
                 }
                 None => {
-                    if args.get(at)?.parameter {
+                    let next = args.get(at)?;
+                    if next.parameter && (next.value.is_some() || names_one(&known, &next.text)) {
                         return None;
                     }
+                    // One it does not know is the value itself: `-Path -x`.
                     values = value_at(&mut at);
+                    values[0].parameter = false;
                 }
             }
             bound.given.push((takes.name, values));
@@ -910,6 +945,11 @@ pub(super) fn path(arg: &Arg) -> Arg {
         arg.text.insert(0, '$');
         arg.expands = true;
         arg.unknown = true;
+    }
+    if arg.text.len() > 1 && arg.text.starts_with('-') {
+        // For a program that would be an option.
+        arg.text.insert_str(0, "./");
+        arg.parameter = false;
     }
     arg
 }
@@ -1135,7 +1175,9 @@ pub(super) fn meaning(call: &Call, of_files: bool) -> Meaning {
     if first.text.eq_ignore_ascii_case("sc") && of_services {
         return of_program(first, args);
     }
-    let mut meaning = of_cmdlet(cmdlet, first, args, call, of_files);
+    let (args, odd) = without_end(args);
+    let mut meaning = of_cmdlet(cmdlet, first, &args, call, of_files);
+    meaning.elsewhere |= odd;
     if with_module(&first.text) {
         meaning.why = meaning.why.or(Some(UNREADABLE));
     }
@@ -1194,7 +1236,7 @@ fn of_cmdlet(
         ..Meaning::default()
     };
     match cmdlet.does {
-        Does::Says => return says(cmdlet, first, args),
+        Does::Says => return says(cmdlet, first, args, call.piped),
         Does::Each => return each(cmdlet, args, call),
         Does::Passes => return passes(cmdlet, args),
         Does::Fetches => return means(fetches(args)),
@@ -1273,16 +1315,25 @@ fn of_cmdlet(
     }
     let recursive = bound.has("recurse");
     match cmdlet.does {
-        // What it was meant to be given does not show: no reader.
-        Does::Looks | Does::Searches | Does::Names if !sure => means(call.words.clone()),
+        // What it was meant to be given does not show.
+        Does::Looks | Does::Searches | Does::Names if !sure => {
+            let mut out = words(&["cat"]);
+            out.extend(files);
+            out.push(Arg::hidden());
+            Meaning {
+                why: Some(UNREADABLE),
+                ..means(out)
+            }
+        }
         Does::Searches if !of_files && files.is_empty() => means(words(&["cat"])),
         Does::Looks | Does::Searches => {
             let mut out = by_pipe(handed, &["cat"]);
             out.extend(files);
             means(out)
         }
-        // Handed files, it hands them on.
-        Does::Names if handed => means(words(&["head"])),
+        // Handed files, it hands them on; words are names it looks for.
+        Does::Names if handed && of_files => means(words(&["head"])),
+        Does::Names | Does::Lists if handed && !of_files => means(words(&["xargs", "ls"])),
         Does::Names => means(lists(&bound, files, false)),
         Does::Lists if handed && of_files => means(call.words.clone()),
         Does::Lists => {
@@ -1294,7 +1345,7 @@ fn of_cmdlet(
         }
         Does::Goes(goes) => {
             let mut out = words(&[goes]);
-            if files.is_empty() && goes == "cd" {
+            if files.is_empty() && (goes == "cd" || handed) {
                 out.push(Arg::hidden());
             }
             out.extend(files);
@@ -1507,7 +1558,7 @@ pub(super) fn keeps(call: &Call) -> Vec<Arg> {
 }
 
 /// One that says something, whatever its words: but for those that ask another computer, or look for a file.
-fn says(cmdlet: &Cmdlet, first: &Arg, args: &[Arg]) -> Meaning {
+fn says(cmdlet: &Cmdlet, first: &Arg, args: &[Arg], piped: bool) -> Meaning {
     let says = |words: Vec<Arg>, why: Option<&'static str>| Meaning {
         words,
         why,
@@ -1522,6 +1573,15 @@ fn says(cmdlet: &Cmdlet, first: &Arg, args: &[Arg]) -> Meaning {
     }
     if given(&["resolve"]) {
         return says([words(&["cat"]), vec![Arg::hidden()]].concat(), None);
+    }
+    // Names, files and even another computer: what it is handed may say any of them.
+    const LOOKS_FOR: [&str; 4] = ["get-command", "get-module", "get-process", "get-service"];
+    if piped
+        && cmdlet
+            .full(&first.text)
+            .is_some_and(|name| LOOKS_FOR.contains(&name))
+    {
+        return says(words(&["xargs", "cat"]), None);
     }
     // `Get-Command C:\x`: looked for there, not among the commands.
     if let Some("get-command" | "get-module") = cmdlet.full(&first.text) {
@@ -2020,10 +2080,16 @@ fn of_windows(name: &str, args: &[Arg]) -> Option<Vec<Arg>> {
     // Git brings programs of the same names with other options.
     let of_git = args.iter().any(|arg| arg.text.starts_with('-'));
     let option = |of: &str| args.iter().any(|arg| arg.text.eq_ignore_ascii_case(of));
+    // `//server/share` is no option.
     let named = || {
         args.iter()
-            .filter(|arg| !arg.text.starts_with('/'))
+            .filter(|arg| !arg.text.starts_with('/') || arg.text.starts_with("//"))
             .map(slashed)
+    };
+    // `/O`, `/OUT`, `/OUTPUT`: whatever begins so names the file `sort` writes.
+    let into = |arg: &Arg| {
+        let text = arg.text.to_lowercase();
+        text.starts_with("/o") || text.starts_with("-o")
     };
     let with = |program: &[&str]| {
         let mut out = words(program);
@@ -2050,12 +2116,18 @@ fn of_windows(name: &str, args: &[Arg]) -> Option<Vec<Arg>> {
         {
             Some(fetches(args))
         }
-        "sort" if option("/o") => Some(
-            words(&["tee"])
-                .into_iter()
-                .chain(named().next_back())
-                .collect(),
-        ),
+        "sort" if args.iter().any(into) => {
+            let mut out = words(&["tee"]);
+            for (at, arg) in args.iter().enumerate().filter(|(_, arg)| into(arg)) {
+                let stuck = arg.text.split_once(':').map(|(_, file)| Arg {
+                    text: file.to_owned(),
+                    ..arg.clone()
+                });
+                let file = stuck.or_else(|| args.get(at + 1).cloned());
+                out.push(file.as_ref().map_or_else(Arg::hidden, slashed));
+            }
+            Some(out)
+        }
         "find" | "more" | "where" | "comp" | "fc" | "tree" | "hostname" if of_git => None,
         "findstr" => Some(findstr(args)),
         "find" => {

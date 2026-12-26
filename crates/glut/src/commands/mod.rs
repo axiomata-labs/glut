@@ -197,8 +197,9 @@ impl Registry {
             None => (line, ""),
         };
         let Some(command) = self.commands.iter().find(|command| command.name == name) else {
-            let path =
-                name.contains('/') || (!name.is_empty() && Path::new("/").join(name).exists());
+            // A `\` begins no command either, and with one more it names another machine on Windows.
+            let path = name.contains(['/', '\\'])
+                || (!name.is_empty() && Path::new("/").join(name).exists());
             return (!path).then(|| Err(format!("unknown command /{name}; /help lists them")));
         };
         if command.source == Source::Builtin {

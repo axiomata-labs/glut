@@ -331,9 +331,14 @@ mod tests {
         assert_eq!(store.get(other).unwrap(), None);
         store.delete(other).unwrap();
         assert_eq!(store.get(one).unwrap().as_deref(), Some("of one"));
-        // The system keeps one entry for both: the later one stands, and the other is asked for anew.
+        // One Windows keeps one entry for both, where the later one stands and the other is asked for anew; another
+        // (Server 2025) keeps two.
         store.set(other, "of the other").unwrap();
-        assert_eq!(store.get(one).unwrap(), None);
+        let kept = store.get(one).unwrap();
+        assert!(
+            kept.is_none() || kept.as_deref() == Some("of one"),
+            "{kept:?}"
+        );
         assert_eq!(store.get(other).unwrap().as_deref(), Some("of the other"));
     }
 

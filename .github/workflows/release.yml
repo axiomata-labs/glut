@@ -96,9 +96,16 @@ jobs:
           path: glut
           persist-credentials: false
           ref: ${{ needs.version.outputs.tag }}
+      - id: foundation
+        name: which Foundation Cargo.lock names, so that a second run builds the same
+        shell: bash
+        run: |
+          rev=$(grep -om1 'Axiomata-Foundation?branch=main#[0-9a-f]\{40\}' glut/Cargo.lock | cut -d'#' -f2)
+          echo "rev=${rev:?Cargo.lock names no Foundation}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: axiomata-labs/Axiomata-Foundation
+          ref: ${{ steps.foundation.outputs.rev }}
           path: Axiomata-Foundation
           token: ${{ secrets.FOUNDATION_TOKEN || github.token }}
           persist-credentials: false

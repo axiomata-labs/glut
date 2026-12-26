@@ -206,13 +206,15 @@ fn is_short(name: &str) -> bool {
 }
 
 /// The machine a path (`/` between its parts) names, in small letters; `None` for one on this machine's drives. What
-/// Windows takes as it stands (`//?/`) is a drive, a share or some device of the system's.
+/// Windows takes as it stands (`//?/`) is a drive, a share or some device of the system's; written with `/` it does not
+/// stand, and a `..` takes the drive away: `//?/C:/../UNC/server` is `server`.
 fn machine(path: &str) -> Option<String> {
     let path = path.trim_start();
     let as_it_stands = path
         .strip_prefix("//?/")
         .or_else(|| path.strip_prefix("/??/"));
     let named = match as_it_stands {
+        Some(rest) if climbs(rest) => "?",
         Some(rest) if has_drive(rest) => return None,
         Some(rest) => match rest.split_at_checked(4) {
             Some((unc, named)) if unc.eq_ignore_ascii_case("UNC/") => named,
@@ -222,6 +224,12 @@ fn machine(path: &str) -> Option<String> {
     };
     let named = named.trim_start_matches('/');
     Some(named.split('/').next()?.to_ascii_lowercase())
+}
+
+/// Whether a part of `path` (`/` between its parts) may lead a folder up, as Windows reads it: dots and spaces alone.
+fn climbs(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.len() > 1 && part.trim_end_matches(['.', ' ']).is_empty())
 }
 
 /// The folder and the name `path` (`/` between its parts) ends in: `.` for a name alone, `/` or `C:/` for one at the
@@ -351,7 +359,12 @@ mod tests {
             ("//?/GLOBALROOT/Device/Mup/server", Some("?")),
             ("//?/C:/a", None),
             ("/??/C:/a", None),
+            ("//?/C:/./a b/.c", None),
+            ("//?/C:/../UNC/server/share", Some("?")),
+            ("//?/C:/a/../../UNC/server/share", Some("?")),
+            ("/??/C:/.. /UNC/server/share", Some("?")),
             ("C:/a//b", None),
+            ("C:/../UNC/server/share", None),
             ("/server/share", None),
             ("a//b", None),
             ("", None),
@@ -401,6 +414,12 @@ mod tests {
                 crate::own::open_to_look(&path).is_err_and(refused),
                 "{name}"
             );
+        }
+        for path in [
+            "//?/C:/../UNC/server.invalid/share/a",
+            r"\\?\C:/x/../../UNC/server.invalid/share/a",
+        ] {
+            assert!(is_remote(path) && named_in(&top, path).is_none(), "{path}");
         }
         for name in ["far/new", "through/new"] {
             let mut options = crate::own::options();

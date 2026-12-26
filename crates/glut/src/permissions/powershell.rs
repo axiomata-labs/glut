@@ -1246,6 +1246,17 @@ impl Reader {
         {
             return Some(self.parameter());
         }
+        if !first
+            && is_dash(c)
+            && self.peek_at(1).is_some_and(is_dash)
+            && self.peek_at(2).is_none_or(ends_word)
+        {
+            self.at += 2;
+            return Some(Arg {
+                parameter: true,
+                ..Arg::plain(cmdlets::NO_MORE)
+            });
+        }
         match c {
             '(' | '{' => Some(self.value()),
             '@' if self
@@ -1436,7 +1447,11 @@ impl Reader {
     fn dollar(&mut self, word: &mut Arg) {
         if self.peek() == Some('(') {
             self.at += 1;
+            let ends = self.closes();
             self.statements(Some(')'));
+            if ends != Some(self.at) {
+                self.lose();
+            }
             word.text.push('$');
             word.expands = true;
             word.unknown = true;
@@ -1459,6 +1474,29 @@ impl Reader {
         word.unknown |= value.unknown;
     }
 
+    /// Where PowerShell ends the `$(…)` in a text whose bracket was just passed: it counts the brackets before it
+    /// reads what stands between them, those in quotes and comments too. `None` where it would read something else
+    /// there than what stands: two double quotes become one before, and so does one behind a backtick.
+    fn closes(&self) -> Option<usize> {
+        let mut open = 1usize;
+        for (at, c) in self.chars.iter().enumerate().skip(self.at) {
+            let next = self.chars.get(at + 1).copied();
+            match c {
+                '(' => open += 1,
+                ')' => open -= 1,
+                '`' if next.is_some_and(|c| is_quote(c) || matches!(c, '(' | ')' | '`' | '$')) => {
+                    return None;
+                }
+                c if is_double_quote(*c) && next.is_some_and(is_double_quote) => return None,
+                _ => {}
+            }
+            if open == 0 {
+                return Some(at + 1);
+            }
+        }
+        None
+    }
+
     /// The name of a variable, its `$` passed.
     fn name(&mut self) -> String {
         let mut name = String::new();
@@ -1468,6 +1506,11 @@ impl Reader {
                     return name;
                 }
                 name.push(c);
+                if c == '`' {
+                    // The sign behind it is one of the name, a `}` too.
+                    self.lose();
+                    name.extend(self.next());
+                }
             }
             self.lose();
             return name;
@@ -1536,6 +1579,10 @@ impl Reader {
                 _ => None,
             };
             return folder.map_or(unknown, |folder| known(crate::paths::text(&folder)));
+        }
+        if without_scope(&lower).contains(':') && !lower.starts_with("using:") {
+            // `${C:\x}` is what that file holds, and `$function:x` a command's text.
+            self.lose();
         }
         match self.held.get(without_scope(&lower)) {
             Some(Held::Text(text)) => known(text.clone()),
@@ -1748,7 +1795,7 @@ impl Reader {
             return;
         }
         self.why(CALLS);
-        let nth = |at: usize| given.get(at).cloned().unwrap_or_else(Arg::hidden);
+        let nth = |at: usize| given.get(at).map_or_else(Arg::hidden, cmdlets::path);
         let of_files = ["io.file", "io.directory", "io.path"].contains(&of);
         let means = match name.as_str() {
             "delete" if of_files => vec![Arg::plain("rm"), Arg::plain("-r"), nth(0)],
@@ -1790,6 +1837,17 @@ impl Reader {
             means: words,
             ..Call::default()
         });
+    }
+
+    /// Whether a value comes next, whatever blanks stand before it: behind a type it is made into one of that.
+    fn begins_operand(&mut self) -> bool {
+        let at = self.at;
+        self.blank(true);
+        let begins = self.peek().is_some_and(|c| {
+            is_quote(c) || c.is_alphanumeric() || matches!(c, '$' | '(' | '@' | '{' | '[' | '.')
+        });
+        self.at = at;
+        begins
     }
 
     /// Takes in that a value is made into the type `written`, or a variable declared as one.
@@ -2002,8 +2060,8 @@ impl Reader {
         let mut values: Vec<Arg> = Vec::new();
         let mut worked_out = false;
         let mut joined = true;
-        // Behind `-is` a type is only compared with.
-        let mut asks = false;
+        // Behind `-is` a type is only compared with, and behind `-as` a text names one as well.
+        let (mut asks, mut makes) = (false, false);
         loop {
             self.blank(end.is_some() || joined && !values.is_empty());
             let Some(c) = self.peek() else {
@@ -2043,11 +2101,15 @@ impl Reader {
                     let value = self.value();
                     if cast && value.text.starts_with('[') && value.text.ends_with(']') {
                         // `[int]'5'`: made into something of that type.
-                        if !asks {
+                        if !asks || self.begins_operand() {
                             self.made_into(&value.text);
                         }
+                        makes = false;
                         worked_out |= !matches!(value.text.to_lowercase().as_str(), "[string]");
                         continue;
+                    }
+                    if std::mem::take(&mut makes) {
+                        self.why(CALLS);
                     }
                     worked_out |= !joined;
                     values.push(value);
@@ -2055,7 +2117,11 @@ impl Reader {
                 }
                 _ if is_quote(c) => {
                     worked_out |= !joined;
-                    values.push(self.value());
+                    let value = self.value();
+                    if std::mem::take(&mut makes) {
+                        self.made_into(&value.text);
+                    }
+                    values.push(value);
                     joined = false;
                 }
                 _ if is_dash(c) && self.peek_at(1).is_some_and(char::is_alphabetic) => {
@@ -2066,7 +2132,9 @@ impl Reader {
                         self.at += 1;
                     }
                     let operator: String = self.chars[begins..self.at].iter().collect();
-                    asks = ["is", "isnot"].contains(&operator.to_lowercase().as_str());
+                    let operator = operator.to_lowercase();
+                    asks = ["is", "isnot"].contains(&operator.as_str());
+                    makes = operator == "as";
                     worked_out = true;
                     joined = true;
                 }

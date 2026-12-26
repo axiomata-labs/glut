@@ -55,13 +55,12 @@ pub fn home_dir() -> Result<PathBuf, HarnessError> {
 fn close_once(home: &Path) -> Result<(), HarnessError> {
     static CLOSED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     let dir = home.join(USER_DIR);
-    let closed = CLOSED.get_or_init(|| {
-        // A command in the sandbox may not even look at it.
-        if std::env::var_os(crate::tools::shell::SANDBOXED_ENV).is_some() || !dir.is_dir() {
-            return Ok(());
-        }
-        crate::own::make_dir_closed(&dir).map_err(|err| err.to_string())
-    });
+    // A command in the sandbox may not even look at it; one made later is looked at then, whoever made it.
+    if std::env::var_os(crate::tools::shell::SANDBOXED_ENV).is_some() || !dir.is_dir() {
+        return Ok(());
+    }
+    let close = || crate::own::make_dir_closed(&dir).map_err(|err| err.to_string());
+    let closed = CLOSED.get_or_init(close);
     closed.clone().map_err(|reason| HarnessError::Settings {
         path: dir.display().to_string(),
         reason: format!("cannot be kept from the other users of this machine: {reason}"),

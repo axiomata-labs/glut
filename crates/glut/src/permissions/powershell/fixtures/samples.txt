@@ -3035,3 +3035,48 @@ foo .{a}
 foo .[a]
 %%
 foo .,a
+%%
+echo ${a`}'}; b #'
+%%
+echo "$(echo `"'`"; b ; echo `"'`")"
+%%
+echo "$(echo ""'""; b ; echo ""'"")"
+%%
+echo "$(echo a #)"; b ; echo "
+)"
+%%
+echo a$(echo a #); b
+%%
+@"
+$(echo a #)
+"@; b
+%%
+@"
+$(echo "")
+"@; b
+%%
+a ${b"c}
+%%
+"${a"b}"; c
+%%
+"${a""b}"; c
+%%
+rm -- -a
+%%
+rm -- -a:b
+%%
+rm -Path -- a
+%%
+rm a -- -- b
+%%
+rm '--' -a
+%%
+rm –- a
+%%
+echo "$(a `n)"
+%%
+echo "$(a '(' ')')"
+%%
+${C:\x}; b
+%%
+(1 -is [int] 'a'); b

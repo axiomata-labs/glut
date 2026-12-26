@@ -425,6 +425,7 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
                     looking.takes_files(words, &fed, folder)
                 }
             }),
+            None if folders.far => Err(FAR.into()),
             None if whole => Err(UNCLEAR.into()),
             None => looking.takes_any(words),
         };
@@ -569,13 +570,13 @@ fn moves(seen: &Seen, ground: &Ground) -> Vec<Move> {
 }
 
 /// `path` with its links followed and its `..` gone, a step at a time: the text itself may make a folder on the way
-/// (`mkdir q; rm -r q/../data`). `None` where it goes up from one that is not there, which may become a link.
-fn stepped(path: &Path) -> Option<PathBuf> {
+/// (`mkdir q; rm -r q/../data`). An error where it goes up from one that is not there, which may become a link.
+fn stepped(path: &Path) -> Result<PathBuf, &'static str> {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
             Component::ParentDir => {
-                std::fs::symlink_metadata(&out).ok()?;
+                std::fs::symlink_metadata(&out).map_err(|_| UNCLEAR)?;
                 out.pop();
             }
             Component::CurDir => {}
@@ -583,35 +584,35 @@ fn stepped(path: &Path) -> Option<PathBuf> {
                 out.push(other);
                 match out.real() {
                     Ok(real) => out = real,
-                    // Nobody has said yes yet to looking there.
-                    Err(_) if leads_elsewhere(&out) => return None,
+                    Err(_) if leads_elsewhere(&out) => return Err(FAR),
                     Err(_) => {}
                 }
             }
         }
     }
-    Some(out)
+    Ok(out)
 }
 
 /// [`stepped`] but for the last name, which may be a link that is meant itself.
 fn standing(path: &Path) -> Result<PathBuf, String> {
     if path.parent().is_some_and(leads_elsewhere) {
-        return Err(UNCLEAR.into());
+        return Err(FAR.into());
     }
     let goes_up = path.components().any(|part| part == Component::ParentDir);
     match (goes_up, path.components().next_back(), path.parent()) {
-        (false, ..) => Some(path.to_path_buf()),
+        (false, ..) => Ok(path.to_path_buf()),
         (true, Some(Component::Normal(name)), Some(parent)) => {
             stepped(parent).map(|parent| parent.join(name))
         }
         _ => stepped(path),
     }
-    .ok_or_else(|| UNCLEAR.into())
+    .map_err(str::to_owned)
 }
 
 /// [`stepped`] as the disk folds it: for comparing only.
 fn settled(path: &Path) -> Option<PathBuf> {
-    stepped(path).map(|path| PathBuf::from(crate::sandbox::folded(&path.to_string_lossy())))
+    let stepped = stepped(path).ok()?;
+    Some(crate::sandbox::folded(&stepped.to_string_lossy()).into())
 }
 
 /// Whether no `cd` of the commands leaves the working folder, given the folder the shell stands in and its path from
@@ -646,6 +647,14 @@ pub fn stays_below(seen: &Seen, here: Option<&Path>, from_top: &str) -> bool {
 
 /// Said where the words do not show what would go.
 const UNCLEAR: &str = "what exactly it takes does not show";
+/// Said where a link leads to another machine: to see what would go there, Glut would have to go there itself, before
+/// anybody said yes.
+pub(super) const FAR: &str = "it reaches another machine";
+
+/// Why nobody can tell what goes at `path`.
+fn unclear(path: &Path) -> &'static str {
+    if leads_elsewhere(path) { FAR } else { UNCLEAR }
+}
 
 /// The folders a command of the chain may run in: a `cd` before it may have failed, so the ones before it stay.
 #[derive(Default)]
@@ -654,6 +663,8 @@ struct Folders {
     all: Option<Vec<PathBuf>>,
     /// The text went somewhere already, so the way back leads to one of them.
     moved: bool,
+    /// Where it stands does not show, since that may be on another machine.
+    far: bool,
 }
 
 /// More folders than this are not followed: a chain of `cd` would double them each time.
@@ -664,6 +675,7 @@ impl Folders {
         Folders {
             all: Some(vec![here.to_path_buf()]),
             moved: false,
+            far: false,
         }
     }
 
@@ -698,15 +710,21 @@ impl Folders {
                 let next = if to.glob {
                     matching(&place, &to.text)
                 } else {
-                    Some(vec![place.join(&to.text)])
+                    Ok(vec![place.join(&to.text)])
                 };
-                let Some(next) = next else {
-                    self.all = None;
-                    return true;
+                let next = match next {
+                    Ok(next) => next,
+                    Err(why) => {
+                        self.far |= why == FAR;
+                        self.all = None;
+                        return true;
+                    }
                 };
                 // The pattern itself as well: a way up from a folder the text makes first cannot be told.
                 let shown = to.glob.then(|| place.join(&to.text));
-                let next = next.into_iter().filter(|next| !to.glob || is_dir(next));
+                let next = next
+                    .into_iter()
+                    .filter(|next| !to.glob || is_dir(next) || leads_elsewhere(next));
                 for next in next.chain(shown) {
                     let next = named(&next);
                     if !places.contains(&next) {
@@ -951,7 +969,7 @@ impl Looking<'_> {
             if target.expands {
                 // `dist/app-$VERSION`: no more than what begins so.
                 let (dir, begins) = written::shown(target).ok_or(UNCLEAR)?;
-                for there in written::at_most(folder, target).ok_or(UNCLEAR)? {
+                for there in written::at_most(folder, target)? {
                     if way == Way::Files {
                         self.one_of(&there)?;
                     } else {
@@ -967,7 +985,7 @@ impl Looking<'_> {
                 self.brought_there(&folder.join(&target.text), "", target)?;
                 continue;
             }
-            for hit in matching(folder, &target.text).ok_or(UNCLEAR)? {
+            for hit in matching(folder, &target.text)? {
                 self.path(&hit, &hit.to_string_lossy(), way)?;
             }
             // Where its first sign stands, whatever the text moves below may be among what it matches.
@@ -980,6 +998,9 @@ impl Looking<'_> {
 
     /// One file of what lies at `there` goes, which one does not show (`rm "data/$f"`): all of it is kept.
     fn one_of(&self, there: &Path) -> Result<(), String> {
+        if leads_elsewhere(there) {
+            return Err(FAR.into());
+        }
         let cover = &self.ground.cover;
         let held = |real: PathBuf| cover.store_for(&real).is_some();
         // Elsewhere — a temporary folder — it is no file known to be lost.
@@ -1028,13 +1049,13 @@ impl Looking<'_> {
                 }
                 followed[nth] = true;
                 let (earlier, begins) = if from.expands {
-                    for there in written::at_most(&moved.folder, from).ok_or(UNCLEAR)? {
+                    for there in written::at_most(&moved.folder, from)? {
                         self.path(&there, &there.to_string_lossy(), Way::Whole)?;
                     }
                     let (dir, begins) = written::shown(from).ok_or(UNCLEAR)?;
                     (moved.folder.join(dir), begins)
                 } else if from.glob {
-                    for hit in matching(&moved.folder, &from.text).ok_or(UNCLEAR)? {
+                    for hit in matching(&moved.folder, &from.text)? {
                         self.path(&hit, &hit.to_string_lossy(), Way::Whole)?;
                     }
                     (earlier, "")
@@ -1070,12 +1091,12 @@ impl Looking<'_> {
         let real = match real {
             Ok(real) => real,
             Err(err) if is_nowhere(&err) && !dangles(target) => return Ok(Vec::new()),
-            Err(_) => return Err(UNCLEAR.into()),
+            Err(_) => return Err(unclear(target).into()),
         };
         let meta = std::fs::symlink_metadata(&real).map_err(|_| UNCLEAR)?;
         // `rm -r link/` empties what the link names.
         if meta.is_symlink() && said.ends_with('/') {
-            return Err(UNCLEAR.into());
+            return Err(unclear(target).into());
         }
         if way == Way::Files && meta.is_dir() {
             return Ok(Vec::new());
@@ -1254,10 +1275,11 @@ impl Looking<'_> {
             if !writes {
                 self.brought_there(&folder.join(&root.text), "", root)?;
             }
-            let real = match standing(&folder.join(&root.text))?.real() {
+            let root_at = standing(&folder.join(&root.text))?;
+            let real = match root_at.real() {
                 Ok(real) => real,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(UNCLEAR.into()),
+                Err(_) => return Err(unclear(&root_at).into()),
             };
             let Some(store) = self.ground.cover.store_for(&real) else {
                 self.path(&real, &root.text, Way::Whole)?;
@@ -1746,15 +1768,15 @@ fn synced(args: &[Word]) -> Option<Vec<Word>> {
         .then(|| positional(args, &RSYNC_VALUED))
 }
 
-/// What the glob `word` matches in `folder` now; `None` where that cannot be told.
-fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
+/// What the glob `word` matches in `folder` now; an error where that cannot be told.
+fn matching(folder: &Path, word: &str) -> Result<Vec<PathBuf>, &'static str> {
     if word.contains(['(', '#', '^', '~']) || word.ends_with('/') && word.contains("**") {
-        return None;
+        return Err(UNCLEAR);
     }
     // From the root, from a drive's, or from the folder.
     let (from, word) = match word.split_once('/') {
         Some((drive, rest)) if is_full(word) => (PathBuf::from(format!("{drive}/")), rest),
-        _ if is_full(word) => return None,
+        _ if is_full(word) => return Err(UNCLEAR),
         _ => (folder.to_path_buf(), word),
     };
     let mut dirs = vec![from];
@@ -1767,25 +1789,28 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
             let mut out = dirs.clone();
             for dir in &dirs {
                 if leads_elsewhere(dir) {
-                    return None;
+                    return Err(FAR);
                 }
-                below(dir, last, &mut left, &mut out)?;
+                below(dir, last, &mut left, &mut out).ok_or(UNCLEAR)?;
             }
             out
         } else if part.contains(['*', '?', '[']) {
-            let hits = glob(part, cfg!(windows))?;
+            let hits = glob(part, cfg!(windows)).ok_or(UNCLEAR)?;
             let mut out = Vec::new();
             for dir in &dirs {
-                let dir = standing(dir).ok().filter(|dir| !leads_elsewhere(dir))?;
+                if leads_elsewhere(dir) {
+                    return Err(FAR);
+                }
+                let dir = standing(dir).map_err(|_| UNCLEAR)?;
                 let entries = match std::fs::read_dir(&dir) {
                     Ok(entries) => entries,
                     Err(err) if is_nowhere(&err) => continue,
-                    Err(_) => return None,
+                    Err(_) => return Err(UNCLEAR),
                 };
                 for entry in entries {
-                    left = left.checked_sub(1)?;
+                    left = left.checked_sub(1).ok_or(UNCLEAR)?;
                     // A shell may be told to let `*` match a leading dot: then it counts here too.
-                    let name = entry.ok()?.file_name();
+                    let name = entry.map_err(|_| UNCLEAR)?.file_name();
                     if hits.is_match(&name) {
                         out.push(dir.join(name));
                     }
@@ -1796,7 +1821,7 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
             dirs.iter().map(|dir| dir.join(part)).collect()
         };
     }
-    Some(dirs)
+    Ok(dirs)
 }
 
 /// Every folder below `dir` into `out`, `files` too; no link is followed.
@@ -3618,18 +3643,32 @@ mod tests {
         for lost in [
             "rm -rf far/data",
             "rm far/*.txt",
+            "rm far/a",
+            "rm */a.txt",
+            "rm \"far/$x\"",
+            "rm far/b$x",
             "rm -rf far/",
             "cd far && rm a",
+            "cd f* && rm a",
+            "cd far/* && rm a",
             "rm -rf far/../far/a",
             "find far -delete",
+            "find far -name a | xargs rm",
             "echo x > far/a",
             "echo x >> far/a",
             "echo x | tee far/a",
             "cp notes far/a",
+            "cp notes far/*.txt",
+            "cp Cargo.toml far",
+            "mv far/a notes",
+            "echo x > \"far/$x\"",
+            "echo x > far/a*",
+            "sed -i s/a/b/ far/*.rs",
             "mkdir a && echo x > far/a",
         ] {
-            assert_eq!(project.loses(lost).as_deref(), Some(UNCLEAR), "{lost}");
+            assert_eq!(project.loses(lost).as_deref(), Some(FAR), "{lost}");
         }
+        assert_ne!(project.loses("rm far").as_deref(), Some(FAR));
     }
 
     /// A folder a command made look like a repository: the look at what `git clean` takes there starts no git in it.

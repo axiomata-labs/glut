@@ -214,6 +214,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   (`core.autocrlf`, `core.eol` — Git for Windows sets the first), a copy had others: every line of a file you had
   changed stood as another, and what was done there did not go back in.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
+- **A path stuck to an option is a path too**: `rg -f/etc/x` or `git diff -O../x` counted as a read in the project
+  folder, and `grep -f.env x` got past a `Read(.env)` rule. Now they are asked about, or refused, as
+  `--file=/etc/x` was.
 
 ### For hosts that build on the library
 

@@ -2130,6 +2130,10 @@ pub fn mirror(tree: &Tree) -> Result<Mirrored, String> {
             continue;
         }
         let from = tree.repo.top.join(path);
+        if from.parent().is_some_and(glut::paths::leads_elsewhere) {
+            left_out.push(crate::text::clean(path));
+            continue;
+        }
         match std::fs::symlink_metadata(&from) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 // Deleted in the owner's folder: deleted here too.

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use super::super::command::base;
 use super::super::seen::{self, Word, texts};
 use super::{
-    Fed, Found, Looking, MOST_LOOKED_AT, TRUNCATE_VALUED, Tracked, UNCLEAR, Way, Weight, matching,
-    merged, positional, synced, weigh,
+    FAR, Fed, Found, Looking, MOST_LOOKED_AT, TRUNCATE_VALUED, Tracked, UNCLEAR, Way, Weight,
+    matching, merged, positional, synced, weigh,
 };
 use crate::paths::{Real as _, leads_elsewhere};
 
@@ -317,26 +317,26 @@ pub(super) fn shown(word: &Word) -> Option<(&str, &str)> {
 }
 
 /// Everything a word can name of which only the start shows ([`shown`]): what lies there and begins so.
-pub(super) fn at_most(folder: &Path, word: &Word) -> Option<Vec<PathBuf>> {
-    let (dir, begins) = shown(word)?;
+pub(super) fn at_most(folder: &Path, word: &Word) -> Result<Vec<PathBuf>, &'static str> {
+    let (dir, begins) = shown(word).ok_or(UNCLEAR)?;
     let dir = folder.join(dir);
     if begins.is_empty() {
-        return Some(vec![dir]);
+        return Ok(vec![dir]);
     }
     let begins = crate::sandbox::folded(begins);
     if leads_elsewhere(&dir) {
-        return None;
+        return Err(FAR);
     }
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(err) if super::is_nowhere(&err) => return Some(Vec::new()),
-        Err(_) => return None,
+        Err(err) if super::is_nowhere(&err) => return Ok(Vec::new()),
+        Err(_) => return Err(UNCLEAR),
     };
     let fits = |entry: &std::fs::DirEntry| {
         crate::sandbox::folded(&entry.file_name().to_string_lossy()).starts_with(&begins)
     };
     let found = entries.flatten().filter(fits);
-    Some(found.map(|entry| entry.path()).collect())
+    Ok(found.map(|entry| entry.path()).collect())
 }
 
 /// The options of the copying programs that take the next word.
@@ -466,13 +466,19 @@ impl Looking<'_> {
         }
     }
 
-    /// Whether a file lies at `there` that is written over. One behind a link to another machine is asked about: only to
-    /// look at it would sign the user in there.
+    /// What was `found`, where it was; what lies on another machine is asked about.
+    fn told<T>(&self, found: Result<T, impl AsRef<str>>) -> Option<T> {
+        if found.as_ref().is_err_and(|why| why.as_ref() == FAR) {
+            let mut taken = self.taken.borrow_mut();
+            taken.gone.get_or_insert_with(|| FAR.to_owned());
+        }
+        found.ok()
+    }
+
+    /// Whether a file lies at `there` that is written over.
     fn is_over(&self, there: &Path) -> bool {
         if leads_elsewhere(there) {
-            let mut taken = self.taken.borrow_mut();
-            taken.gone.get_or_insert_with(|| super::UNCLEAR.to_owned());
-            return false;
+            return self.told(Err::<bool, _>(FAR)).is_some();
         }
         std::fs::metadata(there).is_ok_and(|meta| meta.is_file())
     }
@@ -488,7 +494,8 @@ impl Looking<'_> {
             }
             return;
         }
-        match matching(folder, &file.text).filter(|_| !file.expands) {
+        let hits = (!file.expands).then(|| matching(folder, &file.text));
+        match hits.and_then(|hits| self.told(hits)) {
             Some(hits) => {
                 for hit in hits.iter().filter(|hit| self.is_over(hit)) {
                     let _ = self.path(hit, &hit.to_string_lossy(), way);
@@ -518,7 +525,7 @@ impl Looking<'_> {
         if word.text == HANDED {
             return;
         }
-        match at_most(folder, word) {
+        match self.told(at_most(folder, word)) {
             Some(all) => all.iter().for_each(|there| self.may_write_at(there)),
             None => self.anything(),
         }
@@ -557,6 +564,9 @@ impl Looking<'_> {
     pub(super) fn may_write_at(&self, there: &Path) {
         match self.going(there, "", Way::Through) {
             Ok(going) => self.taken.borrow_mut().likely.extend(going),
+            Err(why) if why == FAR || leads_elsewhere(there) => {
+                self.told(Err::<(), _>(FAR));
+            }
             // A recorded folder whole: what git keeps for itself is no file among others.
             Err(_) => {
                 let holds_one = |real: PathBuf| {
@@ -584,7 +594,8 @@ impl Looking<'_> {
                 continue;
             };
             for there in there {
-                let going = self.going(&there, "", Way::Whole).unwrap_or_default();
+                let going = self.told(self.going(&there, "", Way::Whole));
+                let going = going.unwrap_or_default();
                 // A repository moves with its history, and the files alone would be half of it.
                 let whole = going
                     .into_iter()
@@ -597,9 +608,9 @@ impl Looking<'_> {
     /// Everything a word may name; `None` where that does not show.
     pub(super) fn there(&self, word: &Word, folder: &Path) -> Option<Vec<PathBuf>> {
         if word.expands {
-            at_most(folder, word)
+            self.told(at_most(folder, word))
         } else if word.glob {
-            matching(folder, &word.text)
+            self.told(matching(folder, &word.text))
         } else {
             Some(vec![folder.join(&word.text)])
         }
@@ -634,7 +645,7 @@ impl Looking<'_> {
                 continue;
             }
             let sources = if from.glob {
-                matching(folder, &from.text).unwrap_or_default()
+                self.told(matching(folder, &from.text)).unwrap_or_default()
             } else {
                 vec![folder.join(&from.text)]
             };
