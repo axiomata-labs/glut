@@ -1,0 +1,81 @@
+# Glut in the terminal on Windows, while it is built on the branch `windows`: clippy and the tests on the kind of
+# Windows most people have (11, on ARM the only one GitHub offers) and on x86-64, where Glut has no sandbox (Windows
+# Server). It needs Axiomata-Foundation's branch of the same name; until that is there, the run says so and is skipped.
+name: Windows
+
+on:
+  push:
+    branches: [windows]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    name: gate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - id: foundation
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/axiomata-labs/Axiomata-Foundation windows; then
+            echo "use=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Axiomata-Foundation has no branch windows yet: the run is skipped."
+            echo "use=no" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.foundation.outputs.use == 'yes'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: glut
+          persist-credentials: false
+      - if: steps.foundation.outputs.use == 'yes'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/Axiomata-Foundation
+          ref: windows
+          path: Axiomata-Foundation
+          persist-credentials: false
+      - if: steps.foundation.outputs.use == 'yes'
+        name: Foundation from the checkout beside
+        run: |
+          mkdir -p glut/.cargo
+          {
+            echo '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]'
+            for crate in files projects plugin; do
+              echo "axiomata-$crate = { path = \"../Axiomata-Foundation/crates/axiomata-$crate\" }"
+            done
+          } > glut/.cargo/config.toml
+      - if: steps.foundation.outputs.use == 'yes'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - if: steps.foundation.outputs.use == 'yes'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: glut
+      # Without `--locked`: Foundation's branch brings a dependency for Windows the lock file learns of with its release.
+      - if: steps.foundation.outputs.use == 'yes'
+        name: clippy
+        working-directory: glut
+        run: cargo clippy -p glut -p glut-app -p glut-tui --all-targets -- -D warnings
+      - if: steps.foundation.outputs.use == 'yes' && !cancelled()
+        name: tests
+        working-directory: glut
+        run: cargo test -p glut -p glut-app -p glut-tui --no-fail-fast
