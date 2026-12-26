@@ -983,7 +983,9 @@ impl Policy {
             .chain(self.linked_secrets(found))
             .chain(self.linked_names(found))
             .chain(hops)
-            .chain(built);
+            .chain(built)
+            // A mount on Linux; macOS' profile names it itself.
+            .chain(self.confined_home.as_ref().filter(|_| cfg!(windows)));
         // Of these only the way there: each has rules of its own.
         let ways = found.guarded.keys().filter_map(|path| path.parent());
         let mut stays = std::collections::BTreeSet::new();

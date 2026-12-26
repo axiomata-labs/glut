@@ -1722,7 +1722,13 @@ mod tests {
     fn a_folder_kept_out_is_recorded_neither_ignored_nor_not() {
         let base = temp("kept-out");
         let (work, store) = (base.join("work"), base.join("store"));
-        let ways = ["listed", "said *otherwise", "sub/unsaid"];
+        // Names git would read as patterns, as far as the system takes them.
+        let pattern = if cfg!(windows) {
+            "said [o]therwise"
+        } else {
+            "said *otherwise"
+        };
+        let ways = ["listed", pattern, "sub/unsaid"];
         for way in ways {
             std::fs::create_dir_all(work.join(way)).unwrap();
             std::fs::write(work.join(way).join("in.txt"), "in").unwrap();
