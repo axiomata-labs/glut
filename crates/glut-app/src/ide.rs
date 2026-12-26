@@ -119,7 +119,11 @@ pub fn fitting(home: &Path, cwd: &Path) -> Vec<Found> {
         return vec![found.clone()];
     }
     all.into_iter()
-        .filter(|found| found.folders.iter().any(|folder| cwd.starts_with(folder)))
+        .filter(|found| {
+            // The editor writes a drive its own way (`c:`), and Windows takes both for one.
+            let mut folders = found.folders.iter();
+            folders.any(|folder| glut::paths::is_within(cwd, folder))
+        })
         .collect()
 }
 

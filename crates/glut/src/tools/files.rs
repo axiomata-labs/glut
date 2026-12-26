@@ -784,6 +784,7 @@ fn writable(places: &Places, path: &str) -> Result<(Root, String), String> {
 /// Creates the folders above `path` that do not exist yet, one level at a time, each through the root's guard.
 fn make_parents(root: &Root, path: &str) -> Result<(), String> {
     let mut so_far = String::new();
+    let path = crate::paths::slashed(path);
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     for part in parts.iter().take(parts.len().saturating_sub(1)) {
         if !so_far.is_empty() {

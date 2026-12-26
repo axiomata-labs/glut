@@ -93,6 +93,21 @@ pub fn is_same_name(one: &str, other: &str) -> bool {
     one == other || cfg!(windows) && one.eq_ignore_ascii_case(other)
 }
 
+/// Whether `path` is the folder `folder` or lies in it, each part compared as [`is_same_name`] does: for two full paths
+/// that come from two programs. Between paths Glut resolved itself, `starts_with` says the same.
+pub fn is_within(path: &Path, folder: &Path) -> bool {
+    let mut parts = path.components();
+    folder.components().all(|own| {
+        parts.next().is_some_and(|part| {
+            own == part
+                || is_same_name(
+                    &own.as_os_str().to_string_lossy(),
+                    &part.as_os_str().to_string_lossy(),
+                )
+        })
+    })
+}
+
 /// The drive a full path begins with (`C:`, in one form) and what follows it: `/` and the path itself without one.
 pub(crate) fn drive(path: &str) -> (String, &str) {
     if cfg!(windows) && has_drive(path) {
@@ -155,6 +170,16 @@ mod tests {
         ] {
             assert_eq!(without_prefix(path), short, "{path}");
         }
+    }
+
+    #[test]
+    fn a_folder_holds_what_lies_in_it_by_whole_names() {
+        let within = |path: &str, folder: &str| is_within(Path::new(path), Path::new(folder));
+        assert!(within("/w/app/src", "/w/app") && within("/w/app", "/w/app/"));
+        assert!(!within("/w/application", "/w/app") && !within("/w", "/w/app"));
+        assert_eq!(within("/w/App/src", "/w/app"), cfg!(windows));
+        assert_eq!(within(r"C:\w\App\src", "c:/w/app"), cfg!(windows));
+        assert!(!within(r"C:\w\app", r"D:\w\app"));
     }
 
     #[test]

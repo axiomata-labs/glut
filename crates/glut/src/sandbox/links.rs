@@ -44,7 +44,7 @@ impl Link {
     /// in circles.
     pub(super) fn at(name: &Path, secret: bool) -> Option<Self> {
         let mut hops = Vec::new();
-        let mut real = PathBuf::from("/");
+        let mut real = top_of(name);
         let mut there = true;
         let mut ahead: VecDeque<OsString> = parts(name);
         while let Some(part) = ahead.pop_front() {
@@ -64,8 +64,9 @@ impl Link {
             if hops.len() == MOST_HOPS {
                 return None;
             }
-            if target.is_absolute() {
-                real = PathBuf::from("/");
+            // Windows knows one more kind: from the top of the drive the link lies on, no drive named.
+            if target.has_root() {
+                real = top_of(&real.join(&target));
             }
             for part in parts(&target).into_iter().rev() {
                 ahead.push_front(part);
@@ -83,6 +84,13 @@ impl Link {
 }
 
 /// The parts of `path` as they are gone through: its names and each `..`.
+/// What a full path begins at: `/`, on Windows a drive's top or a share.
+fn top_of(path: &Path) -> PathBuf {
+    path.components()
+        .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+        .collect()
+}
+
 fn parts(path: &Path) -> VecDeque<OsString> {
     path.components()
         .filter(|part| matches!(part, Component::Normal(_) | Component::ParentDir))

@@ -242,9 +242,14 @@ impl Drop for Page {
 
 /// Where Neovim keeps what is typed and not saved yet.
 fn swap_folder() -> Option<PathBuf> {
-    let own = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-    let state = own.or_else(|| Some(std::env::home_dir()?.join(".local/state")))?;
-    Some(state.join("nvim/swap"))
+    let (state, own_folder) = if cfg!(windows) {
+        ("AppData/Local", "nvim-data/swap")
+    } else {
+        (".local/state", "nvim/swap")
+    };
+    let named = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+    let state = named.or_else(|| Some(std::env::home_dir()?.join(state)))?;
+    Some(state.join(own_folder))
 }
 
 fn write_new(path: &Path, text: &str, mode: u32) -> Result<(), String> {

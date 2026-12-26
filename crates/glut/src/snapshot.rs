@@ -196,7 +196,7 @@ impl Store {
         let Ok(below) = path.strip_prefix(&self.work_tree) else {
             return false;
         };
-        let named = format!(":(top,literal){}", below.display());
+        let named = format!(":(top,literal){}", crate::paths::text(below));
         let args = ["ls-files", "-z", "--cached", "--", &named];
         git_with_index(&self.git_dir, &self.work_tree, &self.index, &args)
             .is_ok_and(|listed| listed.split('\0').any(|file| Path::new(file) == below))
@@ -540,7 +540,7 @@ fn restored(
     let missed = aside::put_back(&git_dir, run, step, &work_tree, &held);
     let said = missed
         .iter()
-        .map(|below| work_tree.join(below).display().to_string())
+        .map(|below| crate::paths::text(&work_tree.join(below)))
         .collect();
     Ok((commit.to_owned(), said))
 }

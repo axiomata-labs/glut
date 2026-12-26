@@ -484,6 +484,8 @@ pub fn unavailable() -> Option<String> {
 pub fn mechanism() -> &'static str {
     if cfg!(target_os = "linux") {
         "bubblewrap, seccomp"
+    } else if cfg!(windows) {
+        "process security environment"
     } else {
         "Seatbelt"
     }

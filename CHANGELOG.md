@@ -217,6 +217,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - `permissions::command::Part` has `forms` (and `means()`), `Analysis` has `writes_by_name`: what a command does where
   its words say it otherwise, and the files it writes by naming them. Both are empty for a POSIX shell's commands.
 - `glut::edits` holds the one rule by which an edit is made, for a surface that shows the change before.
+- `glut::paths` writes and compares paths in one form on every system: `text`, `slashed`, `short`, `leads_away`,
+  `is_same_name`, `is_within`, and `Real::real` in place of `canonicalize`.
 
 ## [0.4.0] — 2026-12-26
 
