@@ -5,9 +5,10 @@
 //! for.
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The junctions below `folder`, by their paths from there with `/` between the parts. None is entered, nor a folder
 /// called as one of `passed`.
@@ -96,42 +97,63 @@ pub const IGNORED: [&str; 4] = ["check-ignore", "--no-index", "-z", "--stdin"];
 
 /// `ways` as pathspecs that keep a `git add` given a folder (`-- .`) from them: no `.gitignore` says otherwise of one, as
 /// it does of a line in an exclude list. Those that `git` ignores — told [`IGNORED`] over the same folder and with the
-/// same settings — are not among them: it leaves them out by itself, and fails where one is named. None where there are
-/// more than a command line holds: what comes in through one has to be taken out after.
+/// same settings — are not among them: it leaves them out by itself, and fails where one is named.
 ///
 /// # Errors
 ///
-/// Git does not say.
-pub fn kept_out(ways: &[String], mut git: Command) -> Result<Vec<String>, String> {
+/// Git does not say within `limit` (a command writes the lists it reads), or there are more than a command line holds:
+/// without them git would go through them all.
+pub fn kept_out(ways: &[String], git: Command, limit: Duration) -> Result<Vec<String>, String> {
     if ways.is_empty() {
         return Ok(Vec::new());
     }
-    let untold = |err: &dyn std::fmt::Display| format!("git check-ignore failed: {err}");
+    let ignored = answer(git, ways.join("\0") + "\0", limit)
+        .map_err(|err| format!("git check-ignore failed: {err}"))?;
+    let ignored: BTreeSet<&str> = ignored.split('\0').collect();
+    specs(ways.iter().filter(|way| !ignored.contains(way.as_str())))
+}
+
+/// `ways` as pathspecs that leave them out.
+///
+/// # Errors
+///
+/// More than a command line holds.
+pub fn specs<'a>(ways: impl IntoIterator<Item = &'a String>) -> Result<Vec<String>, String> {
+    let specs = ways
+        .into_iter()
+        .map(|way| format!(":(top,exclude,literal){way}"));
+    on_a_line(specs.collect())
+}
+
+/// What `git`, asked for [`IGNORED`], answers to `asked`.
+fn answer(mut git: Command, asked: String, limit: Duration) -> std::io::Result<String> {
     let mut child = git
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| untold(&err))?;
-    let asked = ways.join("\0") + "\0";
-    // Beside it: git answers while it reads.
-    let tells = child
-        .stdin
-        .take()
-        .map(|mut input| std::thread::spawn(move || input.write_all(asked.as_bytes())));
-    let said = child.wait_with_output().map_err(|err| untold(&err))?;
-    if let Some(tells) = tells {
-        let _ = tells.join();
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Both beside it: git answers while it reads.
+    if let Some(mut input) = child.stdin.take() {
+        std::thread::spawn(move || input.write_all(asked.as_bytes()));
     }
+    let (sent, got) = std::sync::mpsc::channel();
+    if let Some(mut output) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let read = output.read_to_end(&mut said);
+            let _ = sent.send(read.map(|_| said));
+        });
+    }
+    let Ok(said) = got.recv_timeout(limit) else {
+        child.kill()?;
+        child.wait()?;
+        return Err(std::io::ErrorKind::TimedOut.into());
+    };
     // It ends with 1 where it ignores none.
-    if !matches!(said.status.code(), Some(0 | 1)) {
-        return Err(untold(&String::from_utf8_lossy(&said.stderr).trim()));
+    match child.wait()?.code() {
+        Some(0 | 1) => Ok(String::from_utf8_lossy(&said?).into_owned()),
+        code => Err(std::io::Error::other(format!("it ended with {code:?}"))),
     }
-    let ignored = String::from_utf8_lossy(&said.stdout);
-    let ignored: BTreeSet<&str> = ignored.split('\0').collect();
-    let named = ways.iter().filter(|way| !ignored.contains(way.as_str()));
-    let specs = named.map(|way| format!(":(top,exclude,literal){way}"));
-    Ok(on_a_line(specs.collect()).unwrap_or_default())
 }
 
 /// `words`, where a command line holds them with what else a call of git is told.

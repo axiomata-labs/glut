@@ -395,9 +395,10 @@ impl Snapshots {
         let mut exclude = String::from(ALWAYS_LEFT_OUT);
         exclude.push_str(&lines_of(ways));
         std::fs::write(&list, &exclude).map_err(|err| err.to_string())?;
-        // Told on its line too, a `.gitignore` says nothing else of them; where they are too many for that, their lines
-        // above have to do.
-        let without = excluding("-x", ways.iter().map(|way| only(way))).unwrap_or_default();
+        // What an undo of this step could not tell git makes none.
+        spared(ways)?;
+        // Told on its line too, a `.gitignore` says nothing else of them.
+        let without = excluding("-x", ways.iter().map(|way| only(way)))?;
         let mut args = vec![
             "ls-files",
             "-z",
@@ -573,9 +574,36 @@ fn spare_junctions(work_tree: &Path, list: &Path) -> Result<Vec<String>, String>
         .into_iter()
         .partition(|way| before.contains(only(way).as_str()));
     junctions::remove(work_tree, &added)?;
-    // In the folders passed there may be some too.
+    spared(&own)
+}
+
+/// What keeps `git clean` out of the junctions `ways`, and of the folders no snapshot holds: there may be some too.
+fn spared(ways: &[String]) -> Result<Vec<String>, String> {
     let passed = ALWAYS_LEFT_OUT.lines().map(str::to_owned);
-    excluding("-e", passed.chain(own.iter().map(|way| only(way))))
+    excluding("-e", passed.chain(ways.iter().map(|way| only(way))))
+}
+
+/// Takes away the junctions made in `folder` since the newest step recorded of it, where there are more than git can be
+/// told of: an undo takes them away as well, but could not even keep what is there now (security audit 2026-12-26).
+fn make_way(root: &Path, folder: &Path) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let Ok(folder) = folder.real() else {
+        return Ok(());
+    };
+    let ways = junctions::below(&folder, &PASSED, usize::MAX)?;
+    if junctions::specs(&ways).is_ok() && spared(&ways).is_ok() {
+        return Ok(());
+    }
+    let newest = runs(root, &folder)
+        .into_iter()
+        .find_map(|record| Some((record.steps.last()?.turn, record.run)));
+    if let Some((turn, run)) = newest {
+        let list = aside::left_out(&store_of(root, &folder), &run, turn);
+        spare_junctions(&folder, &list)?;
+    }
+    Ok(())
 }
 
 /// `lines` of an exclude list as the options `option` of a call of git.
@@ -622,6 +650,11 @@ pub fn keep_now(root: &Path, work_tree: &Path, beside: &[PathBuf]) -> Result<Str
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis())
     );
+    make_way(root, work_tree)?;
+    for folder in beside {
+        // One that cannot be kept is left out.
+        let _ = make_way(root, folder);
+    }
     keep_as(root, work_tree, beside, &run)
 }
 
@@ -886,7 +919,11 @@ fn add_all(
 ) -> Result<(), String> {
     let ignores = [with, &junctions::IGNORED].concat();
     let ignores = git_command(git_dir, work_tree, Some(index), &ignores);
-    let out = junctions::kept_out(ways, ignores)?;
+    let out = junctions::kept_out(ways, ignores, GIT_LIMIT)?;
+    if !ways.is_empty() {
+        // Recorded of a folder that stood there, and ignored by now: git would look at each through the junction.
+        forget_what_lies_elsewhere(git_dir, work_tree, index)?;
+    }
     let mut args = [with, &["add", "--all"]].concat();
     if !out.is_empty() {
         args.extend(["--", "."]);
@@ -1702,6 +1739,15 @@ mod tests {
             let all = [".gitignore", "a.txt"].map(PathBuf::from);
             assert_eq!(held, all.into(), "{listed:?}");
         }
+        // A command writes what git reads for its answer, and may make that long.
+        #[cfg(unix)]
+        {
+            let mut git = Command::new("sleep");
+            git.arg("20");
+            let began = Instant::now();
+            junctions::kept_out(&ways, git, Duration::from_millis(50)).unwrap_err();
+            assert!(began.elapsed() < Duration::from_secs(10));
+        }
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -1797,6 +1843,27 @@ mod tests {
             "a"
         );
         assert!(work.join("own/secret.txt").exists());
+        // More than git can be told of, by a command that would have no undo: none is recorded, and the undo comes all
+        // the same.
+        std::fs::write(work.join("docs/a.txt"), "changed").unwrap();
+        for at in 0..130 {
+            junctions::make(&work.join(format!("{at}-{}", "x".repeat(200))), &outside);
+        }
+        for says in ["!*x*\n", ""] {
+            std::fs::write(work.join(".gitignore"), says).unwrap();
+            snaps.take(2).unwrap_err();
+        }
+        keep_now(&store, &work, &[]).unwrap();
+        restore_all(&store, &work, "later", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("docs/a.txt")).unwrap(),
+            "a"
+        );
+        assert!(work.join("own/secret.txt").exists() && outside.join("secret.txt").exists());
+        assert_eq!(
+            junctions::below(&work, &PASSED, usize::MAX).unwrap(),
+            ["own"]
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 
