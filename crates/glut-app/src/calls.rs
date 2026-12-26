@@ -369,6 +369,7 @@ mod tests {
     #[test]
     fn only_gluts_own_start_of_a_language_server_counts_as_one() {
         let folder = std::env::temp_dir().join(format!("glut servers {}", std::process::id()));
+        glut::own::goes_with_the_test(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let program = folder.join(if cfg!(windows) { "taplo.exe" } else { "taplo" });
         std::fs::write(&program, "").unwrap();

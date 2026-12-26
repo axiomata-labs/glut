@@ -63,6 +63,7 @@ struct Auto {
 impl Auto {
     fn new(name: &str, allow: &[&str]) -> Self {
         let dir = std::env::temp_dir().join(format!("glut-auto-{name}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         for (path, text) in [
             (".gitignore", "data/\ntarget/\n"),

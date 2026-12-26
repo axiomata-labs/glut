@@ -909,6 +909,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         let mut list = super::super::Providers::default();
         list.providers.insert(

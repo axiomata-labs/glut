@@ -240,6 +240,7 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("glut-tui-log-{}-{name}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }

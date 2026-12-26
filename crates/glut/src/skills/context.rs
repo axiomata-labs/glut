@@ -140,6 +140,7 @@ mod tests {
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
+            crate::own::goes_with_the_test(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             // Canonical, as `Root` keeps it: the temp folder is a link on macOS.
             Folder(dir.real().unwrap())

@@ -133,6 +133,7 @@ mod tests {
     fn the_choice_is_kept_and_a_broken_file_keeps_git_read_only() {
         let home =
             std::env::temp_dir().join(format!("glut-sandbox-choices-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Choices::load(&home).unwrap(), Choices::default());
         Choices {

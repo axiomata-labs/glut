@@ -289,6 +289,7 @@ mod tests {
     #[test]
     fn an_export_reads_a_bounded_results_whole_text_from_its_own_store_only() {
         let dir = std::env::temp_dir().join(format!("glut-whole-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let store = ResultStore::persistent(StoreSpec {
             dir: dir.clone(),
@@ -381,6 +382,7 @@ mod store_tests {
     #[test]
     fn a_persistent_store_answers_a_later_turn_and_numbers_on() {
         let dir = std::env::temp_dir().join(format!("glut-results-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let spec = StoreSpec {
             dir: dir.clone(),

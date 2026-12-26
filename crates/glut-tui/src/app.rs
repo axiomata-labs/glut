@@ -10221,6 +10221,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_branch_keeps_its_files_and_offers_them_back_once_as_it_opens() {
         let folder = std::env::temp_dir().join(format!("glut-branch-{}", std::process::id()));
+        glut::own::goes_with_the_test(&folder);
         let root = folder.with_extension("snapshots");
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&root);
@@ -10366,6 +10367,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_rejected_hunk_goes_back_on_disk_and_the_model_is_told_why() {
         let folder = std::env::temp_dir().join(format!("glut-review-{}", std::process::id()));
+        glut::own::goes_with_the_test(&folder);
         let root = folder.with_extension("snapshots");
         std::fs::create_dir_all(&folder).unwrap();
         let folder = folder.real().unwrap();
@@ -10654,6 +10656,7 @@ pub(crate) mod tests {
     #[test]
     fn a_guide_too_large_is_said_in_orange_at_the_start_and_quiet_once_init_checked_it() {
         let dir = std::env::temp_dir().join(format!("glut-tui-app-guide-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let guide = dir.join("AGENTS.md");
         std::fs::write(&guide, "x".repeat(9 * 1024)).unwrap();
@@ -10697,6 +10700,7 @@ pub(crate) mod tests {
     #[test]
     fn todo_adds_at_once_and_ctrl_y_shows_the_list_space_ticks_and_esc_gives_the_keys_back() {
         let dir = std::env::temp_dir().join(format!("glut-tui-app-todos-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (mut parts, engine) = session::for_tests();
         parts.config.cwd = dir.clone();
@@ -13648,6 +13652,7 @@ pub(crate) mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         let mut app = app_in(&home, &[], &home);
         let keychain = app.parts.tools.keychain().clone();
@@ -15107,6 +15112,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_path_typed_lists_its_folder_tab_completes_enter_takes_and_a_file_ends_the_list() {
         let root = std::env::temp_dir().join(format!("glut-app-paths-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("crates/glut")).unwrap();
         std::fs::create_dir_all(root.join("crates/glut-tui")).unwrap();
@@ -15200,6 +15206,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn init_writes_checks_or_asks_once_about_the_guide_the_session_read() {
         let base = std::env::temp_dir().join(format!("glut-init-{}", std::process::id()));
+        glut::own::goes_with_the_test(&base);
         let (dir, home) = (base.join("repo"), base.join("home"));
         std::fs::create_dir_all(&dir).unwrap();
         // No guide: a new one.

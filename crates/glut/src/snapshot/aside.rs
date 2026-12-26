@@ -667,6 +667,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("glut-aside-{name}-{}", std::process::id()));
+            crate::own::goes_with_the_test(&dir);
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("work/data/deep/empty")).unwrap();
             let dir = dir.real().unwrap();

@@ -830,6 +830,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         let list = ModelList {
             format: FORMAT,
             fetched_at: Utc::now() - chrono::Duration::hours(2),

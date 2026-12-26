@@ -1127,6 +1127,7 @@ mod tests {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut folders = Vec::new();
         for (name, files) in skills {
@@ -1588,6 +1589,7 @@ mod tests {
     #[test]
     fn an_owners_write_keeps_out_of_protected_places_links_and_shared_files() {
         let dir = std::env::temp_dir().join(format!("glut-owner-write-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::create_dir_all(dir.join(".cargo")).unwrap();
         std::fs::write(dir.join("docs/a.md"), "a").unwrap();

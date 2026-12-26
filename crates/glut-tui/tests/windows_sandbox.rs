@@ -14,6 +14,7 @@ use glut::paths::Real as _;
 /// where they are.
 fn through_the_starter(name: &str, port: Option<u16>, held: &[PathBuf], line: &str) -> Output {
     let plan = std::env::temp_dir().join(format!("glut-plan-{name}-{}", std::process::id()));
+    glut::own::goes_with_the_test(&plan);
     let told = serde_json::json!({ "proxy": port, "held": held });
     std::fs::write(&plan, told.to_string()).unwrap();
     let ran = Command::new(env!("CARGO_BIN_EXE_glut"))
@@ -96,6 +97,7 @@ fn a_command_finds_the_proxy_at_the_helpers_own_port() {
 #[test]
 fn what_is_held_stays_until_the_command_has_ended() {
     let top = std::env::temp_dir().join(format!("glut-held-{}", std::process::id()));
+    glut::own::goes_with_the_test(&top);
     let _ = std::fs::remove_dir_all(&top);
     std::fs::create_dir_all(top.join("app/deep")).unwrap();
     std::fs::write(top.join("app/deep/.env"), "TOKEN=1").unwrap();

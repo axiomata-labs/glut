@@ -98,6 +98,7 @@ mod tests {
     #[test]
     fn a_large_guide_is_pointed_out_until_init_checked_it_and_again_once_it_grew() {
         let dir = std::env::temp_dir().join(format!("glut-app-guides-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let guide = dir.join("AGENTS.md");
         std::fs::write(&guide, "x".repeat(9 * 1024)).unwrap();

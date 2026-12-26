@@ -653,6 +653,7 @@ pub(crate) mod tests {
     #[test]
     fn only_a_private_file_of_a_live_editor_counts() {
         let home = std::env::temp_dir().join(format!("glut-ide-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let dir = dir(&home);
         glut::own::make_dir_closed(&dir).unwrap();
         let project = if cfg!(windows) { "C:/w" } else { "/w" };

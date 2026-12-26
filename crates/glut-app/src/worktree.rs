@@ -2685,6 +2685,7 @@ pub mod testing {
     pub fn repo(name: &str) -> (PathBuf, PathBuf) {
         let root =
             std::env::temp_dir().join(format!("glut-worktree-{name}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("project");
         std::fs::create_dir_all(&repo).unwrap();

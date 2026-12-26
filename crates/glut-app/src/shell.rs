@@ -357,6 +357,7 @@ mod tests {
     #[tokio::test]
     async fn a_command_nobody_waits_for_any_more_stops_with_all_it_started() {
         let folder = std::env::temp_dir().join(format!("glut-shell-{}", std::process::id()));
+        glut::own::goes_with_the_test(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let mark = folder.join("late");
         let at = folder.clone();

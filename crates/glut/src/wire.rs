@@ -315,6 +315,7 @@ mod system {
         #[tokio::test]
         async fn a_pipe_that_lets_less_trusted_programs_in_is_not_ours() {
             let dir = std::env::temp_dir().join(format!("glut-wire-label-{}", std::process::id()));
+            crate::own::goes_with_the_test(&dir);
             let _ = std::fs::remove_dir_all(&dir);
             own::make_dir_all(&dir).unwrap();
             for (nth, (label, ours)) in [
@@ -354,6 +355,7 @@ mod tests {
     #[tokio::test]
     async fn two_programs_talk_and_nobody_listens_after_the_end() {
         let dir = std::env::temp_dir().join(format!("glut-wire-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         crate::own::make_dir_all(&dir).unwrap();
         let path = dir.join("one.sock");

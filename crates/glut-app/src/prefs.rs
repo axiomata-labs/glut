@@ -653,6 +653,7 @@ mod tests {
                 .map(|at| at.as_nanos())
                 .unwrap_or_default()
         ));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         home
     }

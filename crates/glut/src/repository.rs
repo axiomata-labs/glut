@@ -106,6 +106,7 @@ mod tests {
         use std::os::windows::fs::{symlink_dir, symlink_file};
 
         let base = std::env::temp_dir().join(format!("glut-repository-far-{}", std::process::id()));
+        crate::own::goes_with_the_test(&base);
         for (name, head) in [("linked", false), ("named", false), ("head", true)] {
             let repo = base.join(name);
             std::fs::create_dir_all(&repo).unwrap();
@@ -126,6 +127,7 @@ mod tests {
     #[test]
     fn the_folders_are_those_git_names() {
         let base = std::env::temp_dir().join(format!("glut-repository-{}", std::process::id()));
+        crate::own::goes_with_the_test(&base);
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("repo/deep/er")).unwrap();
         let base = base.real().unwrap();

@@ -781,6 +781,7 @@ mod tests {
             std::process::id(),
             oauth::random_text().unwrap()
         ));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         home
     }
@@ -902,6 +903,7 @@ mod tests {
             assert!(!is_host_id(refused), "{refused}");
         }
         let home = std::env::temp_dir().join(format!("glut-host-id-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         std::fs::write(
             home.join(".glut").join(HOST_ID_FILE),

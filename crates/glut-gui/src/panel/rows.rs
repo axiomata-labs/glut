@@ -312,6 +312,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_sessions_menu_offers_what_can_be_done_to_it_now(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("glut-gui-acts-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).expect("a scratch home");
         cx.update(gpui_kit::init);
         let window = cx.add_window(|window, cx| SessionsPanel::new(home.clone(), window, cx));

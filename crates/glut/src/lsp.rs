@@ -655,6 +655,7 @@ mod tests {
     #[test]
     fn places_show_inside_with_their_lines_and_outside_or_held_back_by_path_alone() {
         let root = std::env::temp_dir().join(format!("glut-code-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
             root.join("src/a.rs"),
@@ -706,8 +707,10 @@ mod tests {
     #[test]
     fn a_path_is_inside_where_it_really_is() {
         let root = std::env::temp_dir().join(format!("glut-code-inside-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         let outside =
             std::env::temp_dir().join(format!("glut-code-outside-{}", std::process::id()));
+        crate::own::goes_with_the_test(&outside);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(root.join("src/a.rs"), "").unwrap();

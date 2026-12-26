@@ -90,6 +90,7 @@ mod tests {
     #[test]
     fn a_paste_of_image_paths_is_images_and_anything_else_text() {
         let dir = std::env::temp_dir().join(format!("glut-pasted-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let one = dir.join("a shot.png");
         let two = dir.join("b.JPG");

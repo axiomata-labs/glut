@@ -73,6 +73,7 @@ mod tests {
     #[test]
     fn each_place_stands_in_the_list_of_its_strongest_rule_with_its_other_names() {
         let top = std::env::temp_dir().join(format!("glut-places-{}", std::process::id()));
+        crate::own::goes_with_the_test(&top);
         let _ = std::fs::remove_dir_all(&top);
         std::fs::create_dir_all(top.join("w/.git")).unwrap();
         let [env, second, config, missing] =

@@ -2556,6 +2556,7 @@ mod tests {
     impl Project {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("glut-loss-{name}-{}", std::process::id()));
+            crate::own::goes_with_the_test(&dir);
             let _ = std::fs::remove_dir_all(&dir);
             let write = |path: &str, text: &str| {
                 let path = dir.join("work").join(path);

@@ -247,6 +247,7 @@ mod tests {
         fn new(name: &str, options: &[&str]) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("glut-tracked-{name}-{}", std::process::id()));
+            crate::own::goes_with_the_test(&dir);
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("src/a very long folder name")).unwrap();
             let repo = Repo(dir.real().unwrap());

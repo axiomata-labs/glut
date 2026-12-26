@@ -313,6 +313,7 @@ mod tests {
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
+            crate::own::goes_with_the_test(&base);
             let (home, project) = (base.join("home"), base.join("project"));
             std::fs::create_dir_all(home.join(".glut/commands")).unwrap();
             std::fs::create_dir_all(home.join(".glut/skills/reviewer")).unwrap();

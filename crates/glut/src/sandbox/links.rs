@@ -525,6 +525,7 @@ mod tests {
     #[test]
     fn a_link_is_followed_part_by_part_to_where_nothing_lies_yet_too() {
         let root = std::env::temp_dir().join(format!("glut-links-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         std::fs::create_dir_all(root.join("shared/claude")).unwrap();
         let root = root.real().unwrap();
         for (name, to) in [

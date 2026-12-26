@@ -252,6 +252,7 @@ mod tests {
     #[test]
     fn the_terms_are_kept_in_their_own_file_and_a_bad_one_refuses_the_file() {
         let home = std::env::temp_dir().join(format!("glut-clean-keep-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Keep::load(&home).unwrap(), Keep::default());
         let mut keep = Keep::default();

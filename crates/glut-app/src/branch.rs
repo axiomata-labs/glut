@@ -143,6 +143,7 @@ mod tests {
     #[test]
     fn the_branch_is_found_up_the_folders_and_through_a_worktrees_git_file() {
         let root = std::env::temp_dir().join(format!("glut-tui-branch-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let repo = root.join("repo");
         let inner = repo.join("src/deep");
         std::fs::create_dir_all(repo.join(".git")).unwrap();

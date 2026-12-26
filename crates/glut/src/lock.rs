@@ -100,6 +100,7 @@ mod tests {
     #[test]
     fn a_locked_file_is_read_and_locked_by_no_other() {
         let path = std::env::temp_dir().join(format!("glut-lock-{}", std::process::id()));
+        crate::own::goes_with_the_test(&path);
         std::fs::write(&path, "who").unwrap();
         let open = || {
             let mut options = File::options();

@@ -397,6 +397,7 @@ mod tests {
     #[test]
     fn a_name_that_may_not_be_goes_as_soon_as_it_is_there() {
         let top = std::env::temp_dir().join(format!("glut-watch-{}", std::process::id()));
+        crate::own::goes_with_the_test(&top);
         let _ = std::fs::remove_dir_all(&top);
         let (root, away) = (top.join("project"), top.join("away"));
         std::fs::create_dir_all(root.join("sub")).unwrap();
@@ -444,6 +445,7 @@ mod tests {
     #[test]
     fn the_watch_ends_when_it_is_told_to() {
         let top = std::env::temp_dir().join(format!("glut-watch-end-{}", std::process::id()));
+        crate::own::goes_with_the_test(&top);
         let _ = std::fs::remove_dir_all(&top);
         let [away, gone, busy] = ["away", "gone", "busy"].map(|name| top.join(name));
         crate::own::make_dir_all(&away).unwrap();

@@ -833,6 +833,7 @@ mod tests {
 
     fn home(name: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("glut-bench-{name}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         home
     }

@@ -93,6 +93,7 @@ impl Home {
         let nth = MADE.fetch_add(1, Ordering::Relaxed);
         let home =
             std::env::temp_dir().join(format!("glut-gui-providers-{}-{nth}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let path = Providers::path(&home);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("a home");
         let text = format!(r#"{{"credentialStore":"file","providers":{{{providers}}}}}"#);

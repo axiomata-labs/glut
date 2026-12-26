@@ -221,6 +221,7 @@ mod tests {
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("glut-bwrap-{}-{name}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.real().unwrap()
     }

@@ -147,6 +147,7 @@ mod tests {
     #[test]
     fn the_folds_and_the_last_project_come_back_and_leave_the_rest_of_the_file() {
         let home = std::env::temp_dir().join(format!("glut-gui-folds-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(home.join(".glut")).expect("a scratch home");
         std::fs::write(home.join(".glut/gui.json"), r#"{"theme":"graphit"}"#).expect("a look");

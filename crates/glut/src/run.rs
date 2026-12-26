@@ -6198,6 +6198,7 @@ mod tests {
         let args = json!({ "text": long }).to_string();
         // A store with a known tag, so the script can name the id the note will name.
         let dir = std::env::temp_dir().join(format!("glut-readback-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let config = RunConfig {
             results: Some(results::StoreSpec {
@@ -6538,6 +6539,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -9096,6 +9098,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&cwd);
         std::fs::create_dir_all(&cwd).unwrap();
         let section: crate::hooks::HooksSection = serde_json::from_value(events).unwrap();
         let mut config = RunConfig::new(cwd);
@@ -9246,6 +9249,7 @@ mod tests {
             return;
         }
         let repo = std::env::temp_dir().join(format!("glut-run-hook-repo-{}", std::process::id()));
+        crate::own::goes_with_the_test(&repo);
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
         let repo = repo.real().unwrap();
@@ -9968,6 +9972,7 @@ mod tests {
     #[tokio::test]
     async fn glut_file_is_offered_only_while_a_maker_skill_runs_and_not_run_otherwise() {
         let scratch = std::env::temp_dir().join(format!("glut-run-files-{}", std::process::id()));
+        crate::own::goes_with_the_test(&scratch);
         std::fs::create_dir_all(&scratch).unwrap();
         let mut tools = toolbox();
         tools.extend([
@@ -11208,6 +11213,7 @@ mod tests {
     /// The run's folder and a copy of it, each with file tools of its own, the copy's under the run's rights.
     fn with_a_copy(name: &str, mode: Mode, replies: Vec<(&str, Vec<(u64, Reply)>)>) -> Talk {
         let top = std::env::temp_dir().join(format!("glut-copy-{name}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&top);
         let _ = std::fs::remove_dir_all(&top);
         let made = |place: &str| {
             let dir = top.join(place);
@@ -12456,6 +12462,7 @@ mod tests {
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
+            crate::own::goes_with_the_test(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             dir.real().unwrap()
         };

@@ -1558,6 +1558,7 @@ mod tests {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.real().unwrap()
     }

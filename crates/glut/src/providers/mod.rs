@@ -1153,6 +1153,7 @@ mod tests {
             std::process::id(),
             crate::oauth::random_text().unwrap()
         ));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         let file = Providers {
             credential_store: StoreChoice::File,
@@ -1272,6 +1273,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         assert!(Providers::load(&home).unwrap().providers.is_empty());
         let mut list = providers(&[("openrouter", entry("openrouter"))]);
         list.default = Some("openrouter".into());

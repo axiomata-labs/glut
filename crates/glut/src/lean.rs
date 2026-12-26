@@ -306,6 +306,7 @@ mod tests {
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        crate::own::goes_with_the_test(&dir);
         dir.join("lean.jsonl")
     }
 
@@ -380,6 +381,7 @@ mod tests {
     #[test]
     fn a_clean_keeps_the_newer_lines_and_drops_the_old_and_the_unreadable() {
         let dir = std::env::temp_dir().join(format!("glut-lean-clean-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join(FILE);
         let mut old = saving("cargo", 100, 10);

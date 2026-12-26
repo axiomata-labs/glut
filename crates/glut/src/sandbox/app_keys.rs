@@ -48,6 +48,7 @@ mod tests {
     #[test]
     fn the_key_of_an_app_nobody_listed_is_found() {
         let home = std::env::temp_dir().join(format!("glut-app-keys-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let mut keys = [
             "AppData/Roaming/Code/Local State",

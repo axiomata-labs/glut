@@ -117,6 +117,7 @@ mod tests {
     #[test]
     fn what_stood_together_comes_back_and_anything_odd_is_nothing() {
         let home = std::env::temp_dir().join(format!("glut-gui-stood-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         Stood::save(None, &home).expect("nothing to write");
         assert_eq!(Stood::read(&home), None);
         let two = stood(&[&["a"], &["b", "c"]], "b");

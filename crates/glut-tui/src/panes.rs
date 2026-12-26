@@ -4572,6 +4572,7 @@ mod tests {
         let (first, reports) = app();
         let (mut panes, _inlets) = Panes::new(first, reports, true, Servers::Owner);
         let home = std::env::temp_dir().join(format!("glut-send-window-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let (link, _inlet) = crate::sessions::Link::start(&home, std::path::Path::new("/x/alpha"))
             .await
@@ -5208,6 +5209,7 @@ mod tests {
         glut::lang::set_for_thread(Some(glut::lang::Lang::En));
         let (mut panes, _inlets) = split();
         let home = std::env::temp_dir().join(format!("glut-ide-front-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         for pane in &mut panes.list {
             pane.app.parts_alone().home = home.clone();
         }
@@ -7568,6 +7570,7 @@ mod tests {
     #[tokio::test]
     async fn a_window_keeps_its_layout_and_gets_it_back_pane_by_pane() {
         let dir = std::env::temp_dir().join(format!("glut-kept-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // The main pane, two beside it, and an agent behind them.
         let (mut panes, _inlets) = split();

@@ -249,6 +249,7 @@ mod tests {
     #[test]
     fn the_task_scheduler_takes_a_plan_and_lets_it_go() {
         let home = std::env::temp_dir().join(format!("glut-tasks-ä-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         let mut plan = plan(When::Every { minutes: 60 });
         plan.name = format!("probe-{}", std::process::id());

@@ -326,6 +326,7 @@ mod tests {
     #[test]
     fn a_choice_is_kept_in_its_own_file() {
         let home = std::env::temp_dir().join(format!("glut-classifier-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Choice::load(&home).unwrap(), Choice::Session, "none set");
         let chosen = Choice::parse("openrouter deepseek/deepseek-v4.1-flash").unwrap();

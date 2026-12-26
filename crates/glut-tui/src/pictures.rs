@@ -408,6 +408,7 @@ mod tests {
     #[tokio::test]
     async fn a_picture_is_made_beside_the_screen_blank_until_it_is_ready() {
         let home = std::env::temp_dir().join(format!("glut-beside-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let image = glut::images::keep(&home, &crate::app::tests::TINY_PNG, 1).unwrap();
         let (ready, mut told) = tokio::sync::mpsc::unbounded_channel();
         let blank = half_blocks_on(&image, 2, 1, Some(ready.clone())).unwrap();

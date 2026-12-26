@@ -843,6 +843,7 @@ Binary files a/img.png and b/img.png differ
     #[test]
     fn a_whole_file_goes_back_at_once_or_not_at_all() {
         let cwd = std::env::temp_dir().join(format!("glut-review-{}", std::process::id()));
+        glut::own::goes_with_the_test(&cwd);
         std::fs::create_dir_all(cwd.join("src")).expect("a folder");
         let files = parse(DIFF);
         let changed = "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\n";

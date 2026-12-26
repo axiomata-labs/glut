@@ -284,6 +284,7 @@ mod tests {
     #[test]
     fn what_a_folder_adds_is_shown_without_control_characters() {
         let dir = std::env::temp_dir().join(format!("glut-trust-offered-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join(".glut")).unwrap();
         std::fs::write(
             dir.join(".glut/settings.json"),

@@ -805,6 +805,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let place =
                 std::env::temp_dir().join(format!("glut-mcp-{name}-{}", std::process::id()));
+            glut::own::goes_with_the_test(&place);
             std::fs::remove_dir_all(&place).ok();
             let place = Self(place);
             place.write(

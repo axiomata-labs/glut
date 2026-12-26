@@ -2102,6 +2102,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let mut ambient: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(key, _)| cfg!(windows) || key == "PATH" || key == "HOME")
@@ -2181,6 +2182,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let keychain = crate::keychain::Keychain::default();
         let options = ShellOptions {
@@ -2239,6 +2241,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         let root = dir.join("clone");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(dir.join("beside")).unwrap();
@@ -2366,6 +2369,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let options = ShellOptions {
             shell: PathBuf::from("/bin/bash"),
@@ -2567,6 +2571,7 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir().join(format!("glut-shell-reads-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/a.rs"), "a").unwrap();
         std::fs::write(dir.join("Cargo.toml"), "").unwrap();
@@ -2615,6 +2620,7 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir().join(format!("glut-shell-apart-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let options = ShellOptions {
             shell: PathBuf::from("/bin/bash"),
@@ -2835,6 +2841,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(
             home.join(".zshrc"),
@@ -3113,6 +3120,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let outside =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/glut-shell-direct-outside");
@@ -3260,6 +3268,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         crate::sandbox::choices::Choices {
             git_read_only: false,
@@ -3307,6 +3316,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         // Outside every writable place: the workspace's `target/`.
         let outside =

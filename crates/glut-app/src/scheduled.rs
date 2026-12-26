@@ -1488,6 +1488,7 @@ mod tests {
             std::process::id(),
             MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("project")).unwrap();
         std::fs::create_dir_all(home.join(".glut")).unwrap();

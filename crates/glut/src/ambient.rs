@@ -158,6 +158,7 @@ mod tests {
     #[test]
     fn a_program_is_found_by_the_name_the_owner_calls_it() {
         let dir = std::env::temp_dir().join(format!("glut-program-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let (one, two) = (dir.join("one"), dir.join("two"));
         std::fs::create_dir_all(one.join("npx.exe")).unwrap();
         std::fs::create_dir_all(&two).unwrap();

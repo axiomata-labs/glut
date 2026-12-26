@@ -1189,6 +1189,7 @@ mod tests {
     #[test]
     fn what_follows_the_command_is_read() {
         let home = std::env::temp_dir().join(format!("glut-arena-read-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         let read = |rest: &str| Command::read(rest, &home);
         assert_eq!(read("  "), Ok(Command::Pick));

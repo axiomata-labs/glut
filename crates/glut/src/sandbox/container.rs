@@ -145,6 +145,7 @@ mod tests {
     fn place(name: &str, files: &[&str]) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("glut-container-{name}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         for file in files {

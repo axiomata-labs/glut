@@ -808,6 +808,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         let mut server = entry(CUSTOM);
         server.root = Some("http://localhost:8080/v1".into());
         server.key = Some(false);

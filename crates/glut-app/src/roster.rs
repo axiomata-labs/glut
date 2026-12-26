@@ -227,6 +227,7 @@ mod tests {
     #[test]
     fn a_session_stays_with_its_project_when_its_folder_is_gone() {
         let home = std::env::temp_dir().join(format!("glut-roster-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         let inner = repo.join("inner");

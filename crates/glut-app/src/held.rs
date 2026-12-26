@@ -164,6 +164,7 @@ mod tests {
     #[test]
     fn a_session_is_held_by_one_until_it_lets_go() {
         let home = std::env::temp_dir().join(format!("glut-held-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         assert_eq!(holder(&home, "a-1"), None);
         let take = |id: &str| Held::take(&home, id, By::Terminal);

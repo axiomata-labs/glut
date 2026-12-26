@@ -390,6 +390,7 @@ mod tests {
         use std::os::windows::fs::{symlink_dir, symlink_file};
 
         let top = std::env::temp_dir().join(format!("glut-paths-far-{}", std::process::id()));
+        crate::own::goes_with_the_test(&top);
         std::fs::create_dir_all(top.join("in")).unwrap();
         std::fs::write(top.join("in/a"), "a").unwrap();
         let top = top.real().unwrap();

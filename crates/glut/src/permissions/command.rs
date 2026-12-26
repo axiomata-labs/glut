@@ -1180,6 +1180,7 @@ mod tests {
     #[test]
     fn a_glob_names_a_protected_file_only_where_one_lies() {
         let dir = std::env::temp_dir().join(format!("glut-glob-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data/a.csv"), "").unwrap();
         assert!(!analyze("wc -l data/*").protected_in(&dir));

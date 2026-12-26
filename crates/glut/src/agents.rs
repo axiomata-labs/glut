@@ -435,6 +435,7 @@ mod tests {
     #[test]
     fn the_projects_agent_wins_its_name_and_only_in_a_trusted_folder() {
         let base = std::env::temp_dir().join(format!("glut-agents-{}", std::process::id()));
+        crate::own::goes_with_the_test(&base);
         let (home, project) = (base.join("home"), base.join("project"));
         let owners = home.join(".glut/agents");
         let projects = project.join(".glut/agents");

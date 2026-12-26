@@ -354,6 +354,7 @@ mod tests {
 
     fn home(tag: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("glut-editing-{tag}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         home

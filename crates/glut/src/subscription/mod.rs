@@ -370,6 +370,7 @@ mod tests {
             std::process::id(),
             crate::oauth::random_text().unwrap()
         ));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         std::fs::write(
             home.join(".glut").join("providers.json"),

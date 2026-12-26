@@ -562,6 +562,7 @@ mod tests {
     #[test]
     fn what_the_owner_chose_is_there_at_the_next_start_and_the_rest_of_the_file_stays() {
         let home = std::env::temp_dir().join(format!("glut-gui-look-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let file = home.join(".glut").join(FILE);
         assert_eq!(Look::read(&home), Look::default(), "nothing kept yet");
         std::fs::create_dir_all(home.join(".glut")).expect("a scratch home");
@@ -620,6 +621,7 @@ mod tests {
     fn a_file_that_cannot_be_read_is_never_written_over() {
         let home =
             std::env::temp_dir().join(format!("glut-gui-look-broken-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let path = home.join(glut::providers::DIR).join(FILE);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("a scratch home");
         let dark = Look {

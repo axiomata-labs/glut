@@ -163,6 +163,7 @@ mod tests {
     #[test]
     fn a_folder_without_a_repository_has_no_copy_and_nothing_is_left_of_the_try() {
         let root = std::env::temp_dir().join(format!("glut-own-copy-none-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let _ = std::fs::remove_dir_all(&root);
         let (home, folder) = (root.join("home"), root.join("folder"));
         for dir in [&home, &folder] {

@@ -3949,6 +3949,7 @@ mod tests {
         let gate = Gate::new(rules(&[], &[], &[]), Mode::Default, asker.clone());
         // Where the gate keeps plugins' allowances too: a connection is never one of them.
         let root = std::env::temp_dir().join(format!("glut-allowed-net-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         crate::plugins::testing::as_installed(&root, "test");
         gate.with_plugin_allowances(root.clone());
         crate::plugins::keep_allowed(&root, "test", &["Network(example.com)".to_owned()]).unwrap();
@@ -4002,6 +4003,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&root);
         crate::plugins::testing::as_installed(&root, "test");
         let asker = Arc::new(Always(Answer::AllowWithin(1), Mutex::new(0)));
         let gate = Gate::new(
@@ -4738,6 +4740,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&base);
         let (home, project) = (base.join("home"), base.join("project"));
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         std::fs::create_dir_all(&project).unwrap();
@@ -5531,6 +5534,7 @@ mod tests {
     #[tokio::test]
     async fn a_glob_that_may_meet_a_protected_file_is_no_question_in_auto_but_for_an_arena() {
         let dir = std::env::temp_dir().join(format!("glut-gate-glob-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         let shell: Arc<dyn crate::tools::Tool> = Arc::new(Standing(dir.clone()));
         let auto = Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody));

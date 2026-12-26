@@ -508,6 +508,7 @@ mod tests {
     #[test]
     fn a_deleted_session_takes_the_images_no_one_else_holds() {
         let home = std::env::temp_dir().join(format!("glut-store-delete-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let png: [u8; 70] = [
             137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1,
             8, 2, 0, 0, 0, 123, 64, 232, 221, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207,
@@ -650,6 +651,7 @@ mod tests {
             std::process::id(),
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         home
     }
@@ -686,6 +688,7 @@ mod tests {
     #[test]
     fn a_sessions_head_is_read_from_its_start_whatever_its_title_says() {
         let home = std::env::temp_dir().join(format!("glut-heads-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let mut session = Session::new(Path::new("/w/real"), "p", "m");
         session.title =
             r#"a title with "cwd":"/w/fake" and "updated":"2000-01-01T00:00:00Z" in it"#.into();

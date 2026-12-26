@@ -822,6 +822,7 @@ mod tests {
     #[test]
     fn jsonl_keeps_the_messages_as_stored_and_full_adds_the_whole_results() {
         let dir = std::env::temp_dir().join(format!("glut-export-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let store = glut::results::ResultStore::persistent(glut::results::StoreSpec {
             dir: dir.clone(),
@@ -911,6 +912,7 @@ mod tests {
     #[test]
     fn an_export_is_a_new_file_never_one_written_over() {
         let dir = std::env::temp_dir().join(format!("glut-export-file-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.md");
         let _ = std::fs::remove_file(&path);

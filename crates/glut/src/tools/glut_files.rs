@@ -477,6 +477,7 @@ mod tests {
 
     fn scratch(tag: &str) -> (PathBuf, PathBuf) {
         let base = std::env::temp_dir().join(format!("glut-files-{tag}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&base);
         let _ = std::fs::remove_dir_all(&base);
         let (home, cwd) = (base.join("home"), base.join("cwd"));
         std::fs::create_dir_all(&home).unwrap();

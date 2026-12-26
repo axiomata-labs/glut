@@ -36,6 +36,7 @@ impl Folder {
         let nth = MADE.fetch_add(1, Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("glut-gui-changes-{}-{nth}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         for part in ["project", "home"] {
             std::fs::create_dir_all(root.join(part)).expect("a folder");
         }

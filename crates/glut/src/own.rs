@@ -208,6 +208,25 @@ pub fn set_modified(path: impl AsRef<Path>, time: std::time::SystemTime) -> io::
     file.set_modified(time)
 }
 
+/// The test's `folder` goes with it, however it ends: as its thread does, which every test has for itself.
+#[cfg(any(test, feature = "testing"))]
+pub fn goes_with_the_test(folder: &Path) {
+    struct Made(std::cell::RefCell<Vec<PathBuf>>);
+
+    impl Drop for Made {
+        fn drop(&mut self) {
+            for folder in self.0.take() {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        }
+    }
+
+    thread_local! {
+        static MADE: Made = const { Made(std::cell::RefCell::new(Vec::new())) };
+    }
+    MADE.with(|made| made.0.borrow_mut().push(folder.to_owned()));
+}
+
 /// Makes the link `at` to `to` for a test; Windows tells one to a folder from one to a file.
 ///
 /// # Errors
@@ -468,6 +487,7 @@ mod tests {
     impl Own {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("glut-own-{name}-{}", std::process::id()));
+            crate::own::goes_with_the_test(&dir);
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Own(dir)

@@ -150,6 +150,7 @@ mod tests {
     #[test]
     fn a_name_given_holds_over_a_later_save_and_goes_with_the_session() {
         let home = std::env::temp_dir().join(format!("glut-marks-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let mut session = Session::new(&home, "p", "m");

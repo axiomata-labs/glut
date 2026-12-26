@@ -732,6 +732,7 @@ mod tests {
     #[tokio::test]
     async fn two_windows_find_each_other_and_a_message_comes_through() {
         let home = std::env::temp_dir().join(format!("glut-sessions-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         // Two links in one process share its number: the second takes another socket name by hand.
         let (first, mut inlet) = Link::start(&home, Path::new("/x/alpha")).await.unwrap();

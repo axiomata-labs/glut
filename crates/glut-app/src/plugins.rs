@@ -183,6 +183,7 @@ mod tests {
     #[test]
     fn a_plugin_is_listed_with_its_page_and_tools_and_work_that_breaks_off_comes_back() {
         let dir = std::env::temp_dir().join(format!("glut-app-plugins-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         let root = dir.join("plugins");
         let release = testing::release(&dir, "0.1.0", &["tool", "command", "files"]);
         let plugins = open(root.clone()).unwrap();

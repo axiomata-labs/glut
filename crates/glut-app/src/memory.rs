@@ -74,6 +74,7 @@ mod tests {
     #[test]
     fn the_facts_come_with_their_description_the_index_first_and_no_link_is_read() {
         let dir = std::env::temp_dir().join(format!("glut-app-memory-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("german.md"),

@@ -509,6 +509,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

@@ -459,6 +459,7 @@ mod tests {
     #[test]
     fn the_kept_values_read_back_and_a_broken_file_counts_as_none() {
         let home = std::env::temp_dir().join(format!("glut-version-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Kept::load(&home), Kept::default());
         mark_seen(&home).unwrap();

@@ -1809,21 +1809,23 @@ pub fn for_tests() -> (Parts, Engine) {
         effort: None,
         versioned: true,
     };
+    // A folder of its own per test session: a test that sets a window or an editor writes there, never in /tmp.
+    // Numbered, not timed: macOS's clock counts microseconds, and two tests at once got the same folder.
+    // Outside the working folder `/tmp` (Linux's temporary folder is it): a home inside it would make every
+    // folder of the home a part of the working one.
+    let home = if std::env::temp_dir().starts_with("/tmp") {
+        PathBuf::from("/var/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+    .join(format!(
+        "glut-tui-test-{}-{}",
+        std::process::id(),
+        TEST_HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    glut::own::goes_with_the_test(&home);
     let parts = Parts {
-        // A folder of its own per test session: a test that sets a window or an editor writes there, never in /tmp.
-        // Numbered, not timed: macOS's clock counts microseconds, and two tests at once got the same folder.
-        // Outside the working folder `/tmp` (Linux's temporary folder is it): a home inside it would make every
-        // folder of the home a part of the working one.
-        home: if std::env::temp_dir().starts_with("/tmp") {
-            PathBuf::from("/var/tmp")
-        } else {
-            std::env::temp_dir()
-        }
-        .join(format!(
-            "glut-tui-test-{}-{}",
-            std::process::id(),
-            TEST_HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        )),
+        home,
         config: RunConfig::new(tests_folder()),
         tools: Toolbox::new(),
         sink: SharedSink::new(Box::new(Nowhere)),
@@ -2131,6 +2133,7 @@ mod tests {
     #[test]
     fn a_named_file_s_servers_join_the_owner_s_and_win_a_shared_name() {
         let dir = std::env::temp_dir().join(format!("glut-tui-beside-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: &str, servers: &str| {
             let path = dir.join(name);

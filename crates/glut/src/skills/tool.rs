@@ -180,6 +180,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         for (name, description) in skills {
             let folder = dir.join(name);
             std::fs::create_dir_all(&folder).unwrap();

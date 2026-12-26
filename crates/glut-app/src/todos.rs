@@ -639,6 +639,7 @@ mod tests {
     #[test]
     fn the_tab_folds_the_done_ones_and_reads_the_file_anew_when_it_changes() {
         let dir = std::env::temp_dir().join(format!("glut-app-todos-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut todos = Todos::default();
         todos.refresh(&dir);
@@ -690,6 +691,7 @@ mod tests {
     #[test]
     fn a_linked_list_is_neither_read_nor_written() {
         let dir = std::env::temp_dir().join(format!("glut-app-todos-link-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("elsewhere.md"), "- [ ] secret\n").unwrap();
         glut::own::link(dir.join("elsewhere.md"), dir.join("TODO.md")).unwrap();
@@ -707,6 +709,7 @@ mod tests {
     #[test]
     fn an_item_ticked_in_place_stays_until_it_is_folded_or_the_file_changes() {
         let dir = std::env::temp_dir().join(format!("glut-app-todos-place-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("TODO.md");
         std::fs::write(&file, "- [ ] one\n- [ ] two\n- [x] three\n").unwrap();
@@ -734,6 +737,7 @@ mod tests {
     fn a_file_the_owner_made_read_only_is_not_replaced() {
         let dir =
             std::env::temp_dir().join(format!("glut-app-todos-read-only-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("TODO.md");
         std::fs::write(&file, "- [ ] one\n").unwrap();

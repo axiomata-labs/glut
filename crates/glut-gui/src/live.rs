@@ -1853,6 +1853,7 @@ pub(crate) mod tests {
     #[test]
     fn a_resting_sessions_cache_is_kept_until_its_next_turn_or_the_owners_off() {
         let home = std::env::temp_dir().join(format!("glut-gui-warm-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).expect("a home");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2070,6 +2071,7 @@ pub(crate) mod tests {
     /// A scratch home of its own for each test.
     fn scratch(name: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("glut-gui-{name}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("a scratch home");
         home
