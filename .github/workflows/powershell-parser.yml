@@ -18,14 +18,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Parse
+      # The answers stand in the log, a line per sample.
+      - name: PowerShell 5.1
         shell: cmd
         working-directory: crates/glut/src/permissions/powershell/fixtures
-        run: |
-          mkdir %RUNNER_TEMP%\parsed
-          powershell -NoProfile -ExecutionPolicy Bypass -File parse.ps1 > %RUNNER_TEMP%\parsed\parsed-5.jsonl
-          pwsh -NoProfile -File parse.ps1 > %RUNNER_TEMP%\parsed\parsed-7.jsonl
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: parsed
-          path: ${{ runner.temp }}/parsed
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File parse.ps1
+      - name: PowerShell 7
+        shell: cmd
+        working-directory: crates/glut/src/permissions/powershell/fixtures
+        run: pwsh -NoProfile -File parse.ps1

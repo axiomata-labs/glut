@@ -58,9 +58,9 @@ $out = foreach ($sample in $text -split "`n%%`n") {
     }
     $words -join '|'
   }
-  [ordered]@{ errors = $errors.Count; commands = @($said | Where-Object { $_ -ne $null }) } |
+  $line = [ordered]@{ errors = $errors.Count; commands = @($said | Where-Object { $_ -ne $null }) } |
     ConvertTo-Json -Compress
+  # Letters outside ASCII by their number: no code page on the way changes those.
+  [regex]::Replace($line, '[^\x20-\x7e]', { param($match) '\u{0:x4}' -f [int][char]$match.Value })
 }
-$stdout = [Console]::OpenStandardOutput()
-$bytes = [Text.UTF8Encoding]::new($false).GetBytes(($out -join "`n") + "`n")
-$stdout.Write($bytes, 0, $bytes.Length)
+[Console]::Out.Write(($out -join "`n") + "`n")
