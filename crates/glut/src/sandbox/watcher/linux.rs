@@ -183,7 +183,7 @@ impl Watch {
             }
         }
         let refusals = std::mem::take(&mut self.refusals);
-        refusals.told(self.blind, self.overflowed)
+        refusals.told(self.blind, None, self.overflowed)
     }
 
     /// Reads everything waiting and answers each new entry.

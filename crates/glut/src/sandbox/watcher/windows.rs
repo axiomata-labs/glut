@@ -66,6 +66,7 @@ impl Watcher {
         let mut watch = Watch {
             command: Arc::clone(&command),
             blind: tops.len().saturating_sub(MOST_TOPS),
+            why: None,
             dropped: false,
             ended: false,
             stuck: Vec::new(),
@@ -74,9 +75,9 @@ impl Watcher {
         // Asked before the command starts: nothing it makes comes before.
         let mut followed = Vec::new();
         for top in tops.into_iter().take(MOST_TOPS) {
-            match Top::follow(top) {
+            match Top::follow(top.clone()) {
                 Ok(top) => followed.push(top),
-                Err(_) => watch.blind += 1,
+                Err(err) => watch.lose(&top, &err),
             }
         }
         let ends = Arc::clone(&end);
@@ -273,6 +274,8 @@ struct Watch {
     command: Arc<OnceLock<Group>>,
     /// Folders the watch could not follow: only the check after the command sees into them.
     blind: usize,
+    /// The first of them, and what kept the watch from it.
+    why: Option<String>,
     /// More was made at once than the system kept.
     dropped: bool,
     /// The command was ended for what it held open.
@@ -297,9 +300,9 @@ impl Watch {
             match (which.wrapping_sub(WAIT_OBJECT_0)) as usize {
                 _ if which == WAIT_TIMEOUT => {}
                 at if (1..=tops.len()).contains(&at) => {
-                    if self.take(&mut tops[at - 1]).is_err() {
-                        self.blind += 1;
-                        tops.remove(at - 1);
+                    if let Err(err) = self.take(&mut tops[at - 1]) {
+                        let lost = tops.remove(at - 1);
+                        self.lose(&lost.path, &err);
                     }
                 }
                 _ => break,
@@ -309,14 +312,23 @@ impl Watch {
         for top in &mut tops {
             // What is waiting, then what the system kept meanwhile.
             for _ in 0..2 {
-                if top.is_answered() && self.take(top).is_err() {
-                    self.blind += 1;
+                if top.is_answered()
+                    && let Err(err) = self.take(top)
+                {
+                    self.lose(&top.path, &err);
                     break;
                 }
             }
         }
         self.try_again(true);
-        self.refusals.told(self.blind, self.dropped)
+        self.refusals.told(self.blind, self.why, self.dropped)
+    }
+
+    /// `folder` is followed no longer, for `err`.
+    fn lose(&mut self, folder: &Path, err: &io::Error) {
+        self.blind += 1;
+        self.why
+            .get_or_insert_with(|| format!("{}: {err}", folder.display()));
     }
 
     /// Answers what was made in `top`, and asks on.

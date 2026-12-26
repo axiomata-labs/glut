@@ -446,6 +446,7 @@ async fn auto_asks_nothing_about_everyday_powershell() {
         "function f {\n [CmdletBinding(PositionalBinding = $True)]\n [OutputType([int])]\n param($x)\n $x }; f 1",
         "$half = .5; [math]::Round($half * .25, 1); if ($half -gt .1) { 'more' }",
         "gci src *.tmp | select Name, FullName | % { Remove-Item $_.FullName }",
+        "curl.exe -sS -o NUL -w '%{http_code}' https://example.org",
     ] {
         let judged = auto.judge(command).await;
         assert_eq!(auto.asked(), None, "{command}");

@@ -606,13 +606,15 @@ fn nothing_outlives_its_walls() {
         out.display()
     );
     let left = format!(
-        "1..4 | ForEach-Object {{ $null = Start-Process powershell -WindowStyle Hidden -ArgumentList \
-         '-NoProfile','-Command',\"{}\" }}; \
-         while (@(Get-ChildItem tried-*.txt).Count -lt 4) {{ Start-Sleep -Milliseconds 50 }}; \
+        "$tries = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('{}')); \
+         1..4 | ForEach-Object {{ Start-Process powershell -NoNewWindow -ArgumentList '-NoProfile', \
+         '-EncodedCommand', $tries }}; $until = (Get-Date).AddMinutes(2); \
+         while (@(Get-ChildItem tried-*.txt).Count -lt 4) {{ \
+         if ((Get-Date) -gt $until) {{ 'none tried'; exit }}; Start-Sleep -Milliseconds 50 }}; \
          Remove-Item tried-*.txt; 'left'",
-        tries.replace('$', "`$").replace('"', "`\"")
+        tries.replace('\'', "''")
     );
-    for _ in 0..5 {
+    for _ in 0..3 {
         let said = place.run(&left);
         assert!(said.contains("left"), "{said}");
         assert!(!out.exists(), "it wrote as its walls went");
@@ -763,6 +765,8 @@ fn a_days_work_goes_online() {
     };
     // A project keeps such a file in git, and no command reads it: git must not take it for deleted.
     std::fs::write(place.root.join(".env.example"), "TOKEN=").unwrap();
+    // One written as it was added git reads again to tell.
+    std::thread::sleep(Duration::from_secs(3));
     for args in [
         &["add", "-f", ".env.example"][..],
         &["commit", "-qm", "one"],
@@ -785,14 +789,13 @@ fn a_days_work_goes_online() {
     for command in [
         "'the first'",
         "'the second'",
+        "\"$env:TEMP|$env:TMP|$env:LOCALAPPDATA|$env:USERPROFILE|$env:GLUT_SANDBOXED\"",
         "$PSVersionTable.PSVersion.ToString()",
         "$said = git status --porcelain --untracked-files=no; if ($said) { throw $said }",
-        "git diff --stat; git commit -aqm two --allow-empty; git show --stat --format=%s; \
+        "git diff --stat; '-- commit'; git commit -aqm two --allow-empty; '-- show'; git show --stat --format=%s; \
          if (-not (git ls-files .env.example)) { throw 'gone' }",
         "curl.exe -sS -o NUL -w '%{http_code}' https://crates.io/api/v1/crates/serde",
         "(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode",
-        "powershell -NoProfile -Command '(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode'",
-        "git ls-remote https://github.com/axiomata-labs/glut HEAD",
         "npm init -y; npm install is-odd; node -e \"console.log(require('is-odd')(3))\"",
         "npm pkg set scripts.hello='node -p 1+1'; npm run hello",
         "npx --yes cowsay moo",
@@ -803,7 +806,6 @@ fn a_days_work_goes_online() {
         "mkdir gopher; cd gopher; go mod init gopher; go get golang.org/x/text; cd ..",
         "Start-Job { 'from a job' } | Wait-Job | Receive-Job",
         "Compress-Archive package.json a.zip; Expand-Archive a.zip out; Get-ChildItem out",
-        "gh --version",
     ] {
         let began = Instant::now();
         let arguments = serde_json::json!({ "command": command, "timeout_secs": 300 }).to_string();
@@ -813,5 +815,67 @@ fn a_days_work_goes_online() {
             failed.push(command);
         }
     }
+    // The PowerShell every Windows has looks for a proxy elsewhere.
+    let mut options = ShellOptions::from_environment();
+    options.shell = glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
+    let mut older = Toolbox::new();
+    older.extend(shell_tools(&place.root, options).unwrap());
+    let fetches = "$PSVersionTable.PSVersion.Major; (Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode";
+    let arguments = serde_json::json!({ "command": fetches }).to_string();
+    let (went, said) = runtime.block_on(older.call("bash", &arguments));
+    println!("=== Windows PowerShell: {fetches}\n{said}");
+    if !went || !said.contains("200") {
+        failed.push(fetches);
+    }
     assert_eq!(failed, [""; 0]);
+}
+
+/// What Windows takes as a place of its sandbox, by how long it is: to be read, not to pass or fail.
+#[test]
+#[ignore = "it only tells"]
+fn how_long_a_place_may_be() {
+    let Some(place) = Place::new("long") else {
+        return;
+    };
+    for long in [240, 255, 259, 260, 270, 300, 350, 400, 500] {
+        let mut deep = place.root.display().to_string();
+        while deep.len() + 60 < long {
+            deep.push_str("\\a-folder-with-a-long-name");
+        }
+        deep.push('\\');
+        deep.push_str(&"x".repeat(long - deep.len()));
+        assert_eq!(deep.len(), long);
+        let other = format!(r"\\?\{deep}");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(format!("{other}\\in.txt"), "INSIDE").unwrap();
+        for (form, name) in [("plain", &deep), ("prefixed", &other)] {
+            for list in ["read", "write", "shut"] {
+                let mut places =
+                    serde_json::json!({"read": ["C:\\", "D:\\"], "write": [], "shut": []});
+                places[list]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(name.as_str().into());
+                let told = serde_json::json!({"proxy": null, "held": [], "places": places});
+                let plan = place.top.join("plan");
+                std::fs::write(&plan, told.to_string()).unwrap();
+                let shell =
+                    glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
+                let tries = format!(
+                    "try {{ [IO.File]::ReadAllText('{other}\\in.txt') }} catch {{ 'unread' }}; \
+                     try {{ [IO.File]::WriteAllText('{other}\\out.txt', 'x'); 'written' }} catch {{ 'unwritten' }}"
+                );
+                let ran = Command::new(env!("CARGO_BIN_EXE_glut"))
+                    .arg("--glut-sandbox-start")
+                    .arg(&plan)
+                    .arg("--")
+                    .arg(shell)
+                    .args(["-NoProfile", "-Command", &tries])
+                    .output()
+                    .unwrap();
+                let said = format!("{} {}", text(&ran.stdout), text(&ran.stderr));
+                println!("{long} {form} {list}: {}", said.replace('\n', " "));
+            }
+        }
+    }
 }

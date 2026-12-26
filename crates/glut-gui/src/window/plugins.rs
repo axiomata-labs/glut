@@ -244,12 +244,12 @@ impl GlutWindow {
         self.plugin_is_busy(id, true, cx);
         let id = id.to_owned();
         self.beside_plugins(cx, work, move |view, done, cx| {
-            view.plugin_is_busy(&id, false, cx);
             view.plugin_did(&id, done, cx);
         });
     }
 
     /// It is done, or why not: said, and the plugins read again — the opened one's page too, which may be another now.
+    /// Only then is the plugin no longer busy: until it is read, what is shown of it is what it was.
     fn plugin_did(&mut self, id: &str, done: Result<String, String>, cx: &mut Context<Self>) {
         let said = match done {
             Ok(said) => Said::Well(text::clean(&said)),
@@ -262,6 +262,7 @@ impl GlutWindow {
             |plugins, root| Ok(plugins::list(plugins, root)),
             move |view, list, cx| {
                 view.know_plugins(list, cx);
+                view.plugin_is_busy(&id, false, cx);
                 if view.settings.read(cx).opened_plugin() == Some(&id) {
                     view.open_plugin(&id, cx);
                 }
@@ -288,11 +289,11 @@ impl GlutWindow {
             }
         };
         self.beside_plugins(cx, looks, move |view, looked, cx| {
-            view.plugin_is_busy(&id, false, cx);
             let done = match looked {
                 Ok(Looked::Said(said)) => Ok(said),
                 Err(reason) => Err(reason),
                 Ok(Looked::Asks(offer)) => {
+                    view.plugin_is_busy(&id, false, cx);
                     // Asked only where the owner looks at the plugins and does nothing else: a dialog never comes
                     // between them and what they write, nor swaps what stands there already.
                     let watched = view.page == PageKind::Settings

@@ -255,14 +255,16 @@ fn cmd() -> PathBuf {
 
 /// What PowerShell runs a command in, taken from the environment, so no quoting can break it: the output in UTF-8 and
 /// neither cut to a terminal's width nor coloured, no progress bars, and the files it writes in UTF-8, where the one
-/// that comes with Windows writes UTF-16 or the language's old code page. A command that does not read as PowerShell
-/// is said so and not run at all; else how it went is kept as its last line, since nothing after it could tell any
-/// more. In PowerShell 5.1 a program's words on its error channel count as a failure where the command took them for
-/// its output (`2>&1`): there the program's own exit code decides.
+/// that comes with Windows writes UTF-16 or the language's old code page. That one is told the run's proxy too, which
+/// it looks for in Windows' settings alone. A command that does not read as PowerShell is said so and not run at all;
+/// else how it went is kept as its last line, since nothing after it could tell any more. In PowerShell 5.1 a program's
+/// words on its error channel count as a failure where the command took them for its output (`2>&1`): there the
+/// program's own exit code decides.
 const IN_POWERSHELL: &str = r#"[Console]::OutputEncoding=$OutputEncoding=[Text.UTF8Encoding]::new($false)
 $ProgressPreference='SilentlyContinue'
 if($PSStyle){$PSStyle.OutputRendering='PlainText'}
-if($PSVersionTable.PSVersion.Major -lt 6){foreach($c in 'Out-File','Set-Content','Add-Content','Get-Content'){$PSDefaultParameterValues[$c+':Encoding']='utf8'}}
+if($PSVersionTable.PSVersion.Major -lt 6){foreach($c in 'Out-File','Set-Content','Add-Content','Get-Content'){$PSDefaultParameterValues[$c+':Encoding']='utf8'}
+if($env:HTTPS_PROXY -like 'http://127.0.0.1:*'){[Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new($env:HTTPS_PROXY)}}
 try{$size=$Host.UI.RawUI.BufferSize;$size.Width=[Math]::Max($size.Width,240);$Host.UI.RawUI.BufferSize=$size}catch{}
 try{[void][scriptblock]::Create($env:AXH_COMMAND)}catch{[Console]::Error.WriteLine($_.Exception.InnerException.Message);exit 1}
 $Error.Clear();$global:LASTEXITCODE=0;$global:GlutWent=$true
@@ -784,6 +786,10 @@ impl Session {
             // Windows as it is installed refuses every script file, `npm`'s own among them; what the owner's
             // organisation sets goes before this.
             process.env("PSExecutionPolicyPreference", "RemoteSigned");
+        }
+        if cfg!(windows) && sandbox.is_some() {
+            // It reads a number of its own for that from the registry, opened to write: refused, no `dotnet` starts.
+            process.env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
         }
         group::lead(process.as_std_mut());
         Ok(Ready {

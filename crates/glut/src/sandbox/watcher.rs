@@ -120,17 +120,18 @@ impl Refusals {
         }
     }
 
-    /// All that is to be said, `blind` the folders that could not be followed, `dropped` whether the system could not
-    /// tell all that was made.
-    fn told(mut self, blind: usize, dropped: bool) -> Vec<String> {
+    /// All that is to be said, `blind` the folders that could not be followed and `why`, `dropped` whether the system
+    /// could not tell all that was made.
+    fn told(mut self, blind: usize, why: Option<String>, dropped: bool) -> Vec<String> {
         if self.untold > 0 {
             self.notes
                 .push(format!("[and {} more such moves]\n", self.untold));
         }
         if blind > 0 || dropped {
             self.notes.push(format!(
-                "[the watch could not follow every folder while the command ran ({blind} not followed{}): the check \
+                "[the watch could not follow every folder while the command ran ({blind} not followed{}{}): the check \
                  after it covered them]\n",
+                why.map(|why| format!(": {why}")).unwrap_or_default(),
                 if dropped { ", events dropped" } else { "" }
             ));
         }

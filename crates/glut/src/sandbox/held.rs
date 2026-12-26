@@ -148,7 +148,12 @@ fn named_in(line: &str) -> impl Iterator<Item = &str> {
         .step_by(2);
     let words = line
         .split(|c: char| c.is_whitespace() || "'\"`\u{2018}\u{2019}:,()[]".contains(c))
-        .map(|word| word.trim_end_matches('/'));
+        .map(|word| {
+            // A sentence's end (`Access is denied.`) is no part of a name.
+            let name = word.strip_suffix('.');
+            let name = name.filter(|name| !name.is_empty() && !name.ends_with(['.', '/']));
+            name.unwrap_or(word).trim_end_matches('/')
+        });
     quoted
         .chain(words)
         .filter(|word| !word.is_empty() && *word != "/")
@@ -200,6 +205,8 @@ mod tests {
             note("rm: web/.env: Operation not permitted")
                 .contains("reads, moves or deletes `web/.env`")
         );
+        // The sentence ends, not a name.
+        assert_eq!(note("mkdir /elsewhere/go: Access is denied."), "");
         assert!(
             note("touch: .vscode/x: Operation not permitted")
                 .contains("changes, moves or deletes `.vscode/x`")

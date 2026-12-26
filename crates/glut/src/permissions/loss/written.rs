@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::super::command::base;
+use super::super::powershell::is_the_shell;
 use super::super::seen::{self, Word, texts};
 use super::{
     FAR, Fed, Found, Looking, MOST_LOOKED_AT, TRUNCATE_VALUED, Tracked, UNCLEAR, Way, Weight,
@@ -182,8 +183,23 @@ fn behind_script(args: &[Word]) -> Vec<Word> {
         .collect()
 }
 
+/// Whether what is written to the file `word` names is thrown away.
+fn is_thrown_away(word: &Word) -> bool {
+    let nul = || is_the_shell() && word.text.eq_ignore_ascii_case("nul");
+    word.is_literal() && (word.text == "/dev/null" || nul())
+}
+
 /// What `name`, one of the [`WRITERS`] that is no copy, writes over by its words.
 fn named(name: &str, args: &[Word]) -> Vec<Over> {
+    let mut out = all_named(name, args);
+    out.retain(
+        |over| !matches!(over, Over::File(word) | Over::Added(word) if is_thrown_away(word)),
+    );
+    out
+}
+
+/// The same with what is thrown away.
+fn all_named(name: &str, args: &[Word]) -> Vec<Over> {
     let files = |words: Vec<Word>| words.into_iter().map(Over::File).collect();
     let below = |words: Vec<Word>| words.into_iter().map(Over::Below).collect();
     match name {
