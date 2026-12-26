@@ -1856,6 +1856,9 @@ impl Panes {
         if to.folder == self.cwd {
             return self.active().tell(tr!(project_same));
         }
+        if let Err(reason) = glut::folders::still(&to.folder) {
+            return self.active().tell(glut_app::reasons::told(&reason));
+        }
         let working: Vec<String> = (0..self.list.len())
             .filter(|at| self.list[*at].app.would_lose())
             .map(|at| self.working_label(at))

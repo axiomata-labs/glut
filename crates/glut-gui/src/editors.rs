@@ -56,32 +56,34 @@ pub struct Terminal {
 
 /// The terminals there are, the one to use first where the owner named none.
 pub fn terminals() -> Vec<Terminal> {
-    let folders: Vec<PathBuf> = if cfg!(target_os = "macos") {
-        let own = std::env::var_os("HOME").map(|home| Path::new(&home).join("Applications"));
-        let all = ["/Applications", "/System/Applications/Utilities"].map(PathBuf::from);
-        all.into_iter().chain(own).collect()
-    } else {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path).collect()
-    };
-    found_in(&folders)
+    if !cfg!(target_os = "macos") {
+        let here = glut::programs::here();
+        return found(|name| glut::programs::find(name, &here));
+    }
+    let own = std::env::var_os("HOME").map(|home| Path::new(&home).join("Applications"));
+    let all = ["/Applications", "/System/Applications/Utilities"].map(PathBuf::from);
+    let folders: Vec<PathBuf> = all.into_iter().chain(own).collect();
+    found(|name| app_in(&folders, name))
 }
 
-fn found_in(folders: &[PathBuf]) -> Vec<Terminal> {
+/// The terminals `place` has a place for.
+fn found(place: impl Fn(&str) -> Option<PathBuf>) -> Vec<Terminal> {
     let found = TERMINALS.iter().filter_map(|(name, handed)| {
-        let file = if cfg!(target_os = "macos") {
-            format!("{name}.app")
-        } else {
-            (*name).to_owned()
-        };
-        let mut places = folders.iter().map(|folder| folder.join(&file));
         Some(Terminal {
             name,
-            path: places.find(|place| place.exists())?,
+            path: place(name)?,
             handed: *handed,
         })
     });
     found.collect()
+}
+
+/// The app `name` in the first of `folders` that has it.
+fn app_in(folders: &[PathBuf], name: &str) -> Option<PathBuf> {
+    let mut places = folders
+        .iter()
+        .map(|folder| folder.join(format!("{name}.app")));
+    places.find(|place| place.exists())
 }
 
 impl Terminal {
@@ -89,7 +91,10 @@ impl Terminal {
     fn command(&self, script: &Path) -> Command {
         if !cfg!(target_os = "macos") {
             let mut command = Command::new(&self.path);
-            command.args(self.handed.unwrap_or_default()).arg(script);
+            command
+                .args(self.handed.unwrap_or_default())
+                .arg(script)
+                .env("PATH", glut::programs::path(&glut::programs::here()));
             return command;
         }
         let mut command = Command::new("/usr/bin/open");
@@ -175,7 +180,7 @@ impl Writing {
             .ok_or_else(|| tr!(editor_empty).to_string())?;
         let name = editing::name(template);
         let (mut command, script) = if editing::has_window(template) {
-            let mut command = Command::new(&program);
+            let mut command = glut::programs::own(&program, folder);
             command.args(&args);
             (command, None)
         } else {
@@ -184,7 +189,10 @@ impl Writing {
                 runs: page.beside("runs", "", false)?,
                 ended: page.beside("ended", "", false)?,
             };
-            let path = std::env::var("PATH").unwrap_or_default();
+            // The terminal reads the owner's profile first: the script names what Glut found.
+            let path = glut::programs::path(folder).to_string_lossy().into_owned();
+            let program = glut::programs::named(&program, folder);
+            let program = program.to_string_lossy().into_owned();
             let words = std::iter::once(&program).chain(&args);
             let script = script(words, &path, folder, &says);
             let script = page.beside("command", &script, true)?;
@@ -483,14 +491,10 @@ pub mod tests {
         let home = scratch("found");
         let last = TERMINALS.len() - 1;
         for (name, _) in [TERMINALS[last], TERMINALS[1]] {
-            let file = if cfg!(target_os = "macos") {
-                format!("{name}.app")
-            } else {
-                name.to_owned()
-            };
-            std::fs::create_dir_all(home.join(file)).expect("an app");
+            std::fs::create_dir_all(home.join(format!("{name}.app"))).expect("an app");
         }
-        let found = found_in(&[home.join("none"), home.clone()]);
+        let folders = [home.join("none"), home.clone()];
+        let found = found(|name| app_in(&folders, name));
         let names: Vec<_> = found.iter().map(|terminal| terminal.name).collect();
         assert_eq!(names, [TERMINALS[1].0, TERMINALS[last].0]);
         let command = found[0].command(Path::new("/a script"));

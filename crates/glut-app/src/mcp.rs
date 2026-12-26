@@ -182,7 +182,10 @@ pub fn project_unread(reach: &Reach) -> Option<String> {
 pub fn in_words(entry: &ServerEntry, reason: &str) -> String {
     match glut::mcp::missing_program(&entry.config, reason) {
         Some(program) => tr!(mcp_no_program, program = program),
-        None => reason.to_owned(),
+        None => {
+            let own = format!("MCP server {}: ", entry.name);
+            crate::reasons::told(reason.strip_prefix(&own).unwrap_or(reason))
+        }
     }
 }
 

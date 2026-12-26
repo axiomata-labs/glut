@@ -881,8 +881,9 @@ fn guard(found: &mut Found, path: PathBuf, writable: bool) {
     }
 }
 
-/// Whether `name` is one of the `.env` files.
-pub(super) fn is_env(name: &str) -> bool {
+/// Whether `name` is one of the `.env` files, in any case.
+pub fn is_env(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
     name == ".env"
         || name.starts_with(".env.")
         || (name.ends_with(".env") && name.len() > ".env".len())

@@ -559,7 +559,7 @@ pub fn open(home: PathBuf, runtime: Handle, folder: Option<PathBuf>, cx: &mut Ap
         view.watch_runs(cx);
         view.keep_house(cx);
         match folder {
-            Some(folder) => view.open_folder(folder, cx),
+            Some(folder) => view.open_folder(where_it_lies(folder), cx),
             None => view.open_last(cx),
         }
     });
@@ -846,8 +846,11 @@ impl GlutWindow {
 
     /// Opens a session — its folder checked first: Glut works in no system folder, nor the home folder itself.
     fn open(&mut self, mut wanted: Wanted, cx: &mut Context<Self>) {
-        // From here on the folder where it really lies: trust is kept for, and judged by, that path.
-        match worktree::check_working(&wanted.folder, &self.home, &[]) {
+        // From here on the folder where it really lies: trust is kept for, and judged by, that path. One kept from
+        // before is still the one it was: what the owner names comes resolved.
+        let checked = glut::folders::still(&wanted.folder)
+            .and_then(|()| worktree::check_working(&wanted.folder, &self.home, &[]));
+        match checked {
             Ok(folder) => wanted.folder = folder,
             Err(reason) => {
                 self.close_project(Some(refused_folder(&reason)), cx);
@@ -1833,8 +1836,8 @@ impl GlutWindow {
             move |answer, cx| match answer {
                 Ok(paths) => {
                     if let Some(folder) = paths.into_iter().flatten().next() {
-                        this.update(cx, |view, cx| view.go(Next::Project(folder), cx))
-                            .ok();
+                        let next = Next::Project(where_it_lies(folder));
+                        this.update(cx, |view, cx| view.go(next, cx)).ok();
                     }
                 }
                 Err(err) => panel::grave(text::clean(&err.to_string()), cx),
@@ -3101,6 +3104,11 @@ fn centred_card(card: AnyElement, cx: &App) -> AnyElement {
 fn refused_folder(reason: &str) -> String {
     let reason = text::clean(&glut_app::reasons::told(reason));
     fill(t().folder_refused, &[("reason", &reason)])
+}
+
+/// `folder`, which the owner named just now, where it really lies.
+fn where_it_lies(folder: PathBuf) -> PathBuf {
+    folder.canonicalize().unwrap_or(folder)
 }
 
 /// A folder's name, as the title and the picker show it.

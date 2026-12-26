@@ -141,7 +141,7 @@ pub async fn run(
 
 /// [`run`], and the project the owner switched to (T44), which Glut starts anew in.
 async fn run_switching(
-    launch: Launch,
+    mut launch: Launch,
     host: Arc<dyn Host>,
     open: Open,
     linked: impl FnOnce(HostLink),
@@ -149,6 +149,10 @@ async fn run_switching(
     let (reports, from_session) = mpsc::unbounded_channel();
     // A pane split off later starts the same servers, never more (`--strict-mcp-config` stays strict).
     let servers = launch.servers.clone();
+    // Named just now, a link of the owner's leads where they want to go.
+    if let Ok(real) = launch.cwd.canonicalize() {
+        launch.cwd = real;
+    }
     eprintln!("{}", tr!(starting));
     let (parts, engine) = match session::build(launch, Arc::clone(&host), reports.clone()).await {
         Ok((parts, engine)) => (Arc::new(parts), engine),
@@ -683,7 +687,8 @@ pub(crate) fn terminal_events(
 fn open_in_editor(home: &std::path::Path, file: &std::path::Path) -> Result<(), String> {
     let template = prefs::Prefs::load(home).editor().ok_or(tr!(no_editor))?;
     let (program, args) = prefs::editor_command(&template, file, 1).ok_or(tr!(editor_empty))?;
-    match std::process::Command::new(&program).args(&args).status() {
+    let mut editor = glut::programs::own(&program, &glut::programs::here());
+    match editor.args(&args).status() {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(tr!(editor_ended, program = program, status = status)),
         Err(err) => Err(tr!(editor_unstartable, program = program, reason = err)),
@@ -697,7 +702,8 @@ fn edit_in_editor(home: &std::path::Path, text: &str) -> Result<editing::Back, S
     let mut page = editing::Page::new(home, text)?;
     let (program, args) = page.command(&template).ok_or(tr!(editor_empty))?;
     let began = std::time::Instant::now();
-    match std::process::Command::new(&program).args(&args).status() {
+    let mut editor = glut::programs::own(&program, &glut::programs::here());
+    match editor.args(&args).status() {
         Ok(status) => {
             let badly = (!status.success()).then(|| status.to_string());
             page.back(&template, badly.as_deref(), Some(began.elapsed()))

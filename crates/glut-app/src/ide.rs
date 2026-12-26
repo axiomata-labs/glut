@@ -188,7 +188,7 @@ fn holders_of(port: u16) -> Option<Vec<i32>> {
     } else {
         "lsof"
     };
-    let out = std::process::Command::new(program)
+    let out = glut::programs::own(program, &glut::programs::here())
         .args([
             "-nP",
             &format!("-iTCP@127.0.0.1:{port}"),

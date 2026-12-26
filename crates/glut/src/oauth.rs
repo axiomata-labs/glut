@@ -50,12 +50,7 @@ pub fn open_in_browser(address: &str) -> bool {
     if !can_open() || !(address.starts_with("https://") || address.starts_with("http://")) {
         return false;
     }
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program)
+    crate::programs::opener()
         .arg(address)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

@@ -1,0 +1,172 @@
+//! The places a command may write beside the working folder, taken as they are written: a command that may write a
+//! folder may also put a link in its place, and a session that followed it would open what it names — the owner's
+//! `~/Documents`, or `~/.zshrc` in the place of cargo's lock (security audit 2026-12-26). So no link that lies in the
+//! home folder, or that a user made, opens anything. The system's own (`/var`, `/tmp`) are followed.
+
+use super::{HOME_WRITABLE, HOME_WRITABLE_FILES};
+use std::fmt::{Display, Formatter};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+
+/// A place commands do not write, for the link on its way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    /// The place, as the settings or Glut name it.
+    pub named: PathBuf,
+    /// The link on the way to it, or itself.
+    pub link: PathBuf,
+    /// Where it all leads, if anywhere.
+    pub leads: Option<PathBuf>,
+}
+
+impl Display for LeftOut {
+    fn fmt(&self, out: &mut Formatter<'_>) -> std::fmt::Result {
+        let (named, link) = (self.named.display(), self.link.display());
+        write!(out, "commands do not write to {named}: {link} is a link")?;
+        match &self.leads {
+            Some(leads) => write!(
+                out,
+                ", and a command could have made it. If it is yours, name the folder it leads to in sandbox.allowWrite \
+                 in ~/.glut/settings.json: {}",
+                leads.display()
+            ),
+            None => write!(out, " that leads nowhere"),
+        }
+    }
+}
+
+/// Where `path` lies, for the owner whose home is `home`; refused where a link of a user's is on the way.
+pub(super) fn opened(path: &Path, home: &Path) -> Result<PathBuf, LeftOut> {
+    let own = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    // The home folder itself lies where it lies: no command puts another there.
+    let (mut real, rest) = match path.strip_prefix(home) {
+        Ok(rest) => (own.clone(), rest),
+        Err(_) => (PathBuf::from("/"), path),
+    };
+    for part in rest.components() {
+        match part {
+            Component::Normal(name) => real.push(name),
+            Component::ParentDir => {
+                real.pop();
+                continue;
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => continue,
+        }
+        // What is not there yet has no link on its way.
+        let Ok(meta) = real.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_symlink() {
+            continue;
+        }
+        let systems = meta.uid() == 0 && !real.starts_with(&own);
+        match real.canonicalize() {
+            Ok(leads) if systems => real = leads,
+            _ => {
+                return Err(LeftOut {
+                    named: path.to_path_buf(),
+                    link: real,
+                    leads: path.canonicalize().ok(),
+                });
+            }
+        }
+    }
+    Ok(real)
+}
+
+/// The user's own folder above the temporary one `temporary` (`/private/var/folders/xx/yyy/`) on macOS, which also
+/// holds the user's cache (`C`).
+pub(super) fn user_folder(temporary: &Path) -> Option<PathBuf> {
+    let above = temporary.parent()?;
+    above
+        .starts_with("/private/var/folders")
+        .then(|| above.to_path_buf())
+}
+
+/// Where commands write whatever folder they work in, resolved: the temporary folders, and the caches below `home`
+/// (resolved) also where one is a link now.
+pub(crate) fn always(home: Option<&Path>) -> Vec<PathBuf> {
+    let temporary = [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()];
+    let temporary = temporary.iter().filter_map(|dir| dir.canonicalize().ok());
+    let temporary = temporary.flat_map(|dir| [user_folder(&dir), Some(dir)]);
+    let caches = home.into_iter().flat_map(|home| {
+        let caches = HOME_WRITABLE.iter().map(move |rel| home.join(rel));
+        caches.flat_map(|cache| [cache.canonicalize().ok(), Some(cache)])
+    });
+    temporary.chain(caches).flatten().collect()
+}
+
+/// The places commands would write but for a link on the way, to tell the owner of: the temporary folder, the package
+/// caches below `home`, and `extra`, the owner's `sandbox.allowWrite`.
+pub fn left_out(home: &Path, extra: &[PathBuf]) -> Vec<LeftOut> {
+    HOME_WRITABLE
+        .iter()
+        .chain(&HOME_WRITABLE_FILES)
+        .map(|rel| home.join(rel))
+        .chain([std::env::temp_dir()])
+        .chain(extra.iter().cloned())
+        .filter_map(|place| opened(&place, home).err())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::temp;
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_place_is_where_it_is_written_and_no_link_opens_another() {
+        let home = temp("places");
+        std::fs::create_dir_all(home.join("a/b")).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        symlink(home.join("Documents"), home.join("a/out")).unwrap();
+        symlink("nowhere", home.join("a/gone")).unwrap();
+        let at = |rel: &str| opened(&home.join(rel), &home);
+        assert_eq!(at("a/b"), Ok(home.join("a/b")));
+        assert_eq!(at("a/not/yet"), Ok(home.join("a/not/yet")));
+        assert_eq!(at("a/b/../b"), Ok(home.join("a/b")));
+        for (rel, link) in [
+            ("a/out", "a/out"),
+            ("a/out/deep", "a/out"),
+            ("a/b/../out", "a/out"),
+            ("a/gone", "a/gone"),
+        ] {
+            assert_eq!(at(rel).unwrap_err().link, home.join(link), "{rel}");
+        }
+        let said = at("a/out").unwrap_err().to_string();
+        let leads = home.join("Documents").display().to_string();
+        assert!(
+            said.contains("allowWrite") && said.ends_with(&leads),
+            "{said}"
+        );
+        assert!(
+            at("a/gone")
+                .unwrap_err()
+                .to_string()
+                .ends_with("leads nowhere")
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// The home folder may be reached through a link, and the system's folders are.
+    #[test]
+    fn the_systems_links_and_the_one_to_the_home_folder_are_followed() {
+        let top = temp("places-home");
+        let home = top.join("home");
+        std::fs::create_dir_all(home.join(".npm")).unwrap();
+        symlink(&home, top.join("me")).unwrap();
+        let me = top.join("me");
+        assert_eq!(opened(&me.join(".npm"), &me), Ok(home.join(".npm")));
+        assert_eq!(left_out(&me, &[]), []);
+        if cfg!(target_os = "macos") {
+            let real = PathBuf::from("/private/tmp");
+            assert_eq!(opened(Path::new("/tmp"), &home), Ok(real));
+        }
+        symlink(&home, home.join(".cache")).unwrap();
+        let out = left_out(&me, &[me.join(".npm"), me.join(".cache/x")]);
+        let named: Vec<_> = out.into_iter().map(|out| out.named).collect();
+        assert_eq!(named, [me.join(".cache"), me.join(".cache/x")]);
+        std::fs::remove_dir_all(top).unwrap();
+    }
+}

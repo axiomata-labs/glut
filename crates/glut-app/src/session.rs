@@ -385,6 +385,8 @@ pub async fn build(
     reports: mpsc::UnboundedSender<Report>,
 ) -> Result<(Parts, Engine), String> {
     let home = glut::permissions::settings::home_dir().map_err(|err| err.to_string())?;
+    // A loop's next round and an agent beside this one begin where the session works: as long as it is that folder.
+    glut::folders::still(&launch.cwd).map_err(|reason| crate::reasons::told(&reason))?;
     let cwd = launch
         .cwd
         .canonicalize()
@@ -419,6 +421,11 @@ pub async fn build(
             .filter(|note| *note != glut::permissions::UNTRUSTED_NOTE)
             .map(str::to_owned),
     );
+    if built.sandbox.enabled && glut::sandbox::available() {
+        let users = glut::permissions::settings::user_home_beside(&home);
+        let left = glut::sandbox::places::left_out(&users, &built.sandbox.allow_write);
+        notes.extend(left.iter().map(ToString::to_string));
+    }
     if launch.owner_trust
         && !trusted
         && glut::cli::trust::offered(&cwd).is_ok_and(|lines| !lines.is_empty())

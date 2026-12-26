@@ -733,14 +733,15 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
     if container && let Err(why) = container_is_the_fence(home.as_deref()) {
         return fail(why);
     }
-    // A relative `--folder` is below where glut was started, as `--cwd` is; kept so, a resume finds the same folder.
-    let folder: Vec<String> = folder
-        .into_iter()
-        .map(|typed| match std::env::current_dir() {
-            Ok(here) if !typed.starts_with(['~', '/']) => here.join(&typed).display().to_string(),
-            _ => typed,
-        })
-        .collect();
+    // A relative `--folder` is below where glut was started, as `--cwd` is; kept as it lies, a resume finds the same
+    // folder, or says that it is another.
+    let folder: Vec<String> = match (&resumed, &home, std::env::current_dir()) {
+        (None, Some(home), Ok(here)) => folder
+            .into_iter()
+            .map(|typed| crate::folders::resolved(&typed, &here, home).unwrap_or(typed))
+            .collect(),
+        _ => folder,
+    };
     let (endpoint, provider) = match endpoint(provider.as_deref(), base_url, model).await {
         Ok(found) => found,
         Err(reason) => return fail(reason),
@@ -753,10 +754,16 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         Ok(effort) => effort,
         Err(reason) => return fail(format!("--effort: {reason}")),
     };
-    let cwd = match cwd.canonicalize() {
+    let args_cwd = cwd;
+    let cwd = match args_cwd.canonicalize() {
         Ok(cwd) => cwd,
-        Err(err) => return fail(format!("cannot use {}: {err}", cwd.display())),
+        Err(err) => return fail(format!("cannot use {}: {err}", args_cwd.display())),
     };
+    if resumed.is_some()
+        && let Err(reason) = crate::folders::still(&args_cwd)
+    {
+        return fail(reason);
+    }
     let mut config = RunConfig::new(&cwd);
     // Durable runs (D5): every run journals its steps; one the process lost goes on with `glut resume`.
     if let Some(dir) = journal_dir() {
@@ -931,6 +938,12 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
     for note in built.notes() {
         eprintln!("glut: {note}");
     }
+    if built.sandbox.enabled && crate::sandbox::available() {
+        let users = crate::permissions::settings::user_home_beside(&home);
+        for left in crate::sandbox::places::left_out(&users, &built.sandbox.allow_write) {
+            eprintln!("glut: {left}");
+        }
+    }
     // HS7: the hooks run with what the settings say about the sandbox, like the shell's own commands (D5).
     // #111, K2/K6: the flags over the owner's settings; without a window the run asks the provider's list.
     config.compaction = built.compaction(&endpoint.model);
@@ -1075,8 +1088,12 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         Err(err) => return fail(err.to_string()),
     };
     let mut beside = Vec::new();
+    let check = match resumed {
+        Some(_) => crate::folders::check_kept,
+        None => crate::folders::check,
+    };
     for typed in &folder {
-        match crate::folders::check(typed, &cwd, &home, &built.sandbox.deny_read) {
+        match check(typed, &cwd, &home, &built.sandbox.deny_read) {
             Ok(checked) => beside.push(checked),
             Err(reason) => return fail(format!("--folder {reason}")),
         }

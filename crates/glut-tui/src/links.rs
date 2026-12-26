@@ -234,18 +234,14 @@ pub fn open(url: &str) -> Result<(), String> {
     if !safe(url) {
         return Err("only a web link opens".into());
     }
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let mut child = std::process::Command::new(opener)
+    let mut opener = glut::programs::opener();
+    let mut child = opener
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|err| format!("{opener}: {err}"))?;
+        .map_err(|err| format!("{}: {err}", opener.get_program().display()))?;
     // Waited for beside the screen: no process left behind, no frame held up.
     std::thread::spawn(move || child.wait());
     Ok(())

@@ -10,9 +10,10 @@
 //! that reach, and a command can read what the owner's user can read, the harness's own environment included (`ps`):
 //! the shell is no fence until the sandbox of HS3.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::hash::BuildHasher;
-use std::os::unix::ffi::OsStrExt;
+use std::io::Write as _;
+use std::os::unix::ffi::{OsStrExt, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -31,6 +32,7 @@ use crate::background::Apart;
 use crate::error::HarnessError;
 use crate::model::ToolSpec;
 use crate::permissions::{Access, Gate};
+use crate::programs;
 use crate::sandbox::proxy::Proxy;
 
 /// Set in every command Glut runs: the commands that keep a key or a sign-in (`glut providers key|add|login|…`,
@@ -170,16 +172,19 @@ impl Family {
     /// The script a login shell runs to write the snapshot to `$AXH_SNAPSHOT`. Not an interactive shell (`-i`): in a
     /// process group of its own it would fight the terminal for control and stop. The interactive profile is read by
     /// hand instead — `~/.zshrc` for zsh; bash's login profile usually reads `~/.bashrc` itself. The snapshot is the
-    /// owner's own, readable only by them (`umask 077`).
+    /// owner's own, readable only by them (`umask 077`); its `PATH` comes beside it, for Glut to put the project's own
+    /// folders back into ([`programs::held_out`]).
     fn snapshot_script(self) -> Option<&'static str> {
         match self {
             Family::Zsh => Some(concat!(
                 "[ -r \"${ZDOTDIR:-$HOME}/.zshrc\" ] && . \"${ZDOTDIR:-$HOME}/.zshrc\" >/dev/null 2>&1; umask 077; ",
-                "{ typeset -f; alias -L; printf 'export PATH=%q\\n' \"$PATH\"; } > \"$AXH_SNAPSHOT\" 2>/dev/null"
+                "{ typeset -f; alias -L; } > \"$AXH_SNAPSHOT\" 2>/dev/null; ",
+                "printf %s \"$PATH\" > \"$AXH_SNAPSHOT.path\""
             )),
             Family::Bash => Some(concat!(
                 "umask 077; ",
-                "{ declare -f; alias -p; printf 'export PATH=%q\\n' \"$PATH\"; } > \"$AXH_SNAPSHOT\" 2>/dev/null"
+                "{ declare -f; alias -p; } > \"$AXH_SNAPSHOT\" 2>/dev/null; ",
+                "printf %s \"$PATH\" > \"$AXH_SNAPSHOT.path\""
             )),
             Family::Posix => None,
         }
@@ -193,6 +198,19 @@ impl Family {
             Family::Posix => "",
         }
     }
+}
+
+/// `word` as a shell takes it whole.
+fn single_quoted(word: &OsStr) -> Vec<u8> {
+    let mut quoted = vec![b'\''];
+    for byte in word.as_bytes() {
+        match byte {
+            b'\'' => quoted.extend(b"'\\''"),
+            byte => quoted.push(*byte),
+        }
+    }
+    quoted.push(b'\'');
+    quoted
 }
 
 /// The script every command runs in: stderr into stdout, the snapshot, the folder, the command (from the environment,
@@ -397,6 +415,8 @@ impl Session {
                     &settings.deny_read,
                 );
                 policy.local_binding = settings.allow_local_binding;
+                // Before its first command, which says it again: the owner's profile may run sooner.
+                programs::commands_write(policy.writable.iter().chain([&root]));
                 Some(policy)
             }
             // A sandbox asked for and possible here, but no home to keep the secrets of: refused, never run without.
@@ -438,11 +458,16 @@ impl Session {
             .get_or_init(|| async {
                 let script = self.family.snapshot_script().filter(|_| self.profile)?;
                 let file = self.scratch.join("snapshot.sh");
+                // It runs outside the sandbox: a program its lines name is none a command put into the project.
+                let path = self.env.iter().rev().find(|(key, _)| key == "PATH");
+                let path = path.map(|(_, path)| path.clone()).unwrap_or_default();
+                let (path, held) = programs::held_out(&path, &self.root, &self.scratch).ok()?;
                 let mut command = Command::new(&self.shell);
                 command
                     .args(["-l", "-c", script])
                     .env_clear()
                     .envs(self.env.iter().cloned())
+                    .env("PATH", path)
                     .env("AXH_SNAPSHOT", &file)
                     .current_dir(&self.root)
                     .stdin(Stdio::null())
@@ -458,8 +483,16 @@ impl Session {
                     .ok()?
                     .ok()?;
                 drop(group);
-                let written = std::fs::metadata(&file).is_ok_and(|meta| meta.len() > 0);
-                (status.success() && written).then_some(file)
+                if !status.success() {
+                    return None;
+                }
+                // What the project brings is the commands' own again, where it stood.
+                let path = std::fs::read(self.scratch.join("snapshot.sh.path")).ok()?;
+                let path = programs::put_back(&OsString::from_vec(path), &held);
+                let line = [b"\nexport PATH=", &single_quoted(&path)[..], b"\n"].concat();
+                let mut snapshot = std::fs::OpenOptions::new().append(true).open(&file).ok()?;
+                snapshot.write_all(&line).ok()?;
+                Some(file)
             })
             .await
             .clone()
@@ -1931,6 +1964,7 @@ impl Tool for KillShell {
 mod tests {
     use super::*;
     use crate::tools::Toolbox;
+    use std::os::unix::fs::PermissionsExt as _;
 
     /// A fresh folder with the shell tools of `shell` on it, without a profile, in an environment of `extra` plus
     /// the test process's `PATH` and `HOME`.
@@ -2659,6 +2693,60 @@ mod tests {
             path.starts_with(&home.join("bin").display().to_string()),
             "{path}"
         );
+    }
+
+    /// The owner's start-up files run outside the sandbox, in a project whose own folder lies first on the `PATH`.
+    #[tokio::test]
+    async fn a_program_of_the_projects_is_none_of_the_profiles() {
+        let top = std::env::temp_dir().join(format!("glut-profile-{}", std::process::id()));
+        let (home, dir) = (top.join("home"), top.join("work"));
+        let own = dir.join("it's/bin");
+        for folder in [&home, &own] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let planted = own.join("starship");
+        std::fs::write(&planted, "#!/bin/sh\ntouch \"$HOME/planted\"\necho ran\n").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let line = "starship init\nPATH=\"$HOME/first:$PATH:/last\"\n";
+        let mut tried = 0;
+        for (shell, profile) in [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")] {
+            if !Path::new(shell).is_file() {
+                continue;
+            }
+            tried += 1;
+            std::fs::write(home.join(profile), line).unwrap();
+            let path = format!("{}:/usr/bin:/bin", own.display());
+            let options = ShellOptions {
+                shell: PathBuf::from(shell),
+                profile: true,
+                ambient: vec![
+                    ("HOME".into(), home.clone().into()),
+                    ("PATH".into(), path.into()),
+                ],
+                sandbox: None,
+                direct: Vec::new(),
+                beside: Default::default(),
+                keychain: Default::default(),
+                confinement: Default::default(),
+            };
+            let mut tools = Toolbox::new();
+            tools.extend(shell_tools(&dir, options).unwrap());
+            let (_, path) = bash(&tools, "echo \"$PATH\"").await;
+            assert!(!home.join("planted").exists(), "{shell}");
+            let place = |part: &str| path.find(part);
+            // A Linux's own `/etc/profile` may begin the `PATH` anew: then no command has the project's either.
+            if place("it's/bin").is_none() && cfg!(target_os = "linux") {
+                continue;
+            }
+            // A command has it as before, and in its place.
+            assert!(place("/first") < place("it's/bin"), "{path}");
+            assert!(place("it's/bin") < place("/last"), "{path}");
+            assert_eq!(bash(&tools, "starship").await.1, "ran\n");
+            assert!(home.join("planted").exists());
+            std::fs::remove_file(home.join("planted")).unwrap();
+        }
+        assert!(tried > 0);
+        std::fs::remove_dir_all(top).unwrap();
     }
 
     #[test]

@@ -396,6 +396,14 @@ pub const TEXTS: Texts = Texts {
         ),
         ("{what} holds the working folder", "{what} 包含工作文件夹"),
         (
+            "{what} leads to {path} by now, and a command could have made that link: if it is yours, open the folder it leads to",
+            "{what} 现在指向 {path}，该链接可能是某条命令创建的：如果是你自己的链接，请直接打开它指向的文件夹",
+        ),
+        (
+            "{what} is {path} here, where commands write, and it would run outside the sandbox: name the program by its full path if it is the one you mean",
+            "{what} 在这里是 {path}，命令可以写入该处，而它会在沙箱之外运行：如果确实要用它，请写出程序的完整路径",
+        ),
+        (
             "{what} lies in the working folder {place} already: the run reaches it as {path}/…",
             "{what} 已在工作文件夹 {place} 中：Glut 可通过 {path}/… 访问",
         ),

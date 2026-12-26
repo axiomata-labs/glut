@@ -115,6 +115,16 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   `allowLocalBinding` means nothing there (a command's localhost is its own). Tested in Docker only (`--security-opt
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
+- **What a later session opens, a command may have changed** (security audit 2026-12-26): a place commands write is taken
+  as written, never through a link a user made (`sandbox/places.rs` `opened`; `left_out` tells the owner; on Linux
+  looked at again before every mount, `bwrap.rs` `place`). A folder kept from before (a session's, a plan's, a
+  journal's; `session::build` asks for every session) is opened only through `folders::still`/`check_kept`: no link has
+  come on its way — what the owner names just now is resolved first. What Glut starts by its
+  name for itself goes through `programs.rs` (`own`, `find`, `opener`) or a full path — never `Command::new("git")`: a
+  project's `.venv/bin` may lie first on the `PATH`, or be a link to a cache. Both where a link lies and where it leads
+  are judged (`Written::leads_there`); a new place commands write is told to it (`programs::commands_write`). The
+  owner's profile runs outside the sandbox with such folders held out of its `PATH` and put back for the commands, and an
+  MCP server found in one does not start.
 - **Git looks into every repository an index names** (security audit 2026-12-25): where an entry of mode 160000 has a
   `.git` beside it, `status`, `diff`, `describe --dirty` and the second `add --all` start `git status` in it, which runs
   the filters its `config` names — and a command may have put both there. So Glut's own git never does: every `status`

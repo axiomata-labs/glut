@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 /// A message when the clipboard holds no image, or the program that reads it is missing.
 pub fn from_clipboard() -> Result<Vec<u8>, String> {
     if cfg!(target_os = "macos") {
-        let out = Command::new("osascript")
+        let out = Command::new("/usr/bin/osascript")
             .args(["-e", "the clipboard as «class PNGf»"])
             .stdin(Stdio::null())
             .output()
@@ -38,7 +38,7 @@ pub fn from_clipboard() -> Result<Vec<u8>, String> {
             &["-selection", "clipboard", "-t", "image/png", "-o"],
         )
     };
-    let out = Command::new(program)
+    let out = glut::programs::own(program, &glut::programs::here())
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -71,18 +71,14 @@ pub fn open(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(tr!(path_gone, path = path.display()));
     }
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let mut child = Command::new(opener)
+    let mut opener = glut::programs::opener();
+    let mut child = opener
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|err| format!("{opener}: {err}"))?;
+        .map_err(|err| format!("{}: {err}", opener.get_program().display()))?;
     // Waited for beside the screen: no process left behind, no frame held up.
     std::thread::spawn(move || child.wait());
     Ok(())

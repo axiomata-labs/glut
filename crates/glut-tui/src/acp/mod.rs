@@ -1014,8 +1014,8 @@ async fn open_kept(
         }
     };
     let kept = store::Session::load(&home, id).map_err(|err| (INVALID_PARAMS, err))?;
-    let worked = kept.cwd.canonicalize().unwrap_or_else(|_| kept.cwd.clone());
-    if worked != cwd {
+    // As it was kept, not where that leads by now: a command could have put a link there.
+    if kept.cwd != cwd {
         return Err((
             INVALID_PARAMS,
             format!("the session worked in {}, not here", kept.cwd.display()),

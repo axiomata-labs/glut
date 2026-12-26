@@ -6,6 +6,7 @@
 //! One [`Folders`] is shared by everything of a run that needs it — the file tools, the shell, the gate, the
 //! snapshots — so a folder added while a session runs counts everywhere at its next call.
 
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -117,6 +118,7 @@ impl Folders {
         }) {
             return Err(NotAdded::Overlaps(known.shown.clone()));
         }
+        crate::programs::commands_write([&folder.real]);
         folders.push(folder);
         Ok(())
     }
@@ -314,6 +316,57 @@ pub fn check(
     })
 }
 
+/// Where `typed` lies, from `cwd` and for the owner of `home`, to be kept and opened again ([`check_kept`]); `None`
+/// where nothing does, or for a name that is no text.
+pub(crate) fn resolved(typed: &str, cwd: &Path, home: &Path) -> Option<String> {
+    let home = crate::permissions::settings::user_home_beside(home);
+    let real = typed_path(typed.trim(), cwd, &home).canonicalize().ok()?;
+    real.to_str().map(str::to_owned)
+}
+
+/// Whether the folder at `kept`, a full path Glut wrote down once it was resolved, is still the one it was. A command
+/// of another session may have put a link in its place or in that of a folder around it, and whoever went on there
+/// would open what the link names to commands. The system's own links (`/tmp`, a `/home` elsewhere) are none of theirs.
+/// One that is gone is for whoever opens it to say.
+///
+/// # Errors
+///
+/// Where it leads now, for the owner to read.
+pub fn still(kept: &Path) -> Result<(), String> {
+    let users = rustix::process::getuid().as_raw();
+    let systems =
+        |link: &PathBuf| users != 0 && link.symlink_metadata().is_ok_and(|meta| meta.uid() == 0);
+    let links = crate::sandbox::links::on_the_way(kept);
+    if links.iter().all(systems) {
+        return Ok(());
+    }
+    let leads = kept.canonicalize().unwrap_or_else(|_| "nowhere".into());
+    Err(format!(
+        "{} leads to {} by now, and a command could have made that link: if it is yours, open the folder it leads to",
+        kept.display(),
+        leads.display()
+    ))
+}
+
+/// [`check`] for a folder kept from before, by the form [`Folder::shown`] gave it: refused too where it is not the
+/// folder it was ([`still`]).
+///
+/// # Errors
+///
+/// Why the folder is refused, for the owner to read.
+pub fn check_kept(
+    kept: &str,
+    cwd: &Path,
+    home: &Path,
+    deny_read: &[PathBuf],
+) -> Result<Folder, String> {
+    let users = crate::permissions::settings::user_home_beside(home);
+    // The home folder itself may be reached through a link.
+    let users = users.canonicalize().unwrap_or(users);
+    still(&typed_path(kept, cwd, &users))?;
+    check(kept, cwd, home, deny_read)
+}
+
 /// `typed` as the folder an unattended run works in (T60b, a plan's own): it must exist and be a folder; refused are
 /// `/`, the home folder and every folder above it, and — as for a folder beside a run — one inside or holding a place
 /// no command reads, one inside a protected folder, and one reaching a place whose files run as programs: what its
@@ -491,6 +544,38 @@ mod tests {
         // The owner's own secrets count like Glut's: inside one, or one inside.
         assert!(check("~/Vault", &cwd, &home, &[vault.join("keys")]).is_err());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Kept from an earlier session, a folder is opened again only as the one it was.
+    #[test]
+    fn a_folder_kept_from_before_is_no_link_by_now() {
+        let base = temp("kept").canonicalize().unwrap();
+        let (home, work) = (base.join("home"), base.join("home/work"));
+        for made in ["work/sub", "Documents/sub", "beside"] {
+            std::fs::create_dir_all(home.join(made)).unwrap();
+        }
+        let kept = work.join("sub");
+        assert_eq!(still(&kept), Ok(()));
+        assert_eq!(still(&home.join("gone")), Ok(()));
+        // The home folder itself may be reached through a link.
+        std::os::unix::fs::symlink(&home, base.join("me")).unwrap();
+        let me = base.join("me");
+        let shown = |dir: &str| check(dir, &work, &me, &[]).unwrap().shown().to_owned();
+        assert_eq!(shown("~/beside"), "~/beside");
+        assert!(check_kept("~/beside", &work, &me, &[]).is_ok());
+        assert_eq!(
+            resolved("sub", &work, &home).as_deref(),
+            Some(&*kept.to_string_lossy())
+        );
+        std::fs::rename(home.join("beside"), home.join("moved")).unwrap();
+        std::fs::remove_dir_all(&work).unwrap();
+        for (at, to) in [("beside", "Documents"), ("work", "Documents")] {
+            std::os::unix::fs::symlink(home.join(to), home.join(at)).unwrap();
+        }
+        let why = still(&kept).unwrap_err();
+        assert!(why.contains("Documents/sub"), "{why}");
+        assert!(check_kept("~/beside", &home.join("moved"), &me, &[]).is_err());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

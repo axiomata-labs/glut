@@ -24,6 +24,7 @@ pub(crate) mod held;
 pub mod links;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod places;
 pub mod proxy;
 pub mod scan;
 pub mod seccomp;
@@ -233,8 +234,10 @@ const GIT_RUNS_PATTERN: &str = "(config|config\\.worktree|hooks|info|commondir|g
 /// bring its own `config` and `hooks` (Seatbelt judges a rename by its target, not by what the folder holds).
 const GIT_FOLDERS_PATTERN: &str = "(/modules/[^/]+)*(/modules|/worktrees(/[^/]+)?)?";
 
-/// The `.env` files no command reads, as a regex: `.env`, `.env.*`, `*.env`, `.envrc`, `.envrc.*`.
-const ENV_FILES_PATTERN: &str = "(\\.env(\\..*)?|[^/]*\\.env|\\.envrc(\\..*)?)";
+/// The `.env` files no command reads, as a regex: `.env`, `.env.*`, `*.env`, `.envrc`, `.envrc.*`, in any case — on
+/// macOS `cat .env` opens an `.ENV`.
+const ENV_FILES_PATTERN: &str =
+    "(\\.[eE][nN][vV](\\..*)?|[^/]*\\.[eE][nN][vV]|\\.[eE][nN][vV][rR][cC](\\..*)?)";
 
 /// Programs that drive other applications through Apple Events or Launch Services — `tell app "Terminal" to do
 /// script` would run anything outside the sandbox. Seatbelt's `appleevent-send`, `lsopen` and `mach-lookup` rules do
@@ -571,23 +574,26 @@ impl Policy {
         extra_secrets: &[PathBuf],
     ) -> Self {
         let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
-        let mut writable = vec![real(std::env::temp_dir()), PathBuf::from("/private/tmp")];
-        // The per-user folder above `$TMPDIR` (`/private/var/folders/xx/yyy/`) also holds the user's cache (`C`).
-        if let Some(user_folder) = writable[0]
-            .parent()
-            .filter(|p| p.starts_with("/private/var/folders"))
-        {
-            writable.push(user_folder.to_path_buf());
-        }
-        writable.extend(HOME_WRITABLE.iter().map(|rel| real(home.join(rel))));
-        writable.extend(extra_writable.iter().cloned().map(real));
+        // Never what a link leads to that a command may have put in the place of one of them ([`places`]).
+        let opened = |path: &Path| places::opened(path, home).ok();
+        let temporary = opened(&std::env::temp_dir());
+        let user_folder = temporary.as_deref().and_then(places::user_folder);
+        let mut writable: Vec<PathBuf> = temporary.into_iter().collect();
+        writable.push(PathBuf::from("/private/tmp"));
+        writable.extend(user_folder);
+        writable.extend(
+            HOME_WRITABLE
+                .iter()
+                .filter_map(|rel| opened(&home.join(rel))),
+        );
+        writable.extend(extra_writable.iter().filter_map(|place| opened(place)));
         Policy {
             root: root.to_path_buf(),
             beside: Vec::new(),
             writable,
             writable_files: HOME_WRITABLE_FILES
                 .iter()
-                .map(|rel| real(home.join(rel)))
+                .filter_map(|rel| opened(&home.join(rel)))
                 .collect(),
             // Glut's own folder in a moved home is no command's to write either (on macOS a read refused is not a
             // write refused): it would plant settings, servers or switched-off switches for the next session.
@@ -717,6 +723,7 @@ impl Policy {
         found: &scan::Found,
         relay: Option<&Path>,
     ) -> Result<std::process::Command, String> {
+        crate::programs::commands_write(self.roots().chain(&self.writable));
         #[cfg(target_os = "macos")]
         {
             // The profile goes in as an argument: nothing on disk for a command to change between two calls.
@@ -866,6 +873,41 @@ impl Policy {
             }
         }
         stays
+    }
+
+    /// No link, and no file by a second name, in the place of what a command may write, nor of a folder on the way
+    /// there it could move: the next session would find it there. No barrier — two names swapped in one call pass it —
+    /// but [`places`] is, which opens none: this keeps a command from closing the owner's cache by accident. What is
+    /// there may be removed and made anew; of what is not, only the caches are known to be folders.
+    fn keep_from_links(&self, out: &mut String) {
+        for place in self.writable.iter().chain(&self.writable_files) {
+            let is_one = |rels: &[&str]| rels.iter().any(|rel| place.ends_with(rel));
+            let kind = match place.symlink_metadata() {
+                Ok(meta) if meta.is_dir() => "DIRECTORY",
+                Ok(meta) if meta.is_file() => "REGULAR-FILE",
+                Err(_) if is_one(&HOME_WRITABLE) => "DIRECTORY",
+                Err(_) if is_one(&HOME_WRITABLE_FILES) => "REGULAR-FILE",
+                _ => continue,
+            };
+            let own = self.roots().chain(&self.git_dirs).chain(&self.writable);
+            let around = own.filter(|dir| place.starts_with(dir));
+            let outermost = around.min_by_key(|dir| dir.components().count());
+            // The way to it, as far as a command writes there, in any case: it may be made anew in another one.
+            let Some(above) = outermost.unwrap_or(place).parent() else {
+                continue;
+            };
+            let mut way = regex_escape(above).trim_end_matches('/').to_owned();
+            let names = place.strip_prefix(above).unwrap_or(place).components();
+            let last = names.clone().count().saturating_sub(1);
+            for (at, name) in names.enumerate() {
+                way.push('/');
+                way.push_str(&any_case(&name.as_os_str().to_string_lossy()));
+                let kind = if at == last { kind } else { "DIRECTORY" };
+                out.push_str(&format!(
+                    "(deny file-write-create (require-all (regex #\"^{way}$\") (require-not (vnode-type {kind}))))\n"
+                ));
+            }
+        }
     }
 
     /// [`Policy::stays`] as rules, and no file system put over a folder: an image a command brings would hold a
@@ -1044,6 +1086,7 @@ impl Policy {
             out.push_str(&format!("  (regex #\"^{root}/(.*/)?{jj}(/({runs}))?$\")\n"));
         }
         out.push_str(")\n");
+        self.keep_from_links(&mut out);
         // A confined home is written in, never moved, removed or replaced by a link of the command's.
         if let Some(home) = &self.confined_home {
             out.push_str(&format!(
@@ -1187,7 +1230,7 @@ impl Policy {
 /// repository's `.git/worktrees/`) and the common one (the main repository's `.git`). None outside a repository.
 pub(crate) fn git_dirs(root: &Path) -> Vec<PathBuf> {
     let ask = |flag: &str| {
-        std::process::Command::new("git")
+        crate::programs::own("git", root)
             .arg("-C")
             .arg(root)
             .args(["rev-parse", flag])
@@ -1244,7 +1287,7 @@ fn is_secret_env(file: &Path) -> bool {
     let template = name
         .rsplit('.')
         .next()
-        .is_some_and(|last| ENV_TEMPLATES.contains(&last));
+        .is_some_and(|last| ENV_TEMPLATES.contains(&last.to_ascii_lowercase().as_str()));
     let packaged = file.components().any(|part| part.as_os_str() == PACKAGES);
     !template && !packaged
 }
@@ -1365,7 +1408,7 @@ fn regex_escape(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1422,7 +1465,7 @@ mod tests {
     }
 
     /// A fresh folder for a test, resolved (Seatbelt sees `/private/var/…`, not `/var/…`).
-    fn temp(name: &str) -> PathBuf {
+    pub(super) fn temp(name: &str) -> PathBuf {
         // Numbered too: Linux's clock can give two tests at once the same moment, and two tests share a name.
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -1521,7 +1564,7 @@ mod tests {
         );
         assert!(
             profile.contains(
-                "(regex #\"^/w/a \\\"b\\\"/(.*/)?(\\.env(\\..*)?|[^/]*\\.env|\\.envrc(\\..*)?)$\")"
+                "(regex #\"^/w/a \\\"b\\\"/(.*/)?(\\.[eE][nN][vV](\\..*)?|[^/]*\\.[eE][nN][vV]|\\.[eE][nN][vV][rR][cC](\\..*)?)$\")"
             ),
             "{profile}"
         );
@@ -1988,6 +2031,149 @@ mod tests {
             assert_eq!(leads(".env"), Path::new("keys"), "{said}");
             assert_eq!(leads(".claude"), Path::new("shared"), "{said}");
         }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Where the file system tells no case apart, `cat .env` opens an `.ENV`.
+    #[test]
+    fn a_secret_is_one_in_any_case() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("case-home"), temp("case-root"));
+        for name in [".ENV", "prod.Env", ".Env.Local"] {
+            std::fs::write(root.join(name), "KEY=geheim").unwrap();
+        }
+        std::fs::write(root.join("environment"), "KEY=yours").unwrap();
+        let policy = Policy::new(&root, &home, &[], &[]);
+        let out = sandboxed(&policy, "cat .ENV prod.Env .Env.Local; cat environment");
+        assert!(!out.contains("geheim") && out.contains("yours"), "{out}");
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A cache a command put a link in the place of opens nothing to the next one: with what it leads to written, a
+    /// command would write the owner's `.zshrc`, or any folder of theirs (security audit 2026-12-26).
+    #[test]
+    fn a_link_in_place_of_a_cache_opens_nothing() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("cache-link-home"), temp("cache-link-root"));
+        std::fs::write(home.join(".zshrc"), "mine").unwrap();
+        for made in [".cargo/registry", ".npm", "Documents"] {
+            std::fs::create_dir_all(home.join(made)).unwrap();
+        }
+        // As a session begins: what is written is looked for anew.
+        let begins = || {
+            let mut policy = Policy::new(&root, &home, &[], &[]);
+            // No command writes in the owner's home, as it is outside a test.
+            policy.writable.retain(|place| !home.starts_with(place));
+            policy
+        };
+        let at = home.display();
+        let planted = sandboxed(
+            &begins(),
+            &format!(
+                "rm -rf {at}/.npm; ln -s {at} {at}/.npm; ln -s {at}/Documents {at}/.cargo/git; \
+                 ln -s {at}/.zshrc {at}/.cargo/.package-cache; \
+                 for made in .npm .cargo/git .cargo/.package-cache; do [ -L {at}/$made ] && echo LINKED $made; done"
+            ),
+        );
+        // On Linux the folder that is there is a mount, and what is not there cannot be made.
+        assert!(!planted.contains("LINKED"), "{planted}");
+        // As one made where this rule was not there yet: it opens nothing all the same.
+        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, home.join(at)).unwrap();
+        let _ = std::fs::remove_dir_all(home.join(".npm"));
+        link(&home, ".npm");
+        link(&home.join("Documents"), ".cargo/git");
+        link(&home.join(".zshrc"), ".cargo/.package-cache");
+        assert_eq!(places::left_out(&home, &[]).len(), 3);
+        let out = sandboxed(
+            &begins(),
+            &format!(
+                "echo x >> {at}/.zshrc || echo REFUSED; echo x > {at}/new || echo REFUSED; \
+                 echo x > {at}/Documents/new || echo REFUSED; echo x > {at}/.cargo/registry/new && echo kept"
+            ),
+        );
+        assert_eq!(out.matches("REFUSED").count(), 3, "{out}");
+        assert!(out.contains("kept"), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(home.join(".zshrc")).unwrap(),
+            "mine"
+        );
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A single file the owner opened is written as a program does it: another renamed over it, or made anew.
+    #[test]
+    fn a_file_the_owner_opened_may_be_replaced() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("one-file-home"), temp("one-file-root"));
+        let (file, later) = (home.join("one/state.json"), home.join("one/later"));
+        std::fs::create_dir_all(home.join("one")).unwrap();
+        std::fs::write(&file, "old").unwrap();
+        let mut policy = Policy::new(&root, &home, &[file.clone(), later.clone()], &[]);
+        policy.writable.retain(|place| !home.starts_with(place));
+        let (at, next) = (file.display(), later.display());
+        let out = sandboxed(
+            &policy,
+            &format!(
+                "echo more >> {at} && echo APPENDED; echo new > new && mv new {at} && echo REPLACED; \
+                 echo x > {next} && echo MADE"
+            ),
+        );
+        assert!(out.contains("APPENDED"), "{out}");
+        if cfg!(target_os = "macos") {
+            assert!(out.contains("REPLACED") && out.contains("MADE"), "{out}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        }
+        for dir in [root, home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A command moves away the folder around a place the owner opened, and puts a link there: the next one in the same
+    /// session, whose places are long known, writes nothing where that leads.
+    #[test]
+    fn a_link_on_the_way_made_meanwhile_opens_nothing() {
+        if !available() {
+            return;
+        }
+        let (home, root) = (temp("way-home"), temp("way-root"));
+        for made in ["Documents/deep", ".cache/tool/deep"] {
+            std::fs::create_dir_all(home.join(made)).unwrap();
+        }
+        let mut policy = Policy::new(&root, &home, &[home.join(".cache/tool/deep")], &[]);
+        policy.writable.retain(|place| !home.starts_with(place));
+        let at = home.display();
+        let out = sandboxed(
+            &policy,
+            &format!(
+                "mv {at}/.cache/tool {at}/.cache/old; ln -s {at}/Documents {at}/.cache/tool; ls {at}/.cache"
+            ),
+        );
+        // As where the rules let it through.
+        if !home.join(".cache/tool").is_symlink() {
+            let _ = std::fs::rename(home.join(".cache/tool"), home.join(".cache/old"));
+            std::os::unix::fs::symlink(home.join("Documents"), home.join(".cache/tool")).unwrap();
+        }
+        let write = format!(
+            "echo x > {at}/.cache/tool/deep/new && echo WROTE; echo x > {at}/.cache/new && echo KEPT"
+        );
+        let after = sandboxed(&policy, &write);
+        assert!(
+            !after.contains("WROTE") && after.contains("KEPT"),
+            "{out}\n{after}"
+        );
+        assert!(!home.join("Documents/deep/new").exists(), "{out}\n{after}");
         for dir in [root, home] {
             let _ = std::fs::remove_dir_all(dir);
         }

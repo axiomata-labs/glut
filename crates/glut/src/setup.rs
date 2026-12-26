@@ -83,6 +83,8 @@ pub async fn toolbox(
         tools.extend([Box::new(files) as Box<dyn Tool>]);
     }
     tools.set_gate(Arc::new(gate));
+    // A server's program is none a command could have put there.
+    crate::programs::commands_write(sandbox.allow_write.iter().chain([&cwd.to_path_buf()]));
     let keys = signed_in(&servers);
     mcp::start(servers, &keys, tools.servers(), sink).await;
     tools.extend(shell_tools(

@@ -187,6 +187,11 @@ pub fn arguments(
 /// none (it would start no command at all). The links among the held names come with their targets
 /// ([`Policy::linked_names`]), and to write through one would open what it names.
 fn place(path: &Path, mount: Mount) -> Option<PathBuf> {
+    // All that is written was named by its real path: one that leads elsewhere now has a link on its way, which a
+    // command of this session may have put there.
+    if mount == Mount::Write && !super::links::on_the_way(path).is_empty() {
+        return None;
+    }
     if !path.is_symlink() {
         return Some(path.to_path_buf());
     }
