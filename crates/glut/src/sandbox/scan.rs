@@ -394,8 +394,8 @@ pub(crate) fn move_away(path: &Path, quarantine: &Path, at: usize) -> std::io::R
 pub struct Watch {
     /// `None` once settled.
     before: Option<Found>,
-    /// The watch while the command runs (Linux): what it makes is moved away at once.
-    #[cfg(target_os = "linux")]
+    /// The watch while the command runs: what it makes is moved away at once.
+    #[cfg(any(target_os = "linux", windows))]
     watcher: Option<super::watcher::Watcher>,
     root: PathBuf,
     beside: Vec<PathBuf>,
@@ -472,7 +472,7 @@ impl Watch {
         let only_in = policy
             .reads
             .then(|| policy.open_inside(&before).cloned().collect());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let watcher = {
             let rules = Rules::new(&policy.root, &policy.beside, &policy.git_dirs, &before);
             let mut folders = before.folders.clone();
@@ -495,7 +495,7 @@ impl Watch {
             under_way: Some(UnderWay::over(&before, writes, makes)),
             named,
             before: Some(before),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             watcher,
             root: policy.root.clone(),
             beside: policy.beside.clone(),
@@ -565,7 +565,7 @@ impl Watch {
     fn settle_found(&mut self) -> Option<String> {
         let mut before = self.before.take()?;
         let mut notes = String::new();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(watcher) = self.watcher.take() {
             notes.extend(watcher.stop());
         }
@@ -1113,7 +1113,7 @@ pub(crate) fn makes_git_run(root: &Path, inside: &Path) -> bool {
         } else {
             let head = std::fs::symlink_metadata(dir.join("HEAD"));
             // Linux's disks tell `head`, a name of its own, from git's.
-            let heads = written == "HEAD" || cfg!(target_os = "macos") && name == GIT_HEAD;
+            let heads = written == "HEAD" || !cfg!(target_os = "linux") && name == GIT_HEAD;
             if heads && parts.peek().is_none() && head.is_err() {
                 return true;
             }
@@ -1181,6 +1181,12 @@ impl Rules {
     /// `.envrc` anywhere, a protected name at any depth and in any case in a folder beside the working one.
     pub fn refuses(&self, dir: &Path, name: &str) -> bool {
         let lower = super::folded(name);
+        // Linux's disks tell `HOOKS`, a name of its own, from git's.
+        let name: &str = if cfg!(target_os = "linux") {
+            name
+        } else {
+            &lower
+        };
         if self.git_dirs.contains(dir) {
             return GIT_RUNS.contains(&name) || name == "modules" || name == "worktrees";
         }

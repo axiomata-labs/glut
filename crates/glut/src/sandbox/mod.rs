@@ -29,8 +29,13 @@ pub mod proxy;
 pub mod scan;
 #[cfg(unix)]
 pub mod seccomp;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod watcher;
+#[cfg(windows)]
+pub mod windows;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/line.rs"]
+mod windows_line;
 
 use std::path::{Path, PathBuf};
 
@@ -491,15 +496,19 @@ pub fn mechanism() -> &'static str {
     }
 }
 
-/// Runs the Linux sandbox's helper when this process was started as one and returns its exit code; otherwise
-/// remembers that this program serves it (the Linux sandbox needs that) and returns `None`. A program offering
-/// Glut's sandbox calls it first thing in `main`, before any thread starts; elsewhere than on Linux it does nothing.
+/// Runs the sandbox's helper when this process was started as one and returns its exit code; otherwise remembers that
+/// this program serves it (the sandboxes of Linux and Windows need that) and returns `None`. A program offering Glut's
+/// sandbox calls it first thing in `main`, before any thread starts; on macOS it does nothing.
 pub fn serve_helper() -> Option<i32> {
     #[cfg(target_os = "linux")]
     {
         linux::serve_helper()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        windows::serve_helper()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }
