@@ -18,7 +18,7 @@ use glut_app::worktree::testing;
 use gpui_kit::{Modifiers, TestAppContext};
 use tokio::sync::{mpsc, oneshot};
 
-use super::card_tests::{Opened, settle};
+use super::card_tests::{LOOKS, Opened, settle};
 use super::{PageKind, Stage};
 use crate::asks::What;
 use crate::live::tests::full;
@@ -634,7 +634,7 @@ fn a_helper_no_role_can_narrow_does_not_start_and_its_lead_hears_so(cx: &mut Tes
         letters[0].2.contains("helper docs could not start"),
         "{letters:?}"
     );
-    for _ in 0..500 {
+    for _ in 0..LOOKS {
         if !place.exists() {
             return;
         }
@@ -669,7 +669,7 @@ fn a_helper_that_holds_the_owners_words_is_not_closed_by_its_lead(cx: &mut TestA
             reply,
         };
         opened.hears(&lead.id, take);
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if let Ok(said) = said.try_recv() {
                 opened.visual.run_until_parked();
                 return said;

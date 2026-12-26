@@ -14,7 +14,7 @@ use glut_app::worktree::{self, Tree};
 use gpui_kit::TestAppContext;
 use tokio::sync::mpsc;
 
-use super::card_tests::{Opened, settle};
+use super::card_tests::{LOOKS, Opened, settle};
 use super::commands::Question;
 use super::loops::Round;
 use super::{ENDING_LOOK, GlutWindow, Stage};
@@ -82,7 +82,7 @@ impl<'a> Place<'a> {
 
     /// Lets what runs beside the window come to its end, until `there`.
     fn until(&mut self, what: &str, there: impl Fn(&GlutWindow) -> bool) {
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if self.view(|view, _| there(view)) {
                 return;
             }
@@ -102,7 +102,7 @@ impl<'a> Place<'a> {
         });
         for id in ids {
             let id = (*id).to_owned();
-            for _ in 0..500 {
+            for _ in 0..LOOKS {
                 let there = self.view(|view, cx| view.panel.read(cx).place_of(&id).is_some());
                 if there {
                     break;

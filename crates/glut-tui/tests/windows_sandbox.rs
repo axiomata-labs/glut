@@ -668,10 +668,7 @@ fn what_a_command_makes_is_not_taken_for_gluts() {
         assert!(began.elapsed() < Duration::from_secs(60), "it said nothing");
         std::thread::sleep(Duration::from_millis(50));
     }
-    println!(
-        "the event and the pipe: {}",
-        place.holds("project/said.txt")
-    );
+    let made = place.holds("project/said.txt");
     let line = place.home.join("tried.sock");
     std::fs::write(&line, format!(r"\\.\pipe\{pipe}")).unwrap();
     let taken = runtime.block_on(async { Line::to(&line).await.is_ok_and(|line| line.is_ours()) });
@@ -682,6 +679,11 @@ fn what_a_command_makes_is_not_taken_for_gluts() {
     let _ = other.kill();
     other.wait().unwrap();
     runs.wait().unwrap();
+    // Windows lets it make both, so it is Glut that tells them from its own.
+    assert_eq!(
+        made.split_whitespace().collect::<Vec<_>>(),
+        ["made", "made"]
+    );
     assert!(!taken, "the command's pipe was taken for Glut's");
     assert!(ended, "it was not ended: {asked:?}");
 }

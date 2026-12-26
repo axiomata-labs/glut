@@ -3408,6 +3408,10 @@ mod card_tests {
         }
     }
 
+    /// How often a test looks, some 10 ms apart, for what is made beside the window before it gives up: git and a
+    /// helper of Glut's take their time on a machine busy with every other test.
+    pub(super) const LOOKS: usize = 6_000;
+
     pub(super) fn settle() {
         std::thread::sleep(SETTLE + std::time::Duration::from_millis(30));
     }

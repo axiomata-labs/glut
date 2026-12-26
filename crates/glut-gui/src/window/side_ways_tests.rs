@@ -12,7 +12,7 @@ use glut_app::team::Helper;
 use glut_app::worktree::testing::repo;
 use gpui_kit::{ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat, TestAppContext};
 
-use super::card_tests::Opened;
+use super::card_tests::{LOOKS, Opened};
 use super::commands::Question;
 use super::providers::Unmade;
 use super::side::Where;
@@ -113,7 +113,7 @@ fn on_a_repository<'a>(
 
 /// The worktree on its way is made, or was called off.
 fn tree_is_through(opened: &mut Opened) {
-    for _ in 0..500 {
+    for _ in 0..LOOKS {
         let makes = opened
             .view
             .read_with(opened.visual, |view, _| view.treeing.is_some());

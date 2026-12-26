@@ -14,7 +14,7 @@ use glut_app::worktree::{Repo, Tree};
 use gpui_kit::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, px, size};
 
 use super::behind::MOST_LOOKS;
-use super::card_tests::{Opened, scratch};
+use super::card_tests::{LOOKS, Opened, scratch};
 use super::side::{To, Where};
 use super::team_tests::live_in;
 use super::{PageKind, Stage};
@@ -628,7 +628,7 @@ fn a_split_that_came_to_nothing_divides_nothing_later(cx: &mut TestAppContext) {
             .view
             .read_with(opened.visual, |view, _| view.treeing.is_some())
     };
-    for _ in 0..500 {
+    for _ in 0..LOOKS {
         if !makes(&mut opened) {
             break;
         }
@@ -1049,7 +1049,7 @@ fn a_new_one_comes_beside_in_a_worktree_named_and_in_its_role(cx: &mut TestAppCo
     let first = opened.shown();
     opened.splits("tree feature as reviewer").expect("begun");
     let mut wanted = None;
-    for _ in 0..500 {
+    for _ in 0..LOOKS {
         std::thread::sleep(std::time::Duration::from_millis(10));
         opened.visual.run_until_parked();
         wanted = opened

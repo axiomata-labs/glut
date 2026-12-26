@@ -12988,7 +12988,8 @@ mod tests {
                 "b1",
                 "bash",
                 if cfg!(windows) {
-                    r#"{"command":"$f='late.local'; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#
+                    // PowerShell takes its time to start, and the others are to have ended before the job writes.
+                    r#"{"command":"$f='late.local'; sleep 10; echo late > $f; sleep 60","run_in_background":true}"#
                 } else {
                     r#"{"command":"f=late.local; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#
                 },
@@ -13006,7 +13007,15 @@ mod tests {
                 },
             )])),
             // The job writes only now, long after the others ended.
-            Ok(calls(&[("b3", "bash", r#"{"command":"sleep 4"}"#)])),
+            Ok(calls(&[(
+                "b3",
+                "bash",
+                if cfg!(windows) {
+                    r#"{"command":"sleep 14"}"#
+                } else {
+                    r#"{"command":"sleep 4"}"#
+                },
+            )])),
             Ok(text("Done.")),
         ]);
         let dir = ran_in_auto("run-auto-job", &files, model).await;

@@ -106,11 +106,13 @@ impl<'a> Scripted<'a> {
         self.opened.visual.run_until_parked();
     }
 
-    /// Lets time pass until `done` holds of the session, for a few seconds at most.
+    /// Lets time pass until `done` holds of the session, for a minute at most: a subagent's copy takes a while on a
+    /// machine busy with every other test.
+    #[track_caller]
     pub(super) fn until(&mut self, done: impl Fn(&Live) -> bool) {
         let began = Instant::now();
         while !self.session(&done) {
-            assert!(began.elapsed() < Duration::from_secs(10), "nothing came");
+            assert!(began.elapsed() < Duration::from_secs(60), "nothing came");
             self.passes();
         }
     }

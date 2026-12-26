@@ -9,7 +9,7 @@ use glut_app::prefs;
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, TestAppContext, point, px, size};
 
 use super::PageKind;
-use super::card_tests::{Opened, settle};
+use super::card_tests::{LOOKS, Opened, settle};
 use super::file::NAMES_WAIT;
 use super::overview::{Stands, TODOS_EVERY};
 use super::overview_tests::{Work, opened};
@@ -171,7 +171,7 @@ fn the_owners_editor_opens_it_at_the_line_that_is_meant(cx: &mut TestAppContext)
         work.writes("src/a.rs", CODE);
     }
     let started = || {
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if std::fs::read_to_string(&said).is_ok_and(|said| !said.is_empty()) {
                 break;
             }

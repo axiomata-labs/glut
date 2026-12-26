@@ -14,7 +14,7 @@ use glut_app::worktree::{self, testing::repo};
 use gpui_kit::TestAppContext;
 use tokio::sync::mpsc;
 
-use super::card_tests::{Opened, settle};
+use super::card_tests::{LOOKS, Opened, settle};
 use super::commands::Question;
 use super::team_tests::live_in;
 use super::{ENDING_LOOK, GlutWindow, PageKind, Stage};
@@ -97,7 +97,7 @@ impl<'a> Ring<'a> {
 
     /// Lets what runs beside the window come to its end, until `there`.
     fn until(&mut self, what: &str, there: impl Fn(&GlutWindow) -> bool) {
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if self.view(|view, _| there(view)) {
                 return;
             }

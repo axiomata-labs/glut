@@ -8,7 +8,7 @@ use glut_app::prefs;
 use gpui_kit::{Focusable as _, TestAppContext, point, px};
 
 use super::PageKind;
-use super::card_tests::Opened;
+use super::card_tests::{LOOKS, Opened};
 use super::writing::LOOK;
 use crate::editors::tests::runnable;
 use crate::panel::Asked;
@@ -42,7 +42,7 @@ impl Opened<'_> {
     /// The owner closes the editor; the window hears of it.
     fn closes_editor(&mut self) {
         std::fs::write(self.home_of().join("go"), "").expect("written");
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             std::thread::sleep(Duration::from_millis(10));
             self.visual.executor().advance_clock(LOOK);
             self.visual.run_until_parked();
@@ -63,7 +63,7 @@ impl Opened<'_> {
         prefs::set_editor(&home, &path.display().to_string()).expect("kept");
         self.writes(given);
         self.strikes(WRITE);
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if saved.exists() {
                 return;
             }
