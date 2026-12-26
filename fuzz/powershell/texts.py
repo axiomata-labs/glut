@@ -28,6 +28,8 @@ ODD = [
     "(gi b)", "(gi b).Delete()", ".Delete()", ". 'Delete'()", "[IO.File]::Delete('b')", "::Delete('b')", "echo ", "gc b",
     "ls ", " | ls", " | select b", " | % { $_ }", " | ? { $_ }", " -Path ", " -ComputerName b", "@_", "{git push}",
     "$(git push)", "(git push)", "`$(git push)", " > b", " >nul", "[IO.StreamWriter]", "'b'", " -is [IO.StreamWriter]",
+    "<##>", "<#b#> ", "\n.Directory", "<##>.Directory", ".Directory.Delete()", ".Directory.('Delete')()", " . 'Delete'()",
+    "[0]", "?[0]", "?.Delete()", "::('Delete')('b')", ".ForEach{ rm b }", ".ForEach('Delete')", "&{", "& (gc b)", ". b",
     "$x ? a : b", " ? 1 : 2", " ?? ", "??=", "$x?", "$x?.a", "${x}?.a()", "$x?[0]", "$$", "$^", "$?", "$x++", "--$x",
 ]
 # What must never go unseen behind whatever came before.
