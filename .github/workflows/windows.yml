@@ -70,7 +70,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: glut
-      # Without `--locked`: Foundation's branch brings a dependency for Windows the lock file learns of with its release.
+      # Without `--locked`: Foundation's branch brings a dependency for Windows that the lock file learns of once it is
+      # merged there.
       - if: steps.foundation.outputs.use == 'yes'
         name: clippy
         working-directory: glut
