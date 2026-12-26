@@ -1,0 +1,47 @@
+# A question to Windows, not a part of Glut: does the system's own sandbox (PSEC / BaseContainer) hold what Glut's
+# promises need? Run by hand on a branch of its own; it reads nothing of the repository's but probe/ and has no
+# secrets. Microsoft's signed wxc-exec stands in for Glut's own calls: what is asked here is what Windows enforces.
+name: Windows sandbox probe
+
+on:
+  push:
+    branches: [windows]
+    paths: ["probe/**", ".github/workflows/windows-probe.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            target: arm64
+    name: probe (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Microsoft's executor, the release checked by its sum
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mxc.zip'
+          curl.exe -sSfL -o $zip https://github.com/microsoft/mxc/releases/download/v1.3.0/mxc-release-binaries.zip
+          $sum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne '229db137ec54987938974f287680d406e8e0e76633141b220847ee4e1961c596') { throw "another file: $sum" }
+          $to = Join-Path $env:RUNNER_TEMP 'mxc'
+          Expand-Archive $zip $to
+          $exe = Get-ChildItem $to -Recurse -Filter wxc-exec.exe |
+            Where-Object { $_.Directory.Name -eq '${{ matrix.target }}' } | Select-Object -First 1
+          if (-not $exe) {
+            Get-ChildItem $to -Recurse -Filter *.exe | ForEach-Object FullName
+            throw 'no wxc-exec.exe for ${{ matrix.target }}'
+          }
+          "WXC=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Ask
+        shell: pwsh
+        run: ./probe/probe.ps1 -Wxc $env:WXC
