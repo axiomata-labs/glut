@@ -603,7 +603,7 @@ pub fn editor_command(template: &str, file: &Path, line: usize) -> Option<(Strin
     } else {
         format!("{template} {{file}}")
     };
-    let mut parts = template.split_whitespace().map(|part| {
+    let mut parts = words(&template).into_iter().map(|part| {
         part.replace("{line}", &line.to_string())
             .replace("{file}", &file.to_string_lossy())
     });
@@ -611,13 +611,32 @@ pub fn editor_command(template: &str, file: &Path, line: usize) -> Option<(Strin
     Some((program, parts.collect()))
 }
 
+/// The words of an editor's command; what stands in `"…"` is one, blanks and all (`"C:\Program Files\x\y.exe" {file}`).
+pub(crate) fn words(template: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let (mut word, mut begun, mut quoted) = (String::new(), false, false);
+    for c in template.chars() {
+        if c == '"' {
+            quoted = !quoted;
+            begun = true;
+        } else if c.is_whitespace() && !quoted {
+            if std::mem::take(&mut begun) {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(c);
+            begun = true;
+        }
+    }
+    words.extend(begun.then_some(word));
+    words
+}
+
 /// The editors of [`EDITORS`] that are on the `PATH`.
 pub fn installed_editors() -> Vec<(&'static str, &'static str)> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
     EDITORS
         .into_iter()
-        .filter(|(program, _)| folders.iter().any(|folder| folder.join(program).is_file()))
+        .filter(|(program, _)| glut::ambient::find_program(program).is_some())
         .collect()
 }
 
@@ -673,6 +692,13 @@ mod tests {
             Some((
                 "code".into(),
                 vec!["-g".into(), "/tmp/my notes.md:1".into()]
+            ))
+        );
+        assert_eq!(
+            editor_command(r#""C:\Program Files\N\n.exe" -n{line} "{file}" "#, file, 1),
+            Some((
+                r"C:\Program Files\N\n.exe".into(),
+                vec!["-n1".into(), "/tmp/my notes.md".into()]
             ))
         );
         assert_eq!(editor_command("   ", file, 1), None);

@@ -694,7 +694,10 @@ pub(crate) fn terminal_events(
 fn open_in_editor(home: &std::path::Path, file: &std::path::Path) -> Result<(), String> {
     let template = prefs::Prefs::load(home).editor().ok_or(tr!(no_editor))?;
     let (program, args) = prefs::editor_command(&template, file, 1).ok_or(tr!(editor_empty))?;
-    match std::process::Command::new(&program).args(&args).status() {
+    match std::process::Command::new(glut::ambient::program(&program))
+        .args(&args)
+        .status()
+    {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(tr!(editor_ended, program = program, status = status)),
         Err(err) => Err(tr!(editor_unstartable, program = program, reason = err)),
@@ -708,7 +711,10 @@ fn edit_in_editor(home: &std::path::Path, text: &str) -> Result<editing::Back, S
     let mut page = editing::Page::new(home, text)?;
     let (program, args) = page.command(&template).ok_or(tr!(editor_empty))?;
     let began = std::time::Instant::now();
-    match std::process::Command::new(&program).args(&args).status() {
+    match std::process::Command::new(glut::ambient::program(&program))
+        .args(&args)
+        .status()
+    {
         Ok(status) => {
             let badly = (!status.success()).then(|| status.to_string());
             page.back(&template, badly.as_deref(), Some(began.elapsed()))

@@ -289,11 +289,15 @@ impl Stdio {
         let ServerConfig::Stdio { command, args, env } = config else {
             return Err(mcp_err(server, "not a stdio server"));
         };
-        let mut program = Command::new(command);
+        let env = server_env(env);
+        // One of its own says where the program lies.
+        let path = env.iter().rfind(|(key, _)| crate::ambient::is(key, "PATH"));
+        let path = path.map(|(_, path)| path.as_os_str());
+        let mut program = Command::new(crate::ambient::program_on(command, path));
         program
             .args(args)
             .env_clear()
-            .envs(server_env(env))
+            .envs(env)
             .stdin(Piped::piped())
             .stdout(Piped::piped())
             .stderr(Piped::null())

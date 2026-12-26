@@ -566,7 +566,7 @@ know are kept as they are.
 
 | Key | Type | Default | Meaning | Command |
 |---|---|---|---|---|
-| `editor` | string | none | How a file, or the message, opens: `nvim +{line} {file}` | `/editor` |
+| `editor` | string | none | How a file, or the message, opens: `nvim +{line} {file}`; a path with blanks in it in `"…"` | `/editor` |
 | `thinking` | string | `folded` | `off`, `folded` or `open` | `/thinking`, Ctrl+T |
 | `panel` | boolean | — | Side panel shown | `/panel`, Ctrl+B |
 | `vi` | boolean | `false` | Edit the input the vi way | `/vim` |

@@ -286,9 +286,23 @@ pub fn old(dir: &Path, now: SystemTime) -> Vec<PathBuf> {
 
 /// The name of the program `template` starts, as the owner knows it.
 pub fn name(template: &str) -> String {
-    let program = Path::new(template.split_whitespace().next().unwrap_or_default());
-    let name = program.file_name().unwrap_or_default();
-    name.to_string_lossy().into_owned()
+    let program = prefs::words(template)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let program = Path::new(&program);
+    let name = if cfg!(windows) {
+        // `Code.exe` and `code.cmd` are `code`.
+        program.file_stem()
+    } else {
+        program.file_name()
+    };
+    let name = name.unwrap_or_default().to_string_lossy();
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.into_owned()
+    }
 }
 
 /// What [`WINDOWED`] knows of it.
@@ -326,10 +340,12 @@ fn waits(template: &str) -> String {
         return template.to_owned();
     }
     let template = template.trim();
-    let (program, rest) = template
-        .split_once(char::is_whitespace)
-        .unwrap_or((template, ""));
-    format!("{program} {flag} {rest}").trim_end().to_owned()
+    let program_ends = match template.strip_prefix('"') {
+        Some(rest) => rest.find('"').map(|at| at + 2),
+        None => template.find(char::is_whitespace),
+    };
+    let (program, rest) = template.split_at(program_ends.unwrap_or(template.len()));
+    format!("{program} {flag}{rest}").trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -503,6 +519,12 @@ mod tests {
             assert_eq!(waits(template), told);
         }
         assert!(has_window("cursor -g {file}") && !has_window("nvim {file}"));
+        assert!(has_window("\"/My Apps/code\" {file}"));
+        assert_eq!(
+            waits("\"/My Apps/code\" {file}"),
+            "\"/My Apps/code\" --wait {file}"
+        );
+        assert_eq!(has_window(r"C:\x\Code.exe {file}"), cfg!(windows));
         // Every one offered that has a window says so, or it would come up in a terminal.
         for (program, template) in prefs::EDITORS {
             assert_eq!(

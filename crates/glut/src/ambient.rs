@@ -1,7 +1,7 @@
 //! What Glut takes from the environment it was started in, each system's names behind one.
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The variable that names the user's home folder.
@@ -47,6 +47,62 @@ pub fn home() -> Option<PathBuf> {
 pub fn system_program(name: &str) -> PathBuf {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     PathBuf::from(windows).join("System32").join(name)
+}
+
+/// What the files of programs end in that Windows starts by a name without it, in the order it looks for them.
+const PROGRAM_ENDS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+
+/// The program the owner calls `name`, to be started. Unix finds it by its name; Windows would find an `.exe` alone,
+/// and there npm's programs (`npx`) and an editor's command (`code`) are a `.cmd`.
+pub fn program(name: &str) -> PathBuf {
+    program_on(name, std::env::var_os("PATH").as_deref())
+}
+
+/// [`program`] for one that starts with a `PATH` of its own, which says where it lies.
+pub fn program_on(name: &str, path: Option<&OsStr>) -> PathBuf {
+    let found = cfg!(windows).then(|| find_on(name, path)).flatten();
+    found.unwrap_or_else(|| name.into())
+}
+
+/// Where the program the owner calls `name` lies, on the `PATH` or by a path of its own; `None` where there is none.
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    find_on(name, std::env::var_os("PATH").as_deref())
+}
+
+fn find_on(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let folders: Vec<PathBuf> = std::env::split_paths(path.unwrap_or_default()).collect();
+    let ends: &[&str] = if cfg!(windows) { &PROGRAM_ENDS } else { &[] };
+    program_in(&folders, name, ends)
+}
+
+/// The first program called `name` in `folders`, its file ending in one of `ends` where there are any. No folder is
+/// looked at that hangs on the one Glut runs in, or lies on another machine.
+fn program_in(folders: &[PathBuf], name: &str, ends: &[&str]) -> Option<PathBuf> {
+    let has_end = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        ends.iter().any(|end| name.ends_with(end))
+    };
+    let names: Vec<String> = if ends.is_empty() || has_end(name) {
+        vec![name.to_owned()]
+    } else {
+        ends.iter().map(|end| format!("{name}{end}")).collect()
+    };
+    let named_by_path = Path::new(name).components().count() > 1;
+    let here = [PathBuf::new()];
+    let folders = if named_by_path { &here } else { folders };
+    folders
+        .iter()
+        .filter(|folder| named_by_path || folder.is_absolute())
+        .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
+        .filter(|file| !crate::paths::is_remote(&file.to_string_lossy()))
+        .find(|file| {
+            if cfg!(windows) {
+                // Not followed: what the Store puts there (`python.exe`) is a link only the system can follow.
+                file.symlink_metadata().is_ok_and(|meta| !meta.is_dir())
+            } else {
+                file.is_file()
+            }
+        })
 }
 
 /// Whether `key` is the variable `name`: Windows tells two apart by more than their case.
@@ -98,6 +154,33 @@ pub(crate) fn clear(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_found_by_the_name_the_owner_calls_it() {
+        let dir = std::env::temp_dir().join(format!("glut-program-{}", std::process::id()));
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        std::fs::create_dir_all(one.join("npx.exe")).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        // VS Code puts a script for Unix beside its own for Windows.
+        for file in ["code", "code.cmd", "npx.cmd", "node.exe", "node.cmd"] {
+            std::fs::write(two.join(file), "").unwrap();
+        }
+        let folders = ["".into(), "two".into(), one, two.clone()];
+        let found = |name: &str| program_in(&folders, name, &PROGRAM_ENDS);
+        assert_eq!(found("code"), Some(two.join("code.cmd")));
+        assert_eq!(found("npx"), Some(two.join("npx.cmd")));
+        assert_eq!(found("node"), Some(two.join("node.exe")));
+        assert_eq!(found("node.cmd"), Some(two.join("node.cmd")));
+        assert_eq!(found("vim"), None);
+        let by_path = two.join("npx");
+        assert_eq!(found(&by_path.to_string_lossy()), Some(two.join("npx.cmd")));
+        assert_eq!(program_in(&folders, "code", &[]), Some(two.join("code")));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(program("no-such-program"), PathBuf::from("no-such-program"));
+        let system = if cfg!(windows) { "cmd" } else { "sh" };
+        assert!(find_program(system).is_some_and(|program| program.is_absolute()));
+    }
 
     #[test]
     fn a_cleared_environment_still_says_where_things_are() {
