@@ -589,6 +589,8 @@ fn open_with(
     let opening = Opening::main(size.0, size.1).title(GLUT);
     let mut options = opening.options(cx);
     options.window_min_size = Some(gpui_kit::size(px(LEAST.0), px(LEAST.1)));
+    // By this name a Linux desktop finds the entry the window belongs to, and with it its icon.
+    options.app_id = Some(APP_ID.to_owned());
     if let Some(place) = Place::read(&home) {
         place.apply(&mut options, cx);
     }

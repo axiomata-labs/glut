@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Glut
+GenericName=Coding agent
+GenericName[de]=Coding-Agent
+Comment=A coding agent that runs every command in an OS sandbox
+Comment[de]=Ein Coding-Agent, der jeden Befehl in einer Sandbox des Systems ausführt
+Exec=glut-gui %f
+Icon=com.glut-ai.glut-gui
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=com.glut-ai.glut-gui

@@ -1,0 +1,178 @@
+# Glut's window as a release holds it, for macOS, Linux and Windows: built optimised, packed by scripts/pack-window.sh,
+# and started once out of its archive. `release.yml` calls it once the window is released; until then it runs on the
+# branch that builds it.
+name: Window packages
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: the release's tag
+        type: string
+        required: true
+    secrets:
+      FOUNDATION_TOKEN:
+        required: false
+  push:
+    branches: [windows]
+    paths:
+      - ".github/workflows/window-packages.yml"
+      - "scripts/pack-window.sh"
+      - "packaging/linux/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # As `release.yml`: the whole program optimised as one, without its symbols.
+  CARGO_PROFILE_RELEASE_LTO: "fat"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+  # Microsoft's C runtime inside the program: it asks for no other package on the machine.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+  CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-apple-darwin
+            os: macos-15
+          # The window loads the system's own graphics, so it is no static program as `glut` is: built on the oldest
+          # C library it shall run with (2.35: Ubuntu 22.04, Debian 12, Fedora 36 and later).
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            container: ubuntu:22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            container: ubuntu:22.04
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Linux'
+        name: a compiler, GPUI's libraries, and a screen to start the window on
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git file binutils build-essential python3 \
+            pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libvulkan-dev libvulkan1 mesa-vulkan-drivers \
+            libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libzstd-dev libgbm-dev libegl-dev \
+            bubblewrap xvfb x11-utils desktop-file-utils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: glut
+          persist-credentials: false
+          ref: ${{ inputs.tag }}
+      - id: foundation
+        name: which Foundation Cargo.lock names, so that a second run builds the same
+        run: |
+          rev=$(grep -om1 'Axiomata-Foundation?branch=main#[0-9a-f]\{40\}' glut/Cargo.lock | cut -d'#' -f2)
+          echo "rev=${rev:?Cargo.lock names no Foundation}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/Axiomata-Foundation
+          ref: ${{ steps.foundation.outputs.rev }}
+          path: Axiomata-Foundation
+          token: ${{ secrets.FOUNDATION_TOKEN || github.token }}
+          persist-credentials: false
+      - run: |
+          mkdir -p glut/.cargo
+          printf '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]\naxiomata-files = { path = "../Axiomata-Foundation/crates/axiomata-files" }\n' \
+            > glut/.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: build
+        working-directory: glut
+        run: cargo build --release --locked -p glut-gui --target "${{ matrix.target }}"
+      - name: pack
+        working-directory: glut
+        run: |
+          program="target/${{ matrix.target }}/release/glut-gui"
+          if [ "$RUNNER_OS" = "Windows" ]; then program="$program.exe"; fi
+          echo "glut-gui for ${{ matrix.target }}: $(wc -c < "$program" | tr -d ' ') bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/pack-window.sh "$program" "${{ matrix.target }}" dist
+          ls -l dist
+      - if: runner.os == 'Linux'
+        name: it asks for no newer system, and opens its window
+        working-directory: glut
+        run: |
+          mkdir "$RUNNER_TEMP/out" && tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"/glut-window-*
+          ls -l
+          desktop-file-validate ./*.desktop
+          ldd ./glut-gui
+          newest="$(objdump -T glut-gui | grep -o 'GLIBC_2\.[0-9]*' | sort -Vu | tail -1)"
+          echo "asks for $newest"
+          [ "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -1)" = "GLIBC_2.35" ]
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/work" "$RUNNER_TEMP/run" && chmod 700 "$RUNNER_TEMP/run"
+          export HOME="$RUNNER_TEMP/home" GLUT_HOME="$RUNNER_TEMP/home" XDG_RUNTIME_DIR="$RUNNER_TEMP/run" DISPLAY=:7
+          Xvfb :7 -screen 0 1600x1000x24 & sleep 3
+          ./glut-gui "$RUNNER_TEMP/work" 2> "$RUNNER_TEMP/said.txt" &
+          window=$!
+          sleep 20
+          cat "$RUNNER_TEMP/said.txt"
+          kill -0 "$window"
+          xwininfo -root -tree | tee "$RUNNER_TEMP/tree.txt"
+          grep -q 'com.glut-ai.glut-gui' "$RUNNER_TEMP/tree.txt"
+          kill "$window"
+      - if: runner.os == 'macOS'
+        name: the app is whole, and opens its window
+        working-directory: glut
+        run: |
+          mkdir "$RUNNER_TEMP/out" && tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"/glut-window-*
+          find . | sort
+          codesign --verify --strict Glut.app
+          plutil -lint Glut.app/Contents/Info.plist
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ] && ! arch -x86_64 true 2>/dev/null; then exit 0; fi
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/work"
+          export HOME="$RUNNER_TEMP/home" GLUT_HOME="$RUNNER_TEMP/home"
+          Glut.app/Contents/MacOS/glut-gui "$RUNNER_TEMP/work" 2> "$RUNNER_TEMP/said.txt" &
+          window=$!
+          sleep 20
+          cat "$RUNNER_TEMP/said.txt"
+          kill -0 "$window"
+          kill "$window"
+      - if: runner.os == 'Windows'
+        name: it asks for no other package, and opens its window
+        working-directory: glut
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive (Get-Item dist/*.zip) "$env:RUNNER_TEMP/out"
+          $program = Get-ChildItem -Recurse "$env:RUNNER_TEMP/out" -Filter glut-gui.exe
+          $program.Directory | Get-ChildItem | Format-Table Name, Length | Out-String
+          $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($program.FullName))
+          if ($text -match '(?i)vcruntime140') { throw "it asks for the C runtime's package" }
+          $env:GLUT_HOME = "$(New-Item -ItemType Directory "$env:RUNNER_TEMP/home")"
+          $work = New-Item -ItemType Directory "$env:RUNNER_TEMP/work"
+          $said = "$env:RUNNER_TEMP/said.txt"
+          $window = Start-Process $program.FullName "`"$work`"" -PassThru -RedirectStandardError $said
+          Start-Sleep 20
+          Get-Content $said
+          if ($window.HasExited) { throw "it ended: $($window.ExitCode)" }
+          $window.Refresh()
+          if (-not $window.MainWindowHandle) { throw 'no window' }
+          Stop-Process $window
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: glut-window-${{ matrix.target }}
+          path: |
+            glut/dist/glut-window-${{ matrix.target }}.tar.gz
+            glut/dist/glut-window-${{ matrix.target }}.zip
+          if-no-files-found: error
