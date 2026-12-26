@@ -26,14 +26,44 @@ pub(super) const PACKAGES_PLACE: &str = ".nuget/packages";
 /// The user's folder for what ends with their session, on Linux.
 const RUNTIME: &str = "XDG_RUNTIME_DIR";
 
-/// What a `dotnet` that is new somewhere does unasked and no command may do for the owner: greet them, change their
-/// `PATH`, make a certificate, and tell its maker of its use before they read that it does.
-const FLAGS: [(&str, &str); 4] = [
+/// What a `dotnet` that is new somewhere does unasked and no command may do for the owner — greet them, change their
+/// `PATH`, make a certificate, tell its maker of its use before they read that it does —, and the servers a build would
+/// leave behind for the next one: they end with the command, and the next would wait for them.
+const FLAGS: [(&str, &str); 6] = [
     ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
     ("DOTNET_NOLOGO", "1"),
     ("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0"),
     ("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0"),
+    ("DOTNET_CLI_USE_MSBUILD_SERVER", "0"),
+    ("MSBUILDDISABLENODEREUSE", "1"),
 ];
+
+/// NuGet's first settings, as it writes them itself.
+#[cfg(any(windows, test))]
+const FIRST_SETTINGS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
+  </packageSources>
+</configuration>
+"#;
+
+/// Writes NuGet's first settings into `roaming` (`%APPDATA%`) where the owner has none: NuGet does so before anything
+/// else, and ends where it cannot. Only Windows needs it, elsewhere they lie in [`DotnetHome`].
+#[cfg(any(windows, test))]
+pub(crate) fn make_settings(roaming: &Path) {
+    let folder = roaming.join("NuGet");
+    let file = folder.join("NuGet.Config");
+    // A link there is the owner's to keep, wherever it leads.
+    if file.symlink_metadata().is_err() && std::fs::create_dir_all(&folder).is_ok() {
+        let new = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(file);
+        // Without them NuGet says itself what it could not write.
+        let _ = new.and_then(|mut file| io::Write::write_all(&mut file, FIRST_SETTINGS.as_bytes()));
+    }
+}
 
 /// A session's own folder for .NET, removed when dropped. Other sessions' commands write there too, as in all of the
 /// temporary folder: only commands in the sandbox are told of it, and Glut reads nothing there.
@@ -164,6 +194,18 @@ mod tests {
         drop(own);
         assert!(!place.exists());
         std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn nugets_first_settings_are_written_once_and_never_over_the_owners() {
+        let roaming = temp("dotnet-first");
+        let file = roaming.join("NuGet/NuGet.Config");
+        make_settings(&roaming);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), FIRST_SETTINGS);
+        std::fs::write(&file, "the owner's").unwrap();
+        make_settings(&roaming);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "the owner's");
+        std::fs::remove_dir_all(roaming).unwrap();
     }
 
     #[test]

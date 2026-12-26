@@ -155,6 +155,13 @@ fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
         "dotnet add sharp package Newtonsoft.Json",
         "dotnet run --project sharp",
         "dotnet new list console",
+        // Several projects, which a build shares out among its processes.
+        "dotnet new classlib -o one",
+        "dotnet new classlib -o two",
+        "dotnet new sln -n all",
+        "dotnet sln add sharp one two",
+        "dotnet add sharp reference one two",
+        "dotnet build",
     ]);
     let packages = fresh.names(".nuget/packages");
     assert!(packages.contains(&"newtonsoft.json".into()), "{packages:?}");

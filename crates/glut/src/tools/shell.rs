@@ -522,6 +522,13 @@ impl Session {
                 policy.local_binding = settings.allow_local_binding;
                 let has = |program: &str| programs::find(program, &root).is_some();
                 crate::sandbox::places::make_caches(&home, &env, has);
+                #[cfg(windows)]
+                if let Some((_, roaming)) =
+                    env.iter().find(|(name, _)| ambient::is(name, "APPDATA"))
+                    && has("dotnet")
+                {
+                    dotnet::make_settings(Path::new(roaming));
+                }
                 // Before its first command, which says it again: the owner's profile may run sooner.
                 programs::commands_write(policy.writable.iter().chain([&root]));
                 Some(policy)

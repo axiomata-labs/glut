@@ -186,7 +186,8 @@ manager you have before the first command, on macOS those of Go and .NET. If you
 `~/.dotnet/tools`) no command writes. What `dotnet` itself keeps in your home folder goes to a temporary folder of the
 session instead (`DOTNET_CLI_HOME`, where you have not set it), so templates you added with `dotnet new install` are not
 found there, nor on Windows NuGet's plugins in `~/.nuget/plugins`. On Linux the same folder stands in for your
-`XDG_RUNTIME_DIR`. Within those:
+`XDG_RUNTIME_DIR`; on Windows Glut writes NuGet's own first settings (`%APPDATA%\NuGet\NuGet.Config`, with nuget.org
+alone) where you have none. Within those:
 
 - **A link opens nothing.** Where one of those places, or one you named in `sandbox.allowWrite`, is a link or has one on
   its way, commands do not write there, and Glut says so as the session begins: a command could have put it in the
