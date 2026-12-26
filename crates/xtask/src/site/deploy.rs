@@ -97,13 +97,19 @@ pub fn deploy(repo: &Path, out: &Path, key: Option<PathBuf>) -> Result<(), Strin
 /// The repository whose releases the binaries come from.
 const RELEASES: &str = "axiomata-labs/glut";
 /// What a release must hold before Glut may name it: every binary the install scripts fetch, the scripts and the sums.
-const RELEASE_ASSETS: [&str; 9] = [
+const RELEASE_ASSETS: [&str; 15] = [
     "glut-aarch64-apple-darwin.tar.gz",
     "glut-x86_64-apple-darwin.tar.gz",
     "glut-aarch64-unknown-linux-musl.tar.gz",
     "glut-x86_64-unknown-linux-musl.tar.gz",
     "glut-aarch64-pc-windows-msvc.zip",
     "glut-x86_64-pc-windows-msvc.zip",
+    "glut-window-aarch64-apple-darwin.tar.gz",
+    "glut-window-x86_64-apple-darwin.tar.gz",
+    "glut-window-aarch64-unknown-linux-gnu.tar.gz",
+    "glut-window-x86_64-unknown-linux-gnu.tar.gz",
+    "glut-window-aarch64-pc-windows-msvc.zip",
+    "glut-window-x86_64-pc-windows-msvc.zip",
     "install.sh",
     "install.ps1",
     "SHA256SUMS",

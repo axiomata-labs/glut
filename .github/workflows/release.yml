@@ -1,8 +1,9 @@
 # A tag `vX.Y.Z` makes a release: the program for macOS (arm64, x86_64), Linux (x86_64, arm64; static, musl) and
 # Windows (x86_64, arm64), each packed with the licences and the README, their SHA-256 checksums, the install scripts,
 # and the notes of that version from CHANGELOG.md. A program of 65 MB or more fails the release (the site and the README
-# say "under 65 MB"). Once the release stands, the Homebrew tap's formula and the Scoop bucket's manifest are written
-# anew — each where its secret is set (HOMEBREW_TAP_TOKEN, a token that may push to axiomata-labs/homebrew-tap;
+# say "under 65 MB"). The window's packages come from `window-packages.yml`. Once the release stands, the Homebrew tap's
+# formulas and the Scoop bucket's manifests are written anew — each where its secret is set (HOMEBREW_TAP_TOKEN, a token
+# that may push to axiomata-labs/homebrew-tap;
 # SCOOP_BUCKET_TOKEN, one for axiomata-labs/scoop-bucket); without it that step is skipped with a note.
 #
 # The builds are unsigned for now (docs/install.md says how macOS lets them run); Developer ID signing and
@@ -173,8 +174,16 @@ jobs:
             glut/dist/glut-${{ matrix.target }}.zip
           if-no-files-found: error
 
+  window:
+    needs: version
+    uses: ./.github/workflows/window-packages.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets:
+      FOUNDATION_TOKEN: ${{ secrets.FOUNDATION_TOKEN }}
+
   release:
-    needs: [version, build]
+    needs: [version, build, window]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
@@ -235,7 +244,7 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
       - if: steps.token.outputs.skip != 'true'
-        name: the formula, from the release's own checksums
+        name: the formulas, from the release's own checksums
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
@@ -244,21 +253,27 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir .
           sum() { awk -v name="glut-$1.tar.gz" '$2 == name { print $1 }' SHA256SUMS; }
           mkdir -p tap/Formula
-          sed -e "s/@VERSION@/$VERSION/g" \
-              -e "s/@SHA_MAC_ARM@/$(sum aarch64-apple-darwin)/" \
-              -e "s/@SHA_MAC_INTEL@/$(sum x86_64-apple-darwin)/" \
-              -e "s/@SHA_LINUX_ARM@/$(sum aarch64-unknown-linux-musl)/" \
-              -e "s/@SHA_LINUX_INTEL@/$(sum x86_64-unknown-linux-musl)/" \
-              glut/packaging/homebrew/glut.rb.in > tap/Formula/glut.rb
-          # A placeholder left or a checksum not found stops the push.
-          if grep -q '@SHA_\|@VERSION@\|sha256 ""' tap/Formula/glut.rb; then
-            echo "::error::the formula misses a version or a checksum"
-            exit 1
-          fi
+          for formula in glut glut-window; do
+            sed -e "s/@VERSION@/$VERSION/g" \
+                -e "s/@SHA_MAC_ARM@/$(sum aarch64-apple-darwin)/" \
+                -e "s/@SHA_MAC_INTEL@/$(sum x86_64-apple-darwin)/" \
+                -e "s/@SHA_LINUX_ARM@/$(sum aarch64-unknown-linux-musl)/" \
+                -e "s/@SHA_LINUX_INTEL@/$(sum x86_64-unknown-linux-musl)/" \
+                -e "s/@SHA_WINDOW_MAC_ARM@/$(sum window-aarch64-apple-darwin)/" \
+                -e "s/@SHA_WINDOW_MAC_INTEL@/$(sum window-x86_64-apple-darwin)/" \
+                -e "s/@SHA_WINDOW_LINUX_ARM@/$(sum window-aarch64-unknown-linux-gnu)/" \
+                -e "s/@SHA_WINDOW_LINUX_INTEL@/$(sum window-x86_64-unknown-linux-gnu)/" \
+                "glut/packaging/homebrew/$formula.rb.in" > "tap/Formula/$formula.rb"
+            # A placeholder left or a checksum not found stops the push.
+            if grep -q '@SHA_\|@VERSION@\|sha256 ""' "tap/Formula/$formula.rb"; then
+              echo "::error::the formula $formula misses a version or a checksum"
+              exit 1
+            fi
+          done
           cd tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/glut.rb
+          git add Formula/glut.rb Formula/glut-window.rb
           git commit -m "glut $VERSION"
           git push
 
@@ -287,7 +302,7 @@ jobs:
           token: ${{ secrets.SCOOP_BUCKET_TOKEN }}
           path: bucket
       - if: steps.token.outputs.skip != 'true'
-        name: the manifest, from the release's own checksums
+        name: the manifests, from the release's own checksums
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
@@ -296,18 +311,22 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir .
           sum() { awk -v name="glut-$1.zip" '$2 == name { print $1 }' SHA256SUMS; }
           mkdir -p bucket/bucket
-          sed -e "s/@VERSION@/$VERSION/g" \
-              -e "s/@SHA_WINDOWS_ARM@/$(sum aarch64-pc-windows-msvc)/" \
-              -e "s/@SHA_WINDOWS_INTEL@/$(sum x86_64-pc-windows-msvc)/" \
-              glut/packaging/scoop/glut.json.in > bucket/bucket/glut.json
-          # A placeholder left or a checksum not found stops the push.
-          if grep -q '@SHA_\|@VERSION@\|"hash": ""' bucket/bucket/glut.json; then
-            echo "::error::the manifest misses a version or a checksum"
-            exit 1
-          fi
+          for manifest in glut glut-window; do
+            sed -e "s/@VERSION@/$VERSION/g" \
+                -e "s/@SHA_WINDOWS_ARM@/$(sum aarch64-pc-windows-msvc)/" \
+                -e "s/@SHA_WINDOWS_INTEL@/$(sum x86_64-pc-windows-msvc)/" \
+                -e "s/@SHA_WINDOW_WINDOWS_ARM@/$(sum window-aarch64-pc-windows-msvc)/" \
+                -e "s/@SHA_WINDOW_WINDOWS_INTEL@/$(sum window-x86_64-pc-windows-msvc)/" \
+                "glut/packaging/scoop/$manifest.json.in" > "bucket/bucket/$manifest.json"
+            # A placeholder left or a checksum not found stops the push.
+            if grep -q '@SHA_\|@VERSION@\|"hash": ""' "bucket/bucket/$manifest.json"; then
+              echo "::error::the manifest $manifest misses a version or a checksum"
+              exit 1
+            fi
+          done
           cd bucket
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bucket/glut.json
+          git add bucket/glut.json bucket/glut-window.json
           git commit -m "glut $VERSION"
           git push
