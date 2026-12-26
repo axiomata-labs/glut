@@ -6,7 +6,7 @@ use std::time::Duration;
 use glut::Event;
 use glut::permissions::Answer;
 use glut_app::prefs;
-use gpui_kit::{KeyDownEvent, Keystroke, TestAppContext, px, size};
+use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, TestAppContext, point, px, size};
 
 use super::PageKind;
 use super::card_tests::{Opened, settle};
@@ -170,16 +170,29 @@ fn the_owners_editor_opens_it_at_the_line_that_is_meant(cx: &mut TestAppContext)
         std::fs::remove_file(&file).expect("gone");
         work.writes("src/a.rs", CODE);
     }
+    let started = || {
+        for _ in 0..500 {
+            if std::fs::read_to_string(&said).is_ok_and(|said| !said.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(&said).expect("it was started");
+        std::fs::remove_file(&said).expect("read");
+        text
+    };
     opened.clicks("file-editor");
     assert!(file.exists() && opened.edits_a_file());
-    for _ in 0..500 {
-        if std::fs::read_to_string(&said).is_ok_and(|said| !said.is_empty()) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let said = std::fs::read_to_string(&said).expect("it was started");
-    assert!(said.contains("a.rs:2"), "{said}");
+    let first = started();
+    assert!(first.contains("a.rs:2"), "{first}");
+    // A line that was pressed since is where the owner is, and ⏎ on it does the same.
+    let text = opened.visual.debug_bounds("file-text").expect("drawn");
+    let row = text.origin + point(text.size.width / 2., px(6.));
+    opened.visual.simulate_click(row, Modifiers::none());
+    opened.visual.run_until_parked();
+    opened.strikes_keys("enter");
+    let second = started();
+    assert!(second.contains("a.rs:1"), "{second}");
 }
 
 #[gpui_kit::test]

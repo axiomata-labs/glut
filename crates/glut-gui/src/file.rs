@@ -241,10 +241,11 @@ impl OpenFile {
         }
     }
 
-    /// The line the owner is at: the one that is meant, else the first in sight.
+    /// The line the owner is at: the one pressed, found or meant last, else the first in sight — that one too where they
+    /// scrolled past the other.
     pub fn line(&self) -> u32 {
-        let meant = self.read.lines.map(|(from, _)| from);
-        meant.or_else(|| self.place.top()).unwrap_or(1)
+        let at = self.place.current().max(self.place.top());
+        at.or(self.read.lines.map(|(from, _)| from)).unwrap_or(1)
     }
 
     /// Scrolls as `key` asks, and says whether it was one of those that do.

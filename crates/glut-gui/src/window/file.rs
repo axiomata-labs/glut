@@ -264,7 +264,21 @@ impl GlutWindow {
             .child(self.open_head(open, &path, cx))
             .children(self.seek_bar(open, cx))
             .children(fault)
-            .child(div().flex_1().min_h_0().child(shown));
+            .child(
+                div()
+                    .debug_selector(|| "file-text".into())
+                    .flex_1()
+                    .min_h_0()
+                    // The text itself has the keys after a press on a line of it; a key in the head above presses its own.
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                        let key = &event.keystroke;
+                        if key.key == "enter" && !key.modifiers.modified() && !event.is_held {
+                            cx.stop_propagation();
+                            view.file_in_editor(cx);
+                        }
+                    }))
+                    .child(shown),
+            );
         look::reading(sheet, cx).into_any_element()
     }
 

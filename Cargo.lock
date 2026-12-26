@@ -7646,6 +7646,8 @@ dependencies = [
 [[package]]
 name = "schimmer"
 version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b30c9f0131623e7f0d50ec9f053bad9c14851e89a4050f1aaafec932a4e7d086"
 dependencies = [
  "anyhow",
  "chrono",
