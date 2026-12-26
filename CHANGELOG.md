@@ -7,6 +7,15 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Added
 
+- **Glut on Windows 11**, as a preview: the terminal and `glut run`, on x86_64 and arm64. Every command runs in the
+  sandbox Windows itself has since 24H2 and its updates of September 2026, with the same rules as on macOS and Linux: it
+  writes your project and the usual caches, reads no `.env` and none of your keys, and goes online through Glut's proxy
+  alone. Commands run in PowerShell, which Glut reads as closely as a POSIX shell: what only reads runs unasked, and in
+  `auto` a question comes only for what leaves the machine or could not be brought back. Provider keys lie in the
+  Credential Manager, plans in the Task Scheduler, and undo, subagents with a copy of their own, the arena, language
+  servers and MCP work as elsewhere. `irm https://glut-ai.com/install.ps1 | iex` installs it, with no administrator.
+  Windows 10 and Windows Server have no such sandbox: use WSL2 there. See
+  [what it holds and what it does not](docs/security.md#on-windows).
 - **The first frame of Glut's window** (`glut-gui`, built from source for now): pick a project, or name a folder
   (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool
   call under its answer with how it ended, and a pill at the window's foot with what the terminal's footer says for a

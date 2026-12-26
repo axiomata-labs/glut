@@ -13,7 +13,7 @@
   <a href="https://github.com/axiomata-labs/glut/actions/workflows/ci.yml"><img src="https://github.com/axiomata-labs/glut/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://crates.io/crates/glut-tui"><img src="https://img.shields.io/crates/v/glut-tui?color=ff7a1a" alt="crates.io"></a>
   <a href="https://github.com/axiomata-labs/glut/releases/latest"><img src="https://img.shields.io/github/v/release/axiomata-labs/glut?color=ffa040" alt="Release"></a>
-  <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-1a1a1a" alt="macOS · Linux">
+  <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-1a1a1a" alt="macOS · Linux · Windows">
   <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-b8360f" alt="MIT / Apache-2.0">
 </p>
 
@@ -42,20 +42,21 @@ every step in a terminal UI made for long sessions: several agents side by side,
 each other, plans that run while you sleep, and your editor at hand.
 
 > **Status: 0.4.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
-> containers. Expect rough edges, and please [report them](https://github.com/axiomata-labs/glut/issues).
+> containers. Windows 11 is a preview, tested on GitHub's machines alone. Expect rough edges, and please
+> [report them](https://github.com/axiomata-labs/glut/issues).
 
 ## Why Glut
 
-- **Every command in an OS sandbox.** macOS Seatbelt, Linux bubblewrap with Glut's own seccomp filter. Commands
-  write your project and the usual caches, nothing else; `.env` files cannot be read; git hooks,
+- **Every command in an OS sandbox.** macOS Seatbelt, Linux bubblewrap with Glut's own seccomp filter, Windows 11's
+  own. Commands write your project and the usual caches, nothing else; `.env` files cannot be read; git hooks,
   `.cargo/config.toml`, `.vscode/tasks.json` and the like stay untouched at any depth; the network goes through a
   proxy that asks before a new host. See [the security model](docs/security.md).
 - **A gate you can read.** Reading is free, writing asks — or not, in the mode you choose. A command that only reads
   (`ls`, `grep`, `git status` …) runs at once; `git push`, `sudo` and a command that would delete something for
   good always ask. "Always allow" means the scope *you* pick: this exact command, `git status *`, or `git *`.
-- **Any model, honestly priced.** Two dozen providers out of the box, keys in the macOS Keychain and bound to their
-  host. The footer shows tokens, cache hits and cost as they happen; `/budget 2` stops a session before it costs
-  more than that.
+- **Any model, honestly priced.** Two dozen providers out of the box, keys in the macOS Keychain or Windows' Credential
+  Manager and bound to their host. The footer shows tokens, cache hits and cost as they happen; `/budget 2` stops a
+  session before it costs more than that.
 - **Several agents at once.** Up to seven panes, agents in the background, agents that message each other — within one
   window and across Glut windows — without ever lending each other rights. Subagents work beside your conversation, one
   that changes files in a copy of the repository of its own.
@@ -76,7 +77,7 @@ each other, plans that run while you sleep, and your editor at hand.
   [JetBrains IDEs](https://plugins.jetbrains.com/plugin/37327-glut) and
   [Neovim](https://github.com/axiomata-labs/glut.nvim), and the Agent Client Protocol for Zed and others: diffs open
   in your editor, your answer there is Glut's answer.
-- **One program, nothing else.** Written in Rust, a single binary under 60 MB with everything above inside — no
+- **One program, nothing else.** Written in Rust, a single binary under 65 MB with everything above inside — no
   Node, no Python, no runtime to install.
 - **Eight languages.** English, German, French, Italian, Spanish, Chinese, Japanese and Portuguese — the whole
   interface and the manual.
@@ -123,11 +124,14 @@ curl -fsSL https://glut-ai.com/install.sh | sh
 # Homebrew:
 brew install axiomata-labs/tap/glut
 
+# Windows 11, in PowerShell:
+irm https://glut-ai.com/install.ps1 | iex
+
 # From source (a current stable Rust):
 cargo install glut-tui
 ```
 
-More, including what macOS asks the first time and how to build from a checkout: [docs/install.md](docs/install.md).
+More, including what macOS asks the first time, what Windows needs and how to build from a checkout: [docs/install.md](docs/install.md).
 
 ## Start
 

@@ -16,11 +16,11 @@
 <div class="wrap">
   <section class="hero">
     <div>
-      <p class="hud"><b>[glut {{version}}]</b> · written in Rust · macOS · Linux · open source</p>
+      <p class="hud"><b>[glut {{version}}]</b> · written in Rust · macOS · Linux · Windows · open source</p>
       <h1 class="display">A coding agent<br>that keeps<br>its hands <em>inside<br>the sandbox.</em></h1>
       <p class="lead"><strong>Glut runs in your terminal, works with whatever model you choose, and runs every command it
-        writes in an OS sandbox</strong> (Seatbelt on macOS, bubblewrap on Linux) — behind a gate that asks before anything
-        that matters, with a snapshot before every change.</p>
+        writes in an OS sandbox</strong> (Seatbelt on macOS, bubblewrap on Linux, Windows 11's own) — behind a gate that asks
+        before anything that matters, with a snapshot before every change.</p>
       <ul class="tags">
         <li><b>01</b>Any model</li>
         <li><b>02</b>OS sandbox</li>
@@ -30,13 +30,14 @@
         <code id="install-hero">curl -fsSL https://glut-ai.com/install.sh | sh</code>
         <button class="copy" type="button" data-copy="install-hero" data-done="copied" data-failed="select it" aria-live="polite" aria-label="Copy the install command">copy</button>
       </div>
+      <p class="facts-note">On Windows 11, in PowerShell (a preview): <code>irm https://glut-ai.com/install.ps1 | iex</code> — <a href="{{root}}docs/install.html#windows">what it needs</a></p>
       <div class="actions">
         <a class="button hot" href="{{root}}docs/getting-started.html">Get started</a>
         <a class="button" href="{{root}}docs/security.html">The security model</a>
       </div>
       <dl class="facts">
         <div><dt>1</dt><dd>binary, written in Rust</dd></div>
-        <div><dt>&lt;60<small>MB</small></dt><dd>everything included</dd></div>
+        <div><dt>&lt;65<small>MB</small></dt><dd>everything included</dd></div>
         <div><dt>0</dt><dd>runtimes to install — no Node, no Python</dd></div>
         <div><dt>8</dt><dd>languages, interface and manual</dd></div>
       </dl>
@@ -73,7 +74,7 @@
         <p class="hud"><span>blind</span><b>[01]</b></p>
         <h3>It runs what it writes.</h3>
         <p>A model reads a file that tells it what to do, and does it — with your rights, your keys, your network.</p>
-        <p class="answer">Every command in macOS Seatbelt or Linux bubblewrap, the network through a proxy that asks.</p>
+        <p class="answer">Every command in macOS Seatbelt, Linux bubblewrap or Windows 11's sandbox, the network through a proxy that asks.</p>
       </article>
       <article class="card" data-reveal>
         <p class="hud"><span>locked</span><b>[02]</b></p>
@@ -122,7 +123,7 @@
           <p class="hud"><b>01</b> / 04</p>
           <h3>The sandbox</h3>
           <p><strong>Every command runs in the operating system's own sandbox</strong> — Seatbelt on macOS, bubblewrap with
-            Glut's seccomp filter on Linux. It writes your project and the usual caches, nothing else. It reads no
+            Glut's seccomp filter on Linux, a security environment on Windows 11. It writes your project and the usual caches, nothing else. It reads no
             <code>.env</code>, and leaves git hooks, <code>.cargo/config.toml</code> or <code>.vscode/tasks.json</code>
             alone at any depth. Where no sandbox can run, every command asks you first.</p>
         </article>
@@ -194,7 +195,7 @@ that holds the key puts the key back.</span></pre>
       <li>Mistral</li><li>Ollama</li><li>LM Studio</li><li>OpenCode Zen</li><li>any OpenAI-compatible</li>
       <li>+ two dozen more</li>
     </ul>
-    <p class="note">Keys stay in the macOS Keychain, bound to their provider's host. The footer counts tokens, cache hits
+    <p class="note">Keys stay in the macOS Keychain or Windows' Credential Manager, bound to their provider's host. The footer counts tokens, cache hits
       and cost as they happen; <code>/budget 2</code> stops a session before it costs more than that.</p>
   </section>
 
@@ -301,8 +302,9 @@ that holds the key puts the key back.</span></pre>
     <div class="cards">
       <article class="card" data-reveal>
         <p class="hud"><span>windows</span><b>[01]</b></p>
-        <h3>Native on Windows.</h3>
-        <p>Today Glut runs in WSL2 with its Linux sandbox; a native build gets a sandbox of Windows' own.</p>
+        <h3>Windows, out of its preview.</h3>
+        <p>Glut runs on Windows 11 in a sandbox of the system's own, so far tried on test machines alone. What it needs next
+          is a signed program and people who work in it every day.</p>
       </article>
       <article class="card" data-reveal>
         <p class="hud"><span>bundles</span><b>[02]</b></p>

@@ -16,10 +16,11 @@
 <div class="wrap">
   <section class="hero">
     <div>
-      <p class="hud"><b>[glut {{version}}]</b> · in Rust geschrieben · macOS · Linux · Open Source</p>
+      <p class="hud"><b>[glut {{version}}]</b> · in Rust geschrieben · macOS · Linux · Windows · Open Source</p>
       <h1 class="display">Ein Coding-Agent,<br>der seine Hände<br><em>in der Sandbox<br>behält.</em></h1>
       <p class="lead"><strong>Glut läuft in deinem Terminal, arbeitet mit dem Modell, das du willst, und führt jeden Befehl,
-        den es schreibt, in einer Sandbox des Betriebssystems aus</strong> (Seatbelt auf macOS, bubblewrap auf Linux) —
+        den es schreibt, in einer Sandbox des Betriebssystems aus</strong> (Seatbelt auf macOS, bubblewrap auf Linux, die
+        eigene von Windows 11) —
         hinter einem Tor, das nachfragt, bevor etwas Wichtiges passiert, mit einem Snapshot vor jeder Änderung.</p>
       <ul class="tags">
         <li><b>01</b>Jedes Modell</li>
@@ -30,13 +31,14 @@
         <code id="install-hero">curl -fsSL https://glut-ai.com/install.sh | sh</code>
         <button class="copy" type="button" data-copy="install-hero" data-done="kopiert" data-failed="markieren" aria-live="polite" aria-label="Installationsbefehl kopieren">kopieren</button>
       </div>
+      <p class="facts-note">Auf Windows 11, in PowerShell (eine Vorschau): <code>irm https://glut-ai.com/install.ps1 | iex</code> — <a href="{{root}}docs/install.html#windows">was es braucht</a></p>
       <div class="actions">
         <a class="button hot" href="{{root}}docs/getting-started.html">Loslegen</a>
         <a class="button" href="{{root}}docs/security.html">Das Sicherheitsmodell</a>
       </div>
       <dl class="facts">
         <div><dt>1</dt><dd>Programm, in Rust geschrieben</dd></div>
-        <div><dt>&lt;60<small>MB</small></dt><dd>alles inklusive</dd></div>
+        <div><dt>&lt;65<small>MB</small></dt><dd>alles inklusive</dd></div>
         <div><dt>0</dt><dd>Laufzeitumgebungen nötig — kein Node, kein Python</dd></div>
         <div><dt>8</dt><dd>Sprachen, Oberfläche und Handbuch</dd></div>
       </dl>
@@ -73,7 +75,7 @@
         <p class="hud"><span>blind</span><b>[01]</b></p>
         <h3>Er führt aus, was er schreibt.</h3>
         <p>Ein Modell liest eine Datei, die ihm sagt, was es tun soll, und tut es — mit deinen Rechten, deinen Schlüsseln, deinem Netz.</p>
-        <p class="answer">Jeder Befehl in Seatbelt (macOS) oder bubblewrap (Linux), das Netz über einen Proxy, der fragt.</p>
+        <p class="answer">Jeder Befehl in Seatbelt (macOS), bubblewrap (Linux) oder der Sandbox von Windows 11, das Netz über einen Proxy, der fragt.</p>
       </article>
       <article class="card" data-reveal>
         <p class="hud"><span>gebunden</span><b>[02]</b></p>
@@ -123,7 +125,7 @@
           <p class="hud"><b>01</b> / 04</p>
           <h3>Die Sandbox</h3>
           <p><strong>Jeder Befehl läuft in der Sandbox des Betriebssystems</strong> — Seatbelt auf macOS, bubblewrap mit
-            dem eigenen seccomp-Filter von Glut auf Linux. Er schreibt nur in dein Projekt und die üblichen Caches.
+            dem eigenen seccomp-Filter von Glut auf Linux, eine Sicherheitsumgebung auf Windows 11. Er schreibt nur in dein Projekt und die üblichen Caches.
             Er liest keine <code>.env</code> und lässt Git-Hooks, <code>.cargo/config.toml</code> oder
             <code>.vscode/tasks.json</code> in jeder Tiefe in Ruhe. Wo keine Sandbox laufen kann, fragt jeder Befehl dich
             vorher.</p>
@@ -198,7 +200,7 @@ Datei, die den Schlüssel hält, setzt ihn wieder ein.</span></pre>
       <li>Mistral</li><li>Ollama</li><li>LM Studio</li><li>OpenCode Zen</li><li>jedes OpenAI-kompatible</li>
       <li>+ zwei Dutzend mehr</li>
     </ul>
-    <p class="note">Schlüssel bleiben im macOS-Schlüsselbund, an den Host ihres Anbieters gebunden. Die Fußzeile zählt
+    <p class="note">Schlüssel bleiben im macOS-Schlüsselbund oder in der Anmeldeinformationsverwaltung von Windows, an den Host ihres Anbieters gebunden. Die Fußzeile zählt
       Tokens, Cache-Treffer und Kosten, während sie entstehen; <code>/budget 2</code> hält eine Session an, bevor sie mehr kostet.</p>
   </section>
 
@@ -306,8 +308,9 @@ Datei, die den Schlüssel hält, setzt ihn wieder ein.</span></pre>
     <div class="cards">
       <article class="card" data-reveal>
         <p class="hud"><span>windows</span><b>[01]</b></p>
-        <h3>Nativ unter Windows.</h3>
-        <p>Heute läuft Glut in WSL2 mit seiner Linux-Sandbox; ein nativer Build bekommt eine Sandbox von Windows selbst.</p>
+        <h3>Windows ohne „Vorschau“.</h3>
+        <p>Glut läuft auf Windows 11 in einer Sandbox des Systems, bisher nur auf Testrechnern erprobt. Als Nächstes braucht
+          es ein signiertes Programm und Leute, die jeden Tag damit arbeiten.</p>
       </article>
       <article class="card" data-reveal>
         <p class="hud"><span>bündel</span><b>[02]</b></p>

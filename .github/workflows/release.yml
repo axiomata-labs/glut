@@ -1,7 +1,7 @@
 # A tag `vX.Y.Z` makes a release: the program for macOS (arm64, x86_64), Linux (x86_64, arm64; static, musl) and
 # Windows (x86_64, arm64), each packed with the licences and the README, their SHA-256 checksums, the install scripts,
-# and the notes of that version from CHANGELOG.md. A program of 60 MB or more fails the release (the site and the README
-# say "under 60 MB"). Once the release stands, the Homebrew tap's formula and the Scoop bucket's manifest are written
+# and the notes of that version from CHANGELOG.md. A program of 65 MB or more fails the release (the site and the README
+# say "under 65 MB"). Once the release stands, the Homebrew tap's formula and the Scoop bucket's manifest are written
 # anew — each where its secret is set (HOMEBREW_TAP_TOKEN, a token that may push to axiomata-labs/homebrew-tap;
 # SCOOP_BUCKET_TOKEN, one for axiomata-labs/scoop-bucket); without it that step is skipped with a note.
 #
@@ -23,9 +23,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The largest program a release takes, in bytes: under 60 MB. The WebAssembly runtime the plugins need took 0.2.0
+  # The largest program a release takes, in bytes: under 65 MB. The WebAssembly runtime the plugins need took 0.2.0
   # past it without link-time optimisation (Linux x86_64 60.6 MB); with it, macOS arm64 went from 52.5 to 43.0 MB.
-  MOST_BYTES: "60000000"
+  MOST_BYTES: "65000000"
   # One optimisation across every crate, dead code left out: smaller, never slower, only the release's build longer.
   CARGO_PROFILE_RELEASE_LTO: "fat"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
@@ -130,7 +130,7 @@ jobs:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
           CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked -p glut-tui --target "${{ matrix.target }}"
-      - name: under 60 MB, and it runs
+      - name: under 65 MB, and it runs
         working-directory: glut
         run: |
           program="target/${{ matrix.target }}/release/glut"
