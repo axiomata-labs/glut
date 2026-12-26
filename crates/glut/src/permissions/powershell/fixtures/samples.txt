@@ -2906,3 +2906,132 @@ a (Get-Date).Year
 a (Get-Date).AddDays(-1) b
 %%
 Get-ChildItem *.a -Exclude b* | Rename-Item -NewName { $_.Name -replace 'c', 'd' }
+%%
+foo data$null
+%%
+foo a$true
+%%
+foo $null.a
+%%
+foo "a$null"
+%%
+foo ."git"
+%%
+foo .'git' b
+%%
+foo .$x
+%%
+foo .“a”
+%%
+.'a' b
+%%
+."a"
+%%
+$ a
+%%
+$. a
+%%
+exit[q] a
+%%
+return'd' a
+%%
+return$x
+%%
+exit$x a
+%%
+foo @x::
+%%
+foo @x..
+%%
+foo a`  b
+%%
+foo `  b
+%%
+`  foo a
+%%
+foo "a“”b"
+%%
+foo 'a‘’b'
+%%
+foo –w"e"
+%%
+foo –w
+%%
+foo -c: –w
+%%
+if
+(exit a) { b }
+%%
+if (return) { b }
+%%
+if (exit a) { b }
+%%
+k${v} a
+%%
+k"$(g)" a
+%%
+k'v'"w" a
+%%
+0x1fk a
+%%
+0x1g
+%%
+foreach ($i in exit a) { b }
+%%
+foreach ($i in a) { b $i }
+%%
+while (exit) { a }
+%%
+switch (exit a) { b { c } }
+%%
+. k$x a
+%%
+& k$x a
+%%
+. .\k$x.ps1
+%%
+& "k$x" a
+%%
+a | & b$x
+%%
+a |b$x c
+%%
+1$x a
+%%
+7z$x a
+%%
+"a"b c
+%%
+foo $x= a
+%%
+foo $x+= a
+%%
+foo a$null\b
+%%
+foo $null\b
+%%
+foo ${null}b
+%%
+foo $true$false
+%%
+foo ''a
+%%
+foo a''
+%%
+foo a""b
+%%
+foo .""
+%%
+foo ..""
+%%
+foo .\"a"
+%%
+foo ./$x
+%%
+foo .(a)
+%%
+foo .{a}
+%%
+foo .[a]
+%%
+foo .,a

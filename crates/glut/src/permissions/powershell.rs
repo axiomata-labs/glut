@@ -530,7 +530,7 @@ impl Reader {
         while let Some(c) = self.peek() {
             if is_blank(c) || lines && is_newline(c) {
                 self.at += 1;
-            } else if c == '`' && self.peek_at(1).is_some_and(is_newline) {
+            } else if c == '`' && self.peek_at(1).is_some_and(char::is_whitespace) {
                 self.at += if self.starts_with("`\r\n") { 3 } else { 2 };
             } else if self.take("<#") {
                 while self.at < self.chars.len() && !self.starts_with("#>") {
@@ -615,6 +615,11 @@ impl Reader {
             self.value = None;
             return;
         }
+        self.chain();
+    }
+
+    /// Reads pipelines joined by `&&` and `||`: what a condition is, where no keyword counts.
+    fn chain(&mut self) {
         let output = self.pipeline();
         self.output = output;
         loop {
@@ -657,9 +662,8 @@ impl Reader {
             .take_while(|c| c.is_ascii_alphabetic())
             .collect();
         let after = self.peek_at(letters.len());
-        let alone = after.is_none_or(|c| ends_word(c) || matches!(c, '$' | '[') || is_quote(c));
         let word = letters.to_ascii_lowercase();
-        if !alone || !keywords.contains(&word.as_str()) {
+        if !after.is_none_or(ends_word) || !keywords.contains(&word.as_str()) {
             return None;
         }
         self.at += letters.len();
@@ -713,6 +717,7 @@ impl Reader {
                 self.body();
             }
             _ => {
+                self.blank(true);
                 self.part(word);
                 while self.goes_on(word) {}
             }
@@ -747,6 +752,8 @@ impl Reader {
             self.at += 1;
             if word == "foreach" {
                 self.each_of();
+            } else if matches!(word, "if" | "elseif" | "while" | "until" | "switch") {
+                self.condition();
             } else {
                 self.statements(Some(')'));
             }
@@ -792,6 +799,21 @@ impl Reader {
         }
     }
 
+    /// A condition, its bracket passed.
+    fn condition(&mut self) {
+        if self.deeper() {
+            self.within += 1;
+            self.blank(true);
+            self.chain();
+            self.within -= 1;
+            self.deep -= 1;
+        }
+        self.blank(true);
+        if !self.take(")") {
+            self.statements(Some(')'));
+        }
+    }
+
     /// `$x in <what>)` of a loop: each time `$x` is one of what that writes.
     fn each_of(&mut self) {
         self.blank(true);
@@ -807,7 +829,12 @@ impl Reader {
         }
         self.at += 2;
         self.blank(true);
-        self.statement();
+        self.output = None;
+        self.value = None;
+        if self.deeper() {
+            self.chain();
+            self.deep -= 1;
+        }
         let by = self.output;
         if let (Some(name), Some(by)) = (name, by) {
             let name = without_scope(&name.to_lowercase()).to_owned();
@@ -847,13 +874,17 @@ impl Reader {
             ..Call::default()
         };
         let calls = |c: Option<char>| {
-            c.is_none_or(|c| c.is_whitespace() || is_quote(c) || matches!(c, '$' | '{' | '('))
+            c.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '$' | '{' | '('))
         };
+        if self.redirects() || self.starts_with("1>&") {
+            // Nothing a command begins with: what PowerShell makes of it is its own.
+            self.lose();
+        }
         match c {
             '&' if self.peek_at(1) != Some('&') => {
                 self.at += 1;
                 self.blank(false);
-                self.command(call)
+                self.command(call, false)
             }
             '.' if calls(self.peek_at(1)) => {
                 self.at += 1;
@@ -865,12 +896,12 @@ impl Reader {
                     self.held.clear();
                     self.once.clear();
                 }
-                self.command(call)
+                self.command(call, false)
             }
             '<' | '>' => None,
             _ if ends_word(c) && !matches!(c, '(' | '{' | ',') => None,
             _ if self.begins_value() => self.expression(call),
-            _ => self.command(call),
+            _ => self.command(call, true),
         }
     }
 
@@ -887,7 +918,12 @@ impl Reader {
             return !name.starts_with(char::is_alphabetic)
                 || BEFORE_A_VALUE.contains(&name.to_lowercase().as_str());
         }
-        if is_quote(c) || matches!(c, '$' | '(' | '@' | '[' | '{' | '!' | '+' | ',') {
+        if c == '$' {
+            return self.peek_at(1).is_some_and(|c| {
+                c.is_alphanumeric() || matches!(c, '_' | ':' | '{' | '(' | '$' | '^' | '?')
+            });
+        }
+        if is_quote(c) || matches!(c, '(' | '@' | '[' | '{' | '!' | '+' | ',') {
             return true;
         }
         let number =
@@ -903,7 +939,13 @@ impl Reader {
                 .iter()
                 .find_map(|size| word.strip_suffix(size))
                 .unwrap_or(&word);
-            word.starts_with("0x")
+            let hex = |digits: &str| {
+                digits
+                    .trim_end_matches('l')
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit())
+            };
+            sized.strip_prefix("0x").is_some_and(hex)
                 || sized
                     .trim_end_matches(['l', 'd', 'u', 's', 'y', 'n'])
                     .chars()
@@ -911,20 +953,59 @@ impl Reader {
         }
     }
 
-    /// Reads a command, its name first, and takes it in.
-    fn command(&mut self, mut call: Call) -> Option<usize> {
-        let by_name = self
-            .peek()
-            .is_some_and(|c| !is_quote(c) && !matches!(c, '$' | '(' | '{' | '@' | '['));
-        let begins = self.at;
-        let Some(mut name) = self.word(true) else {
+    /// The name of a command that begins with neither a quote nor a sign: a `$` in it is only that, and nothing in it
+    /// is run.
+    fn command_name(&mut self) -> Arg {
+        let mut name = Arg::default();
+        while let Some(c) = self.peek().filter(|c| !ends_word(*c)) {
+            let begins = self.at;
+            self.at += 1;
+            if c == '`' {
+                if name.text.starts_with(is_dash) {
+                    self.lose();
+                }
+                self.escaped(&mut name);
+            } else if c == '$' && self.peek() == Some('{') {
+                self.name();
+                name.text.extend(&self.chars[begins..self.at]);
+            } else if c == '$' && self.peek() == Some('(') || is_quote(c) {
+                let before = self.script.calls.len();
+                let mut piece = Arg::default();
+                if is_single_quote(c) {
+                    self.single(&mut piece);
+                } else if is_quote(c) {
+                    self.double(&mut piece);
+                } else {
+                    self.dollar(&mut piece);
+                }
+                self.script.calls.truncate(before);
+                if piece.expands {
+                    let raw = self.chars[begins..self.at].iter();
+                    name.text.extend(raw.filter(|c| !is_quote(**c)));
+                } else {
+                    name.text.push_str(&piece.text);
+                }
+            } else {
+                name.text.push(c);
+            }
+        }
+        name
+    }
+
+    /// Reads a command, its name first, and takes it in; `by_name`: not behind a `&` or a `.`.
+    fn command(&mut self, mut call: Call, by_name: bool) -> Option<usize> {
+        if self.redirects() {
+            self.lose();
+        }
+        let name = if by_name {
+            Some(self.command_name())
+        } else {
+            self.word(true)
+        };
+        let Some(name) = name else {
             self.lose();
             return None;
         };
-        if by_name && name.expands {
-            // A variable is put into no name that only begins without one.
-            name = Arg::plain(self.chars[begins..self.at].iter().collect::<String>());
-        }
         call.words.push(name);
         if call.piped {
             self.items.push(call.fed);
@@ -982,9 +1063,15 @@ impl Reader {
         self.chars[begins..self.at].iter().collect()
     }
 
+    /// Whether a redirection of one of the channels comes next (`2>`, `*>`).
+    fn redirects(&self) -> bool {
+        self.peek()
+            .is_some_and(|c| matches!(c, '2'..='6' | '*') && self.peek_at(1) == Some('>'))
+    }
+
     /// Reads a redirection of `call`, where one comes next.
     fn redirection(&mut self, call: &mut Call) -> bool {
-        let stream = self.peek().is_some_and(|c| matches!(c, '1'..='6' | '*'));
+        let stream = self.redirects() || self.starts_with("1>");
         if self.peek_at(usize::from(stream)) != Some('>') {
             return false;
         }
@@ -1091,7 +1178,11 @@ impl Reader {
                 self.at += 1;
                 self.take(":");
                 self.name();
-                if self.peek().is_none_or(ends_word) {
+                if self.starts_with("::")
+                    || self
+                        .peek()
+                        .is_none_or(|c| ends_word(c) || matches!(c, '.' | '['))
+                {
                     // `@options`: words the text does not show.
                     return Some(Arg::hidden());
                 }
@@ -1123,6 +1214,14 @@ impl Reader {
             }
             '<' | '>' => None,
             _ if ends_word(c) => None,
+            '.' if self
+                .peek_at(1)
+                .is_some_and(|c| matches!(c, '$' | '"' | '\'')) =>
+            {
+                // `."git"` is two words, the first of them the folder at hand.
+                self.at += 1;
+                Some(Arg::plain("."))
+            }
             _ => {
                 let mut word = Arg::default();
                 self.bare(&mut word);
@@ -1133,7 +1232,7 @@ impl Reader {
 
     /// `-Name`, with what stands behind its colon.
     fn parameter(&mut self) -> Arg {
-        self.at += 1;
+        let dash = self.next().unwrap_or('-');
         let mut arg = Arg {
             text: "-".into(),
             parameter: true,
@@ -1147,6 +1246,7 @@ impl Reader {
             if is_quote(c) {
                 // No name of a parameter: a word like any other (`-I"$dir"`).
                 arg.parameter = false;
+                arg.text.replace_range(..1, &dash.to_string());
                 self.bare(&mut arg);
                 return arg;
             }
@@ -1156,7 +1256,14 @@ impl Reader {
         if self.peek() == Some(':') {
             self.at += 1;
             self.blank(false);
-            arg.value = self.word(false).map(Box::new);
+            let value = if self.peek().is_some_and(is_dash) {
+                let mut value = Arg::default();
+                self.bare(&mut value);
+                Some(value)
+            } else {
+                self.word(false)
+            };
+            arg.value = value.map(Box::new);
         }
         arg
     }
@@ -1208,10 +1315,13 @@ impl Reader {
     fn single(&mut self, word: &mut Arg) {
         while let Some(c) = self.next() {
             if is_single_quote(c) {
-                if !self.peek().is_some_and(is_single_quote) {
-                    return;
+                // Two of them stand for one, the second.
+                match self.peek().filter(|c| is_single_quote(*c)) {
+                    Some(second) => word.text.push(second),
+                    None => return,
                 }
                 self.at += 1;
+                continue;
             }
             word.text.push(c);
         }
@@ -1222,11 +1332,11 @@ impl Reader {
     fn double(&mut self, word: &mut Arg) {
         while let Some(c) = self.next() {
             if is_double_quote(c) {
-                if !self.peek().is_some_and(is_double_quote) {
-                    return;
+                match self.peek().filter(|c| is_double_quote(*c)) {
+                    Some(second) => word.text.push(second),
+                    None => return,
                 }
                 self.at += 1;
-                word.text.push(c);
             } else if c == '`' {
                 self.escaped(word);
             } else if c == '$' {
@@ -1254,8 +1364,14 @@ impl Reader {
             return;
         }
         let value = self.variable(&name);
-        word.text.push_str(&value.text);
-        word.expands |= value.expands;
+        word.text.push_str(match value.text.as_str() {
+            // Within a text `$null` leaves nothing.
+            "$null" => "",
+            "$true" => "True",
+            "$false" => "False",
+            text => text,
+        });
+        word.expands = true;
         word.unknown |= value.unknown;
     }
 
@@ -1272,8 +1388,14 @@ impl Reader {
             self.lose();
             return name;
         }
+        if self.peek() == Some(':') {
+            self.lose();
+        }
         if let Some(c) = self.peek().filter(|c| matches!(c, '$' | '^' | '?')) {
             self.at += 1;
+            if self.peek() == Some(':') {
+                self.lose();
+            }
             return c.into();
         }
         while let Some(c) = self.peek() {
