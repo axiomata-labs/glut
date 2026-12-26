@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use glut::images::Image;
 use glut_app::text::text_width;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
@@ -15,7 +16,6 @@ use schimmer::shell::Palette;
 use super::{GlutWindow, PageKind, talk_of};
 use crate::blocks::{Block, Holds};
 use crate::look;
-use crate::pictures;
 use crate::steps::{self, BAR_ROOM, Outline, READING_WIDTH};
 use crate::texts::{fill, t};
 
@@ -82,11 +82,19 @@ impl GlutWindow {
         reader.is_some_and(|reader| reader.focus.is_focused(window))
     }
 
+    /// Gives the reading its keys back, where the owner reads block by block.
+    pub(super) fn keys_to_reader(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reader) = &self.reader {
+            reader.focus.focus(window, cx);
+        }
+    }
+
     /// The reading ends with whatever took the keys from it, and with the block it was at.
     pub(super) fn stand_reader(&mut self, window: &Window) {
         let ends = self.reader.as_ref().is_some_and(|reader| {
             self.page != PageKind::Conversation
-                || !reader.focus.is_focused(window)
+                // A picture shown large gives them back.
+                || !reader.focus.is_focused(window) && !self.gallery.is_open()
                 || !self.blocks().iter().any(|block| block.id == reader.at)
         });
         if ends {
@@ -187,14 +195,14 @@ impl GlutWindow {
     fn open_block(&mut self, cx: &mut Context<Self>) {
         enum Opens {
             Row(SharedString),
-            Picture(std::path::PathBuf),
+            Picture(Image),
         }
         let opens = {
             let blocks = self.blocks();
             let at = self.reader.as_ref().map(|reader| &reader.at);
             let block = blocks.iter().find(|block| Some(&block.id) == at);
             block.and_then(|block| match block.holds {
-                Holds::Mine(_, [image, ..]) => Some(Opens::Picture(image.path.clone())),
+                Holds::Mine(_, [image, ..]) => Some(Opens::Picture(image.clone())),
                 _ => block.folds().then(|| Opens::Row(block.id.clone())),
             })
         };
@@ -205,7 +213,11 @@ impl GlutWindow {
                     reader.jumps.set(true);
                 }
             }
-            Some(Opens::Picture(path)) => pictures::open(&path, cx),
+            Some(Opens::Picture(image)) => {
+                if let Some(of) = self.shown_session().map(|kept| kept.id.clone()) {
+                    self.show_picture(&of, &image, cx);
+                }
+            }
             None => {}
         }
     }

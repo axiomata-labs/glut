@@ -12,17 +12,17 @@ use glut_app::highlight::{self, Kind, Word};
 use glut_app::reading::{Page, Spot, Unread};
 use glut_app::text;
 use gpui_kit::SharedString;
-use schimmer::parts::{Change, DiffLine, DiffPlace, DiffRow, Span, Token};
+use schimmer::parts::{FilePlace, Span, Token};
 use serde_json::Value;
 
-use crate::diffs::{MOST_CELLS, TAB};
+use crate::seek::Seek;
 
 /// A file larger than this is shown without its words told apart: it takes about a second, away from the window.
 const COLOURED: usize = 512 * 1024;
 /// How much of what an edit wrote is looked for in the file.
 const SOUGHT: usize = 2_000;
 /// The lines over those that are meant that show too.
-const OVER: usize = 4;
+const OVER: u32 = 4;
 
 /// The tools whose steps name a file.
 const READS: &str = "read_file";
@@ -92,10 +92,16 @@ pub struct Read {
     pub page: Page,
     /// All of it, to be copied.
     pub text: SharedString,
+    /// It as it is drawn: what draws as nothing shows in it.
+    pub shown: SharedString,
+    /// The kinds of its words, line by line; none where they are not told apart.
+    pub words: Option<Words>,
     /// The lines that are meant, as far as it has them.
     pub lines: Option<(u32, u32)>,
-    pub rows: Arc<[DiffRow]>,
 }
+
+/// The kinds of a file's words, line by line.
+type Words = Arc<[Arc<[Span]>]>;
 
 impl Read {
     /// Reads what is `named`, of a session that works in `cwd` and in the `folders` beside it. It may take a while.
@@ -105,16 +111,19 @@ impl Read {
     /// Why it is not shown.
     pub fn new(named: Named, cwd: &Path, folders: &Folders) -> Result<Self, Unread> {
         let mut page = Page::open(&named.path, cwd, folders)?;
-        let rows = rows(&page.text, highlight::language_of(&page.path));
-        let last = rows.iter().rev().find_map(number).unwrap_or_default();
+        // The end of the last line begins no line.
+        let last = u32::try_from(page.text.lines().count()).unwrap_or(u32::MAX);
         let found = named.text.as_deref().and_then(|text| page.lines_of(text));
         let lines = found.or(named.lines).filter(|(from, _)| *from <= last);
+        let words = words(&page.text, highlight::language_of(&page.path));
+        let text = SharedString::from(std::mem::take(&mut page.text));
         Ok(Self {
             lines: lines.map(|(from, to)| (from, to.min(last))),
             named,
-            text: std::mem::take(&mut page.text).into(),
+            shown: shown(&text),
+            words,
+            text,
             page,
-            rows,
         })
     }
 
@@ -122,55 +131,48 @@ impl Read {
     pub fn named(&self) -> &Named {
         &self.named
     }
-
-    /// The row of the first line that is meant.
-    pub fn row(&self) -> Option<usize> {
-        let (from, _) = self.lines?;
-        self.rows.iter().position(|row| number(row) == Some(from))
-    }
 }
 
-/// The number of the line that begins in `row`.
-fn number(row: &DiffRow) -> Option<u32> {
-    match row {
-        DiffRow::Line(line) => line.new,
-        _ => None,
+/// `text` as it is drawn: a character that draws as nothing is named.
+fn shown(text: &SharedString) -> SharedString {
+    let hides = |c: char| text::hides(c) || c.is_control() && c != '\t';
+    if !lines(text).any(|(words, _)| words.contains(hides)) {
+        return text.clone();
     }
+    let mut out = String::with_capacity(text.len());
+    for (words, end) in lines(text) {
+        for part in words.split_inclusive('\t') {
+            let word = part.trim_end_matches('\t');
+            out.push_str(&text::revealed(word));
+            out.push_str(&part[word.len()..]);
+        }
+        out.push_str(end);
+    }
+    out.into()
 }
 
-/// `text` as rows, a line longer than one takes in several, the first of them numbered; what draws as nothing shows.
-fn rows(text: &str, language: &str) -> Arc<[DiffRow]> {
-    let words = (text.len() <= COLOURED)
+/// The lines of `text`, each with its end. `\r` is one before `\n` alone.
+fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.split_inclusive('\n').map(|line| {
+        let words = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'));
+        line.split_at(words.unwrap_or(line).len())
+    })
+}
+
+/// The words of `text` told apart by its `language`; none where it is too large, or of a language Glut does not know. A
+/// line in which something has to be made visible has none: they would stand beside their places.
+fn words(text: &str, language: &str) -> Option<Words> {
+    let found = (text.len() <= COLOURED)
         .then(|| highlight::lines(text, language))
-        .flatten()
-        .unwrap_or_default();
-    // The end of the last line begins no line.
-    let lines = text.strip_suffix('\n').unwrap_or(text).split('\n');
-    let mut rows = Vec::new();
-    for (at, line) in lines.enumerate() {
-        let number = u32::try_from(at + 1).ok();
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let shown = text::revealed(&line.replace('\t', TAB));
-        let parts = text::pieces(&shown, MOST_CELLS);
-        // As it stands in the file, where nothing in it had to be made visible: its words lie where they were found,
-        // and what the owner copies has its tabs.
-        if parts.len() < 2 && shown == line.replace('\t', TAB) {
-            let spans: Vec<Span> = words.get(at).into_iter().flatten().map(span).collect();
-            let row = DiffLine::new(Change::Same, None, number, line.to_owned()).spans(spans);
-            rows.push(DiffRow::Line(row));
-            continue;
-        }
-        for (nth, part) in parts.into_iter().enumerate() {
-            let number = number.filter(|_| nth == 0);
-            rows.push(DiffRow::Line(DiffLine::new(
-                Change::Same,
-                None,
-                number,
-                part,
-            )));
-        }
-    }
-    rows.into()
+        .flatten()?;
+    let lines = text.lines().zip(found.iter()).map(|(line, words)| {
+        let as_it_is = !line.contains(|c: char| text::hides(c) || c.is_control() && c != '\t');
+        let words = words.iter().filter(|_| as_it_is);
+        words.map(span).collect()
+    });
+    Some(lines.collect())
 }
 
 /// A word of the code as Schimmer's theme colours it.
@@ -198,19 +200,23 @@ pub struct OpenFile {
     /// Which opening it is: another file, or the same one asked for again, begins where it is meant.
     pub number: u64,
     /// Where the owner stands in it.
-    pub place: DiffPlace,
+    pub place: FilePlace,
     /// Why it could not be read again: what is shown is how it was.
     pub fault: Option<Unread>,
     /// The overview was not to be seen as it opened, and goes with it again.
     pub alone: bool,
+    /// What is looked for in it.
+    pub seek: Option<Seek>,
 }
 
 impl OpenFile {
     pub fn new(read: Read, alone: bool) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let place = DiffPlace::new();
-        if let Some(row) = read.row() {
-            place.go_to(row.saturating_sub(OVER));
+        let place = FilePlace::new();
+        if let Some((line, _)) = read.lines {
+            // The lines over it show too; the keys go on from the one that is meant.
+            place.go_to(line.saturating_sub(OVER).max(1));
+            place.reach(line);
         }
         Self {
             read,
@@ -218,6 +224,7 @@ impl OpenFile {
             place,
             fault: None,
             alone,
+            seek: None,
         }
     }
 
@@ -225,8 +232,8 @@ impl OpenFile {
     pub fn renew(&mut self, read: Result<Read, Unread>) {
         match read {
             Ok(read) => {
-                if let Some(top) = self.place.top() {
-                    self.place.go_to(top.min(read.rows.len().saturating_sub(1)));
+                if let Some(seek) = &mut self.seek {
+                    seek.renew(&self.read.shown, &read.shown);
                 }
                 (self.read, self.fault) = (read, None);
             }
@@ -237,11 +244,7 @@ impl OpenFile {
     /// The line the owner is at: the one that is meant, else the first in sight.
     pub fn line(&self) -> u32 {
         let meant = self.read.lines.map(|(from, _)| from);
-        let top = self.place.top().unwrap_or_default();
-        let rows = self.read.rows.get(..=top).unwrap_or_default();
-        meant
-            .or_else(|| rows.iter().rev().find_map(number))
-            .unwrap_or(1)
+        meant.or_else(|| self.place.top()).unwrap_or(1)
     }
 
     /// Scrolls as `key` asks, and says whether it was one of those that do.
@@ -251,8 +254,9 @@ impl OpenFile {
             "down" => self.place.scroll_lines(2.),
             "pageup" => self.place.scroll_pages(-1.),
             "pagedown" => self.place.scroll_pages(1.),
-            "home" => self.place.go_to(0),
-            "end" => self.place.go_to(self.read.rows.len().saturating_sub(1)),
+            "home" => self.place.go_to(1),
+            // Past the end is the last.
+            "end" => self.place.go_to(u32::MAX),
             _ => return false,
         }
         true
@@ -263,37 +267,22 @@ impl OpenFile {
 mod tests {
     use super::*;
 
-    fn shown(rows: &[DiffRow]) -> Vec<(Option<u32>, &str, usize)> {
-        rows.iter()
-            .map(|row| match row {
-                DiffRow::Line(line) => (line.new, line.text.as_ref(), line.spans.len()),
-                other => panic!("only lines: {other:?}"),
-            })
-            .collect()
-    }
-
     #[test]
-    fn a_files_lines_are_numbered_and_their_words_told_apart() {
-        let rows = rows("fn a() {\r\n\tb;\r\n\r\n}\n", "rs");
-        let shown = shown(&rows);
-        let lines: Vec<_> = shown.iter().map(|(at, line, _)| (*at, *line)).collect();
-        assert_eq!(
-            lines,
-            [
-                (Some(1), "fn a() {"),
-                (Some(2), "\tb;"),
-                (Some(3), ""),
-                (Some(4), "}")
-            ]
-        );
-        assert!(shown[0].2 > 0, "its words have colours");
-        // What would draw as nothing shows, and one far longer than the window stands in rows of its own.
-        let long = "x".repeat(MOST_CELLS + 1);
-        let rows = super::rows(&format!("a\u{202e}b\n{long}\nc"), "txt");
-        let shown = self::shown(&rows);
-        assert!(!shown[0].1.contains('\u{202e}'));
-        let numbers: Vec<_> = shown.iter().map(|(at, ..)| *at).collect();
-        assert_eq!(numbers, [Some(1), Some(2), None, Some(3)]);
+    fn a_files_words_are_told_apart_and_what_draws_as_nothing_shows() {
+        let code = "fn a() {\r\n\tb;\r\n\r\n}\n";
+        let words = super::words(code, "rs").expect("a language it knows");
+        assert_eq!(words.len(), 4);
+        assert!(!words[0].is_empty(), "its words have colours");
+        assert_eq!(super::shown(&code.into()), code);
+        let hidden = "a\u{202e}b\r\n\tfn c() {}\n";
+        assert_eq!(super::shown(&hidden.into()), "a⟨U+202E⟩b\r\n\tfn c() {}\n");
+        // A line written over the one before it, on a terminal.
+        let over = "a\rb\r\r\n\r";
+        let named = "a⟨U+000D⟩b⟨U+000D⟩\r\n⟨U+000D⟩";
+        assert_eq!(super::shown(&over.into()), named);
+        let words = super::words(hidden, "rs").expect("a language it knows");
+        assert!(words[0].is_empty() && !words[1].is_empty());
+        assert!(super::words("a b\n", "nothing").is_none());
     }
 
     #[test]
@@ -329,7 +318,7 @@ mod tests {
         let named = Named::by(EDITS, arguments).expect("a file");
         let read = |named: Named| Read::new(named, &folder, &Folders::default());
         let first = read(named.clone()).expect("read");
-        assert_eq!((first.lines, first.row()), (Some((3, 4)), Some(2)));
+        assert_eq!(first.lines, Some((3, 4)));
 
         let mut open = OpenFile::new(first, true);
         write("two\nlet a;\nlet b;\n");
@@ -338,7 +327,10 @@ mod tests {
         std::fs::remove_file(folder.join("a.rs")).expect("gone");
         open.renew(read(named));
         assert_eq!(open.fault, Some(Unread::Gone));
-        assert_eq!(open.read.rows.len(), 3, "it stays as it was");
+        assert_eq!(
+            open.read.text, "two\nlet a;\nlet b;\n",
+            "it stays as it was"
+        );
 
         // On Windows a file's lines may end otherwise than the model writes them.
         write("two\r\nlet a;\r\nlet b;\r\n");

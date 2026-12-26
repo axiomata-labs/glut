@@ -78,7 +78,7 @@ impl Asker for Always {
 fn tab(page: &str) -> Option<Tab> {
     match page.strip_prefix("overview-")? {
         "agent" => Some(Tab::Agents),
-        "empty" | "file" => Some(Tab::Plan),
+        "empty" | "file" | "file-find" => Some(Tab::Plan),
         name => Tab::kept_as(name),
     }
 }
@@ -118,9 +118,11 @@ pub fn prepare(live: &mut Live, page: &str, project: &Path) {
     if page != "overview-empty" {
         std::fs::write(project.join("TODO.md"), TODOS).ok();
     }
-    if page == "overview-file" {
+    if page.starts_with("overview-file") {
         std::fs::create_dir_all(project.join("src")).ok();
         std::fs::write(project.join("src/upload.rs"), CODE).ok();
+        std::fs::create_dir_all(project.join("tests")).ok();
+        std::fs::write(project.join("tests/upload.rs"), CODE).ok();
     }
     let parts = live.parts_alone();
     parts.config.cwd = project.to_owned();
@@ -150,13 +152,16 @@ pub fn pose(view: &mut GlutWindow, page: &str, cx: &mut Context<GlutWindow>) {
     view.show_overview(tab, cx);
     // How wide the window is it learns only as it is drawn: a narrow one shows it in the conversation's place.
     view.overview.called = true;
-    if page == "overview-file"
+    if page.starts_with("overview-file")
         && let Stage::Talking(live) = &view.stage
         && let Some(spot) = Spot::read("src/upload.rs:19-26")
     {
         let folders = live.parts.tools.folders();
         let read = Read::new(spot.into(), &live.parts.config.cwd, folders);
         view.overview.file = read.ok().map(|read| OpenFile::new(read, true));
+    }
+    if page == "overview-file-find" {
+        view.seek_for("retries", cx);
     }
     if page == "overview-agent"
         && let Stage::Talking(live) = &view.stage

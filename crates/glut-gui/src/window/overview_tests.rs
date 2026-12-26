@@ -8,7 +8,7 @@ use std::time::Duration;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker};
 use glut::{Access, Event, Gate, Mode, RuleSet};
 use glut_app::session::Report;
-use gpui_kit::{Focusable as _, Modifiers, TestAppContext, px, size};
+use gpui_kit::{Focusable as _, KeyUpEvent, Keystroke, Modifiers, TestAppContext, px, size};
 use tokio::sync::oneshot::Receiver;
 
 use super::PageKind;
@@ -81,8 +81,14 @@ impl Opened<'_> {
         })
     }
 
-    pub(super) fn strikes_keys(&mut self, keys: &str) {
-        self.visual.simulate_keystrokes(keys);
+    /// One after the other, each let go again.
+    pub(super) fn strikes_keys(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            self.visual.simulate_keystrokes(key);
+            self.visual.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).expect("a key"),
+            });
+        }
         self.visual.run_until_parked();
     }
 

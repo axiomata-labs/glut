@@ -1,29 +1,34 @@
 //! A file beside the conversation (`crate::file`): opened from a link of the model's or one of its steps, in the place
 //! of the overview, read again as it changes, and handed to the owner's editor.
 
-use glut_app::reading::Unread;
+use std::sync::Arc;
+use std::time::Duration;
+
+use glut_app::reading::{self, Unread};
 use glut_app::text;
 use glut_app::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use schimmer::parts::{CopyKey, DiffView, Key, Notice, NoticeTone, grown};
+use schimmer::parts::{CopyKey, FileView, Key, Notice, NoticeTone, grown};
 use schimmer::shell::Palette;
 
 use super::changes::{FOLDER_SHRINK, parted};
 use super::overview::Stands;
 use super::{GlutWindow, PageKind, Stage, foot_room, mono_of};
 use crate::blank::blank;
-use crate::diffs;
 use crate::file::{Named, OpenFile, Read};
 use crate::look;
 use crate::panel;
+use crate::seek::Seek;
 use crate::steps::ROW_GAP;
 use crate::texts::{fill, t};
 
 /// The room between the file's name and its lines, px.
 const GAP: f32 = 10.;
+/// The files an answer names wait so long to be looked up, all of them at once.
+pub(super) const NAMES_WAIT: Duration = Duration::from_millis(50);
 /// The most cells of a path in a line of Glut's.
 const PATH_CELLS: usize = 200;
 
@@ -47,6 +52,48 @@ impl GlutWindow {
             this.update(cx, |view, cx| view.file_came(&path, read, cx))
                 .ok();
         }));
+    }
+
+    /// The files that the answers name in their code are looked up a moment after they were drawn, away from the
+    /// window: those that are there lead to themselves.
+    pub(super) fn know_names(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.names_due, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NAMES_WAIT).await;
+            this.update(cx, |view, cx| view.look_up_names(cx)).ok();
+        })
+        .detach();
+    }
+
+    fn look_up_names(&mut self, cx: &mut Context<Self>) {
+        self.names_due = false;
+        for live in self.lives() {
+            let Some(wanted) = live.named.take_wanted() else {
+                continue;
+            };
+            let named = Arc::clone(&live.named);
+            let folders = live.parts.tools.folders().clone();
+            let cwd = live.parts.config.cwd.clone();
+            let looked = cx.background_spawn(async move {
+                let there = |path: String| {
+                    let is = reading::is_there(&path, &cwd, &folders);
+                    (path, is)
+                };
+                wanted.into_iter().map(there).collect::<Vec<_>>()
+            });
+            cx.spawn(async move |this, cx| {
+                let files = looked.await;
+                this.update(cx, |_, cx| {
+                    if named.found(files) {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Reads what is `named` in the session's folders, away from the window.
@@ -148,6 +195,8 @@ impl GlutWindow {
     pub(super) fn escape_closes_file(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let closes = key.key == "escape"
             && !key.modifiers.modified()
+            // Held down since it closed the search or a picture, that was all of it.
+            && !self.escape.held
             && self.overview.file.is_some()
             && self.overview_stands(cx) != Stands::Not
             && !self.asks_now()
@@ -158,14 +207,13 @@ impl GlutWindow {
         closes
     }
 
-    fn file_in_editor(&mut self, line: Option<u32>, cx: &mut Context<Self>) {
+    fn file_in_editor(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Stage::Talking(live)) = (&self.overview.file, &self.stage) else {
             return;
         };
         let page = &open.read.page;
-        let line = line.unwrap_or_else(|| open.line());
         match page.find(&live.parts.config.cwd, live.parts.tools.folders()) {
-            Ok(file) => self.open_in_editor(&file, line, cx),
+            Ok(file) => self.open_in_editor(&file, open.line(), cx),
             Err(why) => panel::light(unread(&page.path, &why), cx),
         }
     }
@@ -182,17 +230,13 @@ impl GlutWindow {
         let shown = if open.read.text.is_empty() {
             blank(IconName::FileText, texts.file_empty)
         } else {
-            let view = cx.entity().downgrade();
             let id = SharedString::from(format!("file-{}", open.number));
-            DiffView::new(id, path.clone(), open.read.rows.clone())
-                .words(diffs::words())
+            FileView::new(id, path.clone(), open.read.shown.clone())
                 .wraps(true)
-                .current(open.read.row())
                 .track(&open.place)
-                .on_open(move |_, line, _, cx| {
-                    view.update(cx, |view, cx| view.file_in_editor(Some(line), cx))
-                        .ok();
-                })
+                .when_some(open.read.words.clone(), FileView::spans)
+                .when_some(open.seek.as_ref().and_then(Seek::sought), FileView::found)
+                .when_some(open.read.lines, |file, (from, to)| file.marks(from..=to))
                 .into_any_element()
         };
         let fault = open.fault.as_ref().map(|why| {
@@ -218,6 +262,7 @@ impl GlutWindow {
             .gap(grown(GAP))
             .children(asked)
             .child(self.open_head(open, &path, cx))
+            .children(self.seek_bar(open, cx))
             .children(fault)
             .child(div().flex_1().min_h_0().child(shown));
         look::reading(sheet, cx).into_any_element()
@@ -262,10 +307,14 @@ impl GlutWindow {
             texts.menu_copy,
             texts.copied,
         );
+        let find = Key::icon_only("file-find", IconName::Search, texts.file_find)
+            .quiet()
+            .small()
+            .on_click(cx.listener(|view, _, _, cx| view.seek(cx)));
         let editor = Key::icon_only("file-editor", IconName::PenLine, texts.file_in_editor)
             .quiet()
             .small()
-            .on_click(cx.listener(|view, _, _, cx| view.file_in_editor(None, cx)));
+            .on_click(cx.listener(|view, _, _, cx| view.file_in_editor(cx)));
         let close = Key::icon_only("file-close", IconName::Close, texts.close)
             .quiet()
             .small()
@@ -285,6 +334,7 @@ impl GlutWindow {
             .child(
                 h_flex()
                     .flex_none()
+                    .child(div().debug_selector(|| "file-find".into()).child(find))
                     .child(copy)
                     .child(div().debug_selector(|| "file-editor".into()).child(editor))
                     .child(div().debug_selector(|| "file-close".into()).child(close)),

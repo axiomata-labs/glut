@@ -171,6 +171,8 @@ pub enum Said {
     Mine {
         text: String,
         images: Vec<Image>,
+        /// What the owner calls each of them, where they have a name.
+        names: Vec<Option<String>>,
         /// Where in the conversation the turn it began stands, as the session's marks name it: the place to go back to.
         at: Option<usize>,
     },
@@ -371,6 +373,10 @@ impl Talk {
                         Some(letter) => talk.letter(letter),
                         None => {
                             talk.mine(&words, &message.images);
+                            talk.named(pictures::names_in(
+                                message.content.as_deref().unwrap_or_default(),
+                                &message.images,
+                            ));
                             if let Some(place) = place {
                                 talk.placed(place);
                             }
@@ -432,9 +438,40 @@ impl Talk {
         self.said.push(Said::Mine {
             text: text::clean(text),
             images: images.to_vec(),
+            names: Vec::new(),
             at: None,
         });
         self.streamed = false;
+    }
+
+    /// The owner's last message has pictures they call `names`.
+    pub fn named(&mut self, names: Vec<Option<String>>) {
+        if let Some(Said::Mine { names: own, .. }) = self.said.last_mut() {
+            let clean = |name: String| text::clean(&name).replace('\n', " ");
+            *own = names.into_iter().map(|name| name.map(clean)).collect();
+        }
+    }
+
+    /// The pictures of the conversation from its beginning on, each with its name: one the model looked at has its
+    /// file's path. A subagent's stand under its call, and are not among them.
+    pub fn pictures(&self) -> Vec<(&Image, Option<&str>)> {
+        let mut all = Vec::new();
+        for said in &self.said {
+            match said {
+                Said::Mine { images, names, .. } => {
+                    let names = names.iter().map(Option::as_deref);
+                    all.extend(images.iter().zip(names.chain(std::iter::repeat(None))));
+                }
+                Said::Answer { calls, .. } => {
+                    for call in calls {
+                        let name = Some(call.target.as_str()).filter(|target| !target.is_empty());
+                        all.extend(call.images.iter().map(|image| (image, name)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        all
     }
 
     /// What another agent wrote, before the turn it starts.
@@ -1267,6 +1304,7 @@ mod tests {
                 Said::Mine {
                     text: "hi".into(),
                     images: Vec::new(),
+                    names: Vec::new(),
                     at: None,
                 },
                 Said::Answer {

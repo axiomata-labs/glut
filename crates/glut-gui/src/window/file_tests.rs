@@ -6,9 +6,11 @@ use std::time::Duration;
 use glut::Event;
 use glut::permissions::Answer;
 use glut_app::prefs;
-use gpui_kit::{TestAppContext, px, size};
+use gpui_kit::{KeyDownEvent, Keystroke, TestAppContext, px, size};
 
+use super::PageKind;
 use super::card_tests::{Opened, settle};
+use super::file::NAMES_WAIT;
 use super::overview::{Stands, TODOS_EVERY};
 use super::overview_tests::{Work, opened};
 use crate::editors::tests::runnable;
@@ -117,7 +119,7 @@ fn what_changes_in_the_file_shows_and_what_goes_is_told(cx: &mut TestAppContext)
     looks(&mut opened);
     let (rows, fault) = opened.view.read_with(opened.visual, |view, _| {
         let open = view.overview.file.as_ref().expect("still there");
-        (open.read.rows.len(), open.fault.is_some())
+        (open.read.text.lines().count(), open.fault.is_some())
     });
     assert_eq!((rows, fault), (1, true));
 }
@@ -178,4 +180,124 @@ fn the_owners_editor_opens_it_at_the_line_that_is_meant(cx: &mut TestAppContext)
     }
     let said = std::fs::read_to_string(&said).expect("it was started");
     assert!(said.contains("a.rs:2"), "{said}");
+}
+
+#[gpui_kit::test]
+fn code_that_names_a_file_leads_to_it(cx: &mut TestAppContext) {
+    let (mut opened, work) = with_code("file-code", cx);
+    let named = opened.live(|live| {
+        live.talk.event(&Event::AssistantText {
+            turn: 1,
+            text: "See `src/a.rs:2` and `src/gone.rs`, run `cargo test`.".into(),
+        });
+        std::sync::Arc::clone(&live.named)
+    });
+    // Drawn once, and then looked up.
+    opened.view.update(opened.visual, |_, cx| cx.notify());
+    opened.visual.run_until_parked();
+    opened.visual.executor().advance_clock(NAMES_WAIT);
+    opened.visual.run_until_parked();
+    assert!(named.leads("src/a.rs:2") && !named.leads("src/gone.rs"));
+    assert!(!named.leads("cargo test"));
+    opened.follows("src/a.rs:2");
+    assert_eq!(
+        opened.file_shown(),
+        Some(("src/a.rs".to_owned(), Some((2, 2))))
+    );
+    drop(work);
+}
+
+#[gpui_kit::test]
+fn the_search_looks_through_the_file_that_has_the_keys(cx: &mut TestAppContext) {
+    let (mut opened, work) = with_code("file-seek", cx);
+    let at = |opened: &mut Opened<'_>| {
+        opened.view.read_with(opened.visual, |view, _| {
+            let seek = view.overview.file.as_ref()?.seek.as_ref()?;
+            Some((seek.at, seek.places.len()))
+        })
+    };
+    opened.follows("src/a.rs");
+    // The message has the keys: the conversation is searched.
+    opened.view.update(opened.visual, |view, cx| view.find(cx));
+    opened.visual.run_until_parked();
+    assert!(
+        opened
+            .view
+            .read_with(opened.visual, |view, _| view.finding.is_some())
+    );
+    opened.strikes_keys("escape");
+    assert_eq!(at(&mut opened), None);
+    // The key over the file, and then its own.
+    opened.clicks("file-find");
+    opened.visual.simulate_input("FN");
+    opened.visual.run_until_parked();
+    assert_eq!(at(&mut opened), Some((0, 3)));
+    opened.enter();
+    assert_eq!(at(&mut opened), Some((1, 3)));
+    opened.strikes_keys("down");
+    assert_eq!(at(&mut opened), Some((2, 3)));
+    opened.enter();
+    assert_eq!(at(&mut opened), Some((0, 3)), "round and round");
+    opened.strikes("shift-enter");
+    assert_eq!(at(&mut opened), Some((2, 3)));
+    // What an agent writes above it moves the place, not the owner from it.
+    work.writes("src/a.rs", &format!("fn zero() {{}}\n{CODE}"));
+    opened.visual.executor().advance_clock(TODOS_EVERY);
+    opened.visual.run_until_parked();
+    assert_eq!(at(&mut opened), Some((3, 4)));
+    // While Glut asks something, what is typed there answers nothing.
+    let mut answer = opened.ask("cargo test");
+    settle();
+    opened.visual.simulate_input("y");
+    opened.visual.run_until_parked();
+    assert!(answer.try_recv().is_err());
+    // Held down, Escape closes the search and not the file behind it.
+    let escape = |opened: &mut Opened<'_>, is_held| {
+        opened.visual.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("escape").expect("a key"),
+            is_held,
+            prefer_character_input: false,
+        });
+        opened.visual.run_until_parked();
+    };
+    for is_held in [false, true, true] {
+        escape(&mut opened, is_held);
+        assert_eq!(at(&mut opened), None);
+        assert!(opened.file_shown().is_some(), "the file stays");
+    }
+}
+
+#[gpui_kit::test]
+fn a_question_takes_the_keys_from_a_search_that_is_out_of_sight(cx: &mut TestAppContext) {
+    let (mut opened, _work) = with_code("file-seek-narrow", cx);
+    opened.visual.simulate_resize(size(px(700.), px(620.)));
+    opened.visual.run_until_parked();
+    opened.follows("src/a.rs");
+    // On another page the conversation is what is searched.
+    opened.view.update(opened.visual, |view, cx| {
+        view.turn_to(PageKind::Changes, cx);
+        view.find(cx);
+    });
+    opened.visual.run_until_parked();
+    let seeks = |opened: &mut Opened<'_>| {
+        opened.view.read_with(opened.visual, |view, _| {
+            view.overview
+                .file
+                .as_ref()
+                .is_some_and(|open| open.seek.is_some())
+        })
+    };
+    assert!(!seeks(&mut opened));
+    opened.strikes_keys("escape");
+    opened.follows("src/a.rs");
+    opened.clicks("file-find");
+    opened.visual.simulate_input("fn");
+    assert!(seeks(&mut opened));
+    // The file covers the conversation until a question comes: then its card is what is seen, and hears the keys.
+    let mut answer = opened.ask("cargo test");
+    assert_eq!(opened.overview_stands(), Stands::Not);
+    opened.visual.run_until_parked();
+    settle();
+    opened.strikes_keys("y");
+    assert!(answer.try_recv().is_ok());
 }

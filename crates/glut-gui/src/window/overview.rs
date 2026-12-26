@@ -680,12 +680,13 @@ impl GlutWindow {
         let stands = self.overview_stands(cx);
         let asked = matches!(&self.stage, Stage::Talking(live) if !live.asks.is_empty());
         let writes = self.writes_todo(window, cx);
+        let seeks = self.seeks(window, cx);
         // Where it stands alone the keys are its, also after a click beside everything in it.
         let within = self.overview.focus.contains_focused(window, cx)
             || stands == Stands::Over && self.focus.is_focused(window);
         if stands == Stands::Not
             || !within
-            || asked && !writes
+            || asked && !writes && !seeks
             || key.modifiers.modified()
             || self.behind_dialog(cx)
         {
@@ -740,8 +741,9 @@ impl GlutWindow {
         if self.overview_stands(cx) != Stands::Over
             || self.behind_dialog(cx)
             || self.overview.focus.contains_focused(window, cx)
-            // Its field was given them before it was drawn.
+            // A field of its own was given them before it was drawn.
             || self.writes_todo(window, cx)
+            || self.seeks(window, cx)
             || self.panel.read(cx).takes_keys(window, cx)
         {
             return;

@@ -181,6 +181,11 @@ impl Page {
     }
 }
 
+/// Whether `path` names a file in the folders of a session that works in `cwd`, as [`Page::open`] finds it.
+pub fn is_there(path: &str, cwd: &Path, folders: &Folders) -> bool {
+    Place::of(path, cwd, folders).is_ok_and(|place| place.file.is_file())
+}
+
 /// `text` with every line ended as on Unix.
 fn in_lines(text: &str) -> Cow<'_, str> {
     if text.contains('\r') {

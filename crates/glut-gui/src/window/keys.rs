@@ -137,6 +137,10 @@ impl GlutWindow {
         if self.quitting || self.asking.is_some() {
             return self.key_of_dialog(key, anew, window, cx);
         }
+        // The light box hears its keys itself.
+        if self.gallery.is_open() {
+            return false;
+        }
         if let Some(taken) = self.key_of_supply(key, anew, window, cx) {
             return taken;
         }
@@ -145,6 +149,7 @@ impl GlutWindow {
             || self.key_of_arena(key, anew, window, cx)
             || self.key_of_reader(key, anew, window, cx)
             || self.key_of_sessions(key, window, cx)
+            || self.key_of_seek(key, window, cx)
             || self.key_of_overview(key, window, cx)
             // Out of what is being written first: then the search and the side question go.
             || escape && self.key_of_vim(key, window, cx)

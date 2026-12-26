@@ -220,12 +220,14 @@ impl GlutWindow {
             .zip(names)
             .map(|(picture, name)| {
                 let (id, view) = (picture.id, cx.entity().downgrade());
+                let opens = view.clone();
                 let name = name.unwrap_or_else(|| texts.picture_pasted.to_owned());
-                let path = picture.image.path.clone();
                 ChatAttachment::new(("picture", id), name)
                     .detail(pictures::detail(&picture.image))
-                    .picture(path.clone())
-                    .on_open(move |_, cx| pictures::open(&path, cx))
+                    .picture(picture.image.path.clone())
+                    .on_open(move |_, cx| {
+                        opens.update(cx, |view, cx| view.show_waiting(id, cx)).ok();
+                    })
                     .on_remove(texts.picture_remove, move |_, cx| {
                         view.update(cx, |view, cx| {
                             view.pictures.retain(|picture| picture.id != id);
@@ -339,6 +341,7 @@ impl GlutWindow {
             || self.finds(window, cx)
             || self.panel.read(cx).takes_keys(window, cx)
             || self.writes_todo(window, cx)
+            || self.seeks(window, cx)
             || self.overview_stands(cx) == Stands::Over
         {
             return false;

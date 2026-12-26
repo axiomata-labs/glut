@@ -50,6 +50,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::asks::{self, Asks, Details, GateAsk, What};
 use crate::card;
 use crate::diffs::Changed;
+use crate::named::NamedFiles;
 use crate::pictures::{self, Picture};
 use crate::talk::Talk;
 use crate::texts::{fill, t};
@@ -189,6 +190,8 @@ pub struct Live {
     pub engine: Engine,
     pub kept: store::Session,
     pub talk: Talk,
+    /// The files its answers name in their code.
+    pub named: Arc<NamedFiles>,
     reports: mpsc::UnboundedSender<Report>,
     pub inbox: Inbox,
     /// The turn under way; `None` while the owner may write.
@@ -440,6 +443,7 @@ impl Live {
             pending: Vec::new(),
             sent: Vec::new(),
             images_sent: 0,
+            named: Arc::default(),
             own: OwnCommands::default(),
             passes: false,
             following: Following::default(),
@@ -1530,7 +1534,8 @@ impl Live {
             self.images_sent = number;
         }
         let images: Vec<Image> = pictures.iter().map(|sent| sent.image.clone()).collect();
-        let prompt = pictures::with_marks(words, &images, &pictures::names(&pictures));
+        let names = pictures::names(&pictures);
+        let prompt = pictures::with_marks(words, &images, &names);
         self.sent = pictures;
         // What Glut made of a command reads as the owner gave it.
         let typed = said::as_typed(words);
@@ -1543,6 +1548,7 @@ impl Live {
             Some(letter) => self.talk.letter(letter.clone()),
             None => {
                 self.talk.mine(shown, &images);
+                self.talk.named(names);
                 self.talk.placed(self.kept.conversation.len());
             }
         }

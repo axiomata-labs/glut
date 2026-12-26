@@ -494,6 +494,8 @@ glut::catalog! {
         picture_remove: &'static str,
         /// In place of a picture whose file is gone: {n}.
         picture_gone: &'static str,
+        /// The key that opens a picture shown large in the system's own viewer.
+        picture_elsewhere: &'static str,
         /// How many pictures go with a waiting message: {n}.
         queue_pictures: &'static str,
         /// What a command the owner ran themselves is called among the steps.
@@ -739,6 +741,8 @@ glut::catalog! {
         overview_asked: &'static str,
         /// A file beside the conversation: the key that shows it, the one that hands it on, the lines that are meant.
         file_show: &'static str,
+        /// The search in the file.
+        file_find: &'static str,
         file_in_editor: &'static str,
         file_line: &'static str,
         file_lines: &'static str,

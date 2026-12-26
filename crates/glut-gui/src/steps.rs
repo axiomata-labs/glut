@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use glut::images::Image;
 use glut::planning::{TodoItem, TodoStatus};
@@ -27,6 +28,7 @@ use crate::blocks::{Block, Holds};
 use crate::file::Named;
 use crate::find::{Left, Marked};
 use crate::live::Work;
+use crate::named::NamedFiles;
 use crate::pictures;
 use crate::talk::{Call, CallState, Cut, Does, Entry, LSP, Letter, List, OWN, Said, Talk};
 use crate::texts::{Texts, fill, t};
@@ -314,6 +316,8 @@ pub struct Drawing<'a> {
     pub left: Option<&'a Left>,
     /// The block the owner reads with the keys alone.
     pub chosen: Option<Chosen<'a>>,
+    /// The files of the session's that code in it leads to.
+    pub named: Option<&'a Arc<NamedFiles>>,
 }
 
 /// The block the owner reads, and what brings it into sight as they came to it.
@@ -423,7 +427,12 @@ impl Drawing<'_> {
         let id = Ids::new(path).entry(line.said);
         let read = |entry| self.read(&id, false, entry);
         match said {
-            Said::Mine { text, images, at } => read(self.mine(id.clone(), text, images, *at)),
+            Said::Mine {
+                text,
+                images,
+                names,
+                at,
+            } => read(self.mine(id.clone(), text, (images, names), *at)),
             Said::Letter(letter) => read(self.letter(&id, letter)),
             Said::Own { call, alone } => read(self.own(call, id.clone(), *alone)),
             Said::Thinking { text, live } if line.named => v_flex()
@@ -518,7 +527,7 @@ impl Drawing<'_> {
         &self,
         id: SharedString,
         text: &str,
-        images: &[Image],
+        (images, names): (&[Image], &[Option<String>]),
         at: Option<usize>,
     ) -> AnyElement {
         let message = (!text.is_empty()).then(|| {
@@ -533,7 +542,7 @@ impl Drawing<'_> {
             .items_end()
             .gap(grown(ROW_GAP))
             .when(!images.is_empty(), |mine| {
-                mine.child(self.pictures(&id, images).justify_end())
+                mine.child(self.pictures(&id, images, names).justify_end())
             })
             .children(message)
             .children(self.back_key(&id, at))
@@ -605,8 +614,8 @@ impl Drawing<'_> {
         Some(key.into_any_element())
     }
 
-    /// Pictures beside each other, each a key that opens it in the system's viewer.
-    fn pictures(&self, id: &SharedString, images: &[Image]) -> Div {
+    /// Pictures beside each other, each a key that shows it large; those the owner has `names` for say them.
+    fn pictures(&self, id: &SharedString, images: &[Image], names: &[Option<String>]) -> Div {
         h_flex()
             .w_full()
             .flex_wrap()
@@ -614,7 +623,10 @@ impl Drawing<'_> {
             .children(images.iter().enumerate().map(|(at, image)| PictureKey {
                 id: SharedString::from(format!("{id}/picture-{at}")),
                 image: image.clone(),
+                name: names.get(at).cloned().flatten(),
                 palette: self.palette,
+                of: self.session.clone(),
+                view: self.view.clone(),
             }))
     }
 
@@ -681,6 +693,9 @@ impl Drawing<'_> {
         ChatMessage::theirs(words, GLUT, text.to_owned())
             .copy(self.texts.menu_copy, self.texts.copied)
             .on_link(self.opens_link())
+            .when_some(self.leads(), |answer, leads| {
+                answer.on_code(leads, self.opens_link())
+            })
             .when_some(sought, ChatMessage::found)
             .when(!named, ChatMessage::unnamed)
             .when(last && !self.busy, |answer| {
@@ -716,6 +731,9 @@ impl Drawing<'_> {
         Markdown::new(id, text.to_owned())
             .copy(self.texts.menu_copy, self.texts.copied)
             .on_link(self.opens_link())
+            .when_some(self.leads(), |text, leads| {
+                text.on_code(leads, self.opens_link())
+            })
             .when_some(sought, Markdown::found)
     }
 
@@ -726,6 +744,12 @@ impl Drawing<'_> {
             view.update(cx, |view, cx| view.follow_link(&of, address, cx))
                 .ok();
         }
+    }
+
+    /// Whether code names a file that is there: it opens as a link to it does.
+    fn leads(&self) -> Option<impl Fn(&str) -> bool + 'static> {
+        let named = Arc::clone(self.named?);
+        Some(move |code: &str| named.leads(code))
     }
 
     /// The key that copies `text`, its sign beside the text's first line: the key itself is taller than one.
@@ -767,12 +791,12 @@ impl Drawing<'_> {
             .w_full()
             .items_end()
             .gap(grown(ROW_GAP / 2.))
-            .child(
-                div()
-                    .w_full()
-                    .opacity(UNREAD_INK)
-                    .child(self.mine(id.clone(), text, &[], None)),
-            )
+            .child(div().w_full().opacity(UNREAD_INK).child(self.mine(
+                id.clone(),
+                text,
+                (&[], &[]),
+                None,
+            )))
             .child(div().text_xs().text_color(self.palette.quiet).child(words(
                 SharedString::from(format!("{id}/unread")),
                 self.texts.on_the_way,
@@ -1068,7 +1092,7 @@ impl Drawing<'_> {
             )
             .when(open, |step| step.child(self.unfolded(call, &id)))
             .when(!call.images.is_empty(), |step| {
-                let pictures = self.pictures(&id, &call.images);
+                let pictures = self.pictures(&id, &call.images, &[]);
                 step.child(pictures.px(grown(ROW_PAD)).pb(grown(ROW_GAP)))
             })
             .into_any_element()
@@ -1531,19 +1555,27 @@ impl RenderOnce for FileKey {
     }
 }
 
-/// A picture of the conversation: a stop for the Tab key that opens it.
+/// A picture of the conversation: a stop for the Tab key that shows it large.
 #[derive(IntoElement)]
 struct PictureKey {
     id: SharedString,
     image: Image,
+    /// What the owner calls it.
+    name: Option<String>,
     palette: Palette,
+    /// The session whose conversation it is in.
+    of: String,
+    view: WeakEntity<GlutWindow>,
 }
 
 impl RenderOnce for PictureKey {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let palette = self.palette;
+        let (palette, shown) = (self.palette, self.image.clone());
         let number = self.image.number.to_string();
-        let name = SharedString::from(fill(t().picture, &[("n", &number)]));
+        let mut says = fill(t().picture, &[("n", &number)]);
+        if let Some(name) = &self.name {
+            says = format!("{says}, {name}");
+        }
         let (width, height) = pictures::room(&self.image);
         let focus = window
             .use_keyed_state(
@@ -1554,7 +1586,6 @@ impl RenderOnce for PictureKey {
             .read(cx)
             .clone();
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
-        let path = self.image.path.clone();
         let gone = move || {
             div()
                 .size_full()
@@ -1569,7 +1600,7 @@ impl RenderOnce for PictureKey {
         };
         // A session's file names it: only what Glut keeps is ever read.
         let drawn = if pictures::kept(&self.image) {
-            img(path.clone())
+            img(self.image.path.clone())
                 .size_full()
                 .object_fit(ObjectFit::Cover)
                 .rounded(grown(PICTURE_CORNER))
@@ -1579,7 +1610,7 @@ impl RenderOnce for PictureKey {
             gone()
         };
         BaseButton::new(self.id)
-            .accessibility_label(name)
+            .accessibility_label(says)
             .track_focus(&focus)
             .flex_none()
             .max_w_full()
@@ -1595,9 +1626,16 @@ impl RenderOnce for PictureKey {
             .cursor_pointer()
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                pictures::open(&path, cx);
+                self.view
+                    .update(cx, |view, cx| view.show_picture(&self.of, &self.image, cx))
+                    .ok();
             })
-            .child(drawn)
+            .child(
+                div()
+                    .debug_selector(move || format!("picture-{}", shown.number))
+                    .size_full()
+                    .child(drawn),
+            )
     }
 }
 
