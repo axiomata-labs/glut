@@ -3407,8 +3407,10 @@ mod tests {
         std::fs::write(tree.place.join(".gitattributes"), "* filter=x\n").unwrap();
         std::fs::write(tree.place.join("b.txt"), "b\n").unwrap();
         let staged = |(mut command, limit): (Command, Duration)| {
+            // Git for Windows goes by `HOME` too, and makes it from other variables where there is none.
             command
                 .env(glut::ambient::HOME, &owner)
+                .env("HOME", &owner)
                 .env_remove("XDG_CONFIG_HOME");
             run_bytes(command, limit, None).unwrap();
         };
@@ -3418,20 +3420,7 @@ mod tests {
             &tree.pin(),
             &["add", "--all", "--renormalize"],
         ));
-        let asked = |args: &[&str]| {
-            let (mut command, _) = super::pinned(&tree.pin(), args);
-            command
-                .env(glut::ambient::HOME, &owner)
-                .env_remove("XDG_CONFIG_HOME");
-            format!("{command:?}\n{:?}\n", command.output())
-        };
-        assert!(
-            mark.exists(),
-            "the owner's git would have: {}{}{}",
-            asked(&["config", "--show-origin", "--get", "filter.x.clean"]),
-            asked(&["check-attr", "-a", "b.txt"]),
-            asked(&["-c", "alias.w=!type -a touch git sh; env", "w"]),
-        );
+        assert!(mark.exists(), "the owner's git would have");
         remove(&tree, true).unwrap();
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
