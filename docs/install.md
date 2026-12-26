@@ -1,7 +1,7 @@
 # Installing Glut
 
-Glut is one program, `glut`, for macOS (Apple silicon and Intel) and Linux (x86_64 and arm64); on Windows it runs
-in WSL2.
+Glut is one program, `glut`, for macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and, as a preview,
+Windows 11 (x86_64 and arm64); on an older Windows it runs in WSL2.
 
 ## The install script
 
@@ -23,6 +23,12 @@ To pick a version or a folder:
 
 ```sh
 curl -fsSL https://glut-ai.com/install.sh | sh -s -- --version 0.1.0 --to ~/bin
+```
+
+On Windows, in PowerShell (see [Windows](#windows) for what it needs):
+
+```powershell
+irm https://glut-ai.com/install.ps1 | iex
 ```
 
 ## Homebrew
@@ -97,16 +103,39 @@ on` refuses them outright.
 
 ## Windows
 
-Glut runs in **WSL2**, which is a Linux kernel: the Linux build and its sandbox run there as they are. In PowerShell,
-`wsl --install` sets up WSL2 with Ubuntu; then, in the Ubuntu terminal, use the install script and bubblewrap as on
-Linux above. WSL1 has no namespaces, so the sandbox needs WSL2 (`wsl --set-version <distribution> 2`).
+Glut's sandbox on Windows is the system's own, which came with **Windows 11 24H2 and 25H2** and their updates of
+September 2026 (build 26100.9278 or 26200.9278; `winver` says yours). Nothing else has to be installed or switched on,
+and no administrator is needed.
+
+```powershell
+irm https://glut-ai.com/install.ps1 | iex
+```
+
+It checks the program against the release's SHA-256 checksums, puts it into `%LOCALAPPDATA%\Programs\Glut` and adds
+that folder to your `PATH`. To pick a version or a folder:
+
+```powershell
+& ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Version 0.5.0 -To C:\Tools
+```
+
+- Commands run in PowerShell: version 7 where it is installed, else the one that comes with Windows. The `bash` of Git
+  for Windows does not start in the sandbox; `git` itself does.
+- Provider keys lie in the Credential Manager.
+- The program is not signed yet. The script and Scoop start it as it is; one you download with a browser, Windows warns
+  about at the first start.
+- On Windows Server there is no such sandbox, and none on Windows 10: use WSL2 there.
+
+### In WSL2
+
+WSL2 is a Linux kernel: the Linux build and its sandbox run there as they are. In PowerShell, `wsl --install` sets up
+WSL2 with Ubuntu; then, in the Ubuntu terminal, use the install script and bubblewrap as on Linux above. WSL1 has no
+namespaces, so the sandbox needs WSL2 (`wsl --set-version <distribution> 2`).
 
 - Keep projects in the WSL home (`~/…`), not on the Windows drive (`/mnt/c`): files there are slow and pass Linux's
   permissions by.
 - Plans (`/schedule`) need systemd, which WSL starts only with `systemd=true` under `[boot]` in `/etc/wsl.conf`
   (then `wsl --shutdown`); Glut says so when you add one.
 - VS Code reaches Glut in WSL through its WSL remote; a JetBrains IDE on Windows only with WSL's mirrored networking.
-- A native Windows build, with a sandbox of Windows' own, is planned.
 
 ## Your editor
 
