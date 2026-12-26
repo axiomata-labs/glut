@@ -48,6 +48,9 @@ pub(crate) fn commands_write<'a>(places: impl IntoIterator<Item = &'a PathBuf>) 
 pub fn own(name: &str, folder: &Path) -> Command {
     let mut command = Command::new(named(name, folder));
     command.env("PATH", path(folder));
+    if cfg!(windows) {
+        command.env(ambient::NOT_FROM_HERE.0, ambient::NOT_FROM_HERE.1);
+    }
     command
 }
 
@@ -213,9 +216,9 @@ fn ambient_path() -> OsString {
 }
 
 /// Whether the folder `dir` of a `PATH` may be looked into: not one that hangs on the folder Glut runs in, nor one of
-/// another machine, where even that signs the user in.
+/// another machine, by its name or by a link on the way, where even that signs the user in.
 fn is_here(dir: &Path) -> bool {
-    dir.is_absolute() && !paths::is_remote(&dir.to_string_lossy())
+    dir.is_absolute() && !paths::is_remote(&dir.to_string_lossy()) && !paths::leads_elsewhere(dir)
 }
 
 /// Whether `dir` is the top of a repository that is not another's (`/etc` of `root`'s): no command writes one of those.
@@ -588,6 +591,8 @@ mod tests {
         // One named by its path is that one, wherever it lies.
         assert_eq!(find("/bin/sh", &here), None);
         assert_eq!(own("./edit", &here).get_program(), "./edit");
+        let told = |(key, _): (&OsStr, _)| ambient::is(key, ambient::NOT_FROM_HERE.0);
+        assert_eq!(own("git", &here).get_envs().any(told), cfg!(windows));
         // As the owner calls it, though its file has another name.
         let system = if cfg!(windows) { "cmd" } else { "sh" };
         assert!(find(system, &here).is_some_and(|system| is_program(&system)));

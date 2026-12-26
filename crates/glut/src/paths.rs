@@ -263,11 +263,19 @@ pub fn is_within(path: &Path, folder: &Path) -> bool {
         parts.next().is_some_and(|part| {
             own == part
                 || is_same_name(
-                    &own.as_os_str().to_string_lossy(),
-                    &part.as_os_str().to_string_lossy(),
+                    drive_alone(&own.as_os_str().to_string_lossy()),
+                    drive_alone(&part.as_os_str().to_string_lossy()),
                 )
         })
     })
+}
+
+/// The part `\\?\C:` of a path that Windows takes as it stands ([`plain`]) as `C:`, the same drive; any other as it is.
+fn drive_alone(part: &str) -> &str {
+    let short = part.strip_prefix(r"\\?\");
+    short
+        .filter(|short| cfg!(windows) && has_drive(short))
+        .unwrap_or(part)
 }
 
 /// The drive a full path begins with (`C:`, in one form) and what follows it: `/` and the path itself without one.
@@ -422,6 +430,13 @@ mod tests {
         ] {
             assert!(is_remote(path) && named_in(&top, path).is_none(), "{path}");
         }
+        // Nor is a program looked for behind one.
+        let search = std::env::join_paths(["far", "through", "in"].map(|name| top.join(name)));
+        let found = |name: &str| crate::ambient::program_on(name, search.as_deref().ok());
+        std::fs::write(top.join("in/tool.exe"), "").unwrap();
+        assert_eq!(found("tool"), top.join("in").join("tool.exe"));
+        let by_path = top.join("far/tool");
+        assert_eq!(found(&by_path.to_string_lossy()), by_path);
         for name in ["far/new", "through/new"] {
             let mut options = crate::own::options();
             let opened = crate::own::open(&top.join(name), options.write(true).create_new(true));
@@ -501,6 +516,10 @@ mod tests {
         assert_eq!(within("/w/App/src", "/w/app"), cfg!(windows));
         assert_eq!(within(r"C:\w\App\src", "c:/w/app"), cfg!(windows));
         assert!(!within(r"C:\w\app", r"D:\w\app"));
+        // What only that form names lies in the folder all the same.
+        assert_eq!(within(r"\\?\C:\w\app\nul.txt", r"C:\w\app"), cfg!(windows));
+        assert_eq!(within(r"C:\w\app", r"\\?\C:\w"), cfg!(windows));
+        assert!(!within(r"\\?\UNC\server\w\app", r"C:\w"));
     }
 
     #[test]

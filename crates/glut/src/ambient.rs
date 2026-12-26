@@ -4,6 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::paths::leads_elsewhere;
+
 /// The variable that names the user's home folder.
 pub const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
@@ -89,15 +91,18 @@ fn files_ending(name: &str, ends: &[&str]) -> Vec<String> {
 }
 
 /// The first program called `name` in `folders`, its file ending in one of `ends` where there are any. No folder is
-/// looked at that hangs on the one Glut runs in, or lies on another machine.
+/// looked at that hangs on the one Glut runs in, or lies on another machine, by its name or by a link on the way.
 fn program_in(folders: &[PathBuf], name: &str, ends: &[&str]) -> Option<PathBuf> {
     let names = files_ending(name, ends);
     let named_by_path = Path::new(name).components().count() > 1;
     let here = [PathBuf::new()];
+    if named_by_path && Path::new(name).parent().is_some_and(leads_elsewhere) {
+        return None;
+    }
     let folders = if named_by_path { &here } else { folders };
     folders
         .iter()
-        .filter(|folder| named_by_path || folder.is_absolute())
+        .filter(|folder| named_by_path || folder.is_absolute() && !leads_elsewhere(folder))
         .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
         .filter(|file| !crate::paths::is_remote(&file.to_string_lossy()))
         .find(|file| {
