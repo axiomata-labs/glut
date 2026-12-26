@@ -11123,11 +11123,12 @@ pub(crate) mod tests {
         std::fs::write(&file, TINY_PNG).unwrap();
         type_text(&mut app, "what is");
         // As the system's terminals write a path with a space.
-        app.on_terminal(TermEvent::Paste(if cfg!(windows) {
+        let dropped = if cfg!(windows) {
             format!("\"{}\"", file.display())
         } else {
             file.display().to_string().replace(' ', "\\ ")
-        }));
+        };
+        app.on_terminal(TermEvent::Paste(dropped.clone()));
         // Read beside the screen (T47): a message waits until it is in.
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.working() && app.input.images().is_empty());
@@ -11172,9 +11173,7 @@ pub(crate) mod tests {
         sent.images = vec![glut::images::keep(&app.parts.home, &TINY_PNG, 1).unwrap()];
         app.conversation = vec![sent];
         app.input.clear();
-        app.on_terminal(TermEvent::Paste(
-            file.display().to_string().replace(' ', "\\ "),
-        ));
+        app.on_terminal(TermEvent::Paste(dropped));
         app.on_report(reports.recv().await.unwrap());
         assert_eq!(app.input.text(), "[image #2] ");
         app.on_terminal(key(KeyCode::Char('u'), KeyModifiers::CONTROL));

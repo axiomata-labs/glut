@@ -1076,8 +1076,9 @@ fn outside(target: &str, places: &[PathBuf]) -> bool {
     let (Some(first), Some(above)) = (begins, whole.parent()) else {
         return false;
     };
-    // One that begins with a folder of the plan's is named from there.
-    let known = places.iter().any(|place| place.join(first).exists());
+    // One that begins with a folder of the plan's is named from there; a drive, which is there always, is none.
+    let known = matches!(first, std::path::Component::Normal(_))
+        && places.iter().any(|place| place.join(first).exists());
     !known && above.is_dir() && !glut::paths::is_top(above) && !reached(&whole, places)
 }
 

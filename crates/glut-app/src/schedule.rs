@@ -1534,8 +1534,8 @@ mod tests {
 
     fn plan(name: &str, when: When) -> Plan {
         Plan {
+            folder: sample(name).folder,
             name: name.to_owned(),
-            folder: PathBuf::from("/projects/app"),
             task: "run the tests".to_owned(),
             when,
             provider: "openrouter".to_owned(),

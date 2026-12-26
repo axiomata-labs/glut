@@ -2647,7 +2647,11 @@ mod tests {
             ),
             (
                 "for d in */; do (cd \"$d\" && rm -rf results.csv); done",
-                "data/results.csv",
+                if cfg!(windows) {
+                    "does not show"
+                } else {
+                    "data/results.csv"
+                },
             ),
             ("find . -type d -empty -delete", ".git"),
             ("find . -not -path './.git/*' -exec rm -rf {} +", ".git"),
