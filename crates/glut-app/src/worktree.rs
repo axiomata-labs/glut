@@ -2211,30 +2211,38 @@ fn add_all(pin: &Pin) -> Result<(), String> {
     }
     // A command put a junction there: what git would take in through it is none of the folder's, but the owner's keys.
     let most = glut::sandbox::scan::MAX_ENTRIES;
-    let ways = glut::junctions::below(pin.work_tree, &[".git", "node_modules"], most);
-    // Where they cannot be told, what came in through one goes out again.
-    let mut ways = ways.unwrap_or_default();
+    let mut ways = glut::junctions::below(pin.work_tree, &[".git", "node_modules"], most)?;
     ways.retain(|way| !glut::junctions::leads(&kept, way));
-    let (ignores, _) = alone(pin, &glut::junctions::IGNORED);
-    let out = glut::junctions::kept_out(&ways, ignores)?;
+    let (ignores, limit) = alone(pin, &glut::junctions::IGNORED);
+    let out = glut::junctions::kept_out(&ways, ignores, limit)?;
+    if !ways.is_empty() {
+        // Recorded of a folder that stood there, and ignored by now: git would look at each through the junction.
+        forget_what_lies_elsewhere(pin)?;
+    }
     let mut args = vec!["add", "--all"];
     if !out.is_empty() {
         args.extend(["--", "."]);
         args.extend(out.iter().map(String::as_str));
     }
     git_alone(pin, &args, None)?;
-    if cfg!(windows) {
-        let held = git_alone(pin, &["ls-files", "--cached", "-z"], None)?;
-        let held = String::from_utf8_lossy(&held);
-        let ways = glut::junctions::on_the_way(pin.work_tree, held.split('\0'));
-        let led = held.split_terminator('\0');
-        let led: Vec<&str> = led
-            .filter(|path| glut::junctions::leads(&ways, path))
-            .collect();
-        if !led.is_empty() {
-            let forget = ["update-index", "--force-remove", "-z", "--stdin"];
-            git_alone(pin, &forget, Some((led.join("\0") + "\0").into_bytes()))?;
-        }
+    forget_what_lies_elsewhere(pin)
+}
+
+/// Takes out of the index what lies behind a junction.
+fn forget_what_lies_elsewhere(pin: &Pin) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let held = git_alone(pin, &["ls-files", "--cached", "-z"], None)?;
+    let held = String::from_utf8_lossy(&held);
+    let ways = glut::junctions::on_the_way(pin.work_tree, held.split('\0'));
+    let led = held.split_terminator('\0');
+    let led: Vec<&str> = led
+        .filter(|path| glut::junctions::leads(&ways, path))
+        .collect();
+    if !led.is_empty() {
+        let forget = ["update-index", "--force-remove", "-z", "--stdin"];
+        git_alone(pin, &forget, Some((led.join("\0") + "\0").into_bytes()))?;
     }
     Ok(())
 }

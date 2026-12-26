@@ -2381,7 +2381,11 @@ mod tests {
         // What it hides is not read; its home is neither moved nor replaced, and a home replaced runs nothing more.
         let reads = either(
             &format!("cat '{beside}' || echo READ-REFUSED"),
-            &format!("cat '{beside}'; if (-not $?) {{ 'READ-REFUSED' }}"),
+            &format!(
+                "$ErrorActionPreference = 'Stop'; \
+                 try {{ \"read: $(Get-Content '{beside}') ($((Get-Item '{beside}').Length))\" }} \
+                 catch {{ 'READ-REFUSED'; \"$_\" }}"
+            ),
         );
         let (_, hidden) = bash(&tools, &reads).await;
         assert!(hidden.contains("READ-REFUSED"), "{hidden}");
