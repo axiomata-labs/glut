@@ -27,12 +27,3 @@ jobs:
         shell: cmd
         working-directory: crates/glut/src/permissions/powershell/fixtures
         run: pwsh -NoProfile -File parse.ps1
-      # Random texts, asked about once: what they show goes into the samples.
-      - name: Random 5.1
-        shell: cmd
-        working-directory: crates/glut/src/permissions/powershell/fixtures
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File parse.ps1 -Samples random.txt
-      - name: Random 7
-        shell: cmd
-        working-directory: crates/glut/src/permissions/powershell/fixtures
-        run: pwsh -NoProfile -File parse.ps1 -Samples random.txt

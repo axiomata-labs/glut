@@ -20,6 +20,7 @@ pub mod compact;
 pub mod config;
 pub(crate) mod diagnostics;
 pub mod editor;
+pub mod edits;
 pub mod error;
 pub mod event;
 mod folder;

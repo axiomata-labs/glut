@@ -208,7 +208,15 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **An edit over several lines finds its place in a file with Windows' line ends** (`\r\n`), where it never did, and
+  neither an edit nor a file written anew changes how the lines of a file end.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
+
+### For hosts that build on the library
+
+- `permissions::command::Part` has `forms` (and `means()`), `Analysis` has `writes_by_name`: what a command does where
+  its words say it otherwise, and the files it writes by naming them. Both are empty for a POSIX shell's commands.
+- `glut::edits` holds the one rule by which an edit is made, for a surface that shows the change before.
 
 ## [0.4.0] — 2026-12-26
 

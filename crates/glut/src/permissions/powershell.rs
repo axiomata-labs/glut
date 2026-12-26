@@ -1478,7 +1478,7 @@ impl Reader {
     fn whole_value(&mut self) -> Arg {
         let begins = self.at;
         let mut value = match self.next() {
-            Some('(') => self.group(),
+            Some('(') => self.group(false),
             Some('{') => {
                 self.statements(Some('}'));
                 Arg {
@@ -1487,7 +1487,7 @@ impl Reader {
                 }
             }
             Some('@') => match self.next() {
-                Some('(') => self.group(),
+                Some('(') => self.group(true),
                 Some('{') => {
                     self.table();
                     Arg::hidden()
@@ -1500,7 +1500,7 @@ impl Reader {
             },
             Some('$') if self.peek() == Some('(') => {
                 self.at += 1;
-                self.group()
+                self.group(true)
             }
             Some('$') => {
                 let name = self.name();
@@ -1530,9 +1530,16 @@ impl Reader {
     }
 
     /// What stands in round brackets, the first passed: where that is one command, the word is what it writes.
-    fn group(&mut self) -> Arg {
+    /// Behind a `$` or a `@` it is `statements`, else a pipeline, where no keyword counts.
+    fn group(&mut self, statements: bool) -> Arg {
         self.blank(true);
-        self.statement();
+        if statements {
+            self.statement();
+        } else {
+            self.output = None;
+            self.value = None;
+            self.chain();
+        }
         let (output, value) = (self.output.take(), self.value.take());
         self.blank(true);
         if self.take(")") {

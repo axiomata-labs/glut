@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{CallContext, Tool, ToolFuture};
+use crate::edits::{self, Unclear};
 use crate::error::HarnessError;
 use crate::folders::Folders;
 use crate::model::ToolSpec;
@@ -744,13 +745,21 @@ fn write(places: &Places, args: WriteArgs) -> Result<String, String> {
     let (root, path) = &writable(places, &args.path)?;
     guard_change(root, path)?;
     make_parents(root, path)?;
-    if let Ok(disk) = read_text(root, path, MAX_READ_BYTES) {
+    let before = read_text(root, path, MAX_READ_BYTES).ok();
+    if let Some(disk) = &before {
         refuse_unsaved(places, root, path, &disk.content)?;
     }
-    write_text(root, path, &args.content, None, MAX_WRITE_BYTES).map_err(describe)?;
+    let before = before.as_ref().map(|disk| disk.content.as_str());
+    let content = edits::written(before, &args.content);
+    write_text(root, path, &content, None, MAX_WRITE_BYTES).map_err(describe)?;
+    let kept = if content == args.content {
+        ""
+    } else {
+        "; its lines end in \\r\\n as before"
+    };
     Ok(format!(
-        "wrote {} bytes to {}",
-        args.content.len(),
+        "wrote {} bytes to {}{kept}",
+        content.len(),
         rel(&args.path)
     ))
 }
@@ -819,16 +828,22 @@ fn edit(places: &Places, args: EditArgs) -> Result<String, String> {
             "{path} is no longer the file the edit was made for"
         ));
     }
-    let count = file.content.matches(&args.old_string).count();
-    let changed = match count {
-        0 => return Err(format!("old_string was not found in {path}")),
-        1 => file.content.replacen(&args.old_string, &args.new_string, 1),
-        _ if args.replace_all => file.content.replace(&args.old_string, &args.new_string),
-        n => {
-            return Err(format!(
+    let (changed, count) = if args.whole {
+        // The owner's own version, as it is.
+        (args.new_string, 1)
+    } else {
+        edits::edited(
+            &file.content,
+            &args.old_string,
+            &args.new_string,
+            args.replace_all,
+        )
+        .map_err(|unclear| match unclear {
+            Unclear::Missing => format!("old_string was not found in {path}"),
+            Unclear::Several(n) => format!(
                 "old_string occurs {n} times in {path}; add context to make it unique, or set replace_all"
-            ));
-        }
+            ),
+        })?
     };
     // The version read above: a file changed in between (by the owner, another agent) is not overwritten.
     write_text(root, path, &changed, Some(&file.version), MAX_WRITE_BYTES).map_err(describe)?;
@@ -1370,6 +1385,20 @@ mod tests {
             )
             .await;
         assert!(!ok && text.contains("occurs 2 times"), "{text}");
+        // A file with Windows' line ends keeps them, and the model that never saw them finds its place.
+        std::fs::write(dir.join("two.txt"), "one\r\ntwo\r\n").unwrap();
+        let several = r#"{"path":"two.txt","old_string":"one\ntwo","new_string":"1\n2\n3"}"#;
+        let (ok, text) = tools.call("edit_file", several).await;
+        assert!(ok, "{text}");
+        let two = || std::fs::read_to_string(dir.join("two.txt")).unwrap();
+        assert_eq!(two(), "1\r\n2\r\n3\r\n");
+        let anew = r#"{"path":"two.txt","content":"a\nb\n"}"#;
+        let (ok, text) = tools.call("write_file", anew).await;
+        assert!(
+            ok && text.contains("wrote 6 bytes") && text.contains(r"\r\n"),
+            "{text}"
+        );
+        assert_eq!(two(), "a\r\nb\r\n");
         let (ok, text) = tools
             .call(
                 "edit_file",

@@ -478,15 +478,10 @@ fn theirs(line: &str) -> Option<Vec<String>> {
     (parsed["errors"] == 0).then_some(commands)
 }
 
-/// PowerShell's own parser (5.1 and 7) was asked about every sample: the reader finds the same commands with the same
-/// words, or gives up on the text, which is then asked about whole. One that PowerShell refuses is never run.
-#[test]
-fn the_reader_tells_words_apart_as_powershells_own_parser() {
-    let samples = include_str!("fixtures/samples.txt").replace("\r\n", "\n");
-    let samples = samples.strip_suffix('\n').unwrap().replace('␍', "\r");
+/// What the reader tells otherwise than PowerShell's own parser did in both versions, and what it gives up on.
+fn held_against<'a>(samples: &'a str, older: &str, newer: &str) -> (Vec<String>, Vec<&'a str>) {
     let samples: Vec<_> = samples.split("\n%%\n").collect();
-    let older: Vec<_> = include_str!("fixtures/parsed-5.jsonl").lines().collect();
-    let newer: Vec<_> = include_str!("fixtures/parsed-7.jsonl").lines().collect();
+    let (older, newer): (Vec<_>, Vec<_>) = (older.lines().collect(), newer.lines().collect());
     assert_eq!((older.len(), newer.len()), (samples.len(), samples.len()));
     let (mut wrong, mut given_up) = (Vec::new(), Vec::new());
     for (sample, (older, newer)) in samples.iter().zip(older.iter().zip(&newer)) {
@@ -510,6 +505,20 @@ fn the_reader_tells_words_apart_as_powershells_own_parser() {
             wrong.push(format!("{sample:?}\n   ours {ours:?}\n theirs {read_by:?}"));
         }
     }
+    (wrong, given_up)
+}
+
+/// PowerShell's own parser (5.1 and 7) was asked about every sample: the reader finds the same commands with the same
+/// words, or gives up on the text, which is then asked about whole. One that PowerShell refuses is never run.
+#[test]
+fn the_reader_tells_words_apart_as_powershells_own_parser() {
+    let samples = include_str!("fixtures/samples.txt").replace("\r\n", "\n");
+    let samples = samples.strip_suffix('\n').unwrap().replace('␍', "\r");
+    let (wrong, given_up) = held_against(
+        &samples,
+        include_str!("fixtures/parsed-5.jsonl"),
+        include_str!("fixtures/parsed-7.jsonl"),
+    );
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
     assert!(given_up.len() <= 16, "{given_up:#?}");
 }

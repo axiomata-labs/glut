@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use axiomata_files::{FilesError, LinkPolicy, MAX_READ_BYTES, Root};
+use glut::edits;
 use glut::permissions::{Answer, AskRequest};
 use serde_json::Value;
 
@@ -233,19 +234,14 @@ pub fn proposed(
     };
     // What the tool would write, by its own rule: one match, or every one where it is asked to.
     let new = if request.tool == "write_file" {
-        text("content")?
+        edits::written(old.as_deref(), &text("content")?).into_owned()
     } else {
         let (from, to, base) = (text("old_string")?, text("new_string")?, old.as_ref()?);
         let all = args
             .get("replace_all")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        match base.matches(&from).count() {
-            0 => return None,
-            1 => base.replacen(&from, &to, 1),
-            _ if all => base.replace(&from, &to),
-            _ => return None,
-        }
+        edits::edited(base, &from, &to, all).ok()?.0
     };
     Some(Proposed { old, new })
 }
