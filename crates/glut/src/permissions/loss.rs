@@ -369,6 +369,7 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
         seen,
         moves: moves(seen, ground),
         lists: RefCell::default(),
+        folders: RefCell::default(),
         names: RefCell::default(),
         builds: Builds::default(),
         taken: RefCell::default(),
@@ -593,13 +594,16 @@ fn stepped(path: &Path) -> Result<PathBuf, &'static str> {
     Ok(out)
 }
 
+fn goes_up(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
+}
+
 /// [`stepped`] but for the last name, which may be a link that is meant itself.
 fn standing(path: &Path) -> Result<PathBuf, String> {
     if path.parent().is_some_and(leads_elsewhere) {
         return Err(FAR.into());
     }
-    let goes_up = path.components().any(|part| part == Component::ParentDir);
-    match (goes_up, path.components().next_back(), path.parent()) {
+    match (goes_up(path), path.components().next_back(), path.parent()) {
         (false, ..) => Ok(path.to_path_buf()),
         (true, Some(Component::Normal(name)), Some(parent)) => {
             stepped(parent).map(|parent| parent.join(name))
@@ -775,6 +779,8 @@ struct Looking<'a> {
     moves: Vec<Move>,
     /// What each recorded folder holds beside its snapshot, listed once.
     lists: RefCell<BTreeMap<PathBuf, Rc<Vec<Unrecorded>>>>,
+    /// Where each folder a path was named in really lies, looked up once: Windows is asked for every step of the way.
+    folders: RefCell<HashMap<PathBuf, PathBuf>>,
     /// The names each folder holds as the file system writes them, read once.
     names: RefCell<HashMap<PathBuf, Rc<HashSet<OsString>>>>,
     /// Which folders a build makes again, as found before.
@@ -1083,7 +1089,7 @@ impl Looking<'_> {
     fn going(&self, target: &Path, said: &str, way: Way) -> Result<Vec<PathBuf>, String> {
         // The folder it lies in as it really is; the last step as it stands, since `rm` takes a link and not its
         // target.
-        let target = &standing(target)?;
+        let target = &self.standing(target)?;
         let ends_in_name = matches!(target.components().next_back(), Some(Component::Normal(_)));
         let real = if ends_in_name && way != Way::Through {
             self.stored(target)
@@ -1144,13 +1150,37 @@ impl Looking<'_> {
         }
     }
 
+    /// Where `folder` really lies, looked up once.
+    fn real(&self, folder: &Path) -> std::io::Result<PathBuf> {
+        let known = self.folders.borrow().get(folder).cloned();
+        if let Some(real) = known {
+            return Ok(real);
+        }
+        let real = folder.real()?;
+        self.folders
+            .borrow_mut()
+            .insert(folder.to_path_buf(), real.clone());
+        Ok(real)
+    }
+
+    /// [`standing`], each folder looked up once.
+    fn standing(&self, path: &Path) -> Result<PathBuf, String> {
+        // One that has a real place leads to no other machine.
+        let known = path.parent().is_some_and(|dir| self.real(dir).is_ok());
+        if known && !goes_up(path) {
+            Ok(path.to_path_buf())
+        } else {
+            standing(path)
+        }
+    }
+
     /// [`as_stored`], each folder read once.
     fn stored(&self, path: &Path) -> std::io::Result<PathBuf> {
         std::fs::symlink_metadata(path)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return as_stored(path);
         };
-        let parent = parent.real()?;
+        let parent = self.real(parent)?;
         let known = self.names.borrow().get(&parent).cloned();
         let names = match known {
             Some(names) => names,
