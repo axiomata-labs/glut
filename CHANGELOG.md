@@ -205,6 +205,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **What 0.4.0 brought to the terminal, in the window too**: the line of subagents at work stands over the field and
   leads to the overview's Agents tab, which stops one or all, and a session you leave meanwhile goes on with what comes
   back; `/spending`, `/suggest` and `/cache compact on` work there too, the last also as a switch in the settings.
+- **`/copy` and `/budget` in the window**, as in the terminal: the pill at its foot shows what is spent of the session's
+  limit, the overview's Usage tab names it, and a message at a spent budget stays in the field. Where Glut ended a turn
+  before the model was done — at the step limit, at the budget, or for a model that repeated itself — a line over the
+  field says so, with *Go on*, or *Raise the limit* first; ⏎ in the empty field goes on too.
 
 ### Fixed
 

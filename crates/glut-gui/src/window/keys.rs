@@ -183,12 +183,16 @@ impl GlutWindow {
                 }
                 let waits =
                     |live: &Live| !live.busy() && !live.waiting.is_empty() && live.asks.is_empty();
-                if !matches!(&self.stage, Stage::Talking(live) if waits(live)) {
+                let Stage::Talking(live) = &self.stage else {
                     return false;
-                }
+                };
+                let (waits, stopped) = (waits(live), live.stopped().is_some());
                 // The second of a double press sent something else already.
-                if anew {
-                    self.let_go(cx);
+                match (waits, stopped) {
+                    (false, false) => return false,
+                    (true, _) if anew => self.let_go(cx),
+                    (false, true) if anew => self.go_on_stopped(cx),
+                    _ => {}
                 }
                 return true;
             }

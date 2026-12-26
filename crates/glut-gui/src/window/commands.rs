@@ -19,7 +19,9 @@ use glut_app::warm::{self, CacheMode};
 use glut_app::{export, login, models, projects, roster, said, shell, text, tr};
 use gpui_kit::*;
 use schimmer::files::{self, Pick};
-use schimmer::parts::{ChatAsk, ChatQueued, ChatSuggestion, Dialog, Key, Toast, show_toast};
+use schimmer::parts::{
+    ChatAsk, ChatQueued, ChatSuggestion, Dialog, Key, Notice, NoticeTone, Toast, show_toast,
+};
 use schimmer::theme::Appearance;
 use tokio::runtime::Handle;
 
@@ -29,7 +31,7 @@ use super::side::Due;
 use super::{CLOCK, GlutWindow, Next, PageKind, Stage};
 use crate::changes::Of;
 use crate::commands::{self, Known, Names, Skills, THEMES};
-use crate::live::{Hold, Live, Waiting};
+use crate::live::{Hold, Live, Stopped, Waiting};
 use crate::look::{self, Look};
 use crate::menus::{self, SHEET_KEYS};
 use crate::overview::Tab;
@@ -262,6 +264,12 @@ impl GlutWindow {
         if live.awaits_output() {
             live.talk.say(t().own_still_runs, Tone::Quiet);
         }
+        // It would end before the model's first call: the words stay the owner's.
+        if !live.busy() && live.budget_stops() {
+            self.take_in(pictures);
+            self.give_back(words, cx);
+            return false;
+        }
         if live.busy() {
             // A turn takes it in — words alone; Glut's own work (a summary, another model) has no ear for it.
             if how == How::After || !pictures.is_empty() || !live.interject(&words) {
@@ -282,6 +290,7 @@ impl GlutWindow {
             && !live.busy()
             && live.hold == Hold::Free
             && !live.waiting.is_empty()
+            && !live.waits_for_budget()
         {
             let next = live.waiting.remove(0);
             let picks = commands::picks_model(&next.words);
@@ -315,6 +324,45 @@ impl GlutWindow {
         }
         self.go_on(cx);
         cx.notify();
+    }
+
+    /// The turn Glut ended before the model was done goes on, by the owner's word; at a spent budget it says so.
+    pub(super) fn go_on_stopped(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(live) = self.live() else { return };
+        if live.stopped().is_none() || live.budget_stops() {
+            return;
+        }
+        self.deliver(session::GO_ON.to_owned(), Vec::new(), How::Now, cx);
+        self.history.place.go_to_end();
+    }
+
+    /// Over the field, where Glut ended a turn before the model was done: what the owner may do about it.
+    pub(super) fn stopped_over(&self, live: &Live, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let texts = t();
+        let notice = |says| Notice::new("stopped", NoticeTone::Info, says);
+        let notice = match live.stopped()? {
+            Stopped::GoesOn => notice(texts.stopped_says).action(
+                texts.go_on,
+                cx.listener(|view, _, _, cx| view.go_on_stopped(cx)),
+            ),
+            Stopped::Spent => notice(texts.stopped_spent).action(
+                texts.stopped_raise,
+                cx.listener(|view, _, _, cx| view.write("/budget ".to_owned(), cx)),
+            ),
+        };
+        let over = div().debug_selector(|| "stopped".into()).child(notice);
+        Some(over.into_any_element())
+    }
+
+    /// Whether a turn may begin that costs something.
+    ///
+    /// # Errors
+    ///
+    /// That the session's budget is spent.
+    fn may_spend(&mut self) -> Result<(), String> {
+        let spent = self.live().and_then(|live| live.budget_spent());
+        spent.map_or(Ok(()), Err)
     }
 
     /// A turn on `prompt` and its `pictures`, an `/init`'s about `guide`.
@@ -438,6 +486,8 @@ impl GlutWindow {
             "skill" => self.skill_command(rest, cx),
             "secrets" => self.secrets(rest),
             "export" => self.export(rest, cx),
+            "copy" => self.copy_answer(rest, cx),
+            "budget" => self.budget(rest, cx),
             "theme" => self.theme(rest, cx),
             "language" => self.language(rest, cx),
             "thinking" => self.think(rest),
@@ -907,6 +957,7 @@ impl GlutWindow {
 
     /// `/init`: where the folder's guide is a `CLAUDE.md` the owner is asked first.
     fn init(&mut self, rest: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        self.may_spend()?;
         let Some(live) = self.live() else {
             return Ok(());
         };
@@ -949,6 +1000,7 @@ impl GlutWindow {
             };
             return Err(tr!(no_skill, name = name, known = known).to_string());
         }
+        self.may_spend()?;
         let pictures = std::mem::take(&mut self.pictures);
         self.begin_turn(said::skill_prompt(name, words), pictures, None, cx);
         Ok(())
@@ -993,6 +1045,46 @@ impl GlutWindow {
             said::export_to_file(&live.kept, &live.parts, &asked, masking)?
         };
         self.say(text::clean(&said), Tone::Fine);
+        Ok(())
+    }
+
+    /// `/copy`, `/copy code`: the model's last answer onto the clipboard as it wrote it, or its last code block alone.
+    fn copy_answer(&mut self, rest: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(live) = self.live() else {
+            return Ok(());
+        };
+        let answer = live.talk.last_answer();
+        let copied = match (rest, answer) {
+            ("" | "code", None) => Err(tr!(copy_no_answer)),
+            ("", Some(answer)) => Ok(answer.to_owned()),
+            ("code", Some(answer)) => {
+                glut_app::markdown::last_code_block(answer).ok_or(tr!(copy_no_code))
+            }
+            _ => return Err(tr!(copy_usage).to_owned()),
+        };
+        match copied {
+            Ok(words) => {
+                let count = words.chars().count();
+                cx.write_to_clipboard(ClipboardItem::new_string(words));
+                self.say(glut_app::texts::t().copied.of(count as u64), Tone::Fine);
+            }
+            Err(nothing) => self.say(nothing, Tone::Quiet),
+        }
+        Ok(())
+    }
+
+    /// `/budget`: what this session may spend and has, `/budget <usd|tokens>|off` sets or removes the limit.
+    fn budget(&mut self, rest: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(live) = self.live() else {
+            return Ok(());
+        };
+        let (said, changed) = live.limit(rest)?;
+        // A turn's end writes it down: until then the session's file would hold neither the turn nor that it lacks it.
+        let now = changed && !live.busy();
+        self.say(said, if changed { Tone::Fine } else { Tone::Quiet });
+        if now {
+            self.save(cx);
+        }
         Ok(())
     }
 

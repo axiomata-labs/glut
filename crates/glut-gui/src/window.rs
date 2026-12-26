@@ -43,6 +43,8 @@ mod house;
 mod house_tests;
 mod keys;
 #[cfg(test)]
+mod limit_tests;
+#[cfg(test)]
 mod loop_tests;
 mod loops;
 mod overview;
@@ -100,6 +102,7 @@ use glut::permissions::Mode;
 use glut::permissions::settings::Trust;
 use glut_app::ask::Settle;
 use glut_app::branch::Branch;
+use glut_app::budget::Budget;
 use glut_app::held::{By, Held, Taken};
 use glut_app::host::{Host, Launch, Screen};
 use glut_app::meter::{self, Near};
@@ -2027,11 +2030,13 @@ impl GlutWindow {
             .filter(|_| config.compaction.auto)
             .map(|window| glut::compact_from(window, config.max_output_tokens));
         // A subscription's use is the plan's (PV4): its name where money would stand.
-        let spend = match (live.kept.cost, live.engine.plan) {
-            (Some(dollars), _) => Some(Spend::Cost(pill::cost(dollars))),
-            (None, Some(plan)) => Some(Spend::Plan(tr!(plan_footer, name = plan.name))),
-            (None, None) => None,
-        };
+        let plan = live.engine.plan;
+        let spend = Spend::of(
+            live.kept.cost,
+            plan.map(|plan| tr!(plan_footer, name = plan.name)),
+            live.limit_shown(),
+            matches!(live.kept.budget, Some(Budget::Usd(_))),
+        );
         let branch = self.branch.name(&live.folder).map(text::clean);
         Some(Pill {
             mode,
@@ -2258,6 +2263,7 @@ impl GlutWindow {
             self.subagents_over(live, cx)
                 .filter(|_| !(asks && self.low)),
             held,
+            self.stopped_over(live, cx),
             self.undo_over(live, cx).filter(|_| !(asks && self.low)),
             self.stood_over(live, cx),
             self.out_over(live, cx),
@@ -2784,6 +2790,9 @@ impl GlutWindow {
             }
             Spend::Plan(plan) => {
                 opens_usage(pill_part("pill-cost", None, texts.pill_plan), &p, cx).child(plan)
+            }
+            Spend::Limit(limit) => {
+                opens_usage(pill_part("pill-cost", None, texts.pill_limit), &p, cx).child(limit)
             }
         });
         let ink = p.ink;

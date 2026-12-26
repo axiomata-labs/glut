@@ -150,6 +150,7 @@ impl Live {
         self.kept.marks.truncate(mark);
         self.kept.todos.clear();
         self.offered_plans.clear();
+        self.limits_gone();
         self.ahead = None;
         self.offer.clear();
         self.context_used = 0;

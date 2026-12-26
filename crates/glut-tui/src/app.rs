@@ -23,7 +23,6 @@ use crate::mail::{Delivered, Files, Mail, Stands, Step, Why};
 use crate::picker::{Item, Pick, Picker};
 use crate::prefs::{self, Prefs};
 use crate::select::{self, Copied, Point, Selection};
-pub(crate) use crate::session::reason;
 use crate::session::{self, Engine, Parts, Report};
 use crate::shell::owners_command;
 use crate::store::Session;
@@ -188,9 +187,6 @@ pub struct SwitchAfter {
     /// What the footer names until then.
     pub shown: String,
 }
-
-/// The owner's ⏎ after a turn stopped at the step limit (T73b): its words to the model.
-const GO_ON: &str = "Go on where you stopped.";
 
 /// What a cut-off turn going on works on, as a side question tells it to the model (T57).
 const RESUMED_TURN: &str = "(a turn that was cut off, going on where it stopped)";
@@ -1690,48 +1686,21 @@ impl App {
     /// `/budget` (limit for this session): alone the limit and what of it is spent, `<usd|tokens>` sets one, `off`
     /// removes it.
     fn budget_command(&mut self, rest: &str) {
-        let priced = self.budget_priced();
-        let spent = self.budget_spent_now();
-        match glut_app::budget::parse(rest, priced) {
-            Ok(glut_app::budget::Action::Show) => {
-                let said = match self.session.budget {
-                    None => tr!(budget_none).to_string(),
-                    Some(limit) => match glut_app::budget::now(limit, spent, priced) {
-                        Some((used, limit)) => {
-                            tr!(budget_now, used = used, limit = limit).to_string()
-                        }
-                        None => tr!(budget_uncounted_limit, limit = limit.shown()).to_string(),
-                    },
-                };
-                self.tell(said);
-            }
-            Ok(glut_app::budget::Action::Set(limit)) => {
-                self.session.budget = Some(limit);
+        let (spent, priced, busy) = (
+            self.budget_spent_now(),
+            self.budget_priced(),
+            self.working(),
+        );
+        match glut_app::budget::answer(&mut self.session.budget, rest, spent, priced, busy) {
+            Ok((said, false)) => self.tell(said),
+            Ok((said, true)) => {
                 self.rest_in_budget();
-                if !self.working() {
+                if !busy {
                     self.keep();
-                }
-                let mut said = tr!(budget_set, limit = limit.shown()).to_string();
-                if self.working() {
-                    said.push_str(&format!(" ({})", tr!(budget_next_message)));
                 }
                 self.say(said);
             }
-            Ok(glut_app::budget::Action::Off) => {
-                self.session.budget = None;
-                if !self.working() {
-                    self.keep();
-                }
-                self.say(tr!(budget_removed).to_string());
-            }
-            Err(glut_app::budget::Bad::Usage) => {
-                self.transcript
-                    .note(tr!(budget_bad).to_string(), Tone::Fault);
-            }
-            Err(glut_app::budget::Bad::NoMoney) => {
-                self.transcript
-                    .note(tr!(budget_no_money).to_string(), Tone::Fault);
-            }
+            Err(why) => self.transcript.note(why, Tone::Fault),
         }
     }
 
@@ -2620,43 +2589,20 @@ impl App {
                 // Ended by Glut at its limit or for a model repeating itself (T88): the owner's ⏎ is the word to go
                 // on. Never after the refusal ledger's end — those calls were the owner's or the sandbox's no.
                 let repeated = std::mem::take(&mut self.repeat_ended);
-                let spent = self.budget_spent_now();
-                let priced = self.budget_priced();
-                let turn_budget = self.turn_budget;
-                let budget_hit = outcome.reason == FinishReason::Budget
-                    && (self.budget_reached()
-                        || turn_budget
-                            .is_some_and(|limit| glut_app::budget::reached(limit, spent, priced)));
-                self.go_on = outcome.reason == FinishReason::MaxTurns
-                    || outcome.reason == FinishReason::Refused && repeated
-                    || budget_hit;
-                match outcome.reason {
-                    FinishReason::Answered => {}
-                    FinishReason::Cancelled => self.transcript.note(tr!(stopped), Tone::Quiet),
-                    FinishReason::MaxTurns => {
-                        self.transcript
-                            .note(tr!(steps_reached, n = self.steps_now()), Tone::Heed);
-                    }
-                    FinishReason::Refused if repeated => self.transcript.note(
-                        tr!(turn_ended_go_on, reason = reason(FinishReason::Refused)),
-                        Tone::Fault,
-                    ),
-                    FinishReason::Budget if budget_hit && self.budget_reached() => {
-                        let limit = self
-                            .session
-                            .budget
-                            .map_or_else(String::new, |limit| limit.shown());
-                        self.transcript
-                            .note(tr!(budget_spent, limit = limit), Tone::Heed);
-                    }
-                    FinishReason::Budget if budget_hit => {
-                        let limit = turn_budget.map_or_else(String::new, |limit| limit.shown());
-                        self.transcript
-                            .note(tr!(budget_stopped_old, limit = limit), Tone::Heed);
-                    }
-                    other => self
-                        .transcript
-                        .note(tr!(turn_ended, reason = reason(other)), Tone::Fault),
+                let (spent, priced) = (self.budget_spent_now(), self.budget_priced());
+                let reached = |limit: &glut_app::budget::Budget| {
+                    glut_app::budget::reached(*limit, spent, priced)
+                };
+                let ended = session::turn_end(
+                    outcome.reason,
+                    repeated,
+                    self.steps_now(),
+                    self.session.budget.filter(reached),
+                    self.turn_budget.filter(reached),
+                );
+                self.go_on = ended.as_ref().is_some_and(|ended| ended.goes_on);
+                if let Some(ended) = ended {
+                    self.transcript.note(ended.said, ended.tone);
                 }
                 let answered = outcome.reason == FinishReason::Answered;
                 // What follows the turn goes on the new engine where one is being built (T73b).
@@ -3562,7 +3508,7 @@ impl App {
             KeyCode::Enter if self.go_on && self.input.is_empty() && !self.working() => {
                 if !self.budget_stops() {
                     self.go_on = false;
-                    self.send(GO_ON.to_owned());
+                    self.send(session::GO_ON.to_owned());
                 }
             }
             KeyCode::Enter => {
@@ -5685,6 +5631,8 @@ impl App {
         self.beside = self.beside.take().map(|beside| beside.rewound(kept));
         let (message, images) = rewind::written_at(&self.conversation, at);
         self.conversation.truncate(at);
+        // What the turn stopped at is gone with it.
+        self.go_on = false;
         self.session.marks.truncate(mark);
         self.session.conversation.clone_from(&self.conversation);
         self.transcript = Transcript {

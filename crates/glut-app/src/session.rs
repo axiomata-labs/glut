@@ -22,7 +22,9 @@ use glut::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::budget::Budget;
 use crate::host::{EngineChoice, Host, Instructions, Launch, Search, Servers, Signal, State, Turn};
+use crate::text::Tone;
 
 /// What the session reports to the screen.
 pub enum Report {
@@ -1921,6 +1923,65 @@ pub enum Step {
     },
 }
 
+/// What the owner's ⏎ in the empty field sends where Glut ended a turn before the model was done ([`TurnEnd::goes_on`]).
+pub const GO_ON: &str = "Go on where you stopped.";
+
+/// How a turn ended that came to no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub said: String,
+    pub tone: Tone,
+    /// Glut ended it at a limit, or for a model that repeated itself: ⏎ in the empty field goes on where it stopped.
+    /// Never after the refusals' end: those calls were the owner's no, or the sandbox's.
+    pub goes_on: bool,
+}
+
+/// What is said of a turn that ended for `why`; `None` where it was answered. `repeated`: the model sent the same calls
+/// again and again ([`glut::planning::REPEATED_END`]). `steps`: the most a turn takes. `spent`: the session's budget,
+/// where it is spent, and `began`: the one the turn began with, where that is.
+pub fn turn_end(
+    why: FinishReason,
+    repeated: bool,
+    steps: u32,
+    spent: Option<Budget>,
+    began: Option<Budget>,
+) -> Option<TurnEnd> {
+    let goes_on = |said: String, tone| TurnEnd {
+        said,
+        tone,
+        goes_on: true,
+    };
+    Some(match (why, spent, began) {
+        (FinishReason::Answered, ..) => return None,
+        (FinishReason::Cancelled, ..) => TurnEnd {
+            said: tr!(stopped).to_owned(),
+            tone: Tone::Quiet,
+            goes_on: false,
+        },
+        (FinishReason::MaxTurns, ..) => {
+            goes_on(tr!(steps_reached, n = steps).to_string(), Tone::Heed)
+        }
+        (FinishReason::Refused, ..) if repeated => goes_on(
+            tr!(turn_ended_go_on, reason = reason(why)).to_string(),
+            Tone::Fault,
+        ),
+        (FinishReason::Budget, Some(limit), _) => goes_on(
+            tr!(budget_spent, limit = limit.shown()).to_string(),
+            Tone::Heed,
+        ),
+        // The owner raised it meanwhile, or took it away.
+        (FinishReason::Budget, None, Some(limit)) => goes_on(
+            tr!(budget_stopped_old, limit = limit.shown()).to_string(),
+            Tone::Heed,
+        ),
+        (why, ..) => TurnEnd {
+            said: tr!(turn_ended, reason = reason(why)).to_string(),
+            tone: Tone::Fault,
+            goes_on: false,
+        },
+    })
+}
+
 /// A finish reason in words.
 pub fn reason(reason: FinishReason) -> &'static str {
     match reason {
@@ -1937,6 +1998,33 @@ pub fn reason(reason: FinishReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_glut_ended_at_a_limit_goes_on_and_one_the_owner_or_a_refusal_ended_does_not() {
+        let how = |why, repeated, spent, began| turn_end(why, repeated, 60, spent, began);
+        assert_eq!(how(FinishReason::Answered, false, None, None), None);
+        for (why, repeated) in [
+            (FinishReason::Cancelled, false),
+            (FinishReason::Refused, false),
+            (FinishReason::Failed, false),
+            (FinishReason::Timeout, false),
+            // A run's own budget, which is no session's limit.
+            (FinishReason::Budget, false),
+        ] {
+            let ended = how(why, repeated, None, None).expect("it says why");
+            assert!(!ended.goes_on, "{why:?}: {}", ended.said);
+        }
+        let (two, five) = (Some(Budget::Usd(2.0)), Some(Budget::Usd(5.0)));
+        for (why, repeated, spent, began, says) in [
+            (FinishReason::MaxTurns, false, None, None, "60"),
+            (FinishReason::Refused, true, None, None, "⏎"),
+            (FinishReason::Budget, false, five, two, "$5"),
+            (FinishReason::Budget, false, None, two, "$2"),
+        ] {
+            let ended = how(why, repeated, spent, began).expect("it says why");
+            assert!(ended.goes_on && ended.said.contains(says), "{}", ended.said);
+        }
+    }
 
     #[test]
     fn a_session_that_ends_is_not_held_by_the_judge_of_its_own_gate() {

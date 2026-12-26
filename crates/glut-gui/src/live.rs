@@ -3,6 +3,7 @@
 //! and the terminal keep theirs (`crates/glut-tui/src/acp/mod.rs`, `app.rs`).
 
 pub mod aside;
+mod limits;
 mod onward;
 mod rewind;
 pub mod round;
@@ -10,6 +11,8 @@ pub mod seat;
 mod subagents;
 
 use aside::Aside;
+use limits::Limits;
+pub use limits::Stopped;
 use rewind::Following;
 pub use rewind::{Again, Back, Undo};
 use seat::Seat;
@@ -230,7 +233,7 @@ pub struct Live {
     sub_prices: SubPrices,
     /// How many times the session was handed to be kept, and the latest of them written: an older one coming later
     /// is not written over a newer.
-    saves: u64,
+    pub(crate) saves: u64,
     written: Arc<Mutex<u64>>,
     /// A message was sent since the session was last handed to be kept. One only read is not written again: its file
     /// says when it was last worked in.
@@ -282,6 +285,8 @@ pub struct Live {
     aside: Option<Aside>,
     /// What the turn under way works on: the message, and the pictures with it.
     works_on: Option<(String, Vec<Image>)>,
+    /// The limits Glut ends a turn at.
+    limits: Limits,
     /// The tools the last turn's calls offered: with them a side question finds its head in the provider's cache.
     tools_offered: Option<Vec<glut::ToolSpec>>,
 }
@@ -448,6 +453,7 @@ impl Live {
             seat: Seat::new(),
             aside: None,
             works_on: None,
+            limits: Limits::default(),
             tools_offered: None,
         };
         live.beside = live.subagents_of(subagents);
@@ -732,7 +738,8 @@ impl Live {
             .map(|limit| tr!(budget_spent, limit = limit.shown()).to_string())
     }
 
-    fn budget_stops(&mut self) -> bool {
+    /// Whether the session's budget is spent, said where it is: what was to be paid for is not done then.
+    pub fn budget_stops(&mut self) -> bool {
         let said = self.budget_spent();
         let stops = said.is_some();
         if let Some(said) = said {
@@ -858,6 +865,7 @@ impl Live {
                 match result {
                     Ok((path, usage)) => {
                         self.spent(usage);
+                        self.limits_gone();
                         let path = session::shown_folder(&path);
                         self.talk.say(tr!(handoff_written, path = path), Tone::Fine);
                         true
@@ -1162,6 +1170,7 @@ impl Live {
         let (message, said, moved) = session::read_handoff(&self.parts)?;
         self.kept.conversation.push(message);
         self.unkept = true;
+        self.limits_gone();
         let path = session::shown_folder(&moved);
         self.talk.say(
             format!(
@@ -1351,6 +1360,7 @@ impl Live {
     /// A step of the turn: what it cost, its task list, its first snapshot, a compaction — and what it shows.
     fn event(&mut self, event: &Event) {
         self.count(event);
+        self.limits_heard(event);
         self.follow_writes(event);
         self.meter.take(event, self.engine.prices);
         self.watch.take(event);
@@ -1475,18 +1485,12 @@ impl Live {
         if let Some(warm) = &outcome.warm {
             self.tools_offered = Some(warm.tools.clone());
         }
-        match outcome.reason {
-            FinishReason::Answered => {
-                if let Some(guide) = guide
-                    && let Err(reason) = guide_looked_at(&self.parts.home, &guide)
-                {
-                    self.talk.note(text::clean(&reason));
-                }
-            }
-            FinishReason::Cancelled => self.talk.note(tr!(stopped)),
-            other => self
-                .talk
-                .note(tr!(turn_ended, reason = session::reason(other))),
+        self.limits_ended(outcome);
+        if answered
+            && let Some(guide) = guide
+            && let Err(reason) = guide_looked_at(&self.parts.home, &guide)
+        {
+            self.talk.note(text::clean(&reason));
         }
     }
 
@@ -1578,6 +1582,7 @@ impl Live {
     /// The turn that begins now, on `prompt`: the conversation waits for it from here on.
     fn turn(&mut self, prompt: String, images: Vec<Image>) -> Turn {
         self.offer.clear();
+        self.limits_begin();
         self.talk.begin();
         let before = Before {
             session: self.kept.id.clone(),

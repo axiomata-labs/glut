@@ -268,6 +268,15 @@ fn pose(
                 Vec::new(),
             );
         }
+        "stopped" | "spent" => {
+            talk(&mut live, "working");
+            let spent = page == "spent";
+            // The sample's model has no price: its budget counts tokens.
+            let most = if spent { 100_000 } else { 1_000_000 };
+            live.kept.budget = Some(glut_app::budget::Budget::Tokens(most));
+            live.kept.used_tokens = Some(100_000);
+            live.pose_stopped(spent);
+        }
         "suggested" => {
             talk(&mut live, "conversation");
             let reply = "Yes, use the pause the server suggests, and cap it at 30 seconds.";

@@ -132,6 +132,52 @@ pub fn money(value: f64) -> String {
     glut::lang::usd(rounded, places)
 }
 
+/// `/budget` with `rest` after it, on a session whose limit is `limit`: Glut's answer, and whether the limit is another
+/// one now. `busy`: a turn runs, which ends at the limit it began with.
+///
+/// # Errors
+///
+/// Why the words are no limit here.
+pub fn answer(
+    limit: &mut Option<Budget>,
+    rest: &str,
+    spent: Spent,
+    priced: bool,
+    busy: bool,
+) -> Result<(String, bool), String> {
+    let asked = parse(rest, priced).map_err(|bad| {
+        let said = match bad {
+            Bad::Usage => tr!(budget_bad),
+            Bad::NoMoney => tr!(budget_no_money),
+        };
+        said.to_string()
+    })?;
+    Ok(match asked {
+        Action::Show => {
+            let said = match *limit {
+                None => tr!(budget_none).to_string(),
+                Some(limit) => match now(limit, spent, priced) {
+                    Some((used, limit)) => tr!(budget_now, used = used, limit = limit).to_string(),
+                    None => tr!(budget_uncounted_limit, limit = limit.shown()).to_string(),
+                },
+            };
+            (said, false)
+        }
+        Action::Set(set) => {
+            *limit = Some(set);
+            let mut said = tr!(budget_set, limit = set.shown()).to_string();
+            if busy {
+                said.push_str(&format!(" ({})", tr!(budget_next_message)));
+            }
+            (said, true)
+        }
+        Action::Off => {
+            *limit = None;
+            (tr!(budget_removed).to_string(), true)
+        }
+    })
+}
+
 /// Whether the session's `limit` is reached by `spent`. Money counts only where the model's prices are known.
 pub fn reached(limit: Budget, spent: Spent, priced: bool) -> bool {
     match limit {

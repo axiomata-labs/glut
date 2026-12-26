@@ -1158,6 +1158,14 @@ impl Sheet<'_> {
         if let Some(budget) = &window.budget {
             facts = facts.fact(texts.usage_budget, fact(budget.clone()));
         }
+        if let Some(limit) = self.live.kept.budget {
+            // Money counts only where the model's prices are known.
+            let said = self
+                .live
+                .limit_shown()
+                .unwrap_or_else(|| tr!(budget_uncounted, max = limit.shown()).to_string());
+            facts = facts.fact(texts.usage_limit, fact(said));
+        }
         // The cost is the whole session's, for its file keeps it; the tokens are not kept.
         let since = (!self.live.kept.conversation.is_empty())
             .then(|| self.quiet("usage-since", texts.usage_since));

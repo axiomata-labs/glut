@@ -205,6 +205,7 @@ glut::catalog! {
         pill_cache_cold: &'static str,
         pill_rate: &'static str,
         pill_plan: &'static str,
+        pill_limit: &'static str,
         pill_keychain: &'static str,
         /// The question card's keys: `{keys}` the digits of its scopes ("1" or "1–3").
         ask_keys_scopes: &'static str,
@@ -435,6 +436,11 @@ glut::catalog! {
         queue_held_short: &'static str,
         queue_held_pick: &'static str,
         queue_go: &'static str,
+        /// Over the field, where Glut ended a turn before the model was done; beside it stands `go_on`.
+        stopped_says: &'static str,
+        /// The same where the session's budget is spent, and the button that begins `/budget` in the field.
+        stopped_spent: &'static str,
+        stopped_raise: &'static str,
         /// More files than `@` finds: `{n}` how many it does.
         files_more: &'static str,
         /// The two cards of the typefaces: the interface, and what is read and written.
@@ -625,6 +631,8 @@ glut::catalog! {
         usage_no_price: &'static str,
         usage_effort: &'static str,
         usage_budget: &'static str,
+        /// The session's own limit (`/budget`), as `usage_budget` is each turn's.
+        usage_limit: &'static str,
         /// What Glut spared the model by keeping command output short.
         usage_spared: &'static str,
         usage_spared_here: &'static str,

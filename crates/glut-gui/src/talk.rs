@@ -968,10 +968,10 @@ impl Talk {
         }
     }
 
-    /// The last answer, for a screen reader once the turn ended.
+    /// The model's last answer that says anything, as it wrote it: for a screen reader once the turn ended, and to copy.
     pub fn last_answer(&self) -> Option<&str> {
         self.said.iter().rev().find_map(|said| match said {
-            Said::Answer { text, .. } if !text.is_empty() => Some(text.as_str()),
+            Said::Answer { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,
         })
     }
