@@ -487,7 +487,11 @@ fn glob_hits_protected(folder: &Path, word: &str) -> bool {
     else {
         return false;
     };
-    let entries = match std::fs::read_dir(folder.join(dir)) {
+    // Nobody said yes to looking there.
+    let Some(dir) = crate::paths::named_in(folder, dir) else {
+        return true;
+    };
+    let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         // Nothing there: the glob expands to no protected name.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,

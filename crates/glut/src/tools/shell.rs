@@ -690,13 +690,14 @@ impl Session {
                     .write_denied
                     .push(self.scratch.parent().unwrap_or(&self.scratch).to_path_buf());
                 policy.notes.extend(cwd_file.map(Path::to_path_buf));
-                let linux = cfg!(target_os = "linux");
+                // Linux and Windows are told each place, and only what is there can be one.
+                let by_place = cfg!(any(target_os = "linux", windows));
                 // macOS searches too: Seatbelt judges a rename by where it lands, so a folder made elsewhere and moved
                 // in whole brings a `.cargo` or a `.git` no rule saw — the check after the command moves it away.
-                let searched = linux || cfg!(target_os = "macos");
+                let searched = by_place || cfg!(target_os = "macos");
                 let found = if searched {
-                    // Linux binds only what is there: the note too, before the command writes it.
-                    if linux && let Some(file) = cwd_file {
+                    // The note too, before the command writes it.
+                    if by_place && let Some(file) = cwd_file {
                         std::fs::File::create(file)
                             .map_err(|err| format!("no note for the command's folder: {err}"))?;
                     }

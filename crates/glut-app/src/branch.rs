@@ -2,8 +2,9 @@
 //! running git — the folder's repository may be anyone's, and the footer is drawn many times a second.
 
 use glut::paths::Real as _;
+use glut::repository::git_folder;
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How often the branch is looked at again: a checkout in another terminal shows within this.
@@ -71,17 +72,7 @@ fn head_of(cwd: &Path) -> Option<String> {
 /// What `HEAD` names for the repository whose `.git` is `git`: a folder or — in a worktree or a submodule — a file
 /// pointing to one.
 fn head_in(git: &Path) -> Option<String> {
-    named(&read_small(&git_dir(git)?.join("HEAD"))?)
-}
-
-/// The git folder `git` is, or — a worktree's or a submodule's file — points to.
-fn git_dir(git: &Path) -> Option<PathBuf> {
-    if git.is_dir() {
-        return Some(git.to_path_buf());
-    }
-    let text = read_small(git)?;
-    let target = text.trim().strip_prefix("gitdir:")?.trim();
-    Some(git.parent()?.join(target))
+    named(&read_small(&git_folder(git)?.join("HEAD"))?)
 }
 
 /// A `HEAD` file's text as the footer shows it: `ref: refs/heads/main` is `main`, a commit id its first characters.

@@ -807,9 +807,8 @@ fn listed(repo: &Repo, dot_git: &Path) -> Result<Option<PathBuf>, String> {
         .map(|entry| entry.path())
         .find(|dir| {
             std::fs::read_to_string(dir.join("gitdir")).is_ok_and(|gitdir| {
-                Path::new(gitdir.trim())
-                    .real()
-                    .is_ok_and(|at| at == dot_git)
+                glut::paths::named_in(dir, gitdir.trim())
+                    .is_some_and(|at| at.real().is_ok_and(|at| at == dot_git))
             })
         })
         .and_then(|dir| dir.real().ok())

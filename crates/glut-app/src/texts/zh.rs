@@ -329,6 +329,7 @@ pub const TEXTS: Texts = Texts {
             "it changes the repository's own store",
             "会改动仓库的 .git 文件夹",
         ),
+        ("it reaches another machine", "会访问另一台计算机"),
         ("it overwrites or deletes files", "会覆盖或删除文件"),
         ("it deletes files", "会删除文件"),
         ("it writes over files", "会覆盖文件"),

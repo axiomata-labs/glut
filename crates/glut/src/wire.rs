@@ -123,18 +123,19 @@ mod system {
 #[cfg(windows)]
 mod system {
     use std::io;
-    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::io::{AsRawHandle as _, RawHandle};
     use std::path::Path;
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use std::time::Duration;
 
-    use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
     };
     use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
     use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
+    use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
 
     use crate::{oauth, own, win};
 
@@ -159,6 +160,15 @@ mod system {
     pub(super) enum Line {
         Server(NamedPipeServer),
         Client(NamedPipeClient),
+    }
+
+    impl Line {
+        fn as_raw_handle(&self) -> RawHandle {
+            match self {
+                Line::Server(line) => line.as_raw_handle(),
+                Line::Client(line) => line.as_raw_handle(),
+            }
+        }
     }
 
     fn end(name: &str, first: bool) -> io::Result<NamedPipeServer> {
@@ -231,9 +241,16 @@ mod system {
         }
     }
 
-    pub(super) async fn finish(mut line: Line) {
-        // The other end says no more: it reads, then it closes the pipe.
-        let _ = line.read(&mut [0]).await;
+    pub(super) async fn finish(line: Line) {
+        // The system answers once the other end has read it all, or is gone. On a thread of its own, which holds up no
+        // end of Glut's where the other one never reads.
+        let (send, read) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            // SAFETY: the pipe is open until the line is dropped, after the call.
+            unsafe { FlushFileBuffers(line.as_raw_handle()) };
+            let _ = send.send(line);
+        });
+        let _ = read.await;
     }
 
     impl AsyncRead for Line {
@@ -323,7 +340,17 @@ mod tests {
         };
         tokio::join!(serve, ask);
         drop(listener);
-        let gone = Line::to(&path).await.err().unwrap().kind();
+        // A program another test starts holds the listener too until it is under way.
+        let gone = async {
+            loop {
+                if let Err(gone) = Line::to(&path).await {
+                    return gone.kind();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(10), gone);
+        let gone = gone.await.unwrap();
         let over = [io::ErrorKind::ConnectionRefused, io::ErrorKind::NotFound];
         assert!(over.contains(&gone), "{gone:?}");
         std::fs::remove_dir_all(&dir).unwrap();

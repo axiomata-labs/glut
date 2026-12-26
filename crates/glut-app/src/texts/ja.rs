@@ -383,6 +383,10 @@ pub const TEXTS: Texts = Texts {
             "リポジトリの .git フォルダーを変更します",
         ),
         (
+            "it reaches another machine",
+            "別のコンピューターにアクセスします",
+        ),
+        (
             "it overwrites or deletes files",
             "ファイルを上書きまたは削除します",
         ),

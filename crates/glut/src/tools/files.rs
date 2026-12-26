@@ -63,6 +63,10 @@ pub(crate) const PROTECTED_DIRS: [&str; 13] = [
 /// `.envrc` runs when the owner next enters the folder (direnv).
 const PROTECTED_FILES: [&str; 3] = [".mcp.json", "opencode.json", ".envrc"];
 
+/// Why no path like `\\server\share` is opened: these are joined to a folder of the run's, which none of them lies in.
+const ANOTHER_MACHINE: &str =
+    "leads to another machine: the user can add a folder there with /folder add";
+
 /// Refuses a path whose folders include one of `dirs`, or whose name is one of `files` — folded as the disk folds
 /// them: macOS volumes do not tell `.git` from `.GIT`, nor `.vscode` from `.vſcode`.
 fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
@@ -80,6 +84,9 @@ fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
 /// Taken as it is, as the file is opened: trimmed here once more, ` x/a` would be judged as `x/a` and written as
 /// itself.
 fn real_path(root: &Root, path: &str) -> String {
+    if paths::is_remote(path) {
+        return path.to_owned();
+    }
     let full = paths::folder(root).join(path);
     let mut existing = full.as_path();
     while !existing.exists() {
@@ -115,6 +122,9 @@ fn real_path(root: &Root, path: &str) -> String {
 /// Refuses to change a file with more than one name: through a hard link, a change here is also a change to a file
 /// elsewhere — perhaps in a protected folder — that no rule was asked about.
 fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
+    if paths::is_remote(path) {
+        return Err(format!("{path} {ANOTHER_MACHINE}"));
+    }
     let full = paths::folder(root).join(path);
     let Some(meta) = std::fs::symlink_metadata(&full)
         .ok()
@@ -137,6 +147,9 @@ fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
 /// open a protected folder under another name.
 fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
     guard(path, dirs, files)?;
+    if paths::is_remote(path) {
+        return Err(format!("{path} {ANOTHER_MACHINE}"));
+    }
     let full = paths::folder(root).join(path);
     // The deepest part of the path that exists, resolved; what lies below it does not exist yet and cannot be a link.
     let mut existing = full.as_path();

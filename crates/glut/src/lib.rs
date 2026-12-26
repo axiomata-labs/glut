@@ -54,6 +54,7 @@ pub mod project;
 pub mod prompt;
 pub mod providers;
 mod refusals;
+pub mod repository;
 pub mod responses;
 pub mod results;
 pub mod run;

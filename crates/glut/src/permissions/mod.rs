@@ -28,7 +28,7 @@ use command::{Analysis, analyze, names_protected};
 
 use crate::folders::Folders;
 use crate::keychain::Keychain;
-use crate::paths::Real as _;
+use crate::paths::{self, Real as _};
 use crate::snapshot::Cover;
 
 /// What a tool call would touch, as the tool itself says.
@@ -1908,7 +1908,10 @@ impl Gate {
         let beside = self.beside();
         let paths: Vec<_> = paths
             .iter()
-            .map(|path| beside.full_path(path).unwrap_or_else(|| top.join(path)))
+            .filter_map(|path| {
+                let beside = beside.full_path(path);
+                beside.or_else(|| paths::named_in(&top, path))
+            })
             .collect();
         tokio::task::spawn_blocking(move || loss::first_edited(&paths, cover))
             .await
@@ -2939,6 +2942,16 @@ impl Gate {
             return asked("it changes the repository's own store");
         }
         let weights = || weighed.iter().filter_map(|(_, weight)| *weight);
+        let takes = !seen.over.is_empty() || weights().next().is_some();
+        // To see what it would take there, Glut would have to go there itself, before anybody said yes.
+        let words = seen
+            .commands
+            .iter()
+            .flatten()
+            .map(|word| word.text.as_str());
+        if takes && words.chain([command]).any(paths::may_name_a_machine) {
+            return asked("it reaches another machine");
+        }
         let loses = weights()
             .find(|weight| matches!(weight, loss::Weight::Loses(_)))
             .or_else(|| weights().find(|weight| matches!(weight, loss::Weight::Takes(_))))

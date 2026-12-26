@@ -320,17 +320,7 @@ fn read_index(memory: &Path) -> Option<String> {
 /// The branch the repository at `root` is on, read from its `HEAD` — never by running git, whose configuration the
 /// repository writes. A worktree's `.git` is a file naming its folder.
 fn branch(root: &Path) -> Option<String> {
-    let dot_git = root.join(".git");
-    let meta = dot_git.symlink_metadata().ok()?;
-    let git_dir = if meta.is_dir() {
-        dot_git
-    } else if meta.is_file() {
-        let named = read_small(&dot_git)?;
-        let named = named.trim().strip_prefix("gitdir:")?.trim();
-        root.join(named)
-    } else {
-        return None;
-    };
+    let git_dir = crate::repository::git_folder(&root.join(".git"))?;
     let head = read_small(&git_dir.join("HEAD"))?;
     let head = head.trim();
     Some(match head.strip_prefix("ref: refs/heads/") {

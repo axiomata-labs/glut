@@ -821,6 +821,7 @@ pub(super) fn is_env(name: &str) -> bool {
 fn linked_env(top: &Path, path: &Path, found: &mut Found) {
     let link = Link::at(path, true).filter(|link| {
         !link.there
+            || link.leads_elsewhere()
             || std::fs::metadata(&link.real).is_ok_and(|meta| {
                 let program = crate::own::is_program(&link.real, &meta);
                 meta.is_file() && (link.real.starts_with(top) || !program)
@@ -1086,7 +1087,7 @@ const GIT_PARTS: [&str; 3] = ["objects", "refs", "commondir"];
 
 /// Whether git takes `dir` for a repository though it is not named `.git`: standing in it, `git status` — the owner's
 /// own, or their prompt's — runs what its `config` names (measured with git 2.98, 2026-12-23).
-fn is_git_folder(dir: &Path) -> bool {
+pub(crate) fn is_git_folder(dir: &Path) -> bool {
     // A link that leads nowhere yet counts: what it names may come later, past every look at this folder.
     let there = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
     std::fs::symlink_metadata(dir.join("HEAD")).is_ok_and(|head| !head.is_dir())

@@ -60,12 +60,7 @@ impl Tracked {
             std::fs::symlink_metadata(&git).ok()?;
             Some((top, git))
         })?;
-        let git = if git.is_dir() {
-            git
-        } else {
-            let named = String::from_utf8(plain(&git).ok()?.1).ok()?;
-            top.join(named.trim_end().strip_prefix("gitdir: ")?)
-        };
+        let git = crate::repository::git_folder(&git)?;
         let index = git.join("index");
         let (meta, bytes) = match plain(&index) {
             Ok(read) => read,
@@ -128,17 +123,8 @@ pub fn branch_is_held(folder: &Path, name: &str) -> bool {
             .map(|top| top.join(".git"))
             .find(|git| std::fs::symlink_metadata(git).is_ok())?;
         // A worktree's folder names the repository's own, where the branches lie.
-        let own = if git.is_dir() {
-            git
-        } else {
-            let named = read(&git)?;
-            git.parent()?
-                .join(named.trim_end().strip_prefix("gitdir: ")?)
-        };
-        let common = match read(&own.join("commondir")) {
-            Some(named) => own.join(named.trim_end()),
-            None => own.clone(),
-        };
+        let own = crate::repository::git_folder(&git)?;
+        let common = crate::repository::common_folder(&own)?;
         if name
             .split('/')
             .any(|part| part.is_empty() || part.starts_with('.'))

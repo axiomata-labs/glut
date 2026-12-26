@@ -405,6 +405,7 @@ pub const TEXTS: Texts = Texts {
             "it changes the repository's own store",
             "mexe na pasta .git do repositório",
         ),
+        ("it reaches another machine", "acessa outro computador"),
         (
             "it overwrites or deletes files",
             "sobrescreve ou apaga arquivos",

@@ -418,6 +418,7 @@ pub const TEXTS: Texts = Texts {
             "it changes the repository's own store",
             "touche au dossier .git du dépôt",
         ),
+        ("it reaches another machine", "accède à une autre machine"),
         (
             "it overwrites or deletes files",
             "écrase ou supprime des fichiers",

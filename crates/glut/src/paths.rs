@@ -77,6 +77,72 @@ pub fn leads_away(path: &str) -> bool {
     path.starts_with('~') || is_full(path)
 }
 
+/// Whether `path`, as a person, a model or a file wrote it, leads to another machine (`\\server\share`) or to a device:
+/// on Windows alone, where even to look whether something lies there signs the user in at whoever the path names. So a
+/// path Glut did not make itself is asked this before anything touches it.
+pub fn is_remote(path: &str) -> bool {
+    cfg!(windows) && machine(&slashed(path)).is_some()
+}
+
+/// Whether `path` [`is_remote`] and `here`, a folder the owner opened, does not lie on that same machine.
+pub fn is_elsewhere(path: &str, here: &Path) -> bool {
+    let named = machine(&slashed(path)).filter(|_| cfg!(windows));
+    named.is_some_and(|named| {
+        [".", "?"].contains(&named.as_str()) || machine(&text(here)) != Some(named)
+    })
+}
+
+/// The path a file in the folder `at` names with `named`, read as git reads its own; `None` where that
+/// [`is_elsewhere`].
+pub fn named_in(at: &Path, named: &str) -> Option<PathBuf> {
+    (!is_elsewhere(named, at)).then(|| at.join(named))
+}
+
+/// Whether a word of the command `text` may lead to another machine ([`is_remote`]): `\\server\share`, `-Path://server/a`,
+/// but no address of the web.
+pub(crate) fn may_name_a_machine(text: &str) -> bool {
+    cfg!(windows) && names_a_machine(&slashed(text), text)
+}
+
+/// [`may_name_a_machine`] for a text and the same with `/` for each `\`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn names_a_machine(slashed: &str, text: &str) -> bool {
+    slashed.match_indices("//").any(|(at, _)| {
+        let mut before = text[..at].chars().rev();
+        let begins = match before.next() {
+            None => true,
+            // `https://a` and `C:\\a` are none, `-Path:\\server` is one.
+            Some(':') => {
+                let lone_drive = before.next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && !before.next().is_some_and(char::is_alphanumeric);
+                text[at..].starts_with('\\') && !lone_drive
+            }
+            Some(c) => !c.is_alphanumeric() && !"/\\._-~)]}".contains(c),
+        };
+        let after = text[at + 2..].chars().next();
+        begins && after.is_some_and(|c| !c.is_whitespace())
+    }) || slashed.contains("/??/")
+}
+
+/// The machine a path (`/` between its parts) names, in small letters; `None` for one on this machine's drives. What
+/// Windows takes as it stands (`//?/`) is a drive, a share or some device of the system's.
+fn machine(path: &str) -> Option<String> {
+    let path = path.trim_start();
+    let as_it_stands = path
+        .strip_prefix("//?/")
+        .or_else(|| path.strip_prefix("/??/"));
+    let named = match as_it_stands {
+        Some(rest) if has_drive(rest) => return None,
+        Some(rest) => match rest.split_at_checked(4) {
+            Some((unc, named)) if unc.eq_ignore_ascii_case("UNC/") => named,
+            _ => "?",
+        },
+        None => path.strip_prefix("//")?,
+    };
+    let named = named.trim_start_matches('/');
+    Some(named.split('/').next()?.to_ascii_lowercase())
+}
+
 /// The folder and the name `path` (`/` between its parts) ends in: `.` for a name alone, `/` or `C:/` for one at the
 /// top.
 pub(crate) fn split_name(path: &str) -> (&str, &str) {
@@ -189,6 +255,63 @@ mod tests {
             (r"C:\a", None),
         ] {
             assert_eq!(without_prefix(path), short, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_path_to_another_machine_is_known_by_its_text() {
+        for (path, named) in [
+            ("//Server/share/a", Some("server")),
+            ("  //server", Some("server")),
+            ("///server/share", Some("server")),
+            ("//./pipe/x", Some(".")),
+            ("//?/UNC/Server/share", Some("server")),
+            ("/??/unc/server/share", Some("server")),
+            ("//?/GLOBALROOT/Device/Mup/server", Some("?")),
+            ("//?/C:/a", None),
+            ("/??/C:/a", None),
+            ("C:/a//b", None),
+            ("/server/share", None),
+            ("a//b", None),
+            ("", None),
+        ] {
+            assert_eq!(machine(path).as_deref(), named, "{path}");
+        }
+        assert_eq!(is_remote(r"\\server\share"), cfg!(windows));
+        assert_eq!(is_remote("//server/share"), cfg!(windows));
+        let elsewhere = |path: &str, here: &str| is_elsewhere(path, Path::new(here));
+        assert_eq!(elsewhere(r"\\one\a", r"C:\w"), cfg!(windows));
+        assert_eq!(elsewhere(r"\\one\a", r"\\two\a"), cfg!(windows));
+        assert!(!elsewhere(r"\\one\a\b", r"\\ONE\a") && !elsewhere(r"C:\a", r"\\one\a"));
+        let here = std::env::temp_dir();
+        assert_eq!(named_in(&here, "a/b"), Some(here.join("a/b")));
+        assert_eq!(named_in(&here, "//server/a").is_none(), cfg!(windows));
+    }
+
+    #[test]
+    fn a_command_that_may_name_a_machine_is_told_from_one_with_an_address() {
+        let names = |text: &str| names_a_machine(&text.replace('\\', "/"), text);
+        for text in [
+            r"rm \\server\share\a",
+            r"cd '\\server\share'; rm a",
+            r"rm -Path:\\server\a",
+            r"rm -Path=//server/a",
+            "//server/a/tool.exe x",
+            r"rm \\?\UNC\server\a",
+            r"rm C:\a,\\server\b",
+            r"rm \??\UNC\server\a",
+        ] {
+            assert!(names(text), "{text}");
+        }
+        for text in [
+            "curl https://example.com/a",
+            r"rm C:\\a\\b",
+            r"rm a\\b ./c//d",
+            "rm a // that is all",
+            "rm $dir//a.txt",
+            "rm a",
+        ] {
+            assert!(!names(text), "{text}");
         }
     }
 

@@ -143,6 +143,7 @@ pub(crate) fn short(name: &str) -> String {
 /// `root` or nowhere.
 pub(crate) fn inside(root: &Path, path: &Path) -> Option<String> {
     let root = root.real().ok()?;
+    let path = crate::paths::named_in(&root, path.to_str()?)?;
     let real = path.real().ok()?;
     real.strip_prefix(&root).ok().map(crate::paths::text)
 }

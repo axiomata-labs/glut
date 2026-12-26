@@ -26,6 +26,7 @@ pub mod links;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod proxy;
+mod rules;
 pub mod scan;
 #[cfg(unix)]
 pub mod seccomp;
@@ -36,6 +37,9 @@ pub mod windows;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/line.rs"]
 mod windows_line;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/places.rs"]
+mod windows_places;
 
 use std::path::{Path, PathBuf};
 
@@ -479,7 +483,11 @@ pub fn unavailable() -> Option<String> {
     {
         linux::ready().err().map(str::to_owned)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        windows::ready().err().map(str::to_owned)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         Some(format!("Glut has no sandbox for {}", std::env::consts::OS))
     }
@@ -771,14 +779,15 @@ impl Policy {
         std::iter::once(&self.root).chain(&self.beside)
     }
 
-    /// The process running `program` (its arguments the caller adds) in this sandbox, starting in `cwd`. On Linux
-    /// `found` is what [`scan::search`] found right before, and `relay` the socket of the bridge to the run's proxy.
+    /// The process running `program` (its arguments the caller adds) in this sandbox, starting in `cwd`. On Linux and
+    /// Windows `found` is what [`scan::search`] found right before; on Linux `relay` is the socket of the bridge to the
+    /// run's proxy.
     ///
     /// # Errors
     ///
-    /// No sandbox here, or (Linux) the helper is a program a command may write — it runs inside the sandbox but
-    /// outside its seccomp filter, so a command that changed it would reach what the filter keeps closed — or the
-    /// search before the command did not see everything.
+    /// No sandbox here, or (Linux, Windows) the helper is a program a command may write — on Linux it runs inside the
+    /// sandbox but outside its seccomp filter, on Windows a part of it even outside the sandbox, so a command that
+    /// changed it would reach what is kept closed — or the search before the command did not see everything.
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub fn command(
         &self,
@@ -803,27 +812,8 @@ impl Policy {
         #[cfg(target_os = "linux")]
         {
             let bwrap = linux::ready()?;
-            // What the search did not reach is not covered: no command, rather than one that reads a `.env`.
-            if !found.complete {
-                return Err(format!(
-                    "the folders hold more than {} entries: Glut cannot cover every .env file in them, so no command \
-                     runs — work in a smaller folder, or take a folder beside this one away",
-                    scan::MAX_ENTRIES
-                ));
-            }
             let helper = linux::helper_program().ok_or("no helper for the sandbox")?;
-            let writable = self
-                .roots()
-                .chain(&self.writable)
-                .chain(&self.git_dirs)
-                .chain(&found.git_dirs);
-            if let Some(place) = writable.into_iter().find(|place| helper.starts_with(place)) {
-                return Err(format!(
-                    "{} lies in {}, where commands write: install glut elsewhere and start that one",
-                    helper.display(),
-                    place.display()
-                ));
-            }
+            self.can_run(found, helper)?;
             bwrap::make_covers(self);
             let mut command = std::process::Command::new(bwrap);
             let args = bwrap::arguments(self, found, helper, relay, cwd, program);
@@ -837,10 +827,41 @@ impl Policy {
             command.args(args);
             Ok(command)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        {
+            windows::ready()?;
+            windows::command(self, program, found)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             Err(unavailable().unwrap_or_default())
         }
+    }
+
+    /// Why no command runs over what the search `found`, through the program `helper` of Glut's own.
+    #[cfg(any(target_os = "linux", windows))]
+    fn can_run(&self, found: &scan::Found, helper: &Path) -> Result<(), String> {
+        // What the search did not reach is not covered: no command, rather than one that reads a `.env`.
+        if !found.complete {
+            return Err(format!(
+                "the folders hold more than {} entries: Glut cannot cover every .env file in them, so no command \
+                 runs — work in a smaller folder, or take a folder beside this one away",
+                scan::MAX_ENTRIES
+            ));
+        }
+        let writable = self
+            .roots()
+            .chain(&self.writable)
+            .chain(&self.git_dirs)
+            .chain(&found.git_dirs);
+        if let Some(place) = writable.into_iter().find(|place| helper.starts_with(place)) {
+            return Err(format!(
+                "{} lies in {}, where commands write: install glut elsewhere and start that one",
+                helper.display(),
+                place.display()
+            ));
+        }
+        Ok(())
     }
 
     /// The Seatbelt profile, for folders nothing is known of yet ([`Policy::command`] searches them first).
@@ -852,7 +873,9 @@ impl Policy {
     /// nor what lies in a hidden folder, which Linux could not cover once more.
     fn linked_secrets<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
         let home = self.home.real().unwrap_or(self.home.clone());
-        let links = found.held_links().filter(|link| link.secret);
+        let links = found
+            .held_links()
+            .filter(|link| link.secret && !link.leads_elsewhere());
         links.map(|link| &link.real).filter(move |real| {
             let own = self.roots().any(|root| real.starts_with(root));
             let hidden = self.read_denied.iter().any(|place| {
@@ -866,7 +889,9 @@ impl Policy {
     /// Where the links among the protected names lead: written as little as the names themselves. Not where that holds
     /// a place a command may write (a `.vscode` linked to `.` would take the working folder along).
     fn linked_names<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
-        let names = found.held_links().filter(|link| !link.secret);
+        let names = found
+            .held_links()
+            .filter(|link| !link.secret && !link.leads_elsewhere());
         names.map(|link| &link.real).filter(|real| {
             let mut written = self.roots().chain(&self.writable);
             !written.any(|place| place.starts_with(real))
@@ -1256,6 +1281,11 @@ impl Policy {
 /// The repository's git folders for `root`: its own (`git rev-parse --absolute-git-dir`, for a worktree inside the main
 /// repository's `.git/worktrees/`) and the common one (the main repository's `.git`). None outside a repository.
 pub(crate) fn git_dirs(root: &Path) -> Vec<PathBuf> {
+    // Git reads the repository's `config` for this, and what that includes may lie on another machine: on Windows it
+    // would sign the user in there, for a folder nobody trusted yet.
+    if cfg!(windows) {
+        return crate::repository::folders(root);
+    }
     let ask = |flag: &str| {
         std::process::Command::new("git")
             .arg("-C")

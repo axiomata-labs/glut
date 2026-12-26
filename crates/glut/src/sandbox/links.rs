@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use super::scan::{Found, Identity};
+use crate::paths;
 
 /// How many links one way may have; the systems give up sooner.
 const MOST_HOPS: usize = 40;
@@ -28,6 +29,14 @@ pub struct Link {
     pub there: bool,
     /// It is a secret `.env`; otherwise a protected name.
     pub secret: bool,
+}
+
+impl Link {
+    /// It leads to another machine ([`paths::is_elsewhere`]), where nobody looked: [`Link::real`] is what the last
+    /// link names.
+    pub(super) fn leads_elsewhere(&self) -> bool {
+        paths::is_elsewhere(&self.real.to_string_lossy(), &self.name)
+    }
 }
 
 /// One link on the way.
@@ -63,6 +72,11 @@ impl Link {
             };
             if hops.len() == MOST_HOPS {
                 return None;
+            }
+            if paths::is_elsewhere(&target.to_string_lossy(), name) {
+                real.clone_from(&target);
+                hops.push(Hop { path: next, target });
+                break;
             }
             // Windows knows one more kind: from the top of the drive the link lies on, no drive named.
             if target.has_root() {

@@ -764,6 +764,7 @@ fn held_text(cwd: &Path, beside: &crate::folders::Folders, path: &str) -> String
     // T60c: a file in a folder beside the working one holds what it holds there, and only there.
     let (root, full) = match beside.place(path) {
         Some((folder, _)) => (folder.real, beside.full_path(path).unwrap_or_default()),
+        None if crate::paths::is_elsewhere(path, cwd) => return String::new(),
         None => (cwd.to_path_buf(), lexical(cwd, path)),
     };
     let (Ok(root), Ok(real)) = (root.real(), full.real()) else {
@@ -3912,7 +3913,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         let mut files = Vec::new();
         for (path, changes) in edits {
             // A link is no way into a file the rules or the owner's look never saw: only a file where it really is.
-            let real = path.real().ok();
+            let near = crate::paths::named_in(root, &path.to_string_lossy());
+            let real = near.and_then(|path| path.real().ok());
             let rel = real
                 .as_ref()
                 .filter(|real| **real == path)

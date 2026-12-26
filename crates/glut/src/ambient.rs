@@ -31,6 +31,10 @@ const NEEDED: &[&str] = if cfg!(windows) {
     &["TMPDIR"]
 };
 
+/// What keeps Windows from starting a program out of the folder it is asked in: `cmd`, and every `.cmd` with it, looks
+/// there before it looks anywhere else, so a `node.cmd` in a project would run in the place of the user's own.
+pub const NOT_FROM_HERE: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
 /// The user's home folder, as the environment names it.
 pub fn home() -> Option<PathBuf> {
     std::env::var_os(HOME)
@@ -54,7 +58,13 @@ pub(crate) fn for_tools(ambient: Vec<(OsString, OsString)>) -> Vec<(OsString, Os
         .find(|(key, _)| is(key, "PATH"))
         .map(|(_, value)| std::env::split_paths(value).collect())
         .unwrap_or_default();
-    axiomata_files::toolenv::tool_env_from(ambient, &search)
+    let mut env = axiomata_files::toolenv::tool_env_from(ambient, &search);
+    if cfg!(windows) {
+        let (name, on) = NOT_FROM_HERE;
+        env.retain(|(key, _)| !is(key, name));
+        env.push((name.into(), on.into()));
+    }
+    env
 }
 
 /// The home folder `env` names, where that is a full path.
@@ -73,6 +83,9 @@ pub(crate) fn clear(command: &mut Command) {
             command.env(name, value);
         }
     }
+    if cfg!(windows) {
+        command.env(NOT_FROM_HERE.0, NOT_FROM_HERE.1);
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +100,24 @@ mod tests {
         let kept: Vec<_> = command.get_envs().map(|(key, _)| key.to_owned()).collect();
         assert!(kept.iter().any(|key| is(key, "PATH")) && kept.iter().any(|key| is(key, HOME)));
         assert!(!kept.iter().any(|key| is(key, "GLUT_TEST_KEY")));
+        assert_eq!(
+            kept.iter().any(|key| is(key, NOT_FROM_HERE.0)),
+            cfg!(windows)
+        );
+        let off = (
+            OsString::from("nodefaultcurrentdirectoryinexepath"),
+            "".into(),
+        );
+        let told: Vec<_> = for_tools(vec![off])
+            .into_iter()
+            .filter(|(key, _)| cfg!(windows) && is(key, NOT_FROM_HERE.0))
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(
+            told.first().is_some_and(|value| value == "1"),
+            cfg!(windows)
+        );
+        assert!(told.len() < 2);
         assert!(home().is_some_and(|home| home.is_absolute()));
         assert!(!is(OsStr::new("PATHS"), "PATH"));
         assert_eq!(is(OsStr::new("Path"), "PATH"), cfg!(windows));

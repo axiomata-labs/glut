@@ -9,6 +9,7 @@
 //! Each hands the command's line on as it was written ([`line`]) and ends as the command ended.
 
 mod line;
+mod places;
 mod relay;
 mod start;
 
@@ -18,11 +19,18 @@ use std::io::Write as _;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
-use axiomata_files::held::Dir;
+use axiomata_files::held::{self, Dir};
 use serde::{Deserialize, Serialize};
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows_sys::Win32::System::Environment::GetCommandLineW;
+use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE};
+
+use super::scan::Found;
+use super::{Policy, rules};
+use places::Places;
 
 /// The first argument of a `glut` started as the starter; the file with its [`Plan`] follows.
 const STARTER_FLAG: &str = "--glut-sandbox-start";
@@ -43,11 +51,68 @@ struct Plan {
     /// ([`super::Policy::stays`]): the system's rules hold a file by its path alone, so one in a renamed folder would
     /// lie open.
     held: Vec<PathBuf>,
+    /// What the command reads and writes.
+    #[serde(default)]
+    places: Places,
+}
+
+/// Whether Windows can make the environment a command runs in; the error says why not.
+pub(super) fn ready() -> Result<(), &'static str> {
+    // The starter does not ask for one yet ([`start`]).
+    Err("Glut has no sandbox for Windows yet")
+}
+
+/// The process running `program` under `policy` over what the search before it `found`: the starter, told all of it.
+pub(super) fn command(policy: &Policy, program: &Path, found: &Found) -> Result<Command, String> {
+    let glut = PROGRAM.get().ok_or("no helper for the sandbox")?;
+    policy.can_run(found, glut)?;
+    let names = |path: &Path| {
+        let file = crate::own::open_to_look(path)?;
+        held::names_of(&file).map_err(std::io::Error::other)
+    };
+    let plan = Plan {
+        proxy: policy.proxy_port,
+        held: policy.stays(found).into_iter().collect(),
+        places: Places::of(&rules::of(policy, found, []), drives(), names)?,
+    };
+    let untold = |err: &dyn std::fmt::Display| format!("the sandbox's plan cannot be told: {err}");
+    let plan = serde_json::to_vec(&plan).map_err(|err| untold(&err))?;
+    // Its folder is the owner's alone, and no command reads it.
+    crate::own::make_dir_all(&policy.covers).map_err(|err| untold(&err))?;
+    let place = policy
+        .covers
+        .join(format!("plan-{}", crate::oauth::random_text()?));
+    crate::own::open(&place, crate::own::options().write(true).create_new(true))
+        .and_then(|mut file| file.write_all(&plan))
+        .map_err(|err| untold(&err))?;
+    let mut command = Command::new(glut);
+    command.arg(STARTER_FLAG).arg(place).arg("--").arg(program);
+    Ok(command)
+}
+
+/// The drives of this machine itself, each by its top (`C:\`): another machine's under a letter is not looked at.
+fn drives() -> Vec<PathBuf> {
+    // SAFETY: takes nothing.
+    let there = unsafe { GetLogicalDrives() };
+    let tops = (0..26_u8).filter(|at| there & (1 << at) != 0);
+    tops.map(|at| format!("{}:\\", char::from(b'A' + at)))
+        .filter(|top| {
+            let named: Vec<u16> = top.encode_utf16().chain([0]).collect();
+            // SAFETY: the text ends with a zero and outlives the call.
+            let kind = unsafe { GetDriveTypeW(named.as_ptr()) };
+            [DRIVE_FIXED, DRIVE_REMOVABLE, DRIVE_RAMDISK].contains(&kind)
+        })
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Runs the starter or the helper when this process was started as one, and returns the exit code; otherwise remembers
 /// that this program serves both and returns `None`.
 pub fn serve_helper() -> Option<i32> {
+    // For what is started with this program's own environment, git among it.
+    let (name, on) = crate::ambient::NOT_FROM_HERE;
+    // SAFETY: called first thing in `main`, before any thread starts.
+    unsafe { std::env::set_var(name, on) };
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     let ended = match first.as_deref().and_then(OsStr::to_str) {

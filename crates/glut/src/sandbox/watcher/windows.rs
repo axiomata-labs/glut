@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use super::{Answer, MOST_NEW_FOLDERS, Refusals, Rules};
@@ -108,11 +108,18 @@ fn event() -> io::Result<OwnedHandle> {
     owned(unsafe { CreateEventW(null(), 1, 0, null()) })
 }
 
+fn is_set(event: &OwnedHandle) -> bool {
+    // SAFETY: takes no pointers, and the event is open.
+    unsafe { WaitForSingleObject(event.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+}
+
 /// A folder the system tells of, and the question it is asked for what was made there.
 struct Top {
     path: PathBuf,
     folder: File,
     told: OwnedHandle,
+    /// The question is open: the system has said neither yes nor no yet.
+    open: bool,
     /// Where the system writes while the question is open; it keeps their addresses.
     question: Box<OVERLAPPED>,
     answers: Box<[u32]>,
@@ -133,6 +140,7 @@ impl Top {
             path,
             folder,
             told: event()?,
+            open: false,
             question: Box::default(),
             answers: vec![0; KEPT].into_boxed_slice(),
         };
@@ -163,11 +171,18 @@ impl Top {
         if asked == 0 {
             return Err(io::Error::last_os_error());
         }
+        self.open = true;
         Ok(())
+    }
+
+    /// Whether the open question is answered.
+    fn is_answered(&self) -> bool {
+        is_set(&self.told)
     }
 
     /// What was made since the last answer; `None` where it was more than the system kept.
     fn made(&mut self) -> io::Result<Option<Vec<PathBuf>>> {
+        self.open = false;
         let mut len = 0;
         // SAFETY: the question is this folder's own, and answered.
         let answered = unsafe {
@@ -193,6 +208,10 @@ impl Top {
 
 impl Drop for Top {
     fn drop(&mut self) {
+        // One the system refused (the folder is gone) is never answered: to wait for it would be for ever.
+        if !self.open {
+            return;
+        }
         let mut len = 0;
         // SAFETY: the system writes into the answer until the question is taken back; waited for before it is freed.
         unsafe {
@@ -245,10 +264,9 @@ impl Watch {
     /// Answers what is made in `tops` until `end` is set, then once more what is waiting.
     fn run(mut self, mut tops: Vec<Top>, end: &OwnedHandle) -> Vec<String> {
         loop {
-            let handles: Vec<HANDLE> = tops
-                .iter()
-                .map(|top| top.told.as_raw_handle())
-                .chain([end.as_raw_handle()])
+            // The end first, which is told of before any folder: a program that goes on making files would put it off.
+            let handles: Vec<HANDLE> = std::iter::once(end.as_raw_handle())
+                .chain(tops.iter().map(|top| top.told.as_raw_handle()))
                 .collect();
             let wait = match self.stuck.is_empty() {
                 true => INFINITE,
@@ -257,18 +275,26 @@ impl Watch {
             // SAFETY: as many handles as said, all open.
             let which =
                 unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, wait) };
-            // The first that is set: a folder's comes before the end, so what is waiting is taken first.
             match (which.wrapping_sub(WAIT_OBJECT_0)) as usize {
                 _ if which == WAIT_TIMEOUT => {}
-                at if at < tops.len() => {
-                    if self.take(&mut tops[at]).is_err() {
+                at if (1..=tops.len()).contains(&at) => {
+                    if self.take(&mut tops[at - 1]).is_err() {
                         self.blind += 1;
-                        tops.remove(at);
+                        tops.remove(at - 1);
                     }
                 }
                 _ => break,
             }
             self.try_again(false);
+        }
+        for top in &mut tops {
+            // What is waiting, then what the system kept meanwhile.
+            for _ in 0..2 {
+                if top.is_answered() && self.take(top).is_err() {
+                    self.blind += 1;
+                    break;
+                }
+            }
         }
         self.try_again(true);
         self.refusals.told(self.blind, self.dropped)
@@ -295,7 +321,8 @@ impl Watch {
                 .entry(folder.to_path_buf())
                 .or_insert_with(|| folder.real().unwrap_or_else(|_| folder.to_path_buf()));
             let path = folder.join(name);
-            let named = match name.to_string_lossy().contains('~') {
+            // Not a link: that would be followed.
+            let named = match name.to_string_lossy().contains('~') && !path.is_symlink() {
                 true => path
                     .real()
                     .ok()
@@ -410,6 +437,52 @@ mod tests {
         let notes = watcher.stop();
         assert_eq!(notes.len(), 4, "{notes:?}");
         assert!(root.join("a/kept.txt").is_file());
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    /// Neither a folder that goes nor a program that never stops making files keeps the watch from its end.
+    #[test]
+    fn the_watch_ends_when_it_is_told_to() {
+        let top = std::env::temp_dir().join(format!("glut-watch-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let [away, gone, busy] = ["away", "gone", "busy"].map(|name| top.join(name));
+        crate::own::make_dir_all(&away).unwrap();
+        for folder in [&gone, &busy] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let watch = |root: &Path| {
+            let root = root.real().unwrap();
+            let found = super::super::super::scan::search(&root, &[], &[]);
+            let rules = Rules::new(&root, &[], &[], &found);
+            Watcher::start(rules, vec![root], away.clone()).unwrap()
+        };
+        let (send, ended) = std::sync::mpsc::channel();
+        let ends = |watcher: Watcher| {
+            let send = send.clone();
+            std::thread::spawn(move || send.send(watcher.stop()));
+            ended.recv_timeout(Duration::from_secs(20))
+        };
+        let watcher = watch(&gone);
+        std::fs::remove_dir_all(&gone).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        ends(watcher).expect("the folder is gone");
+
+        let watcher = watch(&busy);
+        let making = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (on, folder) = (Arc::clone(&making), busy.clone());
+        let maker = std::thread::spawn(move || {
+            for number in 0.. {
+                if !on.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                std::fs::write(folder.join(format!("{number}.txt")), "").unwrap();
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let stopped = ends(watcher);
+        making.store(false, std::sync::atomic::Ordering::Relaxed);
+        maker.join().unwrap();
+        stopped.expect("files are made all the time");
         std::fs::remove_dir_all(top).unwrap();
     }
 

@@ -78,5 +78,7 @@ jobs:
         run: cargo clippy -p glut -p glut-app -p glut-tui --all-targets -- -D warnings
       - if: steps.foundation.outputs.use == 'yes' && !cancelled()
         name: tests
+        # They take five minutes; a test that hangs is named in the log.
+        timeout-minutes: 25
         working-directory: glut
         run: cargo test -p glut -p glut-app -p glut-tui --no-fail-fast
