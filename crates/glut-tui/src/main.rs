@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use glut::paths::Real as _;
 use glut_tui::{Launch, Open, Servers};
 
 #[derive(Parser)]
@@ -252,7 +253,7 @@ async fn watch(cwd: &std::path::Path, what: Option<&str>) -> std::process::ExitC
         .map_err(|err| err.to_string())
         .and_then(|home| {
             // Sessions are kept by their folder's full path, as a session started here names it.
-            let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+            let cwd = cwd.real().unwrap_or_else(|_| cwd.to_path_buf());
             glut_tui::watched_log(&home, &cwd, what).map(|log| (home, log))
         });
     match found {

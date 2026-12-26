@@ -12,6 +12,7 @@ use super::built::{IN_PACKAGES, is_built};
 use super::links::{self, Hop, Link, Search, UnderWay};
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 use crate::folder::{self, Folder, Number};
+use crate::paths::Real as _;
 
 /// Folders searched for git's folders alone where they carry their tool's mark: what a build or a package manager
 /// fills, where a project keeps no `.env` of its own. One of such a name without its mark is searched like any other —
@@ -371,7 +372,7 @@ pub(crate) fn move_away(path: &Path, quarantine: &Path, at: usize) -> std::io::R
     let target = quarantine.join(&below).join(name);
     let from = Folder::open(parent)?;
     // The quarantine is Glut's own, and lies where the owner wants it: only below it no link counts.
-    let to = Folder::open(&quarantine.canonicalize()?.join(&below))?;
+    let to = Folder::open(&quarantine.real()?.join(&below))?;
     match from.rename(name, &to, name) {
         Ok(()) => Ok(target),
         Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
@@ -1307,7 +1308,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     #[cfg(unix)]

@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::model::ToolSpec;
+use crate::paths::Real as _;
 
 /// The most files a rename shows as the editor's diffs (T91); past them only Glut's own card asks.
 pub const RENAME_DIFFS: usize = 10;
@@ -141,8 +142,8 @@ pub(crate) fn short(name: &str) -> String {
 /// `path` relative to `root` where it really is — links followed, `..` resolved —, `None` where that is outside
 /// `root` or nowhere.
 pub(crate) fn inside(root: &Path, path: &Path) -> Option<String> {
-    let root = root.canonicalize().ok()?;
-    let real = path.canonicalize().ok()?;
+    let root = root.real().ok()?;
+    let real = path.real().ok()?;
     real.strip_prefix(&root)
         .ok()
         .map(|rel| rel.to_string_lossy().into_owned())
@@ -409,12 +410,7 @@ pub(crate) fn show_places(
 
 /// A path outside the working folder as the owner writes it: the home folder as `~`.
 fn home_short(path: &Path) -> String {
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if path.starts_with(&home) => {
-            format!("~/{}", path.strip_prefix(&home).unwrap_or(path).display())
-        }
-        _ => path.display().to_string(),
-    }
+    crate::paths::short(path, crate::ambient::home().as_deref())
 }
 
 /// One line of a file as shown: its indentation dropped, cut to [`MAX_LINE_CHARS`].

@@ -34,6 +34,8 @@ pub mod watcher;
 
 use std::path::{Path, PathBuf};
 
+use crate::paths::Real as _;
+
 /// Where `sandbox-exec` lives on macOS.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -50,7 +52,7 @@ const HOME_WRITABLE: [&str; 6] = [
 /// Whether `path` (resolved) lies in one of the package caches below the home folder: what is gone from there is
 /// fetched again.
 pub(crate) fn in_caches(path: &Path) -> bool {
-    let home = std::env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok());
+    let home = crate::ambient::home().and_then(|home| home.real().ok());
     home.is_some_and(|home| {
         HOME_WRITABLE
             .iter()
@@ -281,7 +283,7 @@ impl Confined {
     /// A command runs only while it is.
     pub fn intact(&self) -> bool {
         std::fs::symlink_metadata(&self.home).is_ok_and(|meta| meta.is_dir())
-            && self.home.canonicalize().is_ok_and(|real| real == self.home)
+            && self.home.real().is_ok_and(|real| real == self.home)
     }
 }
 
@@ -316,10 +318,10 @@ impl Confinement {
         for (_, part) in CONFINED_PLACES {
             let _ = std::fs::create_dir_all(home.join(part));
         }
-        let home = home.canonicalize().unwrap_or(home);
+        let home = home.real().unwrap_or(home);
         let hidden = hidden
             .into_iter()
-            .map(|path| path.canonicalize().unwrap_or(path))
+            .map(|path| path.real().unwrap_or(path))
             .collect();
         *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) =
             Some(Confined { home, hidden });
@@ -328,9 +330,7 @@ impl Confinement {
     /// Keeps `hidden` from every later command, which neither reads nor changes it, the folder unconfined otherwise
     /// (#142). Added to, never taken back.
     pub fn hide(&self, hidden: Vec<PathBuf>) {
-        let hidden = hidden
-            .into_iter()
-            .map(|path| path.canonicalize().unwrap_or(path));
+        let hidden = hidden.into_iter().map(|path| path.real().unwrap_or(path));
         self.1
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -462,7 +462,7 @@ pub(crate) fn moved_glut_home(home: &Path) -> Option<PathBuf> {
         .ok()
         .filter(|glut| glut.as_path() != home)
         // By its real path: a home reached through a link would otherwise hold its `.glut` unseen until it exists.
-        .map(|glut| glut.canonicalize().unwrap_or(glut))
+        .map(|glut| glut.real().unwrap_or(glut))
 }
 
 /// What of a moved home's `.glut` no command writes: the whole folder, or — where the working folder lies inside it
@@ -504,7 +504,7 @@ const GLUT_STATE: [&str; 22] = [
 
 /// [`secrets`] with the second home handed in.
 fn secrets_in(home: &Path, other: Option<&Path>, extra: &[PathBuf]) -> Vec<PathBuf> {
-    let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+    let real = |path: PathBuf| path.real().unwrap_or(path);
     let mut homes = vec![home];
     if let Some(other) = other.filter(|other| *other != home) {
         homes.push(other);
@@ -572,7 +572,7 @@ impl Policy {
         extra_writable: &[PathBuf],
         extra_secrets: &[PathBuf],
     ) -> Self {
-        let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+        let real = |path: PathBuf| path.real().unwrap_or(path);
         let mut writable = vec![real(std::env::temp_dir()), PathBuf::from("/private/tmp")];
         // The per-user folder above `$TMPDIR` (`/private/var/folders/xx/yyy/`) also holds the user's cache (`C`).
         if let Some(user_folder) = writable[0]
@@ -783,7 +783,7 @@ impl Policy {
     /// The files secret `.env` links lead to that no command reads: the project's and the owner's, not the system's —
     /// nor what lies in a hidden folder, which Linux could not cover once more.
     fn linked_secrets<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
-        let home = self.home.canonicalize().unwrap_or(self.home.clone());
+        let home = self.home.real().unwrap_or(self.home.clone());
         let links = found.held_links().filter(|link| link.secret);
         links.map(|link| &link.real).filter(move |real| {
             let own = self.roots().any(|root| real.starts_with(root));
@@ -1073,7 +1073,7 @@ impl Policy {
         // Reading: everything but the secrets and every `.env` file — of the owner's other projects too, first, so
         // that the packages in the caches a build fills (one may ship its `.env`) are read whole.
         if self.home.is_absolute() {
-            let home = self.home.canonicalize().unwrap_or(self.home.clone());
+            let home = self.home.real().unwrap_or(self.home.clone());
             out.push_str(&format!(
                 "(deny file-read*\n  (regex #\"^{}/(.*/)?{ENV_FILES_PATTERN}$\"))\n(allow file-read*\n",
                 regex_escape(&home)
@@ -1209,7 +1209,7 @@ pub(crate) fn git_dirs(root: &Path) -> Vec<PathBuf> {
             } else {
                 root.join(path)
             };
-            let path = path.canonicalize().unwrap_or(path);
+            let path = path.real().unwrap_or(path);
             if !dirs.contains(&path) {
                 dirs.push(path);
             }
@@ -1376,7 +1376,7 @@ mod tests {
         assert!(confinement.hidden().is_empty() && confinement.get().is_none());
         let place = std::env::temp_dir();
         confinement.hide(vec![place.clone()]);
-        let real = place.canonicalize().unwrap();
+        let real = place.real().unwrap();
         assert_eq!(confinement.hidden(), vec![real]);
         assert!(confinement.get().is_none(), "hiding confines nothing");
         assert_eq!(
@@ -1434,7 +1434,7 @@ mod tests {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     /// Runs `script` with `sh` in the sandbox of `policy`, in its working folder, as Glut runs a command there — on
@@ -1890,7 +1890,7 @@ mod tests {
         let own = std::env::current_exe().unwrap().with_file_name("glut-own");
         let own = own.with_extension(std::process::id().to_string());
         std::fs::create_dir_all(&own).unwrap();
-        let own = own.canonicalize().unwrap();
+        let own = own.real().unwrap();
         crate::own::link(own.join("code"), root.join(".vscode")).unwrap();
         let theirs = Policy::new(&root, &own, &[], &[]);
         let found = scan::search(&theirs.root, &theirs.beside, &theirs.git_dirs);
@@ -2380,7 +2380,7 @@ mod tests {
         ));
         std::fs::create_dir_all(vault.join(".git/hooks")).unwrap();
         std::fs::create_dir_all(vault.join(".glut")).unwrap();
-        let vault = vault.canonicalize().unwrap();
+        let vault = vault.real().unwrap();
         std::fs::write(vault.join(".env"), "SECRET=1").unwrap();
         let policy = Policy::new(&root, &home, &[], &[]);
         let write = format!(
@@ -2464,7 +2464,7 @@ mod tests {
         let outside =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/glut-sandbox-outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let outside = outside.canonicalize().unwrap();
+        let outside = outside.real().unwrap();
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/id"), "key").unwrap();
         std::fs::write(outside.join("note"), "n").unwrap();
@@ -2504,7 +2504,7 @@ mod tests {
             return;
         }
         // A Studio session's worktree: `~/.axiomata/worktrees/<project>/<session>`, below the hidden `~/.axiomata`.
-        let home = temp("hidden-home").canonicalize().unwrap();
+        let home = temp("hidden-home").real().unwrap();
         let root = home.join(".axiomata/worktrees/p/s");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("README.md"), "hello").unwrap();

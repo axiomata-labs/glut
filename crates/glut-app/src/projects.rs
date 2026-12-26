@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::branch;
 use crate::store::{Head, Session};
+use glut::paths::Real as _;
 
 /// The owner's picks, below `~/.glut`.
 const FILE: &str = "projects.json";
@@ -330,7 +331,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
     };
     let shown = crate::text::clean(typed);
     let folder = named
-        .canonicalize()
+        .real()
         .map_err(|_| tr!(no_such_folder, folder = shown))?;
     if !folder.is_dir() {
         return Err(tr!(not_a_folder, folder = shown));
@@ -372,7 +373,7 @@ mod tests {
             std::env::temp_dir().join(format!("glut-projects-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        home.canonicalize().unwrap()
+        home.real().unwrap()
     }
 
     /// A session of `cwd` saved `minutes_ago` (negative: later than now), written as `save` writes it.

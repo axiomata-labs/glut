@@ -12,6 +12,7 @@ use std::time::Duration;
 use glut::compact::Compacted;
 use glut::config::ModelEndpoint;
 use glut::model::Role;
+use glut::paths::Real as _;
 use glut::permissions::settings::Trust;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker, Mode, build_gate};
 use glut::providers::{self, Providers, models};
@@ -387,7 +388,7 @@ pub async fn build(
     let home = glut::permissions::settings::home_dir().map_err(|err| err.to_string())?;
     let cwd = launch
         .cwd
-        .canonicalize()
+        .real()
         .map_err(|err| tr!(cannot_use, path = launch.cwd.display(), reason = err))?;
     let mut notes = Vec::new();
 
@@ -1382,8 +1383,8 @@ fn framed(parts: &Parts, named: &str, span: &str, text: &str) -> String {
 /// it — where the model may be told of it at all: inside the run's folders (judged where it really leads, links and
 /// `..` resolved), held back by no read rule and no read-deny path of the sandbox.
 fn readable(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
-    let real = path.canonicalize().ok()?;
-    let cwd = parts.config.cwd.canonicalize().ok()?;
+    let real = path.real().ok()?;
+    let cwd = parts.config.cwd.real().ok()?;
     let named = match real.strip_prefix(&cwd) {
         Ok(inside) => inside.display().to_string(),
         Err(_) => {
@@ -1757,12 +1758,7 @@ pub fn mode_label_of(name: &str) -> String {
 
 /// The folder a session works in, as the header shows it: `~/…` below the home folder.
 pub fn shown_folder(cwd: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    match home.as_deref().and_then(|home| cwd.strip_prefix(home).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => cwd.display().to_string(),
-    }
+    glut::paths::short(cwd, glut::ambient::home().as_deref())
 }
 
 /// `named`'s servers beside `owner`'s: a name both have is `named`'s.

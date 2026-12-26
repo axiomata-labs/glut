@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use glut::background::Ended;
+use glut::paths::Real as _;
 use glut::permissions::settings::SandboxSettings;
 use glut::planning::unforged;
 use glut::tools::search;
@@ -148,7 +149,7 @@ impl Place {
         };
         let within = place.within(lead).unwrap_or(Path::new("")).to_owned();
         place.cwd = place.copy.tree.place.join(within);
-        place.cwd = place.cwd.canonicalize().map_err(
+        place.cwd = place.cwd.real().map_err(
             |_| "git keeps nothing of this folder, so a copy of the repository has none of it",
         )?;
         let store = |root| glut::snapshot::store_of(root, &place.cwd);
@@ -293,7 +294,7 @@ fn plain(words: &str) -> String {
 pub(super) fn can_be_copied(parts: &Parts) -> bool {
     let cwd = &parts.config.cwd;
     let repo = worktree::repo_of(cwd).ok().flatten();
-    let home = parts.home.canonicalize();
+    let home = parts.home.real();
     repo.is_some_and(|repo| {
         worktree::mirrors(&repo, cwd) && home.is_ok_and(|home| !home.starts_with(&repo.top))
     })

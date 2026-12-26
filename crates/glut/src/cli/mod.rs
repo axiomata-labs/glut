@@ -27,6 +27,7 @@ pub mod trust;
 
 use crate::commands::{PermissionsView, Registry};
 use crate::mcp;
+use crate::paths::Real as _;
 use crate::permissions::settings::Trust;
 use crate::permissions::{GateOptions, Mode, Nobody, build_gate};
 use crate::setup::{self, Draft, Prepared};
@@ -754,7 +755,7 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         Ok(effort) => effort,
         Err(reason) => return fail(format!("--effort: {reason}")),
     };
-    let cwd = match cwd.canonicalize() {
+    let cwd = match cwd.real() {
         Ok(cwd) => cwd,
         Err(err) => return fail(format!("cannot use {}: {err}", cwd.display())),
     };
@@ -1150,7 +1151,7 @@ fn undo(cwd: &std::path::Path, run: Option<String>, step: Option<u32>, list: boo
     let Some(root) = glut_folder("snapshots") else {
         return fail(say!(home_unset).into());
     };
-    let cwd = match cwd.canonicalize() {
+    let cwd = match cwd.real() {
         Ok(cwd) => cwd,
         Err(err) => return fail(say!(cannot_use, path = cwd.display(), err = err)),
     };

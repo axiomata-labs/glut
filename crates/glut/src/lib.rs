@@ -8,6 +8,7 @@
 //! access goes through `axiomata-files`' guarded [`axiomata_files::Root`], never through a raw path.
 
 pub mod agents;
+pub mod ambient;
 pub mod anthropic;
 pub mod background;
 pub mod classifier;
@@ -39,6 +40,7 @@ pub mod mcp;
 pub mod model;
 pub mod oauth;
 pub mod own;
+pub mod paths;
 pub mod permissions;
 pub mod planning;
 pub mod plugins;

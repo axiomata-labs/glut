@@ -1,6 +1,7 @@
 //! The search in the conversation, in a real window of GPUI's: from the newest place up, through what lies folded away,
 //! beside a card, and begun by a session that was found by its words.
 
+use glut::paths::Real as _;
 use glut::permissions::Answer;
 use glut::{Event, Message};
 use glut_app::store::Session;
@@ -90,7 +91,7 @@ impl Opened<'_> {
         let home = self
             .view
             .read_with(self.visual, |view, _| view.home.clone());
-        let project = home.canonicalize().expect("a scratch home");
+        let project = home.real().expect("a scratch home");
         let ids = sessions.iter().map(|(title, says)| {
             let mut session = Session::new(&project, "p", "m");
             session.title = (*title).into();

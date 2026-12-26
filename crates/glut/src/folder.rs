@@ -658,6 +658,7 @@ mod tests {
     use std::io::Write as _;
 
     use super::*;
+    use crate::paths::Real as _;
 
     /// A folder of the test's own, by its real path; removed when dropped.
     struct Own(std::path::PathBuf);
@@ -668,7 +669,7 @@ mod tests {
                 std::env::temp_dir().join(format!("glut-folder-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Own(dir.canonicalize().unwrap())
+            Own(dir.real().unwrap())
         }
     }
 

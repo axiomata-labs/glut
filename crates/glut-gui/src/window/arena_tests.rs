@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use glut::paths::Real as _;
 use glut::{FinishReason, Message, Mode, RunOutcome, Usage};
 use glut_app::arena::{Arena, Asked, Benched, Contender, State};
 use glut_app::prefs::Prefs;
@@ -66,8 +67,8 @@ impl<'a> Ring<'a> {
     fn of(name: &str, cx: &'a mut TestAppContext) -> Self {
         let (home, project) = repo(&format!("ring-{name}"));
         std::fs::create_dir_all(&home).expect("a home");
-        let home = home.canonicalize().expect("a real folder");
-        let project = project.canonicalize().expect("a real folder");
+        let home = home.real().expect("a real folder");
+        let project = project.real().expect("a real folder");
         let mut ring = Self {
             opened: Opened::with(home.clone(), cx),
             home: home.clone(),

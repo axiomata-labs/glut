@@ -9,10 +9,27 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use crate::paths::{self, Real as _, is_top};
+
 /// Folders below the home folder no folder beside the run lies in: what runs as the owner outside every sandbox —
 /// at the next login (`Library/LaunchAgents`), as an app loads (`Library`), as the shell or the editor starts
 /// (`.config`, `.oh-my-zsh`), as a program on the `PATH` (`bin`, `.local/bin`), or as an app (`Applications`).
-const HOME_RUNS: [&str; 13] = [
+const HOME_RUNS: &[&str] = &[
+    #[cfg(windows)]
+    "AppData",
+    // PowerShell runs what lies there each time it starts.
+    #[cfg(windows)]
+    "Documents/PowerShell",
+    #[cfg(windows)]
+    "Documents/WindowsPowerShell",
+    #[cfg(windows)]
+    "OneDrive/Documents/PowerShell",
+    #[cfg(windows)]
+    "OneDrive/Documents/WindowsPowerShell",
+    #[cfg(windows)]
+    "scoop",
+    #[cfg(windows)]
+    ".dotnet/tools",
     "Library",
     ".config",
     ".oh-my-zsh",
@@ -30,10 +47,42 @@ const HOME_RUNS: [&str; 13] = [
 ];
 
 /// Where below [`HOME_RUNS`] a folder beside the run may lie all the same: the cloud drives' own folders (iCloud
-/// Drive, where an Obsidian vault often is, and the file providers'), which hold documents, never what runs.
-const HOME_DOCUMENTS: [&str; 2] = ["Library/Mobile Documents", "Library/CloudStorage"];
+/// Drive, where an Obsidian vault often is, and the file providers'), which hold documents, never what runs. On Windows
+/// the folder for temporary files, which other systems keep elsewhere.
+const HOME_DOCUMENTS: &[&str] = if cfg!(windows) {
+    &["AppData/Local/Temp"]
+} else {
+    &["Library/Mobile Documents", "Library/CloudStorage"]
+};
 
 /// Folders no folder beside the run lies in anywhere: the system's and the programs' own.
+#[cfg(not(windows))]
+fn system_runs() -> Vec<PathBuf> {
+    SYSTEM_RUNS.iter().map(PathBuf::from).collect()
+}
+
+/// Folders no folder beside the run lies in anywhere: the system's and the programs' own, where Windows usually has
+/// them and where this one says it does.
+#[cfg(windows)]
+fn system_runs() -> Vec<PathBuf> {
+    let usual = [
+        r"C:\Windows",
+        r"C:\Program Files",
+        r"C:\Program Files (x86)",
+        r"C:\ProgramData",
+    ];
+    let said = [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ];
+    let said = said.iter().filter_map(std::env::var_os).map(PathBuf::from);
+    usual.iter().map(PathBuf::from).chain(said).collect()
+}
+
+/// What [`system_runs`] names.
+#[cfg(not(windows))]
 const SYSTEM_RUNS: [&str; 10] = [
     "/System",
     "/Library",
@@ -126,7 +175,7 @@ impl Folders {
     pub fn remove(&self, named: &str, cwd: &Path, home: &Path) -> Option<Folder> {
         let named = named.trim().trim_end_matches('/');
         let home = &crate::permissions::settings::user_home_beside(home);
-        let real = typed_path(named, cwd, home).canonicalize().ok();
+        let real = typed_path(named, cwd, home).real().ok();
         let mut folders = self.0.write().unwrap_or_else(|poison| poison.into_inner());
         let at = folders.iter().position(|folder| {
             folder.shown == named
@@ -242,7 +291,7 @@ fn typed_path(typed: &str, cwd: &Path, home: &Path) -> PathBuf {
 /// `/`, the home folder and every folder above it, a folder holding the working folder or inside it, one inside or
 /// holding a place no command reads ([`crate::sandbox::secrets`] and the owner's `deny_read`), one inside a protected
 /// folder (`.git`, `.glut`, …), one reaching a place whose files run as programs ([`HOME_RUNS`] but the cloud drives,
-/// [`SYSTEM_RUNS`], the `PATH`), and a name with a control character. `~/…` is below `home`, a relative path below
+/// [`system_runs`], the `PATH`), and a name with a control character. `~/…` is below `home`, a relative path below
 /// `cwd`.
 ///
 /// # Errors
@@ -265,14 +314,14 @@ pub fn check(
         return Err("name a folder".into());
     }
     let real = typed_path(typed, cwd, home)
-        .canonicalize()
+        .real()
         .map_err(|err| not_there(typed, &err))?;
     if !real.is_dir() {
         return Err(format!("{typed} is no folder"));
     }
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    if real == Path::new("/") || home.starts_with(&real) {
+    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
+    let cwd = cwd.real().unwrap_or_else(|_| cwd.to_path_buf());
+    if is_top(&real) || home.starts_with(&real) {
         return Err(format!(
             "{typed} holds the home folder: name a folder inside it"
         ));
@@ -282,21 +331,14 @@ pub fn check(
     }
     // Said with where the run already reaches it: a Glut started in the home folder has every folder of it.
     if let Ok(inside) = real.strip_prefix(&cwd) {
-        let working = match cwd.strip_prefix(&home) {
-            Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-            Ok(rest) => format!("~/{}", rest.display()),
-            Err(_) => cwd.display().to_string(),
-        };
         return Err(format!(
-            "{typed} lies in the working folder {working} already: the run reaches it as {}/…",
-            inside.display()
+            "{typed} lies in the working folder {} already: the run reaches it as {}/…",
+            paths::short(&cwd, Some(&home)),
+            paths::text(inside)
         ));
     }
     refuse_reached(typed, &real, &home, deny_read)?;
-    let shown = match real.strip_prefix(&home) {
-        Ok(inside) => format!("~/{}", inside.to_string_lossy()),
-        Err(_) => real.to_string_lossy().into_owned(),
-    };
+    let shown = paths::short(&real, Some(&home));
     // Its name goes into the model's prompt and onto the screen as it is.
     let hidden = |c: char| {
         c.is_control()
@@ -325,14 +367,12 @@ pub fn check(
 pub fn check_working(typed: &Path, home: &Path, deny_read: &[PathBuf]) -> Result<PathBuf, String> {
     let shown = typed.display().to_string();
     let home = &crate::permissions::settings::user_home_beside(home);
-    let real = typed
-        .canonicalize()
-        .map_err(|err| not_there(&shown, &err))?;
+    let real = typed.real().map_err(|err| not_there(&shown, &err))?;
     if !real.is_dir() {
         return Err(format!("{shown} is no folder"));
     }
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-    if real == Path::new("/") || home.starts_with(&real) {
+    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
+    if is_top(&real) || home.starts_with(&real) {
         return Err(format!(
             "{shown} holds the home folder: name a folder inside it"
         ));
@@ -369,7 +409,7 @@ fn refuse_reached(
             secret.display()
         ));
     }
-    let resolved = |path: PathBuf| path.canonicalize().unwrap_or(path);
+    let resolved = |path: PathBuf| path.real().unwrap_or(path);
     // The places whose files run, below the user's home and below Glut's where that is moved: a plan's launchd and
     // systemd files lie in Glut's.
     let homes: Vec<PathBuf> = std::iter::once(home.to_path_buf())
@@ -384,10 +424,7 @@ fn refuse_reached(
         })
         .flat_map(|home| HOME_RUNS.iter().map(move |rel| home.join(rel)))
         .collect();
-    let runs = runs
-        .into_iter()
-        .chain(SYSTEM_RUNS.iter().map(PathBuf::from))
-        .map(resolved);
+    let runs = runs.into_iter().chain(system_runs()).map(resolved);
     // A folder on the `PATH`, or one holding a folder on it: what is written there runs as a command.
     let on_path = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
@@ -434,7 +471,7 @@ mod tests {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     #[test]

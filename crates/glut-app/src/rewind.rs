@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use glut::images::Image;
 use glut::model::{Message, Role};
+use glut::paths::Real as _;
 use glut::planning::TodoItem;
 
 use crate::session::Parts;
@@ -143,7 +144,7 @@ pub fn fork(
 
 /// Whether the files a rewind's branch was left with are still kept under `run`.
 pub fn branch_kept(parts: &Parts, run: &str) -> bool {
-    parts.config.cwd.canonicalize().is_ok() && kept_runs(parts).iter().any(|kept| kept == run)
+    parts.config.cwd.real().is_ok() && kept_runs(parts).iter().any(|kept| kept == run)
 }
 
 /// What a restore came to: the snapshot now in the folder, the run that keeps the folder as it was, and each folder

@@ -375,6 +375,7 @@ fn move_store(home: &Path, place: StorePlace) -> Result<(), String> {
 /// keeps it from the real `~/.glut`. The account's home comes from the system's user database, never the environment.
 #[cfg(all(feature = "dev-keys", target_os = "macos"))]
 fn owners_home(home: &Path) -> Result<(), String> {
+    use crate::paths::Real as _;
     // `id -P`: the current user's passwd line, its ninth field the home folder.
     let out = std::process::Command::new("/usr/bin/id")
         .arg("-P")
@@ -386,7 +387,7 @@ fn owners_home(home: &Path) -> Result<(), String> {
         .split(':')
         .nth(8)
         .filter(|dir| dir.starts_with('/'));
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let real = |path: &Path| path.real().unwrap_or_else(|_| path.to_path_buf());
     match owners {
         Some(dir) if real(Path::new(dir)) == real(home) => Ok(()),
         _ => Err(say!(owners_only).to_owned()),

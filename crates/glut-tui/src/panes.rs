@@ -23,6 +23,7 @@ use crate::team::{
 };
 use crate::text;
 use crate::transcript::Tone;
+use glut::paths::Real as _;
 
 /// How long a first `/quit` or `/close` stays armed while a pane works: the second within it goes on.
 const ARMED: Duration = Duration::from_secs(10);
@@ -3304,7 +3305,7 @@ impl Panes {
 
     /// [`Request::LeaveTree`]: what it holds is kept, and said.
     fn leave_tree(&mut self, folder: &std::path::Path, project: &std::path::Path) {
-        let real = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        let real = |path: &std::path::Path| path.real().unwrap_or_else(|_| path.into());
         let place = real(folder);
         let here = |pane: &Pane| real(&pane.app.parts.config.cwd).starts_with(&place);
         // Another window's session there may have nothing kept yet.

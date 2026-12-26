@@ -15,6 +15,7 @@ use std::time::Duration;
 use glut::editor::{Context, Diagnostic, OpenFile, Selection};
 use glut::mcp::Client;
 use glut::mcp::config::ServerConfig;
+use glut::paths::Real as _;
 use serde_json::{Value, json};
 
 pub use link::{Link, Look, Word, told_apart};
@@ -381,7 +382,7 @@ fn answered_for(answer: &Value, asked: &Path) -> bool {
     let Some(named) = answer.get("path").and_then(Value::as_str) else {
         return false;
     };
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let real = |path: &Path| path.real().unwrap_or_else(|_| path.to_owned());
     real(Path::new(named)) == real(asked)
 }
 

@@ -1,0 +1,144 @@
+//! How Glut writes paths: in one form on every system.
+//!
+//! On Windows a resolved path comes as `\\?\C:\Users\me`, which many programs do not take, and `\` separates its parts,
+//! which no rule and no `~/…` is written with. So a path Glut resolved is `C:\Users\me` ([`Real::real`]), and as text —
+//! for the model, a rule, the owner — it is `C:/Users/me` ([`text`]). On Unix both are what the system says.
+
+use std::borrow::Cow;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// A path as the system resolves it.
+pub trait Real {
+    /// The path itself, every link followed, in the form two of them can be compared in and programs take: to be used
+    /// in place of `canonicalize`.
+    ///
+    /// # Errors
+    ///
+    /// What the system says: nothing is there, or it may not be looked at.
+    fn real(&self) -> io::Result<PathBuf>;
+}
+
+impl Real for Path {
+    #[expect(clippy::disallowed_methods, reason = "the one place it is asked")]
+    fn real(&self) -> io::Result<PathBuf> {
+        self.canonicalize().map(plain)
+    }
+}
+
+/// A path the system resolved, in the form of [`Real::real`].
+pub fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(short) = path.to_str().and_then(without_prefix) {
+        return short.into();
+    }
+    path
+}
+
+/// `path` as text, `/` between its parts.
+pub fn text(path: &Path) -> String {
+    slashed(&path.to_string_lossy()).into_owned()
+}
+
+/// [`text`] of `path`, below the folder `home` with `~` in its place.
+pub fn short(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", text(rest)),
+        None => text(path),
+    }
+}
+
+/// `path`, as a person or a model wrote it, with `/` between its parts: on Windows `\` separates them too.
+pub fn slashed(path: &str) -> Cow<'_, str> {
+    if cfg!(windows) && path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+/// Whether `path`, as a person or a model wrote it, is a full one: `/etc`, on Windows also `C:\Users` or `\\server`,
+/// and `C:notes`, which leads to wherever that drive stands.
+pub fn is_full(path: &str) -> bool {
+    path.starts_with('/') || cfg!(windows) && (path.starts_with('\\') || has_drive(path))
+}
+
+/// Whether `path` holds everything of its drive: `/`, `C:\`.
+pub fn is_top(path: &Path) -> bool {
+    path.has_root() && path.parent().is_none()
+}
+
+/// Whether `path` begins with the letter of a drive.
+fn has_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+}
+
+/// The path `\\?\C:\Users\me` names without what stands before the drive; `None` where another path would mean
+/// something else: a share, or a name Windows only takes as it stands behind that prefix (`a.`, `NUL.txt`).
+#[cfg(any(windows, test))]
+fn without_prefix(path: &str) -> Option<&str> {
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let rest = path.strip_prefix(r"\\?\")?;
+    let below = rest.get(2..)?.strip_prefix('\\')?;
+    let taken_otherwise = |part: &str| {
+        let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+        let port = stem.get(..3).is_some_and(|port| {
+            ["COM", "LPT"]
+                .iter()
+                .any(|own| port.eq_ignore_ascii_case(own))
+        });
+        part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part.contains('/')
+            || port && stem.chars().count() == 4
+            || DEVICES.iter().any(|own| stem.eq_ignore_ascii_case(own))
+    };
+    let kept = !below.is_empty() && below.split('\\').any(taken_otherwise);
+    (has_drive(rest) && !kept).then_some(rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resolved_path_loses_only_a_prefix_that_says_nothing() {
+        for (path, short) in [
+            (r"\\?\C:\Users\me", Some(r"C:\Users\me")),
+            (r"\\?\D:\", Some(r"D:\")),
+            (
+                r"\\?\C:\a b\.git\COM10\console",
+                Some(r"C:\a b\.git\COM10\console"),
+            ),
+            (r"\\?\C:\a\.git.", None),
+            (r"\\?\C:\a \b", None),
+            (r"\\?\C:\a\nul.txt", None),
+            (r"\\?\C:\a\Com1", None),
+            (r"\\?\C:\a/b", None),
+            (r"\\?\UNC\server\share", None),
+            (r"\\?\Volume{1}\a", None),
+            (r"C:\a", None),
+        ] {
+            assert_eq!(without_prefix(path), short, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_written_one_way() {
+        assert_eq!(slashed("a/b"), "a/b");
+        assert_eq!(slashed(r"a\b"), if cfg!(windows) { "a/b" } else { r"a\b" });
+        assert!(is_full("/a") && !is_full("a/b") && !is_full("~/a") && !is_full(""));
+        for path in [r"C:\a", "c:/a", "C:a", r"\a", r"\\server\share"] {
+            assert_eq!(is_full(path), cfg!(windows), "{path}");
+        }
+        let here = std::env::temp_dir().real().unwrap();
+        assert_eq!(here.real().unwrap(), here);
+        assert!(!is_top(&here) && !is_top(Path::new("a")) && !is_top(Path::new("")));
+        assert!(is_top(here.ancestors().last().unwrap()));
+        assert!(!text(&here).contains(r"\\?") && is_full(&text(&here)));
+        assert_eq!(short(&here.join("a").join("b"), Some(&here)), "~/a/b");
+        assert_eq!(short(&here, Some(&here)), "~");
+        assert_eq!(short(&here, Some(&here.join("a"))), text(&here));
+    }
+}

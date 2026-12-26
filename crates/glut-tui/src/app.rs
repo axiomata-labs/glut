@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use glut::paths::Real as _;
 use glut::permissions::settings::NotifyWhen;
 use glut::permissions::{Answer, AskRequest, Mode};
 use glut::providers::Providers;
@@ -5579,7 +5580,7 @@ impl App {
         let Some(run) = self.session.branch_files.clone() else {
             return;
         };
-        if self.parts.config.snapshots.is_none() || self.parts.config.cwd.canonicalize().is_err() {
+        if self.parts.config.snapshots.is_none() || self.parts.config.cwd.real().is_err() {
             return;
         }
         if !rewind::branch_kept(&self.parts, &run) {
@@ -10276,7 +10277,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&folder).unwrap();
-        let folder = folder.canonicalize().unwrap();
+        let folder = folder.real().unwrap();
         std::fs::write(folder.join("a.txt"), "before\n").unwrap();
         glut::snapshot::Snapshots::open(&root, &folder, "run1")
             .unwrap()
@@ -10419,7 +10420,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("glut-review-{}", std::process::id()));
         let root = folder.with_extension("snapshots");
         std::fs::create_dir_all(&folder).unwrap();
-        let folder = folder.canonicalize().unwrap();
+        let folder = folder.real().unwrap();
         std::fs::write(folder.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         glut::snapshot::Snapshots::open(&root, &folder, "run1")
             .unwrap()
@@ -11225,7 +11226,7 @@ pub(crate) mod tests {
         let (mut parts, engine) = session::for_tests();
         // A project's folder has its links resolved, and macOS's temp folder lies behind one.
         std::fs::create_dir_all(&parts.home).unwrap();
-        let home = parts.home.canonicalize().unwrap();
+        let home = parts.home.real().unwrap();
         parts.home = home.clone();
         let (send, _reports) = mpsc::unbounded_channel();
         let mut app = App::new(Arc::new(parts), engine, send);
@@ -11279,7 +11280,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.pane_request,
             Some(crate::panes::Request::Switch(crate::panes::Switch::to(
-                newer.canonicalize().unwrap()
+                newer.real().unwrap()
             )))
         );
         let _ = std::fs::remove_dir_all(&home);

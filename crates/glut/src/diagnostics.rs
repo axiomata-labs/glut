@@ -25,6 +25,8 @@ use axiomata_files::lsp::framing;
 use axiomata_files::lsp::servers::{self, Overrides, Resolution};
 use serde_json::{Value, json};
 
+use crate::paths::Real as _;
+
 /// The longest an edit waits for the server's verdict.
 const WAIT_LIMIT: Duration = Duration::from_secs(4);
 /// How long the server must stay silent after a message before its last word counts.
@@ -214,12 +216,8 @@ impl Server {
         // they stand when it starts (T59: Linux covers only what is there).
         let found = crate::sandbox::scan::search(root, &policy.beside, &policy.git_dirs);
         let mut command = policy.command(program, root, &found, None)?;
-        command.args(args).env_clear();
-        for key in ["PATH", "HOME", "TMPDIR"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
+        command.args(args);
+        crate::ambient::clear(&mut command);
         command
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -650,9 +648,9 @@ type Resolved = (PathBuf, &'static str, &'static str, PathBuf, Vec<String>);
 impl Diagnostics {
     /// The servers for a run in `root`, each started in the sandbox `policy`.
     pub(crate) fn new(root: &Path, policy: crate::sandbox::Policy) -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = crate::ambient::home();
         Self {
-            root: root.canonicalize().unwrap_or_else(|_| root.to_owned()),
+            root: root.real().unwrap_or_else(|_| root.to_owned()),
             search: servers::search_path(std::env::var_os("PATH").as_deref(), home.as_deref()),
             policy,
             servers: HashMap::new(),
@@ -663,7 +661,7 @@ impl Diagnostics {
     /// The file `rel` names inside the root, its language and its server — `None` for a file outside, a language
     /// without a server, or a program not on [`SAFE_PROGRAMS`].
     fn resolve(&self, rel: &str) -> Option<Resolved> {
-        let path = self.root.join(rel).canonicalize().ok()?;
+        let path = self.root.join(rel).real().ok()?;
         if !path.starts_with(&self.root) {
             return None;
         }
@@ -877,7 +875,7 @@ impl LanguageServers {
         policy: &crate::sandbox::Policy,
     ) -> MutexGuard<'_, Option<Diagnostics>> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let root = root.real().unwrap_or_else(|_| root.to_owned());
         if held
             .as_ref()
             .is_none_or(|servers| servers.root != root || servers.policy != *policy)
@@ -960,8 +958,8 @@ mod tests {
              fn main() {\n    let _ = make();\n}\n",
         )
         .unwrap();
-        let root = dir.canonicalize().unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let root = dir.real().unwrap();
+        let home = crate::ambient::home().unwrap();
         let policy = crate::sandbox::Policy::new(&root, &home, &[], &[]);
         let mut servers = Diagnostics::new(&root, policy);
         servers.allow("rust-analyzer");
@@ -1000,8 +998,8 @@ mod tests {
             "def discounted(price):\n    return price * 0.9\n\n\nprint(discounted(10))\n",
         )
         .unwrap();
-        let root = dir.canonicalize().unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let root = dir.real().unwrap();
+        let home = crate::ambient::home().unwrap();
         let policy = crate::sandbox::Policy::new(&root, &home, &[], &[]);
         let mut servers = Diagnostics::new(&root, policy);
         servers.allow("pyright");
@@ -1036,8 +1034,8 @@ mod tests {
             "fn main() { let x: i32 = \"no\"; }\n",
         )
         .unwrap();
-        let root = dir.canonicalize().unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let root = dir.real().unwrap();
+        let home = crate::ambient::home().unwrap();
         let policy = crate::sandbox::Policy::new(&root, &home, &[], &[]);
         let mut diagnostics = Diagnostics::new(&root, policy);
         assert!(

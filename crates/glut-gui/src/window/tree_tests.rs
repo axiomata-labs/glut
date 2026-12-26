@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glut::Message;
+use glut::paths::Real as _;
 use glut_app::looping::{Limits, Loop};
 use glut_app::prefs::Prefs;
 use glut_app::session;
@@ -37,10 +38,10 @@ impl<'a> Place<'a> {
     fn of(name: &str, cx: &'a mut TestAppContext) -> Self {
         let (home, project) = repo(&format!("window-{name}"));
         std::fs::create_dir_all(&home).expect("a home");
-        let home = home.canonicalize().expect("a real folder");
+        let home = home.real().expect("a real folder");
         Self {
             opened: Opened::with(home.clone(), cx),
-            project: project.canonicalize().expect("a real folder"),
+            project: project.real().expect("a real folder"),
             home,
         }
     }
@@ -348,11 +349,7 @@ fn a_new_session_gets_a_worktree_and_leaves_none_behind_unmade(cx: &mut TestAppC
     let mut place = Place::of("new", cx);
     let project = place.project.clone();
     place.view(|view, cx| view.new_in_tree(Some(project), String::new(), None, cx));
-    let trees = place
-        .home
-        .canonicalize()
-        .expect("a home")
-        .join(".glut/worktrees");
+    let trees = place.home.real().expect("a home").join(".glut/worktrees");
     place.until(
         "it is made",
         |view| matches!(&view.stage, Stage::Starting(wanted) if wanted.folder.starts_with(&trees)),

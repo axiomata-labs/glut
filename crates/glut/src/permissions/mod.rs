@@ -27,6 +27,7 @@ use command::{Analysis, analyze, names_protected};
 
 use crate::folders::Folders;
 use crate::keychain::Keychain;
+use crate::paths::Real as _;
 use crate::snapshot::Cover;
 
 /// What a tool call would touch, as the tool itself says.
@@ -1845,7 +1846,7 @@ impl Gate {
     async fn nothing_lost(&self, tool: &str, command: &str, folder: &str) -> Result<(), String> {
         let here = self.stands_in();
         let top = here.as_ref().and_then(|here| {
-            let here = here.canonicalize().ok()?;
+            let here = here.real().ok()?;
             let top = here.ancestors().find(|top| top.join(".git").exists());
             top.map(std::path::Path::to_path_buf)
         });

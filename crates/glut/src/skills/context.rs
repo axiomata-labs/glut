@@ -12,6 +12,8 @@ use std::path::{Component, Path};
 
 use axiomata_files::{FilesError, Root, read_text};
 
+use crate::paths::Real as _;
+
 /// The largest context file inlined, in bytes: every byte is paid for on every turn of the run.
 pub const MAX_CONTEXT_FILE_BYTES: u64 = 256 * 1024;
 
@@ -114,7 +116,7 @@ fn leads_into_private(root: &Root, path: &Path) -> bool {
         return false;
     };
     parent
-        .canonicalize()
+        .real()
         .ok()
         .and_then(|real| real.strip_prefix(root.path()).ok().map(names_private))
         .unwrap_or(false)
@@ -140,7 +142,7 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             // Canonical, as `Root` keeps it: the temp folder is a link on macOS.
-            Folder(dir.canonicalize().unwrap())
+            Folder(dir.real().unwrap())
         }
 
         fn write(&self, rel: &str, text: &str) {

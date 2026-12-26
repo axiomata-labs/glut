@@ -12,6 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::paths::Real as _;
 use crate::tools::memory::{INDEX_FILE, NAME as MEMORY_TOOL};
 
 /// Where Glut keeps plans, relative to the working folder.
@@ -73,7 +74,7 @@ pub struct Project {
 
 /// Looks at `cwd` once: `guides` are the guides the session read (their paths); `home` the owner's home.
 pub fn look(home: &Path, cwd: &Path, guides: &[PathBuf]) -> Project {
-    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = cwd.real().unwrap_or_else(|_| cwd.to_path_buf());
     let root = repository_root(&cwd, home).unwrap_or_else(|| cwd.clone());
     let found: Vec<&Harness> = HARNESSES
         .iter()
@@ -182,7 +183,7 @@ impl Project {
 /// The nearest folder at or above `cwd` holding `.git` (a folder, or a worktree's file), never the home folder or
 /// above it — the same root the guides are read from (`guide::read`).
 fn repository_root(cwd: &Path, home: &Path) -> Option<PathBuf> {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
     cwd.ancestors()
         .take_while(|folder| *folder != home)
         .find(|folder| folder.join(".git").symlink_metadata().is_ok())
@@ -364,7 +365,7 @@ mod tests {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     /// Writes `path` and dates it `secs` after the epoch's first day.

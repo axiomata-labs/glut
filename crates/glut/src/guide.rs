@@ -6,6 +6,8 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use crate::paths::Real as _;
+
 /// The guide's names, the first found in a folder is read.
 const NAMES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 /// The most one guide may hold; a larger one is left out and said so.
@@ -102,7 +104,7 @@ pub fn instructions(guides: &[Guide], home: &Path) -> Option<String> {
 /// The folders from the repository's root (the nearest one above `cwd` holding `.git`) down to `cwd`. Without a
 /// repository only `cwd` itself; never the home folder or above it, which hold no project.
 fn folders(cwd: &Path, home: &Path) -> Vec<PathBuf> {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
     let home = home.as_path();
     if cwd == home || home.starts_with(cwd) {
         return Vec::new();
@@ -163,7 +165,7 @@ mod tests {
                 .unwrap_or_default()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     #[test]

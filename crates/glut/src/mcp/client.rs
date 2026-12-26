@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio as Piped;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -460,13 +459,7 @@ impl Stdio {
 /// (`axiomata_files::toolenv`, so not the harness's keys), then the server's own `env` on top — that is what it
 /// is there for.
 fn server_env(extra: &BTreeMap<String, String>) -> Vec<(OsString, OsString)> {
-    let ambient: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let search: Vec<PathBuf> = ambient
-        .iter()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| std::env::split_paths(value).collect())
-        .unwrap_or_default();
-    let mut env = axiomata_files::toolenv::tool_env_from(ambient, &search);
+    let mut env = crate::ambient::for_tools(std::env::vars_os().collect());
     env.extend(
         extra
             .iter()
@@ -1229,6 +1222,8 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::Mutex as StdMutex;
+
+    use std::path::PathBuf;
 
     use super::*;
 

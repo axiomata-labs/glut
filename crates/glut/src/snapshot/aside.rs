@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::folder::{self, Entry, Folder, state};
+use crate::paths::Real as _;
 
 /// What one run sets aside at most.
 const MOST_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -154,10 +155,7 @@ pub(super) fn keep(
     let step = place.of_step();
     let ready = || -> Result<(Folder, u64), Why> {
         super::make_private_dir(&step).map_err(|_| Why::Unreadable)?;
-        Ok((
-            Folder::open(&step.canonicalize()?)?,
-            folder::free_space(&step)?,
-        ))
+        Ok((Folder::open(&step.real()?)?, folder::free_space(&step)?))
     };
     let (into, free) = match ready() {
         Ok(ready) => ready,
@@ -430,7 +428,7 @@ pub(super) fn put_back(
     recorded: &HashSet<PathBuf>,
 ) -> Vec<PathBuf> {
     // The store as it really lies: nothing in it is reached through a link either.
-    let Ok(of_run) = of_run(git_dir, run).canonicalize() else {
+    let Ok(of_run) = of_run(git_dir, run).real() else {
         return Vec::new();
     };
     let mut done: HashSet<PathBuf> = HashSet::new();
@@ -670,7 +668,7 @@ mod tests {
                 std::env::temp_dir().join(format!("glut-aside-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("work/data/deep/empty")).unwrap();
-            let dir = dir.canonicalize().unwrap();
+            let dir = dir.real().unwrap();
             let (root, work) = (dir.join("store"), dir.join("work"));
             std::fs::write(work.join(".gitignore"), "data/\n*.db\n").unwrap();
             std::fs::write(work.join("a.txt"), "a").unwrap();

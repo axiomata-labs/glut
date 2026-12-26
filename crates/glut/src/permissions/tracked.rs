@@ -252,6 +252,7 @@ fn offset(bytes: &[u8]) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::Real as _;
 
     struct Repo(PathBuf);
 
@@ -261,7 +262,7 @@ mod tests {
                 std::env::temp_dir().join(format!("glut-tracked-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("src/a very long folder name")).unwrap();
-            let repo = Repo(dir.canonicalize().unwrap());
+            let repo = Repo(dir.real().unwrap());
             for (path, text) in [
                 ("a", "1"),
                 ("b.txt", "22"),

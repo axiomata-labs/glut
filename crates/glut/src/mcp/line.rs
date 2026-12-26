@@ -429,7 +429,7 @@ fn value_of(name: &str, value: &str, old: Option<&BTreeMap<String, String>>) -> 
 fn at_home(word: &str) -> String {
     let home = word
         .strip_prefix("~/")
-        .and_then(|rest| Some(std::path::Path::new(&std::env::var_os("HOME")?).join(rest)));
+        .and_then(|rest| Some(crate::ambient::home()?.join(rest)));
     home.map_or_else(|| word.to_owned(), |path| path.display().to_string())
 }
 
@@ -657,7 +657,7 @@ mod tests {
         ] {
             assert_eq!(server(none), None, "{none}");
         }
-        let home = std::env::var("HOME").unwrap();
+        let home = std::env::var(crate::ambient::HOME).unwrap();
         let Some(ServerConfig::Stdio { command, args, .. }) = server("~/bin/one ~/data --at=~/x")
         else {
             panic!("a command");

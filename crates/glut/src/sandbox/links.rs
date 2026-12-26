@@ -498,12 +498,13 @@ impl Drop for Search {
 mod tests {
     use super::*;
     use crate::own::link as symlink;
+    use crate::paths::Real as _;
 
     #[test]
     fn a_link_is_followed_part_by_part_to_where_nothing_lies_yet_too() {
         let root = std::env::temp_dir().join(format!("glut-links-{}", std::process::id()));
         std::fs::create_dir_all(root.join("shared/claude")).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = root.real().unwrap();
         for (name, to) in [
             (".claude", "cfg/claude"),
             ("cfg", "shared/../shared"),

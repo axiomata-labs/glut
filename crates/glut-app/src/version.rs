@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use glut::paths::Real as _;
 use serde::{Deserialize, Serialize};
 
 /// The version of this build.
@@ -351,7 +352,7 @@ pub fn update_commands(exe: Option<&Path>) -> Vec<&'static str> {
 pub fn running_exe() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
-        .map(|exe| exe.canonicalize().unwrap_or(exe))
+        .map(|exe| exe.real().unwrap_or(exe))
 }
 
 /// The news the owner has not seen (#158): every version's highlights after the one seen, up to this build's,

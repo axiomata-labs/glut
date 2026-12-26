@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::Policy;
 use super::scan::Found;
+use crate::paths::Real as _;
 
 /// The argument the program `glut` is started with inside the sandbox to act as its helper ([`super::linux`]).
 pub const HELPER_FLAG: &str = "--glut-sandbox-helper";
@@ -183,9 +184,7 @@ fn place(path: &Path, mount: Mount) -> Option<PathBuf> {
     if !path.is_symlink() {
         return Some(path.to_path_buf());
     }
-    (mount == Mount::Hide)
-        .then(|| path.canonicalize().ok())
-        .flatten()
+    (mount == Mount::Hide).then(|| path.real().ok()).flatten()
 }
 
 /// Whether `launcher` is a link to a program that is many at once (busybox): covering that would take the shell's own
@@ -196,7 +195,7 @@ fn is_one_of_many(launcher: &Path) -> bool {
             .map(|name| name.to_string_lossy().into_owned())
     };
     launcher.is_symlink()
-        && launcher.canonicalize().is_ok_and(|real| {
+        && launcher.real().is_ok_and(|real| {
             !name(&real)
                 .unwrap_or_default()
                 .contains(&name(launcher).unwrap_or_default())
@@ -336,7 +335,7 @@ mod tests {
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("glut-bwrap-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     /// The pairs `flag path…` of `args` as text, for asserting on.

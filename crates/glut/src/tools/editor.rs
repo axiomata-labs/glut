@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{Access, CallContext, Tool, ToolFuture, ToolSpec};
 use crate::editor::Editor;
 use crate::folders::Folders;
+use crate::paths::Real as _;
 
 /// The tool's name.
 pub const NAME: &str = "editor";
@@ -34,8 +35,8 @@ impl EditorTool {
     /// it lies in a folder of the run, judged where it really leads (links and `..` resolved); `None` elsewhere, which
     /// the model is not told of.
     fn named(&self, path: &Path) -> Option<String> {
-        let real = path.canonicalize().ok()?;
-        let cwd = self.cwd.canonicalize().ok()?;
+        let real = path.real().ok()?;
+        let cwd = self.cwd.real().ok()?;
         if let Ok(inside) = real.strip_prefix(&cwd) {
             return Some(inside.display().to_string());
         }

@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::helpers::Preview;
 use crate::worktree::{self, Tree};
+use glut::paths::Real as _;
 
 /// An agent's own copy of the repository.
 #[derive(Debug, Clone)]
@@ -106,7 +107,7 @@ impl Look {
                 self.name
             ));
         }
-        let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+        let real = |path: &PathBuf| path.real().unwrap_or_else(|_| path.clone());
         let (cwd, top) = (real(&self.cwd), real(&copy.tree.repo.top));
         let inside = |path: &String| -> Result<String, String> {
             top.join(path)
@@ -143,7 +144,7 @@ mod tests {
             let (own, theirs) = (place.join(file), repo.join(file));
             assert_eq!(std::fs::read(own).unwrap(), std::fs::read(theirs).unwrap());
         }
-        let top = repo.canonicalize().unwrap();
+        let top = repo.real().unwrap();
         assert!(made.hidden.contains(&top) && made.hidden.contains(&top.join(".git")));
         let look = |copy: &Copy| {
             let look = Look {

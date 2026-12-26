@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use glut::Message;
 use glut::model::{Role, ToolCall};
+use glut::paths::Real as _;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_normalizer::properties::CanonicalCompositionBorrowed;
 use serde_json::Value;
@@ -324,7 +325,7 @@ pub fn headless(words: &[String], all: bool, cwd: &Path) -> std::process::ExitCo
         }
     };
     // Sessions are kept by their folder's full path, as a session started here names it.
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = cwd.real().unwrap_or_else(|_| cwd.to_path_buf());
     let hits =
         Corpus::read(&home).find(&words.join(" "), (!all).then_some(cwd.as_path()), &[], &[]);
     let mut out = std::io::stdout().lock();

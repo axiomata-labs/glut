@@ -23,6 +23,7 @@ use super::command::{base, is_wrapper, without_git_globals};
 use super::kinds;
 use super::seen::{self, Seen, Word, is_shell, texts};
 use super::tracked::{self, Tracked};
+use crate::paths::Real as _;
 use crate::snapshot::{
     self, Cover, Store, Unrecorded,
     aside::{Reach, Why},
@@ -280,7 +281,7 @@ pub fn first_edited(paths: &[PathBuf], cover: Cover) -> Option<String> {
     let mut taken = Taken::default();
     for path in paths {
         let Some((store, real)) = path
-            .canonicalize()
+            .real()
             .ok()
             .filter(|real| real.is_file())
             .and_then(|real| Some((cover.store_for(&real)?, real)))
@@ -579,7 +580,7 @@ fn stepped(path: &Path) -> Option<PathBuf> {
             Component::CurDir => {}
             other => {
                 out.push(other);
-                if let Ok(real) = out.canonicalize() {
+                if let Ok(real) = out.real() {
                     out = real;
                 }
             }
@@ -966,7 +967,7 @@ impl Looking<'_> {
         let cover = &self.ground.cover;
         let held = |real: PathBuf| cover.store_for(&real).is_some();
         // Elsewhere — a temporary folder — it is no file known to be lost.
-        if cover.stores().is_empty() || there.canonicalize().is_ok_and(held) {
+        if cover.stores().is_empty() || there.real().is_ok_and(held) {
             let going = self.going(there, "", Way::Whole)?;
             self.taken.borrow_mut().maybe.extend(going);
         }
@@ -1048,7 +1049,7 @@ impl Looking<'_> {
         let real = if ends_in_name && way != Way::Through {
             self.stored(target)
         } else {
-            target.canonicalize()
+            target.real()
         };
         let real = match real {
             Ok(real) => real,
@@ -1091,7 +1092,7 @@ impl Looking<'_> {
     /// ask.
     fn named_alone(&self, there: &Path, way: Way) {
         let link = way != Way::Through && there.is_symlink();
-        let real = there.canonicalize().ok();
+        let real = there.real().ok();
         let real = real.filter(|real| !link && real.is_file());
         if let Some(real) = real
             && let Some(store) = self.ground.cover.store_for(&real)
@@ -1110,7 +1111,7 @@ impl Looking<'_> {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return as_stored(path);
         };
-        let parent = parent.canonicalize()?;
+        let parent = parent.real()?;
         let known = self.names.borrow().get(&parent).cloned();
         let names = match known {
             Some(names) => names,
@@ -1237,7 +1238,7 @@ impl Looking<'_> {
             if !writes {
                 self.brought_there(&folder.join(&root.text), "", root)?;
             }
-            let real = match standing(&folder.join(&root.text))?.canonicalize() {
+            let real = match standing(&folder.join(&root.text))?.real() {
                 Ok(real) => real,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return Err(UNCLEAR.into()),
@@ -1373,7 +1374,7 @@ impl Looking<'_> {
         if sub.text.starts_with('-') {
             return Err(UNCLEAR.into());
         }
-        let folder = folder.canonicalize().map_err(|_| UNCLEAR)?;
+        let folder = folder.real().map_err(|_| UNCLEAR)?;
         if sub.text == "branch" {
             return self.branches(args, &folder);
         }
@@ -1622,7 +1623,7 @@ fn as_stored(path: &Path) -> std::io::Result<PathBuf> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(not_found());
     };
-    let parent = parent.canonicalize()?;
+    let parent = parent.real()?;
     let mut others = Vec::new();
     for entry in std::fs::read_dir(&parent)? {
         let entry = entry?;
@@ -1848,7 +1849,7 @@ fn in_store(path: &Path, store: &Store) -> bool {
 fn in_temporary(path: &Path) -> bool {
     [PathBuf::from("/tmp"), std::env::temp_dir()]
         .iter()
-        .filter_map(|folder| folder.canonicalize().ok())
+        .filter_map(|folder| folder.real().ok())
         .any(|folder| path != folder && path.starts_with(&folder))
 }
 
@@ -2499,7 +2500,7 @@ mod tests {
             write("src/a.pyc", "x");
             write("app.log", "log");
             write("vendor/lib/x.c", "x");
-            let work = dir.join("work").canonicalize().unwrap();
+            let work = dir.join("work").real().unwrap();
             let git = |args: &[&str]| {
                 let done = std::process::Command::new("git")
                     .arg("-C")

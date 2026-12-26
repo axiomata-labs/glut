@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Mode, Rule, RuleSet};
+use crate::ambient::HOME;
 use crate::config::{Compaction, Effort, MIN_CONTEXT_WINDOW, Prices, RefusalLimits};
 use crate::error::HarnessError;
 use crate::hooks::{Hooks, HooksSection};
+use crate::paths::Real as _;
 
 /// The folder of the owner's settings, below the home folder.
 pub const USER_DIR: &str = ".glut";
@@ -33,14 +35,14 @@ const MAX_RULES: usize = 1_000;
 /// embedder runs against its own `~/.glut` and never reads the owner's settings or starts the owner's MCP servers.
 const HOME_ENV: &str = "GLUT_HOME";
 
-/// The harness's home folder: `$GLUT_HOME` when set, else `$HOME`.
+/// The harness's home folder: `$GLUT_HOME` when set, else the user's ([`HOME`]).
 ///
 /// # Errors
 ///
 /// [`HarnessError::Settings`] when neither variable holds an absolute path — everything below this folder
 /// (`settings.json`, `trusted.json`, `mcp.json`, `skills/`) would otherwise silently resolve somewhere else.
 pub fn home_dir() -> Result<PathBuf, HarnessError> {
-    home_from_env(std::env::var_os(HOME_ENV), std::env::var_os("HOME"))
+    home_from_env(std::env::var_os(HOME_ENV), std::env::var_os(HOME))
 }
 
 /// The user's own home folder beside Glut's `glut_home`: `$HOME` where `GLUT_HOME` moves Glut's folder elsewhere,
@@ -54,7 +56,7 @@ pub fn user_home_beside(glut_home: &Path) -> PathBuf {
     }
     user_home_from_env(
         std::env::var_os(HOME_ENV),
-        std::env::var_os("HOME"),
+        std::env::var_os(HOME),
         glut_home,
     )
 }
@@ -88,7 +90,7 @@ fn home_from_env(
     };
     let (name, found) = match folder(glut_home) {
         Some(path) => (HOME_ENV, Some(path)),
-        None => ("HOME", folder(home)),
+        None => (HOME, folder(home)),
     };
     match found {
         Some(path) if path.is_absolute() => Ok(path),
@@ -795,7 +797,7 @@ pub enum Refused {
 ///
 /// [`Refused`] for any of them.
 pub fn may_trust(folder: &Path, home: &Path) -> Result<(), Refused> {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
     if folder == home {
         return Err(Refused::Home);
     }
@@ -1083,7 +1085,7 @@ mod tests {
 
     #[test]
     fn a_home_folder_written_into_the_list_by_hand_is_not_trusted() {
-        let home = temp("trust-by-hand").canonicalize().unwrap();
+        let home = temp("trust-by-hand").real().unwrap();
         let listed = serde_json::json!({ "folders": [home, "/"] }).to_string();
         write(&home.join(".glut/trusted.json"), &listed);
         let trust = Trust::load(&home).unwrap();

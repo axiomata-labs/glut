@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
+use glut::paths::Real as _;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, GateOptions};
 use glut::{Event, Mode};
 use tokio::sync::mpsc;
@@ -167,7 +168,7 @@ fn failed(reason: &str) -> ExitCode {
 /// The program a plan's LaunchAgent starts: this one, by its full path.
 fn program() -> Result<PathBuf, String> {
     std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+        .and_then(|path| path.real())
         .map_err(|err| err.to_string())
 }
 
@@ -205,7 +206,7 @@ fn reached(path: &Path, places: &[PathBuf]) -> bool {
         .ancestors()
         .find_map(|above| {
             let rest = path.strip_prefix(above).ok()?;
-            above.canonicalize().ok().map(|real| real.join(rest))
+            above.real().ok().map(|real| real.join(rest))
         })
         .unwrap_or_else(|| path.to_path_buf());
     places.iter().any(|place| real.starts_with(place))
@@ -1152,12 +1153,7 @@ fn launch_of(plan: &Plan, folder: PathBuf) -> Launch {
 
 /// The plan's one turn, and how it went.
 async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
-    let Some(folder) = plan
-        .folder
-        .canonicalize()
-        .ok()
-        .filter(|folder| folder.is_dir())
-    else {
+    let Some(folder) = plan.folder.real().ok().filter(|folder| folder.is_dir()) else {
         return Attempt::ended(
             Outcome::Unstarted,
             tr!(schedule_folder_gone, folder = plan.folder.display()),
@@ -1491,7 +1487,7 @@ mod tests {
             Mode::Default,
             "asks without a mode named, never auto"
         );
-        assert_eq!(plan.folder, project.canonicalize().unwrap());
+        assert_eq!(plan.folder, project.real().unwrap());
         assert_eq!((plan.max_usd, plan.max_minutes), (1.0, 30));
         // Changed: a new time, the days, the task, the rules kept.
         add_here(
@@ -1622,7 +1618,7 @@ mod tests {
         );
         // The program and the PATH: nothing where the plan's commands write.
         let plan = Plan {
-            folder: project.canonicalize().unwrap(),
+            folder: project.real().unwrap(),
             ..crate::schedule::sample("p")
         };
         let places = writable_places(&plan, &home, &[], &[]);
@@ -1644,10 +1640,7 @@ mod tests {
                 )]
             }
         }
-        let inside = Inside(
-            project.canonicalize().unwrap().join("units"),
-            Seen::default(),
-        );
+        let inside = Inside(project.real().unwrap().join("units"), Seen::default());
         let refused = add_here(
             &home,
             add_args(&[
@@ -1924,7 +1917,7 @@ mod tests {
     async fn a_refusal_is_kept_whole_and_lets_nothing_that_lies_elsewhere() {
         let home = home();
         std::fs::create_dir_all(home.join("project/src")).unwrap();
-        let home = home.canonicalize().unwrap();
+        let home = home.real().unwrap();
         let folder = home.join("project");
         let host = Unattended {
             places: vec![folder.clone()],

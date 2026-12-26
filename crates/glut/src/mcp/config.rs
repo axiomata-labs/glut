@@ -308,6 +308,10 @@ pub fn valid_name(name: &str) -> bool {
 const CODE_VARS: &[&str] = &[
     "PATH",
     "HOME",
+    "USERPROFILE",
+    "PATHEXT",
+    "COMSPEC",
+    "PSMODULEPATH",
     "SHELL",
     "ENV",
     "BASH_ENV",

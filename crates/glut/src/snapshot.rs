@@ -23,6 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::paths::{Real as _, is_top};
+
 pub(crate) mod aside;
 
 /// How long a run's record and its snapshots are kept (G11).
@@ -285,17 +287,13 @@ impl Snapshots {
     pub fn open(root: &Path, work_tree: &Path, run: &str) -> Result<Self, String> {
         let run = checked_run(run)?.to_owned();
         let work_tree = work_tree
-            .canonicalize()
+            .real()
             .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
-        let home =
-            std::env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok());
-        if work_tree == Path::new("/") || home.is_some_and(|home| home.starts_with(&work_tree)) {
+        let home = crate::ambient::home().and_then(|home| home.real().ok());
+        if is_top(&work_tree) || home.is_some_and(|home| home.starts_with(&work_tree)) {
             return Err("no snapshots of the home folder or a folder above it".into());
         }
-        if root
-            .canonicalize()
-            .is_ok_and(|root| root.starts_with(&work_tree))
-        {
+        if root.real().is_ok_and(|root| root.starts_with(&work_tree)) {
             return Err("no snapshots of a folder that holds the snapshot store".into());
         }
         if is_cache(&work_tree) {
@@ -464,7 +462,7 @@ pub fn newest_to_undo(runs: &[Record]) -> Option<&Record> {
 
 /// The runs recorded for `work_tree`, newest first.
 pub fn runs(root: &Path, work_tree: &Path) -> Vec<Record> {
-    let Ok(work_tree) = work_tree.canonicalize() else {
+    let Ok(work_tree) = work_tree.real() else {
         return Vec::new();
     };
     let dir = store_of(root, &work_tree).join("runs");
@@ -506,7 +504,7 @@ fn restored(
 ) -> Result<(String, Vec<String>), String> {
     let run = checked_run(run)?;
     let work_tree = work_tree
-        .canonicalize()
+        .real()
         .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
     let record = runs(root, &work_tree)
         .into_iter()
@@ -636,7 +634,7 @@ pub fn recorded(
 ) -> Result<std::collections::HashSet<String>, String> {
     let run = checked_run(run)?;
     let work_tree = work_tree
-        .canonicalize()
+        .real()
         .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
     let record = runs(root, &work_tree)
         .into_iter()
@@ -686,7 +684,7 @@ pub fn unchanged_steps(root: &Path, work_tree: &Path, run: &str) -> Vec<u32> {
 /// The turns of `run`'s steps in `folder`'s store, and those whose folder before them is the one after them: before
 /// the next step, and for the last one before the next run's first step — or, for the newest run, the folder now.
 fn idle_steps(root: &Path, folder: &Path, run: &str) -> Option<(Vec<u32>, Vec<u32>)> {
-    let folder = folder.canonicalize().ok()?;
+    let folder = folder.real().ok()?;
     // Newest first: the run before this one in the list is the one recorded after it.
     let all = runs(root, &folder);
     let at = all.iter().position(|record| record.run == run)?;
@@ -849,7 +847,7 @@ fn changed(
 ) -> Result<String, String> {
     let run = checked_run(run)?;
     let work_tree = work_tree
-        .canonicalize()
+        .real()
         .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
     let record = runs(root, &work_tree)
         .into_iter()
@@ -1102,14 +1100,10 @@ fn init(git_dir: &Path) -> Result<(), String> {
     run_limited(command, "init").map(drop)
 }
 
-/// `command` with a cleared environment — `PATH` and `HOME` only, and nothing that points git at the owner's config.
+/// `command` with a cleared environment — where programs and the user's folders are, and nothing that points git at the
+/// owner's config.
 fn isolated(mut command: Command) -> Command {
-    command.env_clear();
-    for key in ["PATH", "HOME"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
+    crate::ambient::clear(&mut command);
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", crate::own::nowhere())
@@ -1335,7 +1329,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     #[test]
@@ -1836,7 +1830,7 @@ mod tests {
     fn the_home_folder_root_and_bad_ids_get_no_snapshots() {
         let root = temp("root-home");
         assert!(Snapshots::open(&root, Path::new("/"), "r").is_err());
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = crate::ambient::home() {
             assert!(Snapshots::open(&root, Path::new(&home), "r").is_err());
         }
         assert!(Snapshots::open(&root, &root, "bad id").is_err());

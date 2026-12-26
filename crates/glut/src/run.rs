@@ -18,6 +18,7 @@ use crate::event::{EVENT_RESULT_CHARS, Event, EventSink, FinishReason, NudgeKind
 use crate::hooks::{self, HookEvent, HookOutcome};
 use crate::journal::{self, Journal, Line, Recorded};
 use crate::model::{ChatModel, Message, Role, ToolCall, ToolSpec, Usage};
+use crate::paths::Real as _;
 use crate::permissions::{Access, Answer, Gate, Mode};
 use crate::planning;
 use crate::prompt::{BESIDE, Offered, in_copy, subagent_prompt, system_prompt_for};
@@ -765,7 +766,7 @@ fn held_text(cwd: &Path, beside: &crate::folders::Folders, path: &str) -> String
         Some((folder, _)) => (folder.real, beside.full_path(path).unwrap_or_default()),
         None => (cwd.to_path_buf(), lexical(cwd, path)),
     };
-    let (Ok(root), Ok(real)) = (root.canonicalize(), full.canonicalize()) else {
+    let (Ok(root), Ok(real)) = (root.real(), full.real()) else {
         return String::new();
     };
     let plain =
@@ -3911,7 +3912,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         let mut files = Vec::new();
         for (path, changes) in edits {
             // A link is no way into a file the rules or the owner's look never saw: only a file where it really is.
-            let real = path.canonicalize().ok();
+            let real = path.real().ok();
             let rel = real
                 .as_ref()
                 .filter(|real| **real == path)
@@ -4116,10 +4117,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         if !crate::sandbox::available() {
             return None;
         }
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|home| home.is_absolute())?;
-        let root = self.config.cwd.canonicalize().ok()?;
+        let home = crate::ambient::home().filter(|home| home.is_absolute())?;
+        let root = self.config.cwd.real().ok()?;
         let mut policy =
             crate::sandbox::Policy::new(&root, &home, &settings.allow_write, &settings.deny_read);
         // What a copy's commands may not touch, its language servers do not either.
@@ -9244,7 +9243,7 @@ mod tests {
         let repo = std::env::temp_dir().join(format!("glut-run-hook-repo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
-        let repo = repo.canonicalize().unwrap();
+        let repo = repo.real().unwrap();
         std::fs::write(repo.join("guard.txt"), "the owner's").unwrap();
         std::fs::create_dir_all(repo.join("deep")).unwrap();
         for file in ["deep/.env", "keys.txt"] {
@@ -11195,7 +11194,7 @@ mod tests {
         let made = |place: &str| {
             let dir = top.join(place);
             std::fs::create_dir_all(&dir).unwrap();
-            dir.canonicalize().unwrap()
+            dir.real().unwrap()
         };
         let toolbox = |dir: &std::path::Path, gate: Gate| {
             let mut tools = Toolbox::new();
@@ -12407,7 +12406,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Scratch(dir.canonicalize().unwrap())
+            Scratch(dir.real().unwrap())
         }
 
         fn path(&self) -> &std::path::Path {
@@ -12432,7 +12431,7 @@ mod tests {
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
             std::fs::create_dir_all(&dir).unwrap();
-            dir.canonicalize().unwrap()
+            dir.real().unwrap()
         };
         let (root, work, vault) = (made("root"), made("work"), made("vault"));
         std::fs::write(vault.join("v.txt"), "v").unwrap();
@@ -12500,7 +12499,7 @@ mod tests {
         asker: Arc<dyn crate::permissions::Asker>,
     ) -> (PathBuf, Toolbox) {
         let dir = crate::plugins::testing::scratch(&format!("run-{tag}"))
-            .canonicalize()
+            .real()
             .unwrap();
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("notes.txt"), "eins\nzwei\n").unwrap();
@@ -12794,7 +12793,7 @@ mod tests {
             return;
         }
         let dir = crate::plugins::testing::scratch("run-auto-loss")
-            .canonicalize()
+            .real()
             .unwrap();
         let (work, store) = (dir.join("work"), dir.join("snapshots"));
         for (path, text) in [
@@ -12876,9 +12875,7 @@ mod tests {
     /// A run in `auto` over `files` whose model makes `replies`: nobody is asked, and it ends with an answer. The folder
     /// all of it lies in, to be removed; its `work` holds the files, its `snapshots` the record.
     async fn ran_in_auto(name: &str, files: &[(&str, &str)], model: Script) -> PathBuf {
-        let dir = crate::plugins::testing::scratch(name)
-            .canonicalize()
-            .unwrap();
+        let dir = crate::plugins::testing::scratch(name).real().unwrap();
         let work = dir.join("work");
         for (path, text) in files {
             let path = work.join(path);

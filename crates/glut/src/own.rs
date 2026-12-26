@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::folder::{Entry, Folder};
+use crate::paths::Real as _;
 
 /// Makes the folder `dir`, the owner's alone; one that is there is an error.
 ///
@@ -128,7 +129,7 @@ pub fn open_below(top: &Path, path: &str) -> Option<File> {
     if !plain(name) || !parts.clone().all(plain) {
         return None;
     }
-    let top = Folder::open(&top.canonicalize().ok()?).ok()?;
+    let top = Folder::open(&top.real().ok()?).ok()?;
     let folder = parts.try_fold(top, |at, part| at.folder(part.as_ref()).ok())?;
     match folder.entry(name.as_ref()).ok()? {
         Entry::File(file, _) => Some(file),

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use crate::projects;
+use glut::paths::Real as _;
 
 /// Where the worktrees live, below the home folder: out of the project and out of iCloud's `~/Documents`, whose
 /// conflict copies ("<name> 2.ext") a build there would breed.
@@ -528,7 +529,7 @@ pub fn repo_of(cwd: &Path) -> Result<Option<Repo>, String> {
     {
         return Err(odd());
     }
-    let canonical = common.canonicalize().map_err(|_| odd())?;
+    let canonical = common.real().map_err(|_| odd())?;
     let top = canonical.parent().ok_or_else(odd)?.to_owned();
     // Only from the repository's own folder: from a worktree a take-over would merge into a folder no pane shows.
     let here = git_in(
@@ -536,7 +537,7 @@ pub fn repo_of(cwd: &Path) -> Result<Option<Repo>, String> {
         &["rev-parse", "--path-format=absolute", "--show-toplevel"],
     )
     .ok()
-    .and_then(|path| PathBuf::from(path).canonicalize().ok());
+    .and_then(|path| PathBuf::from(path).real().ok());
     if here.as_deref() != Some(top.as_path()) {
         return Err(tr!(is_worktree).into());
     }
@@ -698,10 +699,7 @@ pub fn begin(home: &Path, project: &Path, words: &str) -> Result<Tree, String> {
 /// Whether `folder` lies where Glut puts its worktrees, below `home` — a helper's copy stands there too.
 pub fn is_ours(home: &Path, folder: &Path) -> bool {
     let root = home.join(DIR);
-    folder.parent() == Some(&root)
-        || root
-            .canonicalize()
-            .is_ok_and(|root| folder.parent() == Some(&root))
+    folder.parent() == Some(&root) || root.real().is_ok_and(|root| folder.parent() == Some(&root))
 }
 
 /// `folder` as one a session of the owner's may work in, resolved: as [`glut::folders::check_working`] judges it. That
@@ -713,7 +711,7 @@ pub fn is_ours(home: &Path, folder: &Path) -> bool {
 /// Why the folder is refused, for the owner to read.
 pub fn check_working(folder: &Path, home: &Path, deny_read: &[PathBuf]) -> Result<PathBuf, String> {
     let ours = folder
-        .canonicalize()
+        .real()
         .ok()
         .filter(|real| is_ours(home, real))
         .map(|real| (projects::of(&real, home).project, real))
@@ -724,7 +722,7 @@ pub fn check_working(folder: &Path, home: &Path, deny_read: &[PathBuf]) -> Resul
     glut::folders::check_working(&project, home, deny_read)?;
     let hidden = deny_read
         .iter()
-        .map(|place| place.canonicalize().unwrap_or_else(|_| place.clone()))
+        .map(|place| place.real().unwrap_or_else(|_| place.clone()))
         .find(|place| real.starts_with(place) || place.starts_with(&real));
     match hidden {
         Some(place) => Err(format!(
@@ -746,7 +744,7 @@ pub fn check_working(folder: &Path, home: &Path, deny_read: &[PathBuf]) -> Resul
 pub fn found(home: &Path, project: &Path, folder: &Path) -> Result<Tree, String> {
     let repo = repo_of(project)?.ok_or_else(|| tr!(no_git_here).to_owned())?;
     checked(&repo.pin())?;
-    let folder = folder.canonicalize().map_err(|err| match err.kind() {
+    let folder = folder.real().map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => tr!(worktree_folder_missing, place = folder.display()),
         _ => format!("{}: {err}", folder.display()),
     })?;
@@ -810,11 +808,11 @@ fn listed(repo: &Repo, dot_git: &Path) -> Result<Option<PathBuf>, String> {
         .find(|dir| {
             std::fs::read_to_string(dir.join("gitdir")).is_ok_and(|gitdir| {
                 Path::new(gitdir.trim())
-                    .canonicalize()
+                    .real()
                     .is_ok_and(|at| at == dot_git)
             })
         })
-        .and_then(|dir| dir.canonicalize().ok())
+        .and_then(|dir| dir.real().ok())
         .filter(|dir| dir.starts_with(&kept)))
 }
 
@@ -888,7 +886,7 @@ pub fn add(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, String> {
         &["rev-parse", "--path-format=absolute", "--git-dir"],
     )
     .ok()
-    .and_then(|dir| PathBuf::from(dir).canonicalize().ok())
+    .and_then(|dir| PathBuf::from(dir).real().ok())
     .filter(|dir| dir.starts_with(repo.common.join("worktrees")));
     let Some(git_dir) = git_dir else {
         let _ = git(
@@ -971,8 +969,8 @@ pub fn clone_for_arena(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, S
             "--quiet".as_ref(),
             store.as_os_str(),
         ])?;
-        let place = place.canonicalize().map_err(|err| err.to_string())?;
-        let store = store.canonicalize().map_err(|err| err.to_string())?;
+        let place = place.real().map_err(|err| err.to_string())?;
+        let store = store.real().map_err(|err| err.to_string())?;
         let own = place.join(".git");
         let model = Pin {
             work_tree: &place,
@@ -1142,13 +1140,10 @@ pub fn reopen(
     }
     let place = place_of(home, repo, branch);
     let place = place
-        .canonicalize()
+        .real()
         .map_err(|_| tr!(worktree_of_gone, branch = branch, place = place.display()))?;
     // Where Glut keeps worktrees, a link at the place not followed out of it.
-    let root = home
-        .join(DIR)
-        .canonicalize()
-        .map_err(|err| err.to_string())?;
+    let root = home.join(DIR).real().map_err(|err| err.to_string())?;
     if !place.starts_with(&root) {
         return Err(tr!(not_glut_place, place = place.display()));
     }
@@ -1723,7 +1718,7 @@ pub fn remove(tree: &Tree, force: bool) -> Result<(), String> {
             let store = store_of(&tree.place);
             return remove_writable(&store).map_err(|err| format!("{}: {err}", store.display()));
         }
-        let ours = tree.place.canonicalize().ok().is_some_and(|place| {
+        let ours = tree.place.real().ok().is_some_and(|place| {
             place
                 .parent()
                 .is_some_and(|dir| dir.ends_with(DIR) && dir.is_dir())
@@ -1739,7 +1734,7 @@ pub fn remove(tree: &Tree, force: bool) -> Result<(), String> {
     let own_branch = tree.has_own_branch();
     if tree.place.exists() {
         // Only ever a place of Glut's own making.
-        let ours = tree.place.canonicalize().ok().is_some_and(|place| {
+        let ours = tree.place.real().ok().is_some_and(|place| {
             place
                 .parent()
                 .is_some_and(|dir| dir.ends_with(DIR) && dir.is_dir())
@@ -2049,7 +2044,7 @@ pub fn mirrors(repo: &Repo, cwd: &Path) -> bool {
         run_up_to(unpinned(cwd, &args), TIMEOUT, None, MOST_LISTED)
             .is_ok_and(|files| !files.is_empty())
     };
-    let top = cwd.canonicalize().is_ok_and(|cwd| cwd == repo.top);
+    let top = cwd.real().is_ok_and(|cwd| cwd == repo.top);
     head(repo).is_ok()
         && (top || kept())
         && not_committed(&repo.pin()).is_ok_and(|paths| paths.len() <= MIRROR_FILES)
@@ -2688,7 +2683,7 @@ mod tests {
     fn a_session_works_in_a_worktree_of_gluts_and_in_nothing_else_there() {
         let (home, top) = repo("working");
         std::fs::create_dir_all(&home).unwrap();
-        let home = home.canonicalize().unwrap();
+        let home = home.real().unwrap();
         let tree = begin(&home, &top, "x").unwrap();
         assert_eq!(
             check_working(&tree.place, &home, &[]).as_ref(),
@@ -2803,7 +2798,7 @@ mod tests {
         )
         .unwrap();
         assert!(!all.contains(&blob), "no unreachable object travels");
-        assert!(tree.cloned && tree.git_dir == store_of(&tree.place).canonicalize().unwrap());
+        assert!(tree.cloned && tree.git_dir == store_of(&tree.place).real().unwrap());
         assert!(tree.private_home().is_dir());
         assert!(
             !repo.common.join("worktrees").exists(),
@@ -3714,7 +3709,7 @@ mod tests {
             (found.git_dir.clone(), found.branch.clone()),
             (made.git_dir.clone(), made.branch.clone())
         );
-        assert_eq!(found.place, made.place.canonicalize().unwrap());
+        assert_eq!(found.place, made.place.real().unwrap());
         // Its `.git` file is an agent's to write: the repository's own list decides where its git folder is.
         std::fs::write(made.place.join(".git"), "gitdir: /tmp/elsewhere\n").unwrap();
         assert_eq!(

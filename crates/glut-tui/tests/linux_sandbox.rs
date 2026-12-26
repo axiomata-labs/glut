@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use glut::paths::Real as _;
 use glut::sandbox::Policy;
 use glut::sandbox::scan::{Watch, search};
 
@@ -44,8 +45,8 @@ impl Place {
         std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::write(root.join("app/.env.local"), "TOKEN=deeper").unwrap();
         Some(Place {
-            root: root.canonicalize().unwrap(),
-            home: home.canonicalize().unwrap(),
+            root: root.real().unwrap(),
+            home: home.real().unwrap(),
             top,
         })
     }

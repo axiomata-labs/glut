@@ -1,6 +1,7 @@
 //! The branch a screen shows — the TUI's footer (T39), the window's pill: read from the repository's `HEAD` file, never by
 //! running git — the folder's repository may be anyone's, and the footer is drawn many times a second.
 
+use glut::paths::Real as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ impl Branch {
 /// windows that name it differently (`/tmp`, `/private/tmp`) name one tree.
 fn tree_of(cwd: &Path) -> Option<std::path::PathBuf> {
     let top = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
-    Some(std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf()))
+    Some(top.real().unwrap_or_else(|_| top.to_path_buf()))
 }
 
 /// The branch of the worktree `cwd` lies in; `None` in the `project`'s main folder itself, and for a project inside a
@@ -114,7 +115,8 @@ mod tests {
 
     #[test]
     fn the_working_tree_is_the_nearest_folder_with_a_git() {
-        let top = std::fs::canonicalize(std::env::temp_dir())
+        let top = std::env::temp_dir()
+            .real()
             .unwrap()
             .join(format!("glut-tree-{}", std::process::id()));
         let inner = top.join("a/b");

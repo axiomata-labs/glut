@@ -25,10 +25,12 @@ use tokio::process::{Child, Command};
 use tokio::sync::OnceCell;
 
 use super::{CallContext, EndedJob, OnJobEnd, StopFlag, Tool, ToolFuture};
+use crate::ambient;
 use crate::background::Apart;
 use crate::error::HarnessError;
 use crate::group::{self, Group, Guard};
 use crate::model::ToolSpec;
+use crate::paths::Real as _;
 use crate::permissions::{Access, Gate};
 use crate::sandbox::proxy::Proxy;
 
@@ -359,17 +361,11 @@ pub(crate) struct HookOutput {
 
 impl Session {
     pub(crate) fn new(cwd: &Path, options: ShellOptions) -> Result<Self, HarnessError> {
-        let root = cwd.canonicalize().map_err(|err| HarnessError::Workspace {
+        let root = cwd.real().map_err(|err| HarnessError::Workspace {
             path: cwd.display().to_string(),
             reason: err.to_string(),
         })?;
-        let search: Vec<PathBuf> = options
-            .ambient
-            .iter()
-            .find(|(key, _)| key == "PATH")
-            .map(|(_, value)| std::env::split_paths(value).collect())
-            .unwrap_or_default();
-        let env = axiomata_files::toolenv::tool_env_from(options.ambient.iter().cloned(), &search);
+        let env = ambient::for_tools(options.ambient.clone());
         let scratch = scratch_dir().map_err(|err| HarnessError::Workspace {
             path: std::env::temp_dir().display().to_string(),
             reason: format!("no scratch folder for the shell: {err}"),
@@ -381,12 +377,7 @@ impl Session {
         } else {
             options.shell
         };
-        let home = options
-            .ambient
-            .iter()
-            .find(|(key, _)| key == "HOME")
-            .map(|(_, value)| PathBuf::from(value))
-            .filter(|home| home.is_absolute());
+        let home = ambient::home_in(&options.ambient);
         let policy = match (&options.sandbox, home) {
             (Some(settings), Some(home)) if settings.enabled && crate::sandbox::available() => {
                 let mut policy = crate::sandbox::Policy::new(
@@ -402,7 +393,10 @@ impl Session {
             (Some(settings), None) if settings.enabled && crate::sandbox::available() => {
                 return Err(HarnessError::Workspace {
                     path: root.display().to_string(),
-                    reason: "the sandbox needs an absolute HOME in the environment".into(),
+                    reason: format!(
+                        "the sandbox needs an absolute {} in the environment",
+                        ambient::HOME
+                    ),
                 });
             }
             _ => None,
@@ -700,12 +694,7 @@ impl Session {
 
     /// The owner's home folder, as the cleaned environment names it, else as Glut's own does.
     fn home(&self) -> Option<PathBuf> {
-        self.env
-            .iter()
-            .find(|(key, _)| key == "HOME")
-            .map(|(_, value)| PathBuf::from(value))
-            .filter(|home| home.is_absolute())
-            .or_else(|| crate::permissions::settings::home_dir().ok())
+        ambient::home_in(&self.env).or_else(|| crate::permissions::settings::home_dir().ok())
     }
 
     /// A mark for one chain's parts (N7): random for each call, so no file a command prints can hold one. It is no
@@ -1088,7 +1077,7 @@ impl Session {
         let ended = std::fs::read(note).ok().filter(|ended| !ended.is_empty())?;
         let ended = ended.strip_suffix(b"\n").unwrap_or(&ended);
         let ended = crate::own::path_of(ended.to_vec())?;
-        self.standing(|cwd| match ended.canonicalize() {
+        self.standing(|cwd| match ended.real() {
             Ok(path) if path.starts_with(&self.root) => {
                 *cwd = path;
                 None
@@ -1561,7 +1550,7 @@ fn scratch_home() -> std::io::Result<PathBuf> {
             home.display()
         )));
     }
-    home.canonicalize()
+    home.real()
 }
 
 /// A new private folder for the session's files, in [`scratch_home`]. Its name carries the time as well as the pid
@@ -1578,7 +1567,7 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
     ));
     crate::own::make_dir(&dir)?;
     // Resolved, as Seatbelt sees it (`/private/var/…`): the sandbox keeps commands from writing it.
-    dir.canonicalize()
+    dir.real()
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, String> {
@@ -2079,9 +2068,9 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         let (dir, repo, root) = (
-            dir.canonicalize().unwrap(),
-            repo.canonicalize().unwrap(),
-            root.canonicalize().unwrap(),
+            dir.real().unwrap(),
+            repo.real().unwrap(),
+            root.real().unwrap(),
         );
         std::fs::write(repo.join("a.txt"), "the lead's").unwrap();
         let confinement = crate::sandbox::Confinement::default();
@@ -2408,7 +2397,7 @@ mod tests {
     #[tokio::test]
     async fn the_folder_carries_over_but_never_outside_the_working_folder() {
         let (dir, tools) = setup("/bin/bash", &[]);
-        let root = dir.canonicalize().unwrap();
+        let root = dir.real().unwrap();
         bash(&tools, "cd sub").await;
         assert_eq!(
             bash(&tools, "pwd -P").await.1,
@@ -2787,7 +2776,7 @@ mod tests {
         assert!(ok, "{text}");
         assert!(
             text.contains("is gone")
-                && text.ends_with(&format!("{}\n", dir.canonicalize().unwrap().display())),
+                && text.ends_with(&format!("{}\n", dir.real().unwrap().display())),
             "{text}"
         );
     }
@@ -2825,7 +2814,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/glut-shell-direct-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let probe = outside
-            .canonicalize()
+            .real()
             .unwrap()
             .join(format!("probe-{}", std::process::id()));
         let program = dir.join("fake-cli");
@@ -3020,7 +3009,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/glut-shell-sandbox-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let target = outside
-            .canonicalize()
+            .real()
             .unwrap()
             .join(format!("probe-{}", std::process::id()));
         let ambient: Vec<(OsString, OsString)> = std::env::vars_os()

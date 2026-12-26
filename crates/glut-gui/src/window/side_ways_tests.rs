@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use glut::Mode;
+use glut::paths::Real as _;
 use glut_app::held::{By, Held};
 use glut_app::session;
 use glut_app::team::Helper;
@@ -99,8 +100,8 @@ fn on_a_repository<'a>(
     let (home, project) = repo(name);
     std::fs::create_dir_all(&home).expect("a home");
     let root = home.parent().expect("a scratch folder").to_owned();
-    let mut opened = Opened::with(home.canonicalize().expect("a home"), cx);
-    let project = project.canonicalize().expect("a project");
+    let mut opened = Opened::with(home.real().expect("a home"), cx);
+    let project = project.real().expect("a project");
     opened.view.update(opened.visual, |view, cx| {
         view.project = Some(project);
         view.leave(Stage::Talking(Box::new(live())), cx);

@@ -13,6 +13,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::model::ToolCall;
+use crate::paths::Real as _;
 use crate::tools::files::SKILL_PREFIX;
 
 /// The field of a tool's arguments that names a place in the working folder; `None` for a tool without one.
@@ -59,7 +60,7 @@ pub fn arguments<'a>(tool: &str, arguments: &'a str, cwd: &Path) -> Cow<'a, str>
     if !path.trim_start().starts_with('/') {
         return as_it_is;
     }
-    let inside = below(path, cwd).or_else(|| below(path, &cwd.canonicalize().ok()?));
+    let inside = below(path, cwd).or_else(|| below(path, &cwd.real().ok()?));
     let Some(inside) = inside else {
         return as_it_is;
     };
@@ -142,7 +143,7 @@ mod tests {
     #[test]
     fn the_folders_real_name_counts_where_the_run_was_started_through_a_link() {
         let dir = crate::plugins::testing::scratch("inside-link")
-            .canonicalize()
+            .real()
             .unwrap();
         std::fs::create_dir(dir.join("real")).unwrap();
         crate::own::link(dir.join("real"), dir.join("link")).unwrap();

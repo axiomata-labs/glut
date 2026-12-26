@@ -3225,6 +3225,7 @@ mod tests {
 /// The cards' guard in a real window of GPUI's: what is pressed and clicked there, and what it answers.
 #[cfg(test)]
 mod card_tests {
+    use glut::paths::Real as _;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3369,7 +3370,7 @@ mod card_tests {
         let home = std::env::temp_dir().join(name);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        home.canonicalize().expect("a real folder")
+        home.real().expect("a real folder")
     }
 
     #[gpui_kit::test]
@@ -3817,10 +3818,7 @@ mod card_tests {
         for project in [&one, &two] {
             std::fs::create_dir_all(project.join(".git")).expect("a repository");
         }
-        let (one, two) = (
-            one.canonicalize().expect("real"),
-            two.canonicalize().expect("real"),
-        );
+        let (one, two) = (one.real().expect("real"), two.real().expect("real"));
         let first = kept(&home, &one, "first");
         let mut opened = Opened::with(home.clone(), cx);
         let project = |opened: &mut Opened| {
@@ -3861,7 +3859,7 @@ mod card_tests {
         let home = scratch("delete-home");
         let project = home.join("project");
         std::fs::create_dir_all(project.join(".git")).expect("a repository");
-        let project = project.canonicalize().expect("real");
+        let project = project.real().expect("real");
         let free = kept(&home, &project, "free");
         let taken = kept(&home, &project, "taken");
         let _lock = Held::take(&home, &taken.id, By::Terminal).expect("free");

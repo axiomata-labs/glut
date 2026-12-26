@@ -11,6 +11,7 @@ use super::{
     Fed, Found, Looking, MOST_LOOKED_AT, TRUNCATE_VALUED, Tracked, UNCLEAR, Way, Weight, matching,
     merged, positional, synced, weigh,
 };
+use crate::paths::Real as _;
 
 /// Programs that write a file anew which their words name, each in its own way ([`named`]).
 pub(super) const WRITERS: [&str; 31] = [
@@ -530,7 +531,7 @@ impl Looking<'_> {
 
     /// Any file git knows may be written over: the snapshot holds them, but for those too large for it.
     fn known_to_git(&self, folder: &Path) {
-        let Ok(folder) = folder.canonicalize() else {
+        let Ok(folder) = folder.real() else {
             return;
         };
         let store = self.ground.cover.store_for(&folder);
@@ -553,7 +554,7 @@ impl Looking<'_> {
                     let mut stores = self.ground.cover.stores().iter();
                     stores.any(|store| store.work_tree().starts_with(&real))
                 };
-                if there.canonicalize().is_ok_and(holds_one) {
+                if there.real().is_ok_and(holds_one) {
                     self.anything();
                 }
             }

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use glut::Mode;
+use glut::paths::Real as _;
 use glut_app::own_copy::Copy;
 use glut_app::session::{self, Report};
 use glut_app::store::Session;
@@ -370,7 +371,7 @@ fn what_stood_together_is_offered_at_the_next_start_and_comes_back_as_it_was(
         opened.strikes(keys);
     }
     let stood = opened.view.update(opened.visual, |view, cx| {
-        view.project = Some(std::fs::canonicalize("/tmp").expect("a folder"));
+        view.project = Some(std::path::Path::new("/tmp").real().expect("a folder"));
         view.keep_sides();
         assert!(view.all_in_sight().len() == 3, "all but its own");
         // The next start: a new session, and the others where nobody sees them.
@@ -731,7 +732,7 @@ impl Drop for Home<'_> {
 impl<'a> Home<'a> {
     /// `lost` can only be read any more: the folder it worked in is gone.
     pub(super) fn of(lost: Option<usize>, cx: &'a mut TestAppContext) -> Self {
-        let home = scratch("stood-home").canonicalize().expect("a home");
+        let home = scratch("stood-home").real().expect("a home");
         let project = home.join("project");
         let inner = project.join("inner");
         std::fs::create_dir_all(project.join(".git")).expect("a project");
@@ -1033,9 +1034,9 @@ fn a_new_one_comes_beside_in_a_worktree_named_and_in_its_role(cx: &mut TestAppCo
     let (home, project) = repo("window-split-tree");
     std::fs::create_dir_all(&home).expect("a home");
     let root = home.parent().expect("a scratch folder").to_owned();
-    let mut opened = Opened::with(home.canonicalize().expect("a home"), cx);
+    let mut opened = Opened::with(home.real().expect("a home"), cx);
     opened.measures(2400., 1400.);
-    let project = project.canonicalize().expect("a project");
+    let project = project.real().expect("a project");
     opened.view.update(opened.visual, |view, cx| {
         view.project = Some(project);
         let mut first = live_in(Mode::AcceptEdits);

@@ -20,6 +20,7 @@ use super::{CallContext, Tool, ToolFuture};
 use crate::error::HarnessError;
 use crate::folders::Folders;
 use crate::model::ToolSpec;
+use crate::paths::Real as _;
 use crate::permissions::{Access, Gate};
 
 /// Lines `read_file` gives out when the model does not say how many.
@@ -86,7 +87,7 @@ fn real_path(root: &Root, path: &str) -> String {
         }
     }
     match existing
-        .canonicalize()
+        .real()
         .ok()
         .and_then(|real| real.strip_prefix(root.path()).ok().map(Path::to_path_buf))
     {
@@ -143,7 +144,7 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
             None => return Ok(()),
         }
     }
-    if let Ok(real) = existing.canonicalize()
+    if let Ok(real) = existing.real()
         && let Ok(inside) = real.strip_prefix(root.path())
     {
         let rest = full
@@ -609,7 +610,7 @@ fn parse<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, String> {
 fn plain_path(root: &Root, path: &str) -> Option<std::path::PathBuf> {
     let target = root.resolve(path).ok()?;
     let full = root.path().join(path);
-    let plain = target == full && full.canonicalize().ok()? == full;
+    let plain = target == full && full.real().ok()? == full;
     let file = full.symlink_metadata().is_ok_and(|meta| meta.is_file());
     (plain && file).then_some(full)
 }
@@ -1235,7 +1236,7 @@ mod tests {
     #[tokio::test]
     async fn an_editors_unsaved_tab_is_read_and_a_change_waits_until_it_is_saved() {
         let (dir, _) = setup();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dir.real().unwrap();
         std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
         std::fs::write(dir.join("b.txt"), "b\r\n").unwrap();
         crate::own::link(dir.join("a.txt"), dir.join("link.txt")).unwrap();
@@ -1291,7 +1292,7 @@ mod tests {
     #[tokio::test]
     async fn the_editor_is_asked_only_of_a_path_the_folder_takes() {
         let (dir, _) = setup();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dir.real().unwrap();
         let outside = dir.with_extension("outside");
         std::fs::write(&outside, "secret\n").unwrap();
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
@@ -1866,7 +1867,7 @@ mod tests {
         use crate::folders::Folder;
         use crate::permissions::{Gate, Mode, Nobody, Rule, RuleSet};
         let (dir, _) = setup();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dir.real().unwrap();
         let (work, vault) = (dir.join("work"), dir.join("vault"));
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(&vault).unwrap();

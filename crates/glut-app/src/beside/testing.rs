@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use glut::paths::Real as _;
 use glut::permissions::settings::SandboxSettings;
 use glut::permissions::{Mode, Rule};
 use glut::tools::shell::{ShellOptions, shell_tools};
@@ -199,7 +200,7 @@ pub async fn in_a_repository(
 ) -> PathBuf {
     let (home, repo) = worktree::testing::repo(name);
     std::fs::create_dir_all(&home).unwrap();
-    let (home, repo) = (home.canonicalize().unwrap(), repo.canonicalize().unwrap());
+    let (home, repo) = (home.real().unwrap(), repo.real().unwrap());
     let rules = RuleSet {
         allow: (allowed.iter().map(|rule| Rule::parse(rule).unwrap())).collect(),
         ..RuleSet::default()

@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
+use crate::paths::Real as _;
 pub use crate::permissions::settings::{Refused, may_trust};
 use crate::permissions::settings::{Trust, project_summary};
 
@@ -201,7 +202,7 @@ pub fn run(command: TrustCommand) -> ExitCode {
         TrustCommand::Remove { folder } => {
             // A folder gone from the disk is still taken off the list by the path it was kept under.
             let folder = match folder {
-                Some(folder) => match folder.canonicalize() {
+                Some(folder) => match folder.real() {
                     Ok(real) => real,
                     Err(_) => std::path::absolute(&folder).unwrap_or(folder),
                 },
@@ -233,7 +234,7 @@ fn folder_of(folder: Option<PathBuf>) -> Result<PathBuf, String> {
         None => std::env::current_dir().map_err(|err| err.to_string())?,
     };
     folder
-        .canonicalize()
+        .real()
         .map_err(|err| say!(cannot_use, path = folder.display(), err = err))
 }
 
@@ -250,7 +251,7 @@ mod tests {
     #[test]
     fn neither_the_home_folder_nor_the_root_is_trusted() {
         let home = std::env::temp_dir()
-            .canonicalize()
+            .real()
             .unwrap()
             .join(format!("glut-trust-home-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();

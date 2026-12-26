@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use glut::FinishReason;
+use glut::paths::Real as _;
 use glut::providers::{Providers, change};
 use glut_app::mcp::Step;
 use glut_app::providers::Lacking;
@@ -96,7 +97,7 @@ impl Home {
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("a home");
         let text = format!(r#"{{"credentialStore":"file","providers":{{{providers}}}}}"#);
         std::fs::write(path, text).expect("written");
-        Self(home.canonicalize().expect("a real folder"))
+        Self(home.real().expect("a real folder"))
     }
 
     fn kept(&self) -> Providers {

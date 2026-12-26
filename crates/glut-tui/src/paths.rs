@@ -3,6 +3,7 @@
 //! `@`'s. The folder typed in is read while typing, its names only: no file is opened, nothing is kept beyond the list
 //! on the screen, and Glut's `credentials.json` is never offered. The model sees none of it.
 
+use glut::paths::Real as _;
 use std::path::{Path, PathBuf};
 
 /// The most names a list shows; past it the list counts the rest.
@@ -130,7 +131,7 @@ pub fn list(typed: Typed, home: &Path, cwd: &Path) -> Option<Listing> {
         None => cwd.join(parent),
     };
     let secret = home.join(glut::providers::DIR).join(SECRET);
-    let secret = secret.canonicalize().unwrap_or(secret);
+    let secret = secret.real().unwrap_or(secret);
     let lower = start.to_lowercase();
     let mut entries: Vec<Entry> = std::fs::read_dir(&folder)
         .ok()?
@@ -157,7 +158,7 @@ pub fn list(typed: Typed, home: &Path, cwd: &Path) -> Option<Listing> {
             // closer.
             let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
             if (link || name.eq_ignore_ascii_case(SECRET))
-                && path.canonicalize().is_ok_and(|real| real == secret)
+                && path.real().is_ok_and(|real| real == secret)
             {
                 return None;
             }

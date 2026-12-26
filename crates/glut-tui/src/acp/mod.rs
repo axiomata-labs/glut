@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use glut::model::Role;
+use glut::paths::Real as _;
 use glut::permissions::{Answer, AskRequest, Mode};
 use glut::planning::{TodoItem, TodoStatus};
 use glut::{Cancel, Event, FinishReason, Message};
@@ -760,11 +761,10 @@ async fn handle(
         }
         "session/list" => {
             let home = glut::permissions::settings::home_dir().map_err(|err| internal(&err))?;
-            let cwd = params.get("cwd").and_then(Value::as_str).map(|cwd| {
-                Path::new(cwd)
-                    .canonicalize()
-                    .unwrap_or_else(|_| PathBuf::from(cwd))
-            });
+            let cwd = params
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(|cwd| Path::new(cwd).real().unwrap_or_else(|_| PathBuf::from(cwd)));
             let cursor = params
                 .get("cursor")
                 .and_then(Value::as_str)
@@ -813,10 +813,7 @@ async fn handle(
                 .values()
                 .cloned()
                 .collect();
-            let worked = doomed
-                .cwd
-                .canonicalize()
-                .unwrap_or_else(|_| doomed.cwd.clone());
+            let worked = doomed.cwd.real().unwrap_or_else(|_| doomed.cwd.clone());
             let Some(asker) = open
                 .iter()
                 .find(|live| live.id != id && live.parts.config.cwd == worked)
@@ -1014,7 +1011,7 @@ async fn open_kept(
         }
     };
     let kept = store::Session::load(&home, id).map_err(|err| (INVALID_PARAMS, err))?;
-    let worked = kept.cwd.canonicalize().unwrap_or_else(|_| kept.cwd.clone());
+    let worked = kept.cwd.real().unwrap_or_else(|_| kept.cwd.clone());
     if worked != cwd {
         return Err((
             INVALID_PARAMS,
@@ -1344,7 +1341,7 @@ fn folder_of(params: &Value) -> Result<PathBuf, (i64, String)> {
         .map(PathBuf::from)
         .filter(|cwd| cwd.is_absolute())
         .ok_or_else(|| invalid("cwd"))?;
-    cwd.canonicalize()
+    cwd.real()
         .map_err(|err| (INVALID_PARAMS, format!("{}: {err}", cwd.display())))
 }
 

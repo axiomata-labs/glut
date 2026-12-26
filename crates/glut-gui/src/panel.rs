@@ -793,6 +793,7 @@ fn part_name(part: Part, texts: &Texts) -> String {
 
 #[cfg(test)]
 mod tests {
+    use glut::paths::Real as _;
     use std::path::Path;
     use std::time::Duration;
 
@@ -832,7 +833,7 @@ mod tests {
         std::fs::remove_dir_all(&home).ok();
         let project = home.join("project");
         std::fs::create_dir_all(&project).expect("a scratch project");
-        let project = project.canonicalize().expect("a real folder");
+        let project = project.real().expect("a real folder");
         let ids: Vec<String> = ["one", "two"]
             .into_iter()
             .map(|title| {
@@ -890,7 +891,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("glut-gui-open-{}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        let project = home.canonicalize().expect("a real folder");
+        let project = home.real().expect("a real folder");
         let mut session = Session::new(&project, "p", "m");
         session.title = "one".into();
         session.conversation = vec![glut::Message::user("one")];
@@ -924,7 +925,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("glut-gui-rows-{}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        let project = home.canonicalize().expect("a real folder");
+        let project = home.real().expect("a real folder");
         let mut session = Session::new(&project, "p", "m");
         session.title = "one".into();
         session.conversation = vec![glut::Message::user("one")];
@@ -989,7 +990,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("glut-gui-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        home.canonicalize().expect("a real folder")
+        home.real().expect("a real folder")
     }
 
     #[gpui_kit::test]

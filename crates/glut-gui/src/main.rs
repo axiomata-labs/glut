@@ -47,6 +47,7 @@ use std::process::ExitCode;
 
 use std::borrow::Cow;
 
+use glut::paths::Real as _;
 use gpui_kit::assets::Assets;
 use gpui_kit::*;
 use schimmer::shell::{self, Colours, OwnColours};
@@ -211,7 +212,8 @@ fn folder_named() -> Result<Option<PathBuf>, String> {
     // A folder named relative to where `glut-gui` was started, and through no link: the session's folder is a real one.
     first
         .map(|folder| {
-            std::fs::canonicalize(&folder)
+            std::path::Path::new(&folder)
+                .real()
                 .map_err(|err| format!("glut-gui: {}: {err}", PathBuf::from(folder).display()))
         })
         .transpose()

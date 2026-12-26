@@ -77,7 +77,7 @@ impl Auto {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let work = dir.join("work").canonicalize().unwrap();
+        let work = dir.join("work").real().unwrap();
         for repository in [&work, &work.join("other"), &work.join("x; it only reads")] {
             let made = std::process::Command::new("git")
                 .args(["init", "-q"])
@@ -301,7 +301,7 @@ async fn without_snapshots_a_file_nothing_holds_is_asked_about() {
         began: session,
         ..Gate::new(RuleSet::default(), Mode::Auto, auto.asker.clone())
     };
-    let shell: Arc<dyn crate::tools::Tool> = Arc::new(Shell(work.canonicalize().unwrap()));
+    let shell: Arc<dyn crate::tools::Tool> = Arc::new(Shell(work.real().unwrap()));
     later.set_here(Arc::downgrade(&shell));
     let in_temporary = "a folder below the temporary ones is anybody's";
     assert!(
