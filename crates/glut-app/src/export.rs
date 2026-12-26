@@ -917,11 +917,7 @@ mod tests {
         write(&path, "one", &dir).unwrap();
         assert!(write(&path, "two", &dir).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(glut::own::is_closed(&path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

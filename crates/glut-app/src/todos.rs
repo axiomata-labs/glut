@@ -692,7 +692,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("glut-app-todos-link-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("elsewhere.md"), "- [ ] secret\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("elsewhere.md"), dir.join("TODO.md")).unwrap();
+        glut::own::link(dir.join("elsewhere.md"), dir.join("TODO.md")).unwrap();
         let mut todos = Todos::default();
         todos.refresh(&dir);
         assert_eq!(todos.open(), 0);
@@ -732,13 +732,14 @@ mod tests {
 
     #[test]
     fn a_file_the_owner_made_read_only_is_not_replaced() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir =
             std::env::temp_dir().join(format!("glut-app-todos-read-only-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("TODO.md");
         std::fs::write(&file, "- [ ] one\n").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let mut only_read = file.metadata().unwrap().permissions();
+        only_read.set_readonly(true);
+        std::fs::set_permissions(&file, only_read).unwrap();
         let mut todos = Todos::default();
         todos.refresh(&dir);
         assert!(matches!(todos.tick(&dir, 0), Err(Failure::Unwritable(_))));

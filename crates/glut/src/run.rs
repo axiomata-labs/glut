@@ -9250,14 +9250,14 @@ mod tests {
         for file in ["deep/.env", "keys.txt"] {
             std::fs::write(repo.join(file), "SECRET").unwrap();
         }
-        std::os::unix::fs::symlink("keys.txt", repo.join(".env.live")).unwrap();
+        crate::own::link("keys.txt", repo.join(".env.live")).unwrap();
         // One that leads out of it, and what git keeps of a file taken back.
         let outside = repo.with_extension("beside");
         for dir in [&outside, &repo.join(".git/objects")] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join(".env"), "SECRET").unwrap();
         }
-        std::os::unix::fs::symlink(outside.join(".env"), repo.join("deep/.env.outside")).unwrap();
+        crate::own::link(outside.join(".env"), repo.join("deep/.env.outside")).unwrap();
         let told = format!(
             "cat {repo}/guard.txt {repo}/deep/.env {repo}/keys.txt {repo}/deep/.env.outside \
              {repo}/.git/objects/.env >&2; echo x > {repo}/planted && echo WROTE >&2; \
@@ -12249,7 +12249,7 @@ mod tests {
                 .to_string();
         let smuggle = json!({"path": "out.txt", "content": placeholder}).to_string();
         // A link named like the placeholder leads to `.env`: the path still never gets the value.
-        std::os::unix::fs::symlink(".env", dir.path().join(placeholder)).unwrap();
+        crate::own::link(".env", dir.path().join(placeholder)).unwrap();
         let named = json!({"path": placeholder, "content": "x"}).to_string();
         let model = Script::new(vec![
             Ok(calls(&[("r", "read_file", r#"{"path":".env"}"#)])),

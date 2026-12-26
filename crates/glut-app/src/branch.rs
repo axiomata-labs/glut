@@ -165,7 +165,7 @@ mod tests {
         std::fs::write(held.join("HEAD"), "x".repeat(2000)).unwrap();
         assert_eq!(head_of(&tree), None, "too long to be a HEAD");
         std::fs::remove_file(held.join("HEAD")).unwrap();
-        std::os::unix::fs::symlink(repo.join(".git/HEAD"), held.join("HEAD")).unwrap();
+        glut::own::link(repo.join(".git/HEAD"), held.join("HEAD")).unwrap();
         assert_eq!(head_of(&tree), None, "a link is not followed");
         let _ = std::fs::remove_dir_all(&root);
     }

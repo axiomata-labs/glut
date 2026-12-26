@@ -145,7 +145,7 @@ mod tests {
             .canonicalize()
             .unwrap();
         std::fs::create_dir(dir.join("real")).unwrap();
-        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        crate::own::link(dir.join("real"), dir.join("link")).unwrap();
         for by in ["real", "link"] {
             let given = format!(r#"{{"path":"{}/{by}/a.txt"}}"#, dir.display());
             assert_eq!(

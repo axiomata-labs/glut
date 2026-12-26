@@ -1676,11 +1676,7 @@ mod tests {
         schedules.put(plan("sync", When::Every { minutes: 120 }));
         schedules.save(&home).unwrap();
         let path = file(&home);
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(glut::own::is_closed(&path));
         let read = Schedules::load(&home).unwrap();
         assert_eq!(read, schedules);
         // Changed under its name, kept in its place.
@@ -1834,11 +1830,9 @@ mod tests {
         let mut tests = plan("tests", When::Every { minutes: 60 });
         install(&home, &tests, Path::new("/g"), &seen).unwrap();
         let file = agent_file(&home, &tests);
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
+        if cfg!(unix) {
+            assert_eq!(glut::own::mode_of(&file.metadata().unwrap()), 0o644);
+        }
         tests.paused = true;
         install(&home, &tests, Path::new("/g"), &seen).unwrap();
         assert!(!file.exists(), "a paused plan has no agent");

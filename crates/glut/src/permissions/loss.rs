@@ -2712,7 +2712,7 @@ mod tests {
         std::fs::create_dir_all(outside.join("own")).unwrap();
         let mut project = project;
         project.ground.since = SystemTime::now() + std::time::Duration::from_secs(60);
-        std::os::unix::fs::symlink(&outside, project.ground.here.join("way")).unwrap();
+        crate::own::link(&outside, project.ground.here.join("way")).unwrap();
         project.snapshot();
         assert_eq!(
             project.loses("rm -rf way"),
@@ -3627,7 +3627,7 @@ mod tests {
         std::fs::write(nested.join("only.c"), "x").unwrap();
         std::fs::create_dir_all(here.join("Ma\u{308}rz")).unwrap();
         std::fs::write(here.join("Ma\u{308}rz/a.log"), "x").unwrap();
-        std::os::unix::fs::symlink("data/results.csv", here.join("way")).unwrap();
+        crate::own::link("data/results.csv", here.join("way")).unwrap();
         std::fs::create_dir_all(here.join("tmpd")).unwrap();
         project.snapshot();
         let any_name = here.join("DATA").exists();

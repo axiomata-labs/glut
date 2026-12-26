@@ -571,7 +571,7 @@ mod tests {
         );
         // A linked folder is no way out of `.glut`.
         std::fs::create_dir_all(cwd.join(".glut")).unwrap();
-        std::os::unix::fs::symlink(&home, cwd.join(".glut/agents")).unwrap();
+        crate::own::link(&home, cwd.join(".glut/agents")).unwrap();
         assert!(
             write("project", "agent", "reviewer", AGENT)
                 .unwrap_err()

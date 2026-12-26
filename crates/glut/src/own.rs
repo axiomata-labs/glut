@@ -157,6 +157,40 @@ pub fn path_of(bytes: Vec<u8>) -> Option<PathBuf> {
     system::path_of(bytes)
 }
 
+/// Whether the file or folder `path` is its owner's alone, for a test: on Unix by its mode, on Windows by everybody
+/// its list of rights names.
+#[cfg(any(test, feature = "testing"))]
+pub fn is_closed(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    #[cfg(unix)]
+    {
+        let own = |meta: Metadata| mode_of(&meta) == if meta.is_dir() { 0o700 } else { 0o600 };
+        path.metadata().is_ok_and(own)
+    }
+    #[cfg(windows)]
+    crate::win::is_closed(path)
+}
+
+/// Makes the link `at` to `to` for a test; Windows tells one to a folder from one to a file.
+///
+/// # Errors
+///
+/// What the system says.
+#[cfg(any(test, feature = "testing"))]
+pub fn link(to: impl AsRef<Path>, at: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, at);
+    #[cfg(windows)]
+    {
+        let folder = at.as_ref().parent().unwrap_or(Path::new("."));
+        if folder.join(&to).is_dir() {
+            std::os::windows::fs::symlink_dir(to, at)
+        } else {
+            std::os::windows::fs::symlink_file(to, at)
+        }
+    }
+}
+
 #[cfg(unix)]
 mod system {
     use std::ffi::OsString;
@@ -409,6 +443,7 @@ mod tests {
         assert!(make_dir_all(&deep.join("x")).is_err());
         assert!(is_ours(&deep) && !is_ours(&deep.join("missing")));
         assert!(!is_open_to_others(&deep.metadata().unwrap()));
+        assert!(is_closed(&deep) && is_closed(folder.0.join("a")));
         assert!(is_owners_folder(&deep, &folder.0) && !is_owners_folder(&deep.join("no"), &deep));
     }
 
@@ -419,12 +454,9 @@ mod tests {
         let file = open(&path, options().write(true).create_new(true)).unwrap();
         assert!(is_our_file(&file) && is_ours(&path));
         assert_eq!(path_of(b"a b/\xc3\xa4".to_vec()), Some("a b/\u{e4}".into()));
-        assert!(!is_open_to_others(&file.metadata().unwrap()));
+        assert!(!is_open_to_others(&file.metadata().unwrap()) && is_closed(&path));
         let link = folder.0.join("link");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_file(&path, &link).unwrap();
+        super::link(&path, &link).unwrap();
         assert!(open(&link, options().read(true)).is_err());
         assert!(open(&path, options().read(true)).is_ok());
     }

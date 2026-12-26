@@ -1279,13 +1279,10 @@ mod tests {
         let back = Providers::load(&home).unwrap();
         assert_eq!(back.default.as_deref(), Some("openrouter"));
         assert_eq!(back.providers["openrouter"], entry("openrouter"));
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(home.join(DIR))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o700, "~/.glut is the owner's alone");
+        assert!(
+            crate::own::is_closed(home.join(DIR)),
+            "~/.glut is the owner's alone"
+        );
         for bad in [
             r#"{"providers":{"Bad":{"kind":"openrouter"}}}"#,
             r#"{"providers":{"x":{"kind":"openrouter","signIn":"chatgpt"}}}"#,

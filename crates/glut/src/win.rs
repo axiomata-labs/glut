@@ -23,6 +23,18 @@ use windows_sys::Win32::System::Threading::{
 /// Memory the system gave to be freed with `LocalFree`.
 struct Local(*mut c_void);
 
+impl Local {
+    /// What it holds, where the system wrote a text there.
+    fn text(&self) -> String {
+        let units = self.0.cast::<u16>();
+        // SAFETY: the callers' calls write UTF-16 that ends with a zero.
+        unsafe {
+            let len = (0..).take_while(|&at| *units.add(at) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(units, len))
+        }
+    }
+}
+
 impl Drop for Local {
     fn drop(&mut self) {
         // SAFETY: the system allocated it for the caller, and nobody else frees it.
@@ -111,13 +123,7 @@ impl User {
         if unsafe { ConvertSidToStringSidW(self.number(), &raw mut text) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let text = Local(text.cast());
-        let units = text.0.cast::<u16>();
-        // SAFETY: the text ends with a zero.
-        Ok(unsafe {
-            let len = (0..).take_while(|&at| *units.add(at) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(units, len))
-        })
+        Ok(Local(text.cast()).text())
     }
 }
 
@@ -193,4 +199,67 @@ impl Rights {
             bInheritHandle: 0,
         }
     }
+}
+
+/// Whether nobody but the user this process runs as, the system and the administrators is named in the rights of the
+/// file or folder `path`: as an entry of its own, or one it takes from its folder.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn is_closed(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
+
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path);
+    let (Ok(file), Ok(ours)) = (opened, User::ours().and_then(|ours| ours.text())) else {
+        return false;
+    };
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: the handle is open; the descriptor is freed below.
+    let failed = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if failed != 0 {
+        return false;
+    }
+    let descriptor = Local(descriptor);
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: the descriptor is whole; the text is freed below.
+    let written = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor.0,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &raw mut text,
+            std::ptr::null_mut(),
+        )
+    };
+    if written == 0 {
+        return false;
+    }
+    let list = Local(text.cast()).text();
+    // `D:P(A;OICI;FA;;;SY)(…)`: whom an entry names is its last part.
+    let named: Vec<&str> = list
+        .split('(')
+        .skip(1)
+        .filter_map(|entry| entry.split(')').next()?.rsplit(';').next())
+        .collect();
+    !named.is_empty()
+        && named
+            .iter()
+            .all(|who| [ours.as_str(), "SY", "BA"].contains(who))
 }

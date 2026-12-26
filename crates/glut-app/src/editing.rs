@@ -329,8 +329,6 @@ fn waits(template: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     fn home(tag: &str) -> PathBuf {
@@ -345,10 +343,11 @@ mod tests {
         let home = home("page");
         let mut page = Page::new(&home, "one\ntwo\n").unwrap();
         let script = page.beside("command", "#!/bin/sh\n", true).unwrap();
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!((mode(&page.file), mode(&script)), (0o600, 0o700));
         let dir = page.file.parent().unwrap().to_owned();
-        assert_eq!(mode(&dir), 0o700);
+        assert!(glut::own::is_closed(&page.file) && glut::own::is_closed(&dir));
+        if cfg!(unix) {
+            assert_eq!(glut::own::mode_of(&script.metadata().unwrap()), 0o700);
+        }
 
         let (program, args) = page.command("nvim +{line} {file}").unwrap();
         let file = page.file.display().to_string();

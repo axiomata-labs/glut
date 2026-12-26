@@ -1238,7 +1238,7 @@ mod tests {
         let dir = dir.canonicalize().unwrap();
         std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
         std::fs::write(dir.join("b.txt"), "b\r\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("a.txt"), dir.join("link.txt")).unwrap();
+        crate::own::link(dir.join("a.txt"), dir.join("link.txt")).unwrap();
         let editor = crate::editor::Editor::default();
         let mut tools = Toolbox::new();
         tools.extend(
@@ -1297,7 +1297,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         std::fs::create_dir(dir.join("real")).unwrap();
         std::fs::write(dir.join("real/c.txt"), "c\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("real"), dir.join("linked")).unwrap();
+        crate::own::link(dir.join("real"), dir.join("linked")).unwrap();
         let editor = crate::editor::Editor::default();
         let mut tools = Toolbox::new();
         tools.extend(
@@ -1397,7 +1397,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.txt"), "s").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        crate::own::link(&outside, dir.join("link")).unwrap();
         for path in ["../x.txt", "/etc/hosts", "link/secret.txt"] {
             let (ok, text) = tools
                 .call("read_file", &json!({"path": path}).to_string())
@@ -1546,7 +1546,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::create_dir_all(dir.join(".cargo")).unwrap();
         std::fs::write(dir.join("docs/a.md"), "a").unwrap();
-        std::os::unix::fs::symlink(dir.join(".cargo"), dir.join("cfg")).unwrap();
+        crate::own::link(dir.join(".cargo"), dir.join("cfg")).unwrap();
         std::fs::write(dir.join("one"), "x").unwrap();
         std::fs::hard_link(dir.join("one"), dir.join("two")).unwrap();
         let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
@@ -1578,7 +1578,7 @@ mod tests {
     async fn protected_folders_hold_in_any_case_and_behind_a_link() {
         let (dir, tools) = setup();
         std::fs::create_dir_all(dir.join(".glut")).unwrap();
-        std::os::unix::fs::symlink(dir.join(".glut"), dir.join("docs")).unwrap();
+        crate::own::link(dir.join(".glut"), dir.join("docs")).unwrap();
         for path in [
             ".GLUT/settings.json",
             ".Git/config",
@@ -1740,7 +1740,7 @@ mod tests {
         let (dir, mut tools) = setup();
         std::fs::create_dir_all(dir.join("secrets")).unwrap();
         std::fs::write(dir.join("secrets/key.txt"), "k").unwrap();
-        std::os::unix::fs::symlink(dir.join("secrets"), dir.join("link")).unwrap();
+        crate::own::link(dir.join("secrets"), dir.join("link")).unwrap();
         let rules = RuleSet {
             deny: vec![Rule::parse("Read(secrets/**)").unwrap()],
             ..RuleSet::default()
@@ -1820,7 +1820,7 @@ mod tests {
 
         // Climbing out of the skill's folder, a link out of it and an unknown name are all refused.
         let skill_dir = dir.join("skills-folder").join("demo");
-        std::os::unix::fs::symlink(std::env::temp_dir(), skill_dir.join("out")).unwrap();
+        crate::own::link(std::env::temp_dir(), skill_dir.join("out")).unwrap();
         for path in [
             "skill:demo/../../etc/passwd",
             "skill:demo/out/anything",
@@ -1930,7 +1930,7 @@ mod tests {
         assert_eq!(text, "~/Vault/new/b.md:1: second");
 
         // What the working folder keeps out, the folder beside it keeps out too; nothing leads out of it.
-        std::os::unix::fs::symlink(&work, vault.join("out")).unwrap();
+        crate::own::link(&work, vault.join("out")).unwrap();
         for (tool, args) in [
             (
                 "write_file",
@@ -1975,7 +1975,7 @@ mod tests {
 
         // The folder swapped for a link to another one: refused, never followed.
         std::fs::rename(&vault, dir.join("vault-was")).unwrap();
-        std::os::unix::fs::symlink(&work, &vault).unwrap();
+        crate::own::link(&work, &vault).unwrap();
         let (ok, text) = tools
             .call("list_dir", &json!({"path": "~/Vault"}).to_string())
             .await;
@@ -2039,7 +2039,7 @@ mod tests {
             assert_eq!(ok, may, "{path}: {text}");
         }
         // Written as it stands: a name's leading blank is no slip to be read past, nor what a link will lead to.
-        std::os::unix::fs::symlink(dir.join("fx/HEAD"), dir.join("later")).unwrap();
+        crate::own::link(dir.join("fx/HEAD"), dir.join("later")).unwrap();
         for refused in ["./ /usr/bin/HEAD", "./ fx/HEAD", "later"] {
             let (ok, text) = write(refused).await;
             assert!(!ok, "{refused}: {text}");
@@ -2049,7 +2049,7 @@ mod tests {
         );
         // A repository there is, under a name of its own, and through a link.
         std::fs::create_dir_all(dir.join("own/refs")).unwrap();
-        std::os::unix::fs::symlink(dir.join("own"), dir.join("link")).unwrap();
+        crate::own::link(dir.join("own"), dir.join("link")).unwrap();
         std::fs::write(dir.join("own/config"), "[core]\n").unwrap();
         for (path, may) in [
             ("own/config", false),

@@ -768,7 +768,7 @@ mod tests {
 
         let (home, project) = setup("link", &[("keep.md", "x")]);
         let outside = temp("link-target");
-        std::os::unix::fs::symlink(
+        crate::own::link(
             outside.join("secret.md"),
             home.join(".glut/commands/escape.md"),
         )

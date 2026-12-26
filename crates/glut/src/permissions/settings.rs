@@ -1094,7 +1094,6 @@ mod tests {
 
     #[test]
     fn trust_taken_back_leaves_the_other_folders() {
-        use std::os::unix::fs::PermissionsExt;
         let (home, one, two) = (
             temp("untrust-home"),
             temp("untrust-one"),
@@ -1110,11 +1109,7 @@ mod tests {
         );
         let kept = Trust::load(&home).unwrap();
         assert_eq!(kept.folders(), [two]);
-        let mode = std::fs::metadata(home.join(".glut/trusted.json"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert!(crate::own::is_closed(home.join(".glut/trusted.json")));
     }
 
     #[test]

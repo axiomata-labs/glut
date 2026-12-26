@@ -328,8 +328,7 @@ mod tests {
             ["settings.json"],
             "Glut's keys are never offered"
         );
-        std::os::unix::fs::symlink(root.join(".glut/credentials.json"), root.join("docs/keys"))
-            .unwrap();
+        glut::own::link(root.join(".glut/credentials.json"), root.join("docs/keys")).unwrap();
         std::fs::write(root.join("docs/notes\u{202e}txt.sh"), "").unwrap();
         std::fs::write(root.join("docs/plan.md"), "").unwrap();
         assert_eq!(

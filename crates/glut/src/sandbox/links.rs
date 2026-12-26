@@ -497,7 +497,7 @@ impl Drop for Search {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use crate::own::link as symlink;
 
     #[test]
     fn a_link_is_followed_part_by_part_to_where_nothing_lies_yet_too() {

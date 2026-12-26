@@ -713,8 +713,8 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(root.join("src/a.rs"), "").unwrap();
         std::fs::write(outside.join("b.rs"), "").unwrap();
-        std::os::unix::fs::symlink(root.join("src/a.rs"), root.join("link.rs")).unwrap();
-        std::os::unix::fs::symlink(outside.join("b.rs"), root.join("away.rs")).unwrap();
+        crate::own::link(root.join("src/a.rs"), root.join("link.rs")).unwrap();
+        crate::own::link(outside.join("b.rs"), root.join("away.rs")).unwrap();
         assert_eq!(
             inside(&root, &root.join("src/a.rs")).as_deref(),
             Some("src/a.rs")

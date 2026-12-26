@@ -1617,6 +1617,7 @@ mod tests {
 
     /// A folder made outside the working one and moved in whole passes Seatbelt's path rules (a rename is judged by
     /// where it lands): the check after the command moves what it brought that the sandbox refuses (review 2026-11-04).
+    #[cfg(unix)]
     #[test]
     fn a_protected_name_moved_in_inside_a_folder_is_moved_away_after_the_command() {
         // Root lists a folder whatever its rights are: nothing hides from it.
@@ -1670,7 +1671,7 @@ mod tests {
         std::fs::write(root.join("shared/template"), "KEY=").unwrap();
         let link = |to: &Path, name: &str| {
             std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+            crate::own::link(to, root.join(name)).unwrap();
         };
         link(Path::new("shared/claude"), ".claude");
         link(Path::new("."), ".vscode");
@@ -1734,7 +1735,7 @@ mod tests {
             (".cargo", "cfg2/cargo"),
             ("cfg2", "shared"),
         ] {
-            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+            crate::own::link(to, root.join(name)).unwrap();
         }
         std::fs::create_dir_all(root.join("shared/cargo")).unwrap();
         for keys in ["keys-a", "keys-b", "shared/keys"] {
@@ -1806,7 +1807,7 @@ mod tests {
             .status();
         assert!(git.unwrap().success());
         std::fs::rename(root.join(".git"), root.join("gitreal")).unwrap();
-        std::os::unix::fs::symlink("gitreal", root.join(".git")).unwrap();
+        crate::own::link("gitreal", root.join(".git")).unwrap();
         let policy = Policy::new(&root, &home, &[], &[]);
         let out = sandboxed(&policy, "git add main.rs && echo ADDED");
         assert!(out.contains("ADDED"), "{out}");
@@ -1839,7 +1840,7 @@ mod tests {
         std::fs::write(root.join("jjstore/repo/config.toml"), "").unwrap();
         std::fs::write(root.join("keys"), "KEY=geheim").unwrap();
         for (name, to) in [(".env", "keys"), (".jj", "jjstore")] {
-            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+            crate::own::link(to, root.join(name)).unwrap();
         }
         let policy = Policy::new(&root, &home, &[], &[]);
         let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
@@ -1854,7 +1855,7 @@ mod tests {
         let leads = |name: &str| std::fs::read_link(root.join(name)).unwrap_or_default();
         if cfg!(target_os = "linux") {
             // The first leads it elsewhere: the one beside it takes what it found for no word of the owner's.
-            std::os::unix::fs::symlink("dummy", root.join(".env")).unwrap();
+            crate::own::link("dummy", root.join(".env")).unwrap();
             let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
             let beside = scan::Watch::new(&policy, found);
             let out = sandboxed(&policy, "cat keys");
@@ -1867,7 +1868,7 @@ mod tests {
             assert_eq!(beside.settle(), None, "the owner's again");
             assert_eq!(leads(".env"), Path::new("keys"));
         } else {
-            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
+            crate::own::link("keys", root.join(".env")).unwrap();
             assert_eq!(first.settle(), None);
         }
         // What the first took away and Glut put back is no new thing of the second's.
@@ -1877,8 +1878,8 @@ mod tests {
             std::fs::remove_file(root.join(".env")).unwrap();
             std::fs::remove_file(root.join(".jj")).unwrap();
             let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
-            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
-            std::os::unix::fs::symlink("jjstore", root.join(".jj")).unwrap();
+            crate::own::link("keys", root.join(".env")).unwrap();
+            crate::own::link("jjstore", root.join(".jj")).unwrap();
             drop(first);
             found
         });
@@ -1890,7 +1891,7 @@ mod tests {
         let own = own.with_extension(std::process::id().to_string());
         std::fs::create_dir_all(&own).unwrap();
         let own = own.canonicalize().unwrap();
-        std::os::unix::fs::symlink(own.join("code"), root.join(".vscode")).unwrap();
+        crate::own::link(own.join("code"), root.join(".vscode")).unwrap();
         let theirs = Policy::new(&root, &own, &[], &[]);
         let found = scan::search(&theirs.root, &theirs.beside, &theirs.git_dirs);
         let watch = scan::Watch::new(&theirs, found);
@@ -1898,7 +1899,7 @@ mod tests {
         std::fs::write(own.join(".env"), "KEY=geheim").unwrap();
         std::fs::write(own.join("config"), "OPEN").unwrap();
         for (name, to) in [("b.env", ".env"), ("c.env", "config")] {
-            std::os::unix::fs::symlink(own.join(to), root.join(name)).unwrap();
+            crate::own::link(own.join(to), root.join(name)).unwrap();
         }
         let said = watch.settle().unwrap_or_default();
         assert!(said.contains("b.env is a new link"), "{said}");
@@ -1924,7 +1925,7 @@ mod tests {
         assert!(sandboxed(&policy, "echo x > jjstore/op && echo WROTE").contains("WROTE"));
         // A command under way in another project has no say here.
         let other = temp("beside-links-other");
-        std::os::unix::fs::symlink("keys", other.join(".env")).unwrap();
+        crate::own::link("keys", other.join(".env")).unwrap();
         let there = Policy::new(&other, &home, &[], &[]);
         let found = scan::search(&there.root, &there.beside, &there.git_dirs);
         let _under_way = scan::Watch::new(&there, found);
@@ -1949,7 +1950,7 @@ mod tests {
             let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
             scan::Watch::new(&policy, found)
         };
-        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        let link = |to: &Path, name: &str| crate::own::link(to, root.join(name)).unwrap();
         let leads = |name: &str| std::fs::read_link(root.join(name)).unwrap_or_default();
         std::fs::write(home.join("config"), "OPEN").unwrap();
         // It makes a link that would close the owner's file, seen by one that begins meanwhile.
@@ -2007,7 +2008,7 @@ mod tests {
         let search = || scan::search(&policy.root, &policy.beside, &policy.git_dirs);
         let begins = || scan::Watch::new(&policy, search());
         let at = |name: &str| root.join(name);
-        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, at(name)).unwrap();
+        let link = |to: &Path, name: &str| crate::own::link(to, at(name)).unwrap();
         let open = home.join("config");
         std::fs::write(&open, "OPEN").unwrap();
         std::fs::create_dir_all(home.join("other")).unwrap();
@@ -2083,7 +2084,7 @@ mod tests {
     fn the_owners_link_stays_when_the_file_it_leads_to_goes() {
         let (home, root) = (temp("gone-link-home"), temp("gone-link-root"));
         let policy = Policy::new(&root, &home, &[], &[]);
-        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        let link = |to: &Path, name: &str| crate::own::link(to, root.join(name)).unwrap();
         std::fs::write(home.join("config"), "OPEN").unwrap();
         for file in [".env.local", ".env.example"] {
             std::fs::write(root.join(file), "KEY=geheim").unwrap();
@@ -2120,7 +2121,7 @@ mod tests {
             makes();
             watch.settle().unwrap_or_default()
         };
-        let link = |to: &Path, at: PathBuf| std::os::unix::fs::symlink(to, at).unwrap();
+        let link = |to: &Path, at: PathBuf| crate::own::link(to, at).unwrap();
         std::fs::write(home.join("config"), "OPEN").unwrap();
         std::fs::write(place.join(".env"), "KEY=geheim").unwrap();
         for to in [place.join("p/.env"), place.join(".env")] {

@@ -795,10 +795,10 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(bench.join("old/f"), "x").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, bench.join("linked")).unwrap();
+        glut::own::link(&elsewhere, bench.join("linked")).unwrap();
         // The folder itself a link: what it leads to is never the bench's.
         let checks = crate::bench::checks_dir(&home);
-        std::os::unix::fs::symlink(&elsewhere, &checks).unwrap();
+        glut::own::link(&elsewhere, &checks).unwrap();
         let later = SystemTime::now() + BENCH_GRACE + Duration::from_secs(60);
         let young = std::fs::File::open(bench.join("young")).unwrap();
         young.set_modified(later).unwrap();

@@ -327,8 +327,6 @@ impl SecretStore for FileStore {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
@@ -351,8 +349,7 @@ mod tests {
         store.set("groq", "gsk-2").unwrap();
         store.set("openrouter", "sk-3").unwrap();
         assert_eq!(store.get("openrouter").unwrap().as_deref(), Some("sk-3"));
-        let mode = std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        assert!(crate::own::is_closed(&store.path));
         store.delete("openrouter").unwrap();
         store.delete("never-there").unwrap();
         assert_eq!(store.get("openrouter").unwrap(), None);
@@ -364,14 +361,20 @@ mod tests {
         let dir = scratch("refuse");
         let store = FileStore::new(dir.join(FILE));
         store.set("openrouter", "sk-1").unwrap();
-        std::fs::set_permissions(&store.path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let err = store.get("openrouter").unwrap_err().to_string();
-        assert!(err.contains("others may read it"), "{err}");
+        // On Windows the folder says who may read it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let open = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(&store.path, open).unwrap();
+            let err = store.get("openrouter").unwrap_err().to_string();
+            assert!(err.contains("others may read it"), "{err}");
+        }
 
         let elsewhere = dir.join("elsewhere.json");
         std::fs::write(&elsewhere, r#"{"secrets":{}}"#).unwrap();
         let linked = FileStore::new(dir.join("linked.json"));
-        std::os::unix::fs::symlink(&elsewhere, &linked.path).unwrap();
+        crate::own::link(&elsewhere, &linked.path).unwrap();
         assert!(linked.get("x").is_err(), "a link is not followed");
     }
 

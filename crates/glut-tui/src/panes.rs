@@ -5204,7 +5204,6 @@ mod tests {
     /// An editor opened after Glut is found as the owner comes back to the terminal; among several they pick.
     #[tokio::test]
     async fn an_editor_opened_since_is_met_as_the_terminal_comes_to_the_front() {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
         glut::lang::set_for_thread(Some(glut::lang::Lang::En));
         let (mut panes, _inlets) = split();
         let home = std::env::temp_dir().join(format!("glut-ide-front-{}", std::process::id()));
@@ -5213,14 +5212,15 @@ mod tests {
         }
         let folder = panes.list[0].app.parts.config.cwd.clone();
         let dir = crate::ide::dir(&home);
-        let mut private = std::fs::DirBuilder::new();
-        private.recursive(true).mode(0o700).create(&dir).unwrap();
+        glut::own::make_dir_closed(&dir).unwrap();
         let open = |port: u16| {
             let file = dir.join(format!("{port}.json"));
             let text = serde_json::json!({"version": 1, "pid": std::process::id(), "port": port, "ideName": "Editor",
                 "workspaceFolders": [folder], "authToken": "0123456789abcdef"});
-            std::fs::write(&file, text.to_string()).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let mut options = glut::own::options();
+            let options = options.write(true).create_new(true);
+            let mut file = glut::own::open(&file, options).unwrap();
+            std::io::Write::write_all(&mut file, text.to_string().as_bytes()).unwrap();
         };
         let told = |panes: &Panes, at: usize| {
             let said = notes(&panes.list[at].app);
@@ -6542,7 +6542,7 @@ mod tests {
         let status = crate::worktree::testing::plain(&top, &["status", "--porcelain"]).unwrap();
         assert!(status.contains("?? b.txt"), "uncommitted: {status}");
         // A link the helper made is never taken.
-        std::os::unix::fs::symlink("/etc/passwd", tree.place.join("link")).unwrap();
+        glut::own::link("/etc/passwd", tree.place.join("link")).unwrap();
         assert!(panes.take_preview(lead, "tests").is_err());
         std::fs::remove_file(tree.place.join("link")).unwrap();
         // A base moved since the copy was made takes nothing.

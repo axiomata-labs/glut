@@ -2059,7 +2059,7 @@ mod tests {
         assert!(moved.contains("MOVE-REFUSED"), "{moved}");
         let home = root.join(".git/glut-home");
         std::fs::rename(&home, root.join(".git/kept")).unwrap();
-        std::os::unix::fs::symlink(&dir, &home).unwrap();
+        crate::own::link(&dir, &home).unwrap();
         let (ok, swapped) = bash(&tools, "echo x > \"$TMPDIR/../../../escaped\"").await;
         assert!(!ok && swapped.contains("no longer the folder"), "{swapped}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2447,17 +2447,13 @@ mod tests {
             .await;
         assert!(!ok && text.contains("timed out after 1 s"), "{text}");
         assert!(started.elapsed() < Duration::from_secs(10));
-        let pid: i32 = std::fs::read_to_string(&pid_file)
+        let pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_err(),
-            "the child is gone"
-        );
+        assert!(crate::processes::has_ended(pid), "the child is gone");
     }
 
     #[tokio::test]
@@ -2558,17 +2554,14 @@ mod tests {
             )
             .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let pid: i32 = std::fs::read_to_string(&pid_file)
+        let pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         drop(tools);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_err()
-        );
+        assert!(crate::processes::has_ended(pid));
     }
 
     #[tokio::test]
@@ -2703,16 +2696,13 @@ mod tests {
                 .await
                 .is_err()
         );
-        let pid: i32 = std::fs::read_to_string(&pid_file)
+        let pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_err()
-        );
+        assert!(crate::processes::has_ended(pid));
     }
 
     #[tokio::test]
@@ -2727,16 +2717,13 @@ mod tests {
         .await;
         assert!(ok && text == "hi\n", "{text}");
         assert!(started.elapsed() < Duration::from_secs(5));
-        let pid: i32 = std::fs::read_to_string(&pid_file)
+        let pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_err()
-        );
+        assert!(crate::processes::has_ended(pid));
     }
 
     #[tokio::test]
@@ -2821,6 +2808,7 @@ mod tests {
     /// W8: a command the declaration names exactly starts the caller's program directly — outside the sandbox, its
     /// words as arguments, with the program's own environment; anything more than words, or a command no pattern
     /// names, stays a shell command in the sandbox.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_declared_command_of_a_direct_program_runs_outside_the_sandbox() {
         use crate::permissions::{Mode, Nobody, Rule, RuleSet};

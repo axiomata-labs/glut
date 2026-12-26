@@ -676,7 +676,7 @@ mod tests {
             std::fs::write(work.join("a.txt"), "a").unwrap();
             std::fs::write(work.join("data/one.csv"), "1").unwrap();
             std::fs::write(work.join("data/deep/two.csv"), "2").unwrap();
-            std::os::unix::fs::symlink("one.csv", work.join("data/way")).unwrap();
+            crate::own::link("one.csv", work.join("data/way")).unwrap();
             let mut taken = Snapshots::open(&root, &work, "run").unwrap();
             taken.take(1).unwrap();
             Folder {
@@ -719,10 +719,14 @@ mod tests {
 
     #[test]
     fn what_was_set_aside_comes_back_with_its_step_and_the_undo_can_be_undone() {
-        use std::os::unix::fs::PermissionsExt as _;
         let mut folder = Folder::new("back");
         let run = folder.work.join("data/one.csv");
-        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o750)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        let mode = crate::own::mode_of(&run.metadata().unwrap());
         let made = std::fs::metadata(&run).unwrap().modified().unwrap();
         folder.aside(&["data"]).unwrap();
         std::fs::remove_dir_all(folder.work.join("data")).unwrap();
@@ -755,7 +759,7 @@ mod tests {
             Path::new("one.csv")
         );
         let back = std::fs::metadata(&run).unwrap();
-        assert_eq!(back.permissions().mode() & 0o777, 0o750);
+        assert_eq!(crate::own::mode_of(&back), mode);
         assert_eq!(back.modified().unwrap(), made);
 
         restore(&folder.root, &folder.work, &before, None).unwrap();
@@ -763,6 +767,7 @@ mod tests {
     }
 
     /// A folder comes back with its rights, and so does the one it lies in.
+    #[cfg(unix)]
     #[test]
     fn a_folder_comes_back_as_closed_as_it_was() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -822,7 +827,6 @@ mod tests {
     /// The same size and time are no proof, and a folder that took the place of another is not the one kept.
     #[test]
     fn what_was_moved_replaced_or_closed_counts_as_touched() {
-        use std::os::unix::fs::PermissionsExt as _;
         let folder = Folder::new("touched");
         let one = folder.work.join("data/one.csv");
         folder.aside(&["data"]).unwrap();
@@ -835,18 +839,24 @@ mod tests {
             .unwrap()
             .set_modified(time)
             .unwrap();
-        let closed = std::fs::Permissions::from_mode(0o600);
-        std::fs::set_permissions(folder.work.join("data/deep/two.csv"), closed).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let closed = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(folder.work.join("data/deep/two.csv"), closed).unwrap();
+        }
         folder.let_go();
         let kept = entries(&folder.kept("run/1"));
         assert!(kept.contains(&"data/one.csv".into()), "{kept:?}");
-        assert!(kept.contains(&"data/deep/two.csv".into()), "{kept:?}");
+        // Windows knows no mode that could have changed.
+        let closed = kept.contains(&"data/deep/two.csv".into());
+        assert_eq!(closed, cfg!(unix), "{kept:?}");
         assert!(!kept.contains(&"data/way".into()), "{kept:?}");
 
         let folder = Folder::new("swapped");
         folder.aside(&["data"]).unwrap();
         std::fs::rename(folder.work.join("data"), folder.work.join("old")).unwrap();
-        std::os::unix::fs::symlink("old", folder.work.join("data")).unwrap();
+        crate::own::link("old", folder.work.join("data")).unwrap();
         folder.let_go();
         assert!(
             folder.kept("run/1/data/one.csv").is_file(),
@@ -915,7 +925,7 @@ mod tests {
         let data = folder.work.join("data");
         folder.aside(&["data/one.csv"]).unwrap();
         std::fs::rename(&data, folder.work.join("moved")).unwrap();
-        std::os::unix::fs::symlink(&outside, &data).unwrap();
+        crate::own::link(&outside, &data).unwrap();
         let (_, missed) = restore_all(&folder.root, &folder.work, "run", None).unwrap();
         assert_eq!(
             std::fs::read_to_string(outside.join("one.csv")).unwrap(),
@@ -925,7 +935,7 @@ mod tests {
         assert!(missed.is_empty() && !data.is_symlink(), "{missed:?}");
         assert_eq!(folder.read("data/one.csv").as_deref(), Some("1"));
         std::fs::remove_dir_all(&data).unwrap();
-        std::os::unix::fs::symlink(&outside, &data).unwrap();
+        crate::own::link(&outside, &data).unwrap();
         let store = super::super::store_of(&folder.root, &folder.work);
         let kept = folder.kept("run/1");
         assert!(put(&store, &kept, &folder.work, Path::new("data/one.csv")).is_err());
@@ -991,14 +1001,14 @@ mod tests {
 
     #[test]
     fn an_unchanged_file_is_kept_once_and_all_goes_with_the_record() {
-        use std::os::unix::fs::MetadataExt as _;
         let mut folder = Folder::new("once");
         folder.aside(&["data"]).unwrap();
         let held_first = held(&folder.kept("run"));
         folder.taken.take(2).unwrap();
         folder.aside(&["data"]).unwrap();
-        let second = std::fs::metadata(folder.kept("run/2/data/one.csv")).unwrap();
-        assert_eq!(second.nlink(), 2);
+        let [first, second] = ["run/1", "run/2"].map(|step| folder.kept(step));
+        let name = Path::new("data/one.csv");
+        assert!(crate::own::is_same(&first.join(name), &second.join(name)));
         assert_eq!(held(&folder.kept("run")), held_first);
         super::super::clean(&folder.root, Duration::from_secs(3600), false);
         assert!(folder.kept("run").exists());

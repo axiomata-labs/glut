@@ -2872,8 +2872,11 @@ mod tests {
         let locked = tree.private_home().join("go-mod/m/v1");
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::write(locked.join("f"), "x").unwrap();
-        std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o555))
-            .unwrap();
+        for locked in [locked.join("f"), locked] {
+            let mut only_read = locked.metadata().unwrap().permissions();
+            only_read.set_readonly(true);
+            std::fs::set_permissions(&locked, only_read).unwrap();
+        }
         remove(&tree, true).unwrap();
         assert!(!tree.place.exists());
         assert_eq!(branches(), before);
@@ -2917,12 +2920,12 @@ mod tests {
         std::fs::write(tree.place.join("a.txt"), "one changed\nand more\n").unwrap();
         std::fs::write(tree.place.join("b.txt"), "b\n").unwrap();
         std::fs::write(tree.place.join("run.sh"), "echo\n").unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(
-            tree.place.join("run.sh"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let startable = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(tree.place.join("run.sh"), startable).unwrap();
+        }
         assert_eq!(
             changes(&tree, &mirrored.start, &snapshot(&tree).unwrap()).unwrap(),
             Changes {
@@ -2968,6 +2971,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 
+    /// On Windows no file says of itself that it may be started.
+    #[cfg(unix)]
     #[test]
     fn what_a_take_deletes_and_makes_startable_is_named_whole() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3053,7 +3058,7 @@ mod tests {
             apply(&tree, &start, &written(&tree).unwrap(), &head_then).is_err(),
             "nothing changed"
         );
-        std::os::unix::fs::symlink("/etc/hosts", tree.place.join("hosts")).unwrap();
+        glut::own::link("/etc/hosts", tree.place.join("hosts")).unwrap();
         assert!(apply(&tree, &start, &written(&tree).unwrap(), &head_then).is_err());
         assert!(std::fs::symlink_metadata(top.join("hosts")).is_err());
         std::fs::remove_file(tree.place.join("hosts")).unwrap();
@@ -3109,7 +3114,7 @@ mod tests {
     #[test]
     fn an_arena_winner_does_not_turn_a_tracked_link_elsewhere() {
         let (home, top) = repo("arena-link");
-        std::os::unix::fs::symlink("a.txt", top.join("lk")).unwrap();
+        glut::own::link("a.txt", top.join("lk")).unwrap();
         plain(&top, &["add", "lk"]).unwrap();
         plain(
             &top,
@@ -3121,7 +3126,7 @@ mod tests {
         let tree = clone_for_arena(&home, &repo, "glut/arena-1").unwrap();
         let start = mirror(&tree).unwrap().start;
         std::fs::remove_file(tree.place.join("lk")).unwrap();
-        std::os::unix::fs::symlink("/etc/hosts", tree.place.join("lk")).unwrap();
+        glut::own::link("/etc/hosts", tree.place.join("lk")).unwrap();
         assert!(taking(&tree, &start, None).is_err());
         let now = written(&tree).unwrap();
         assert!(apply(&tree, &start, &now, &head_then).is_err());
@@ -3151,7 +3156,7 @@ mod tests {
         std::fs::write(task.join("check/t.py"), "pass\n").unwrap();
         let place = top.parent().unwrap().join("checks/glut-arena-1");
         std::fs::create_dir_all(place.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink("/tmp", &place).unwrap();
+        glut::own::link("/tmp", &place).unwrap();
         check_copy(&tree, &start, &now, &task, &place).unwrap();
         assert!(
             std::fs::symlink_metadata(&place).unwrap().is_dir(),
@@ -3175,7 +3180,7 @@ mod tests {
             "its own repository's one commit is the start"
         );
         // A link the model made is refused for the check as for a take.
-        std::os::unix::fs::symlink("/etc/hosts", tree.place.join("hosts")).unwrap();
+        glut::own::link("/etc/hosts", tree.place.join("hosts")).unwrap();
         let now = snapshot(&tree).unwrap();
         assert!(check_copy(&tree, &start, &now, &task, &place).is_err());
         std::fs::remove_file(tree.place.join("hosts")).unwrap();
@@ -3313,8 +3318,8 @@ mod tests {
         std::fs::write(base.join("elsewhere/key.txt"), "secret").unwrap();
         std::fs::create_dir_all(top.join("d/e")).unwrap();
         std::fs::write(top.join("d/e/f.txt"), "f").unwrap();
-        std::os::unix::fs::symlink(base.join("elsewhere"), top.join("d/link")).unwrap();
-        std::os::unix::fs::symlink(base.join("elsewhere/key.txt"), top.join("key.txt")).unwrap();
+        glut::own::link(base.join("elsewhere"), top.join("d/link")).unwrap();
+        glut::own::link(base.join("elsewhere/key.txt"), top.join("key.txt")).unwrap();
         for name in ["a.txt", "d/e/f.txt"] {
             assert!(glut::own::open_below(&top, name).is_some(), "{name}");
         }
@@ -3346,7 +3351,7 @@ mod tests {
         let tree = clone_for_arena(&home, &pinned(&top), "glut/arena-1").unwrap();
         std::fs::create_dir_all(tree.place.join("d")).unwrap();
         std::fs::write(tree.place.join("d/kept.txt"), "x").unwrap();
-        std::os::unix::fs::symlink(base.join("mine.txt"), tree.place.join("d/link")).unwrap();
+        glut::own::link(base.join("mine.txt"), tree.place.join("d/link")).unwrap();
         for path in [
             tree.place.join("d/kept.txt"),
             tree.place.join("d"),
@@ -3660,7 +3665,7 @@ mod tests {
         for to in ["/etc", "../..", "a/../../x", "../.git/hooks"] {
             let refused = taken("glut/link", &|place| {
                 std::fs::create_dir_all(place.join("sub")).unwrap();
-                std::os::unix::fs::symlink(to, place.join("sub/link")).unwrap();
+                glut::own::link(to, place.join("sub/link")).unwrap();
                 plain(place, &["add", "."]).unwrap();
                 plain(place, &["commit", "-m", "link"]).unwrap();
             });
@@ -3690,7 +3695,7 @@ mod tests {
         taken("glut/good", &|place| {
             commit(place, "sub/.github/ci.yml", "x");
             commit(place, ".env.example", "KEY=");
-            std::os::unix::fs::symlink("../.env.example", place.join("sub/link")).unwrap();
+            glut::own::link("../.env.example", place.join("sub/link")).unwrap();
             plain(place, &["add", "."]).unwrap();
             plain(place, &["commit", "-m", "link"]).unwrap();
         })

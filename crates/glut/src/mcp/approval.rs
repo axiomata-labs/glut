@@ -277,9 +277,7 @@ mod tests {
             .approve(&home, &project, "mail", &hash)
             .unwrap();
         let path = Approvals::path(&home);
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "readable by the owner only");
+        assert!(crate::own::is_closed(&path), "readable by the owner only");
         assert!(!path.with_extension("json.tmp").exists(), "renamed over");
         // A broken approvals file is not overwritten: it would drop the approvals it holds.
         std::fs::write(&path, "{ not json").unwrap();

@@ -1072,12 +1072,7 @@ mod tests {
             text.contains("${TOKEN}"),
             "the rest stays as written: {text}"
         );
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(home.join(OWNER_FILE))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert!(crate::own::is_closed(home.join(OWNER_FILE)));
         assert!(
             add(&home, "mail", Adding::Http("https://x.example".into())).is_err(),
             "taken"

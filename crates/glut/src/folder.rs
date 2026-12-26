@@ -679,10 +679,7 @@ mod tests {
     }
 
     fn link(to: &Path, at: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(to, at).unwrap();
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(to, at).unwrap();
+        crate::own::link(to, at).unwrap();
     }
 
     fn name(name: &str) -> &OsStr {

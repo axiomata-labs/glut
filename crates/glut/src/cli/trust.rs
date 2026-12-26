@@ -259,13 +259,16 @@ mod tests {
         let project = home.join(format!("glut-trust-may-{}", std::process::id()));
         std::fs::create_dir_all(&project).unwrap();
         assert_eq!(may_trust(&project, &home), Ok(()));
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(
-            may_trust(&project, &home),
-            Err(Refused::Shared),
-            "anybody may write it"
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert_eq!(
+                may_trust(&project, &home),
+                Err(Refused::Shared),
+                "anybody may write it"
+            );
+        }
         std::fs::remove_dir_all(&project).unwrap();
         std::fs::remove_dir_all(&home).unwrap();
     }

@@ -261,11 +261,7 @@ mod tests {
         );
         call(&dir, json!({"action": "delete", "name": "prefers-german"})).unwrap();
         assert!(call(&dir, json!({"action": "read", "name": "prefers-german"})).is_err());
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert!(crate::own::is_closed(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

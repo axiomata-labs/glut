@@ -212,7 +212,7 @@ mod tests {
         assert!(guides.is_empty());
         assert!(notes[0].contains("larger than"), "{notes:?}");
         std::fs::remove_file(folder.join("AGENTS.md")).unwrap();
-        std::os::unix::fs::symlink(home.join("AGENTS.md"), folder.join("AGENTS.md")).unwrap();
+        crate::own::link(home.join("AGENTS.md"), folder.join("AGENTS.md")).unwrap();
         let (guides, notes) = read(&home, &folder);
         assert!(
             guides.is_empty() && notes.len() == 1,
@@ -227,7 +227,7 @@ mod tests {
         let folder = home.join("project");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(home.join("elsewhere.md"), "not this").unwrap();
-        std::os::unix::fs::symlink(home.join("elsewhere.md"), folder.join("AGENTS.md")).unwrap();
+        crate::own::link(home.join("elsewhere.md"), folder.join("AGENTS.md")).unwrap();
         std::fs::write(folder.join("CLAUDE.md"), "the other name counts").unwrap();
         let (guides, notes) = read(&home, &folder);
         assert_eq!(notes.len(), 1, "the link is said: {notes:?}");

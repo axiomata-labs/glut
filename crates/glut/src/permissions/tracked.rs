@@ -361,7 +361,7 @@ mod tests {
         assert!(piped.unwrap().success());
         assert!(repo.settled().is_none());
         std::fs::remove_file(&index).unwrap();
-        std::os::unix::fs::symlink("/dev/zero", &index).unwrap();
+        crate::own::link("/dev/zero", &index).unwrap();
         assert!(repo.settled().is_none());
         std::fs::remove_file(&index).unwrap();
         for broken in [&b"DIRC"[..], b"DIRC\0\0\0\x02\0\0\0\x09", b"x"] {

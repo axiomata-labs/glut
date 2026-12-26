@@ -704,7 +704,7 @@ mod tests {
             let elsewhere = dir.parent().unwrap().join("elsewhere.txt");
             std::fs::write(&elsewhere, "mine").unwrap();
             std::fs::remove_file(dir.join("glut.wit")).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, dir.join("glut.wit")).unwrap();
+            crate::own::link(&elsewhere, dir.join("glut.wit")).unwrap();
             assert!(write_wit(&dir).is_err());
             assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "mine");
         }

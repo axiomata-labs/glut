@@ -357,10 +357,8 @@ mod tests {
         assert_eq!(reader.at("2026-11".into()).all.usd, 1.0);
         assert_eq!(reader.at("2026-12".into()).all.usd, 2.0);
 
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&file(&books, "2026-12")), 0o600);
-        assert_eq!(mode(&books), 0o700);
+        assert!(crate::own::is_closed(file(&books, "2026-12")));
+        assert!(crate::own::is_closed(&books));
     }
 
     #[test]

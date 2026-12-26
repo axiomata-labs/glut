@@ -279,11 +279,7 @@ mod tests {
                 })
             ]
         );
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(glut::own::is_closed(&path));
         let line = std::fs::read_to_string(&path).unwrap();
         assert!(line.lines().all(|line| line.contains("\"at\":")), "{line}");
         // Another session opened: its own log — later than the first by more than the file system's clock tells apart

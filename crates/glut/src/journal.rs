@@ -620,8 +620,7 @@ mod tests {
         let elsewhere = scratch("elsewhere");
         let real = Journal::create(&spec(&elsewhere, "run-real"), Path::new("/w"), "m").unwrap();
         drop(real);
-        std::os::unix::fs::symlink(elsewhere.join("run-real.jsonl"), dir.join("run-link.jsonl"))
-            .unwrap();
+        crate::own::link(elsewhere.join("run-real.jsonl"), dir.join("run-link.jsonl")).unwrap();
         let status = std::process::Command::new("mkfifo")
             .arg(dir.join("run-pipe.jsonl"))
             .status()

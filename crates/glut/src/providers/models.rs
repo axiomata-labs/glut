@@ -873,7 +873,7 @@ mod tests {
         assert!(!stale.fresh(later + chrono::Duration::minutes(90)));
         std::fs::write(path(&home, "broken"), "{not json").unwrap();
         assert!(cached(&home, "broken", "https://openrouter.ai/api/v1").is_none());
-        std::os::unix::fs::symlink(path(&home, "openrouter"), path(&home, "linked")).unwrap();
+        crate::own::link(path(&home, "openrouter"), path(&home, "linked")).unwrap();
         assert!(
             cached(&home, "linked", "https://openrouter.ai/api/v1").is_none(),
             "a link is not followed"

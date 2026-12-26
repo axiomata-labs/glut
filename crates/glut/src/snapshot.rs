@@ -1623,14 +1623,19 @@ mod tests {
     /// `config` names, outside the sandbox (security audit 2026-12-25).
     #[test]
     fn no_step_runs_what_a_repository_in_the_folder_names() {
-        use std::os::unix::ffi::OsStrExt as _;
         let base = temp("runs-nothing");
         let (work, mark) = (base.join("work"), base.join("ran"));
-        let mut names = vec![std::ffi::OsStr::new("line\nbreak")];
-        // macOS takes no such name.
-        if cfg!(target_os = "linux") {
-            names.push(std::ffi::OsStr::from_bytes(b"no\ntext\xff"));
-        }
+        #[cfg(target_os = "linux")]
+        let names = {
+            use std::os::unix::ffi::OsStrExt as _;
+            let odd = std::ffi::OsStr::from_bytes(b"no\ntext\xff");
+            [std::ffi::OsStr::new("line\nbreak"), odd]
+        };
+        // Neither takes a name that is no text, and Windows no line break in one.
+        #[cfg(target_os = "macos")]
+        let names = [std::ffi::OsStr::new("line\nbreak")];
+        #[cfg(windows)]
+        let names = [std::ffi::OsStr::new("a [b]")];
         for name in &names {
             let dir = work.join(name);
             std::fs::create_dir_all(&dir).unwrap();

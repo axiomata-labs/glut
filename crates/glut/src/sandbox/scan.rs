@@ -1310,6 +1310,7 @@ mod tests {
         dir.canonicalize().unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_closed_folder_is_opened_through_no_link() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1323,7 +1324,7 @@ mod tests {
         std::fs::write(root.join("shut/below/file"), "").unwrap();
         set(&root.join("shut/below/file"), 0o400);
         set(&elsewhere.join("theirs"), 0o500);
-        std::os::unix::fs::symlink(&elsewhere, root.join("shut/below/link")).unwrap();
+        crate::own::link(&elsewhere, root.join("shut/below/link")).unwrap();
         for closed in ["shut/below/deep", "shut/below", "shut"] {
             set(&root.join(closed), 0o000);
         }
@@ -1331,7 +1332,7 @@ mod tests {
         assert_eq!(mode(&root.join("shut/below/deep")), 0o700);
         assert_eq!(mode(&root.join("shut/below/file")), 0o400, "folders alone");
         assert_eq!(mode(&elsewhere.join("theirs")), 0o500, "not behind a link");
-        std::os::unix::fs::symlink(elsewhere.join("theirs"), root.join("top")).unwrap();
+        crate::own::link(elsewhere.join("theirs"), root.join("top")).unwrap();
         open_up(&root.join("top"));
         open_up(&root.join("top/."));
         assert_eq!(mode(&elsewhere.join("theirs")), 0o500);
@@ -1359,9 +1360,9 @@ mod tests {
             std::fs::write(root.join(file), "").unwrap();
         }
         // A link to a folder named so closes nothing, one to a file closes that — which `.env` itself is already.
-        std::os::unix::fs::symlink("/usr", root.join("a/.env.dir")).unwrap();
-        std::os::unix::fs::symlink(root.join(".env"), root.join("a/b/.env")).unwrap();
-        std::os::unix::fs::symlink("environment", root.join("a/keys.env")).unwrap();
+        crate::own::link("/usr", root.join("a/.env.dir")).unwrap();
+        crate::own::link(root.join(".env"), root.join("a/b/.env")).unwrap();
+        crate::own::link("environment", root.join("a/keys.env")).unwrap();
         let found = search(&root, &[], &[]);
         assert_eq!(
             found.env_files,
@@ -1403,10 +1404,10 @@ mod tests {
         // So does a link that leads elsewhere now on macOS, where no command changes one; on Linux Glut had put it back.
         std::fs::remove_file(root.join(".git/config")).unwrap();
         std::fs::write(root.join(".git/config"), "[core]").unwrap();
-        std::os::unix::fs::symlink("/a", root.join(".envrc")).unwrap();
+        crate::own::link("/a", root.join(".envrc")).unwrap();
         let linked = search(&root, &[], &[root.join(".git")]);
         std::fs::remove_file(root.join(".envrc")).unwrap();
-        std::os::unix::fs::symlink("/b", root.join(".envrc")).unwrap();
+        crate::own::link("/b", root.join(".envrc")).unwrap();
         assert!(
             appeared(&after, &linked)
                 .iter()
@@ -1573,7 +1574,7 @@ mod tests {
     #[test]
     fn a_new_folder_with_a_removed_links_number_is_new() {
         let root = folder();
-        std::os::unix::fs::symlink("shared", root.join(".vscode")).unwrap();
+        crate::own::link("shared", root.join(".vscode")).unwrap();
         let before = search(&root, &[], &[]);
         std::fs::create_dir_all(root.join("a/.git")).unwrap();
         let mut after = search(&root, &[], &[]);

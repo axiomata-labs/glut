@@ -196,7 +196,7 @@ mod tests {
     fn a_path_out_of_the_folder_or_into_a_store_is_refused() {
         let folder = Folder::new("refused");
         folder.write(".git/config", "url = https://token@host/x");
-        std::os::unix::fs::symlink(folder.0.join(".git"), folder.0.join("vcs")).unwrap();
+        crate::own::link(folder.0.join(".git"), folder.0.join("vcs")).unwrap();
         let root = folder.root(LinkPolicy::Contained);
         for rel in ["../x.md", "/etc/hosts", "a/../../x.md", ""] {
             let err = context_blocks(&root, &files(&[rel])).unwrap_err();
@@ -213,7 +213,7 @@ mod tests {
         let folder = Folder::new("guarded");
         let outside = Folder::new("guarded-outside");
         outside.write("secret.md", "secret");
-        std::os::unix::fs::symlink(outside.0.join("secret.md"), folder.0.join("link.md")).unwrap();
+        crate::own::link(outside.0.join("secret.md"), folder.0.join("link.md")).unwrap();
         folder.write("big.md", &"x".repeat(MAX_CONTEXT_FILE_BYTES as usize + 1));
         folder.write("exact.md", &"x".repeat(MAX_CONTEXT_FILE_BYTES as usize));
         let made = std::process::Command::new("mkfifo")
@@ -240,8 +240,7 @@ mod tests {
     fn a_link_inside_the_folder_is_followed_where_the_policy_allows_it() {
         let folder = Folder::new("inside-link");
         folder.write("notes/real.md", "real");
-        std::os::unix::fs::symlink(folder.0.join("notes/real.md"), folder.0.join("alias.md"))
-            .unwrap();
+        crate::own::link(folder.0.join("notes/real.md"), folder.0.join("alias.md")).unwrap();
         let blocks =
             context_blocks(&folder.root(LinkPolicy::Contained), &files(&["alias.md"])).unwrap();
         assert!(blocks.contains("\nreal\n"), "{blocks}");

@@ -676,14 +676,10 @@ mod tests {
         assert!(Session::list(&home, Path::new("/other")).is_empty());
         let back = Session::load(&home, &session.id).unwrap();
         assert_eq!(back.conversation.len(), 2);
-        use std::os::unix::fs::PermissionsExt as _;
         let file = home
             .join(".glut/sessions")
             .join(format!("{}.json", session.id));
-        assert_eq!(
-            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(glut::own::is_closed(file));
         assert!(Session::load(&home, "../../etc/passwd").is_err());
     }
 

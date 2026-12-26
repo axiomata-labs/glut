@@ -1713,22 +1713,19 @@ mod tests {
         )
         .await
         .unwrap();
-        let pid: i32 = std::fs::read_to_string(&pid_file)
+        let pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         assert!(
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_ok(),
+            crate::processes::is_ours(pid),
             "the server is running while its client holds it"
         );
         drop(client);
         // Dropping the transport kills its process group (M4); give the reaper a moment to catch up.
         for _ in 0..200 {
-            if rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_err()
-            {
+            if crate::processes::has_ended(pid) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;

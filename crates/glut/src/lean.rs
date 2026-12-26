@@ -331,11 +331,7 @@ mod tests {
             all.starts_with("all") && all.contains("15900") && all.ends_with("88%"),
             "{table}"
         );
-        let mode = fs::metadata(&path).unwrap().permissions();
-        assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
-            0o600
-        );
+        assert!(crate::own::is_closed(&path));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

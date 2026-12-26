@@ -647,11 +647,9 @@ pub(crate) mod tests {
 
     #[test]
     fn only_a_private_file_of_a_live_editor_counts() {
-        use std::os::unix::fs::PermissionsExt;
         let home = std::env::temp_dir().join(format!("glut-ide-{}", std::process::id()));
         let dir = dir(&home);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        glut::own::make_dir_closed(&dir).unwrap();
         let write = |name: &str, pid: u32, mode: u32, token: &str| {
             let path = dir.join(name);
             std::fs::write(
@@ -661,7 +659,13 @@ pub(crate) mod tests {
                 .to_string(),
             )
             .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            #[cfg(windows)]
+            let _ = mode;
         };
         write(
             "live.json",
@@ -669,6 +673,8 @@ pub(crate) mod tests {
             0o600,
             "0123456789abcdef0123",
         );
+        // On Windows the folder says who may read it.
+        #[cfg(unix)]
         write(
             "open.json",
             std::process::id(),
