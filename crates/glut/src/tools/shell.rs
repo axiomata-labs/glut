@@ -2057,6 +2057,14 @@ pub(crate) mod testing {
         command.to_owned()
     }
 
+    /// What a command cannot do without, of the environment the tests run in: on Windows that is much.
+    pub(crate) fn ambient() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        let needed = |key: &std::ffi::OsStr| {
+            cfg!(windows) || ["PATH", "HOME", "TMPDIR"].iter().any(|name| key == *name)
+        };
+        std::env::vars_os().filter(|(key, _)| needed(key)).collect()
+    }
+
     /// The same for a hook, which `cmd` runs on Windows: it says `text`.
     pub(crate) fn hook_says(text: &str) -> String {
         either(&format!("echo '{text}'"), &format!("echo {text}"))
@@ -2081,7 +2089,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{either, own_shell};
+    use super::testing::{ambient, either, own_shell};
     use super::*;
     use crate::tools::Toolbox;
 
@@ -2174,7 +2182,7 @@ mod tests {
     #[tokio::test]
     async fn a_sandboxed_command_finds_the_keychain_shut_with_a_note_and_open_when_the_owner_opened_it()
      {
-        if !crate::sandbox::available() {
+        if cfg!(windows) || !crate::sandbox::available() {
             return;
         }
         let dir = std::env::temp_dir().join(format!(
@@ -2186,11 +2194,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let keychain = crate::keychain::Keychain::default();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -2247,11 +2253,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("beside")).unwrap();
         let confinement = crate::sandbox::Confinement::default();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -2261,14 +2265,17 @@ mod tests {
         let mut tools = Toolbox::new();
         tools.extend(shell_tools(&root, options).unwrap());
         let beside = dir.join("beside/x").display().to_string();
-        let (_, open) = bash(&tools, &format!("echo x > '{beside}' && echo WROTE")).await;
+        let writes = either(
+            &format!("echo x > '{beside}' && echo WROTE"),
+            &format!("echo x > '{beside}'; if ($?) {{ 'WROTE' }}"),
+        );
+        let (_, open) = bash(&tools, &writes).await;
         assert!(
             open.contains("WROTE"),
             "unconfined, the temporary folder is open: {open}"
         );
         confinement.confine(root.join(".git/glut-home"), vec![dir.join("beside")]);
-        let (_, text) = bash(
-            &tools,
+        let tries = either(
             &format!(
                 "echo x > '{beside}2' 2>/dev/null || echo BESIDE-REFUSED; \
                  echo x > own.txt && echo OWN; \
@@ -2277,8 +2284,17 @@ mod tests {
                  rm -rf sub && mkdir -p sub/deep && rm -rf sub && echo REMOVED; \
                  case \"$TMPDIR\" in */.git/glut-home/tmp) echo PRIVATE;; esac"
             ),
-        )
-        .await;
+            &format!(
+                "$ErrorActionPreference = 'Stop'; \
+                 try {{ echo x > '{beside}2' }} catch {{ 'BESIDE-REFUSED' }}; \
+                 echo x > own.txt; 'OWN'; \
+                 echo x > \"$env:TEMP\\t\"; 'TMP'; \
+                 echo x > \"$env:CARGO_HOME\\c\"; 'CACHE'; \
+                 $null = mkdir sub\\deep; Remove-Item -Recurse sub; 'REMOVED'; \
+                 if ($env:TEMP -like '*\\.git\\glut-home\\tmp') {{ 'PRIVATE' }}"
+            ),
+        );
+        let (_, text) = bash(&tools, &tries).await;
         for said in [
             "BESIDE-REFUSED",
             "OWN",
@@ -2291,18 +2307,22 @@ mod tests {
         }
         assert!(!dir.join("beside/x2").exists());
         // What it hides is not read; its home is neither moved nor replaced, and a home replaced runs nothing more.
-        let (_, hidden) = bash(&tools, &format!("cat '{beside}' || echo READ-REFUSED")).await;
+        let reads = either(
+            &format!("cat '{beside}' || echo READ-REFUSED"),
+            &format!("cat '{beside}'; if (-not $?) {{ 'READ-REFUSED' }}"),
+        );
+        let (_, hidden) = bash(&tools, &reads).await;
         assert!(hidden.contains("READ-REFUSED"), "{hidden}");
-        let (_, moved) = bash(
-            &tools,
+        let moves = either(
             "mv .git/glut-home .git/elsewhere 2>/dev/null || echo MOVE-REFUSED",
-        )
-        .await;
+            "mv .git/glut-home .git/elsewhere; if (-not $?) { 'MOVE-REFUSED' }",
+        );
+        let (_, moved) = bash(&tools, &moves).await;
         assert!(moved.contains("MOVE-REFUSED"), "{moved}");
         let home = root.join(".git/glut-home");
         std::fs::rename(&home, root.join(".git/kept")).unwrap();
         crate::own::link(&dir, &home).unwrap();
-        let (ok, swapped) = bash(&tools, "echo x > \"$TMPDIR/../../../escaped\"").await;
+        let (ok, swapped) = bash(&tools, "echo x > ../escaped").await;
         assert!(!ok && swapped.contains("no longer the folder"), "{swapped}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2328,11 +2348,9 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "the lead's").unwrap();
         let confinement = crate::sandbox::Confinement::default();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(crate::permissions::settings::SandboxSettings {
                 allow_write: vec![repo.clone()],
                 ..Default::default()
@@ -2346,9 +2364,14 @@ mod tests {
         tools.extend(shell_tools(&root, options).unwrap());
         // As a copy hides them: a repository, and its git folder by itself.
         confinement.hide(vec![repo.clone(), repo.join(".git")]);
-        let text = "cat ../repo/a.txt || echo READ-REFUSED; echo x > ../repo/a.txt || echo WRITE-REFUSED; \
-                    echo x > ../repo/b.txt || echo NEW-REFUSED; echo mine > own.txt && cat own.txt";
-        let (_, said) = bash(&tools, text).await;
+        let text = either(
+            "cat ../repo/a.txt || echo READ-REFUSED; echo x > ../repo/a.txt || echo WRITE-REFUSED; \
+             echo x > ../repo/b.txt || echo NEW-REFUSED; echo mine > own.txt && cat own.txt",
+            "$ErrorActionPreference = 'Stop'; try { cat ../repo/a.txt } catch { 'READ-REFUSED' }; \
+             try { echo x > ../repo/a.txt } catch { 'WRITE-REFUSED' }; \
+             try { echo x > ../repo/b.txt } catch { 'NEW-REFUSED' }; echo mine > own.txt; cat own.txt",
+        );
+        let (_, said) = bash(&tools, &text).await;
         for part in ["READ-REFUSED", "WRITE-REFUSED", "NEW-REFUSED", "mine"] {
             assert!(said.contains(part), "{part}: {said}");
         }
@@ -2372,11 +2395,9 @@ mod tests {
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -2386,18 +2407,21 @@ mod tests {
         let mut tools = Toolbox::new();
         tools.extend(shell_tools(&dir, options).unwrap());
         // The snapshot every later command sources lies beside the note: neither it nor the folder may change.
-        let (_, text) = bash(
-            &tools,
+        let plants = either(
             "d=$(dirname \"$AXH_CWD_FILE\"); echo 'gh() { :; }' > \"$d/snapshot.sh\" || echo WRITE-REFUSED; \
              mv \"$d\" \"$d.x\" || echo MOVE-REFUSED; rm -rf \"$d\" || echo REMOVE-REFUSED",
-        )
-        .await;
+            "$ErrorActionPreference = 'Stop'; $d = Split-Path $env:AXH_CWD_FILE; \
+             try { echo x > \"$d\\snapshot.sh\" } catch { 'WRITE-REFUSED' }; \
+             try { mv $d \"$d.x\" } catch { 'MOVE-REFUSED' }; \
+             try { rm -Recurse -Force $d } catch { 'REMOVE-REFUSED' }",
+        );
+        let (_, text) = bash(&tools, &plants).await;
         for refused in ["WRITE-REFUSED", "MOVE-REFUSED", "REMOVE-REFUSED"] {
             assert!(text.contains(refused), "{refused}: {text}");
         }
         bash(&tools, "cd sub").await;
-        let (ok, text) = bash(&tools, "pwd").await;
-        assert!(ok && text.trim_end().ends_with("/sub"), "{text}");
+        let (ok, text) = bash(&tools, &either("pwd", "$PWD.Path")).await;
+        assert!(ok && text.trim_end().ends_with("sub"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2533,18 +2557,19 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
-        let (dir, tools) = setup_in(Some(Default::default()), "/bin/bash", &[]);
+        let (dir, tools) = setup_in(Some(Default::default()), own_shell(), &[]);
         std::fs::create_dir_all(dir.join("own")).unwrap();
+        let here = either("pwd", "$PWD.Path");
         let as_it = async |command: &str, apart: &Arc<Apart>| {
             crate::background::as_apart(Arc::clone(apart), bash(&tools, command)).await
         };
         let apart = Apart::known_by("t#1", true);
         let other = Apart::known_by("t#2", true);
         assert!(bash(&tools, "cd sub").await.0);
-        let (_, first) = as_it("pwd; cd own", &apart).await;
+        let (_, first) = as_it(&format!("{here}; cd own"), &apart).await;
         assert!(!first.contains("sub"), "it begins at the top: {first}");
-        assert!(as_it("pwd", &apart).await.1.trim_end().ends_with("/own"));
-        assert!(!as_it("pwd", &other).await.1.contains("own"));
+        assert!(as_it(&here, &apart).await.1.trim_end().ends_with("own"));
+        assert!(!as_it(&here, &other).await.1.contains("own"));
         // And with its own jobs alone, while the turn sees every one.
         let waits = json!({ "command": "sleep 5", "run_in_background": true }).to_string();
         let started = tools.call("bash", &waits).await.1;
@@ -2559,7 +2584,7 @@ mod tests {
                 assert!(tools.call("bash_output", &id).await.0, "{id}");
             }
         }
-        assert!(bash(&tools, "pwd").await.1.trim_end().ends_with("/sub"));
+        assert!(bash(&tools, &here).await.1.trim_end().ends_with("sub"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2576,7 +2601,7 @@ mod tests {
         std::fs::write(dir.join("src/a.rs"), "a").unwrap();
         std::fs::write(dir.join("Cargo.toml"), "").unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             ..ShellOptions::from_environment()
         };
         let mut tools = Toolbox::new();
@@ -2599,7 +2624,11 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "a");
         assert_eq!(std::fs::read_dir(dir.join("src")).unwrap().count(), 1);
-        let built = as_it(json!({ "command": "mkdir -p target/debug && echo x > target/debug/x" }));
+        let builds = either(
+            "mkdir -p target/debug && echo x > target/debug/x",
+            "$null = mkdir target/debug; echo x > target/debug/x",
+        );
+        let built = as_it(json!({ "command": builds }));
         assert!(built.await.0 && dir.join("target/debug/x").is_file());
         let job = json!({ "command": "echo x > src/a.rs", "run_in_background": true });
         as_it(job).await;
@@ -2623,11 +2652,9 @@ mod tests {
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -3326,15 +3353,11 @@ mod tests {
             .real()
             .unwrap()
             .join(format!("probe-{}", std::process::id()));
-        let ambient: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(key, _)| key == "PATH" || key == "TMPDIR")
-            .chain(std::iter::once((
-                "HOME".into(),
-                dir.clone().into_os_string(),
-            )))
-            .collect();
+        let mut ambient = ambient();
+        ambient.retain(|(key, _)| key != crate::ambient::HOME);
+        ambient.push((crate::ambient::HOME.into(), dir.clone().into_os_string()));
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
             ambient,
             sandbox: Some(Default::default()),
@@ -3347,17 +3370,15 @@ mod tests {
         tools.extend(shell_tools(&dir.join("work"), options).unwrap());
 
         let (ok, text) = bash(&tools, &format!("echo x > {}", target.display())).await;
-        // Seatbelt refuses the write; Linux's sandbox sees that place read-only.
+        // Seatbelt refuses the write; Linux's sandbox sees that place read-only; Windows denies the access.
+        let refused = ["Operation not permitted", "Read-only file system", "denied"];
         assert!(
-            !ok && (text.contains("Operation not permitted")
-                || text.contains("Read-only file system")),
+            !ok && refused.iter().any(|said| text.contains(said)),
             "{text}"
         );
         assert!(!target.exists());
-        assert_eq!(
-            bash(&tools, "echo inside > a.txt && cat a.txt").await,
-            (true, "inside\n".into())
-        );
+        let (ok, text) = bash(&tools, "echo inside > a.txt; cat a.txt").await;
+        assert_eq!((ok, text.trim_end()), (true, "inside"));
 
         let escape = json!({"command": format!("echo x > {}", target.display()), "dangerously_disable_sandbox": true});
         let (ok, text) = tools.call("bash", &escape.to_string()).await;
@@ -3366,17 +3387,18 @@ mod tests {
         std::fs::remove_file(&target).unwrap();
 
         // The network goes through the run's proxy, which only sandboxed commands are pointed at.
-        let (ok, text) = bash(&tools, "echo \"$HTTPS_PROXY|$no_proxy|\"").await;
+        let shows = either(
+            "echo \"$HTTPS_PROXY|$no_proxy|\"",
+            "\"$env:HTTPS_PROXY|$env:no_proxy|\"",
+        );
+        let (ok, text) = bash(&tools, &shows).await;
         assert!(ok, "{text}");
         assert!(
-            text.starts_with("http://127.0.0.1:") && text.ends_with("||\n"),
+            text.starts_with("http://127.0.0.1:") && text.trim_end().ends_with("||"),
             "{text}"
         );
-        let escape =
-            json!({"command": "echo \"[$HTTPS_PROXY]\"", "dangerously_disable_sandbox": true});
-        assert_eq!(
-            tools.call("bash", &escape.to_string()).await,
-            (true, "[]\n".into())
-        );
+        let escape = json!({"command": shows, "dangerously_disable_sandbox": true});
+        let (ok, text) = tools.call("bash", &escape.to_string()).await;
+        assert_eq!((ok, text.trim_end()), (true, "||"));
     }
 }

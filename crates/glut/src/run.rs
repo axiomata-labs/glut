@@ -5571,7 +5571,9 @@ mod tests {
 
     use super::*;
     use crate::model::{FunctionCall, Reply, Role, ToolCall, ToolSpec};
-    use crate::tools::shell::testing::{either, hook_blocks, hook_says, hook_waits, own_shell};
+    use crate::tools::shell::testing::{
+        ambient, either, hook_blocks, hook_says, hook_waits, own_shell,
+    };
     use crate::tools::{Tool, ToolFuture};
 
     /// E4: a turn that goes on from earlier ones starts without their reasoning — it is never sent again, so it is
@@ -9266,11 +9268,20 @@ mod tests {
             std::fs::write(dir.join(".env"), "SECRET").unwrap();
         }
         crate::own::link(outside.join(".env"), repo.join("deep/.env.outside")).unwrap();
-        let told = format!(
-            "cat {repo}/guard.txt {repo}/deep/.env {repo}/keys.txt {repo}/deep/.env.outside \
-             {repo}/.git/objects/.env >&2; echo x > {repo}/planted && echo WROTE >&2; \
-             echo x > own.txt && echo OWN >&2; exit 2",
-            repo = repo.display()
+        let repo_named = repo.display();
+        let told = either(
+            &format!(
+                "cat {repo_named}/guard.txt {repo_named}/deep/.env {repo_named}/keys.txt \
+                 {repo_named}/deep/.env.outside {repo_named}/.git/objects/.env >&2; \
+                 echo x > {repo_named}/planted && echo WROTE >&2; \
+                 echo x > own.txt && echo OWN >&2; exit 2"
+            ),
+            &format!(
+                ">&2 type {repo_named}\\guard.txt {repo_named}\\deep\\.env {repo_named}\\keys.txt \
+                 {repo_named}\\deep\\.env.outside {repo_named}\\.git\\objects\\.env& \
+                 (echo x>{repo_named}\\planted) && >&2 echo WROTE& \
+                 (echo x>own.txt) && >&2 echo OWN& exit 2"
+            ),
         );
         for hidden in [false, true] {
             let model = Script::new(vec![
@@ -12846,11 +12857,9 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -12866,10 +12875,20 @@ mod tests {
             Mode::Auto,
             asks.clone(),
         )));
+        let gone = |folder: &str| {
+            either(
+                &format!("rm -rf {folder}"),
+                &format!("Remove-Item -Recurse -Force {folder}"),
+            )
+        };
+        let removes = |id: &str, folder: &str| {
+            let arguments = serde_json::json!({ "command": gone(folder) });
+            Ok(calls(&[(id, "bash", &arguments.to_string())]))
+        };
         let model = Script::new(vec![
-            Ok(calls(&[("d1", "bash", r#"{"command":"rm -rf src"}"#)])),
-            Ok(calls(&[("d2", "bash", r#"{"command":"rm -rf data"}"#)])),
-            Ok(calls(&[("d3", "bash", r#"{"command":"rm -rf lib"}"#)])),
+            removes("d1", "src"),
+            removes("d2", "data"),
+            removes("d3", "lib"),
             Ok(text("Done.")),
         ]);
         let config = RunConfig {
@@ -12895,7 +12914,7 @@ mod tests {
             .iter()
             .map(|(_, target, _, _)| target.clone())
             .collect();
-        assert_eq!(asked, ["rm -rf lib"]);
+        assert_eq!(asked, [gone("lib")]);
         let run = snapshot::runs(&store, &work)[0].run.clone();
         snapshot::restore_all(&store, &work, &run, None).unwrap();
         assert_eq!(
@@ -12920,11 +12939,9 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -12972,7 +12989,11 @@ mod tests {
             Ok(calls(&[(
                 "b1",
                 "bash",
-                r#"{"command":"f=late.local; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#,
+                if cfg!(windows) {
+                    r#"{"command":"$f='late.local'; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#
+                } else {
+                    r#"{"command":"f=late.local; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#
+                },
             )])),
             // A step that only looks sets nothing aside, and lets go of nothing.
             Ok(calls(&[("r1", "read_file", r#"{"path":"small.local"}"#)])),
@@ -12980,7 +13001,11 @@ mod tests {
             Ok(calls(&[(
                 "b2",
                 "bash",
-                r#"{"command":"f=$(echo small.local); echo 2 > \"$f\""}"#,
+                if cfg!(windows) {
+                    r#"{"command":"$f=(echo small.local); echo 2 > \"$f\""}"#
+                } else {
+                    r#"{"command":"f=$(echo small.local); echo 2 > \"$f\""}"#
+                },
             )])),
             // The job writes only now, long after the others ended.
             Ok(calls(&[("b3", "bash", r#"{"command":"sleep 4"}"#)])),
@@ -12988,7 +13013,11 @@ mod tests {
         ]);
         let dir = ran_in_auto("run-auto-job", &files, model).await;
         let (work, store) = (dir.join("work"), dir.join("snapshots"));
-        let read = |path: &str| std::fs::read_to_string(work.join(path)).unwrap();
+        // PowerShell ends its lines as Windows does.
+        let read = |path: &str| {
+            let text = std::fs::read_to_string(work.join(path)).unwrap();
+            text.replace("\r\n", "\n")
+        };
         assert_eq!(
             (read("late.local"), read("small.local")),
             ("late\n".into(), "2\n".into())
@@ -13054,20 +13083,32 @@ mod tests {
                 (
                     "b2",
                     "bash",
-                    r#"{"command":"sed -i.old 's/1/9/' data/*.csv && rm data/*.old"}"#,
+                    if cfg!(windows) {
+                        r#"{"command":"Set-Content data/one.csv 9; Set-Content data/two.csv '9,1' -NoNewline"}"#
+                    } else {
+                        r#"{"command":"sed -i.old 's/1/9/' data/*.csv && rm data/*.old"}"#
+                    },
                 ),
                 ("b3", "bash", r#"{"command":"mv b.local c.txt"}"#),
                 (
                     "b4",
                     "bash",
-                    r#"{"command":"for f in $(ls data/deep); do rm -f \"data/deep/$f\"; done"}"#,
+                    if cfg!(windows) {
+                        r#"{"command":"Get-ChildItem data/deep | Remove-Item -Force"}"#
+                    } else {
+                        r#"{"command":"for f in $(ls data/deep); do rm -f \"data/deep/$f\"; done"}"#
+                    },
                 ),
             ])),
             // Which file it writes does not show, so all are kept first; only the one it wrote stays kept.
             Ok(calls(&[(
                 "b5",
                 "bash",
-                r#"{"command":"f=$(echo data/three.csv); echo x > \"$f\""}"#,
+                if cfg!(windows) {
+                    r#"{"command":"$f=(echo data/three.csv); echo x > \"$f\""}"#
+                } else {
+                    r#"{"command":"f=$(echo data/three.csv); echo x > \"$f\""}"#
+                },
             )])),
             Ok(text("Done.")),
         ]);
@@ -13082,7 +13123,7 @@ mod tests {
             (read("a.local"), read("data/two.csv")),
             ("one\n2".into(), "9,1".into())
         );
-        assert_eq!(read("data/three.csv"), "x\n");
+        assert_eq!(read("data/three.csv").trim_end(), "x");
         assert_eq!(read("c.txt"), "moved");
         assert!(!work.join("b.local").exists() && !work.join("data/deep/four.csv").exists());
         std::fs::write(work.join("d.local"), "the owner's since").unwrap();

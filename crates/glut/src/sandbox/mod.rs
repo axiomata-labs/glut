@@ -1566,6 +1566,12 @@ mod tests {
         dir.real().unwrap()
     }
 
+    /// Whether the scripts here run in a sandbox: `sh` runs them. What they try, PowerShell tries on Windows
+    /// (`crates/glut-tui/tests/windows_sandbox.rs`).
+    fn tried() -> bool {
+        cfg!(unix) && available()
+    }
+
     /// Runs `script` with `sh` in the sandbox of `policy`, in its working folder, as Glut runs a command there — on
     /// Linux with the search before it and what it made that the sandbox refuses moved away after, the note of that
     /// appended ([`scan::Watch`]); stdout and stderr together.
@@ -1704,7 +1710,7 @@ mod tests {
     /// editor there obeys it —, but not inside what a package manager fills; a `.git` or an `.envrc` there still is.
     #[test]
     fn a_protected_name_is_refused_at_any_depth_but_in_a_dependency_folder() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -1750,7 +1756,7 @@ mod tests {
     #[test]
     fn a_protected_name_moved_in_inside_a_folder_is_moved_away_after_the_command() {
         // Root lists a folder whatever its rights are: nothing hides from it.
-        if !available() || rustix::process::geteuid().is_root() {
+        if !tried() || rustix::process::geteuid().is_root() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -1787,7 +1793,7 @@ mod tests {
     /// many others (Alpine).
     #[test]
     fn what_a_link_leads_to_is_held_as_its_name_is() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("links-home"), temp("links-root"));
@@ -1848,7 +1854,7 @@ mod tests {
     /// out, a chain of links, a link that led nowhere yet.
     #[test]
     fn no_command_gets_round_what_a_link_holds() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("chain-home"), temp("chain-root"));
@@ -1924,7 +1930,7 @@ mod tests {
     /// link is written as one.
     #[test]
     fn a_link_closes_nothing_a_command_named_and_no_git_folder() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("own-links-home"), temp("own-links-root"));
@@ -1961,7 +1967,7 @@ mod tests {
     /// where nothing holds a link itself). And jj's own settings behind a linked `.jj` stay as they are.
     #[test]
     fn what_a_link_held_when_a_command_started_holds_for_one_beside_it() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("beside-links-home"), temp("beside-links-root"));
@@ -2307,7 +2313,7 @@ mod tests {
 
     #[test]
     fn a_command_that_only_reads_writes_in_a_builds_folders_alone() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root, policy) = project_read("reads");
@@ -2443,7 +2449,7 @@ mod tests {
         let there = std::process::Command::new("cargo")
             .arg("--version")
             .output();
-        if !available() || there.is_err() {
+        if !tried() || there.is_err() {
             return;
         }
         let (home, root, policy) = project_read("reads-cargo");
@@ -2476,7 +2482,7 @@ mod tests {
     /// The agent beside it, or the owner, makes a protected name while the command runs: theirs, and it stays.
     #[test]
     fn what_another_makes_beside_a_command_that_only_reads_stays() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root, policy) = project_read("beside-reads");
@@ -2498,7 +2504,7 @@ mod tests {
     /// runnable parts and its `.env` files kept as there —, and only once the run has it.
     #[test]
     fn a_folder_beside_is_written_as_the_working_one() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -2585,7 +2591,7 @@ mod tests {
 
     #[test]
     fn a_sandboxed_command_writes_and_reads_only_what_it_may() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -2629,7 +2635,7 @@ mod tests {
 
     #[test]
     fn a_working_folder_inside_a_hidden_one_is_read_but_the_rest_of_it_stays_hidden() {
-        if !available() {
+        if !tried() {
             return;
         }
         // A Studio session's worktree: `~/.axiomata/worktrees/<project>/<session>`, below the hidden `~/.axiomata`.
@@ -2684,7 +2690,7 @@ mod tests {
     /// as open as anything (security audit 2026-12-24).
     #[test]
     fn nothing_held_is_reached_by_moving_its_folder() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("moved-home"), temp("moved"));
@@ -2793,7 +2799,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_folder_full_of_env_files_frees_nothing_held() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("full-home"), temp("full"));
@@ -2876,7 +2882,7 @@ mod tests {
     /// made, whichever way its parts come together, and one that was there keeps its `config`.
     #[test]
     fn no_command_leaves_a_folder_that_git_takes_for_a_repository() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("disguised-home"), temp("disguised"));
@@ -2929,7 +2935,7 @@ mod tests {
     /// next `git status` would run what its `config` names (security audit 2026-12-25).
     #[test]
     fn no_repository_hides_behind_an_entry_of_the_index() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root, made) = (temp("hides-home"), temp("hides"), temp("hides-made"));
@@ -2989,7 +2995,7 @@ mod tests {
 
     #[test]
     fn git_may_commit_but_not_touch_its_config_or_hooks() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("git-home"), temp("git-root"));
@@ -3041,7 +3047,7 @@ mod tests {
 
     #[test]
     fn with_git_read_only_no_git_folder_is_written() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("git-ro-home"), temp("git-ro-root"));
@@ -3071,7 +3077,7 @@ mod tests {
 
     #[test]
     fn the_keychain_is_shut_to_a_command_unless_it_was_given_it() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("kc-home"), temp("kc-root"));
@@ -3093,7 +3099,7 @@ mod tests {
 
     #[test]
     fn other_processes_are_not_signalled_but_its_own_are() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("ps-home"), temp("ps-root"));
@@ -3117,7 +3123,7 @@ mod tests {
 
     #[test]
     fn the_network_reaches_only_the_proxy_unless_the_owner_opened_localhost() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("net-home"), temp("net-root"));
@@ -3169,7 +3175,7 @@ mod tests {
 
     #[test]
     fn no_git_folder_in_the_working_folder_takes_new_config_and_no_app_is_driven() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("git-home"), temp("git-root"));
@@ -3235,7 +3241,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn no_folder_is_cloned_with_the_secrets_in_it() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("clone-home"), temp("clone-root"));
@@ -3275,7 +3281,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_env_files_of_other_projects_are_closed_but_not_a_packages_in_the_caches() {
-        if !available() {
+        if !tried() {
             return;
         }
         let home = temp("home-env");
@@ -3356,7 +3362,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn no_command_reads_another_programs_environment() {
-        if !available() {
+        if !tried() {
             return;
         }
         let root = temp("procargs");

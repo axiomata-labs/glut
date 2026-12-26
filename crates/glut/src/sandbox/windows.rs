@@ -91,9 +91,16 @@ pub(super) fn command(policy: &Policy, program: &Path, found: &Found) -> Result<
         let file = crate::own::open_to_look(path)?;
         held::names_of(&file).map_err(std::io::Error::other)
     };
+    // What is not there moves nowhere: a cache no build has filled yet. The rules name only what is there, too.
+    let is_there = |path: &PathBuf| match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(Ok(path.clone())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => Some(Err(format!("{} cannot be held: {err}", path.display()))),
+    };
+    let held = policy.stays(found);
     let plan = Plan {
         proxy: policy.proxy_port,
-        held: policy.stays(found).into_iter().collect(),
+        held: held.iter().filter_map(is_there).collect::<Result<_, _>>()?,
         places: Places::of(&rules::of(policy, found, []), drives(), names)?,
     };
     let untold = |err: &dyn std::fmt::Display| format!("the sandbox's plan cannot be told: {err}");

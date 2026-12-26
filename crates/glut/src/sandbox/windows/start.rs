@@ -13,11 +13,13 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::Environment::{FreeEnvironmentStringsW, GetEnvironmentStringsW};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::environment::{self, Environment};
@@ -87,6 +89,28 @@ pub(super) fn hand_on(handle: HANDLE, on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// The names and values this program was started with, to be handed on as they stand: a program in an environment of its
+/// own ([`within`]) would find the owner's usual ones, and none of what Glut told its command.
+struct Variables(*mut u16);
+
+impl Variables {
+    fn of_this() -> io::Result<Self> {
+        // SAFETY: takes nothing; the texts it gives are let go once, below.
+        let all = unsafe { GetEnvironmentStringsW() };
+        if all.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(all))
+    }
+}
+
+impl Drop for Variables {
+    fn drop(&mut self) {
+        // SAFETY: Windows gave these, and they are let go once.
+        unsafe { FreeEnvironmentStringsW(self.0) };
+    }
+}
+
 /// A running program.
 pub(super) struct Started {
     program: OwnedHandle,
@@ -152,7 +176,8 @@ fn begin(
     startup.lpAttributeList = attributes.list.as_mut_ptr().cast::<c_void>();
     // The call may write into the line.
     let mut line: Vec<u16> = line.iter().copied().chain([0]).collect();
-    let mut flags = EXTENDED_STARTUPINFO_PRESENT;
+    let variables = Variables::of_this()?;
+    let mut flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
     if !crate::desktop::has_console() {
         // A program with a window of its own is the helper: what it starts would open a console on the screen.
         flags |= CREATE_NO_WINDOW;
@@ -172,7 +197,7 @@ fn begin(
             null(),
             i32::from(!handed.is_empty()),
             flags,
-            null(),
+            variables.0.cast(),
             null(),
             (&raw const startup).cast(),
             &raw mut started,

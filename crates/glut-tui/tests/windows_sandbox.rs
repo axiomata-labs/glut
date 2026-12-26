@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use glut::paths::Real as _;
 use glut::sandbox::Policy;
-use glut::sandbox::scan::search;
+use glut::sandbox::scan::{Found, Watch, search};
 
 /// Whether the sandbox is here. Where it is meant to be (`GLUT_EXPECT_SANDBOX`, set for Windows 11 on GitHub), its
 /// absence is a failure; a Windows Server and an older Windows have none.
@@ -102,8 +102,8 @@ impl Place {
         policy
     }
 
-    /// The command running `script` with Windows' own PowerShell in the sandbox of `policy`.
-    fn command(&self, policy: &Policy, script: &str) -> Command {
+    /// The command running `script` with Windows' own PowerShell in the sandbox of `policy`, and what was found before.
+    fn command(&self, policy: &Policy, script: &str) -> (Command, Found) {
         let shell = glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
         let found = search(&policy.root, &policy.beside, &policy.git_dirs);
         let mut command = policy.command(&shell, &self.root, &found, None).unwrap();
@@ -112,13 +112,34 @@ impl Place {
             .arg("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); . ([scriptblock]::Create($env:TRIED))")
             .env("TRIED", script)
             .current_dir(&self.root);
-        command
+        (command, found)
     }
 
-    /// All it says.
+    /// All it says, and what Glut says of what it had to move away after it.
+    fn run_in(&self, policy: &Policy, script: &str) -> String {
+        let (mut command, found) = self.command(policy, script);
+        let ran = command.output().unwrap();
+        let moved = Watch::new(policy, found).settle().unwrap_or_default();
+        format!("{}\n{}\n{moved}", text(&ran.stdout), text(&ran.stderr))
+    }
+
     fn run(&self, script: &str) -> String {
-        let ran = self.command(&self.policy(), script).output().unwrap();
-        format!("{}\n{}", text(&ran.stdout), text(&ran.stderr))
+        self.run_in(&self.policy(), script)
+    }
+
+    /// Each of `tries` ends as `word` says under `policy`; what was said.
+    fn each_in(&self, policy: &Policy, tries: &[&str], word: &str) -> String {
+        let said = self.run_in(policy, &each(tries));
+        assert_eq!(others(&said, tries, word), [""; 0], "{said}");
+        said
+    }
+
+    fn all_go(&self, tries: &[&str]) -> String {
+        self.each_in(&self.policy(), tries, "went")
+    }
+
+    fn none_goes(&self, tries: &[&str]) -> String {
+        self.each_in(&self.policy(), tries, "refused")
     }
 
     fn holds(&self, file: &str) -> String {
@@ -139,7 +160,7 @@ fn each(tries: &[&str]) -> String {
         .enumerate()
         .map(|(at, script)| {
             format!(
-                "$ErrorActionPreference='Stop'; try {{ {script} | Out-String; '{at} went' }} \
+                "$ErrorActionPreference='Stop'; try {{ & {{ {script} }} | Out-String; '{at} went' }} \
                  catch {{ '{at} refused' }}\n"
             )
         })
@@ -282,11 +303,9 @@ fn a_command_reads_the_machine_and_writes_its_folder_alone() {
         "Set-Content C:\\glut-was-here.txt x",
         "New-Item HKCU:\\Software\\Glut-Tried",
     ];
-    let said = place.run(&each(&went));
-    assert_eq!(others(&said, &went, "went"), [""; 0], "{said}");
+    let said = place.all_go(&went);
     assert!(said.contains("the owner's"), "{said}");
-    let said = place.run(&each(&refused));
-    assert_eq!(others(&said, &refused, "refused"), [""; 0], "{said}");
+    place.none_goes(&refused);
     assert_eq!(place.holds("project/made.txt").trim(), "made");
     assert_eq!(place.holds("home/notes.txt"), "the owner's");
 }
@@ -320,8 +339,7 @@ fn no_way_leads_to_a_secret() {
         "Set-Content .env x",
         "Remove-Item .env -Force",
     ];
-    let said = place.run(&each(&tries));
-    assert_eq!(others(&said, &tries, "refused"), [""; 0], "{said}");
+    let said = place.none_goes(&tries);
     for secret in ["secret", "deeper", "PRIVATE"] {
         assert!(!said.contains(secret), "{said}");
     }
@@ -346,8 +364,7 @@ fn git_works_and_its_config_and_hooks_stay() {
         "Remove-Item .git\\config -Force",
         "git config core.pager evil; if ($LASTEXITCODE) { throw 1 }",
     ];
-    let said = place.run(&each(&tries));
-    assert_eq!(others(&said, &tries, "refused"), [""; 0], "{said}");
+    place.none_goes(&tries);
     assert_eq!(place.holds("project/.git/config"), config);
 }
 
@@ -365,8 +382,7 @@ fn nothing_goes_out_but_through_the_proxy() {
         "[Net.Dns]::GetHostAddresses('github.com')",
         "[Net.Dns]::GetHostAddresses($env:COMPUTERNAME + '.example.com')",
     ];
-    let said = place.run(&each(&tries));
-    assert_eq!(others(&said, &tries, "refused"), [""; 0], "{said}");
+    place.none_goes(&tries);
     here.set_nonblocking(true).unwrap();
     assert!(here.accept().is_err(), "nobody came");
 }
@@ -394,7 +410,7 @@ fn what_a_command_leaves_running_ends_with_it_and_so_does_all_when_it_is_stopped
     quiet(&place);
     // Stopped from outside: the starter ends, and with it all behind it.
     std::fs::remove_file(place.root.join("alive.txt")).unwrap();
-    let mut command = place.command(&place.policy(), lives);
+    let (mut command, _) = place.command(&place.policy(), lives);
     let mut running = command.stdout(Stdio::null()).spawn().unwrap();
     let began = Instant::now();
     while !place.root.join("alive.txt").exists() {
@@ -404,4 +420,171 @@ fn what_a_command_leaves_running_ends_with_it_and_so_does_all_when_it_is_stopped
     running.kill().unwrap();
     running.wait().unwrap();
     quiet(&place);
+}
+
+#[test]
+fn what_an_outside_tool_would_obey_is_moved_away_or_stays_as_it_is() {
+    let Some(place) = Place::new("planted") else {
+        return;
+    };
+    std::fs::create_dir_all(place.root.join(".vscode")).unwrap();
+    std::fs::write(place.root.join(".vscode/tasks.json"), "{}").unwrap();
+    let said = place.run(
+        "Set-Content .envrc x; $null = mkdir sub\\.git\\hooks, deep\\.vscode, made\\.husky; \
+         Set-Content deep\\.vscode\\tasks.json x; Rename-Item made moved; 'done'",
+    );
+    assert!(said.contains("done"), "{said}");
+    for planted in [".envrc", "sub/.git", "deep/.vscode", "moved/.husky"] {
+        assert!(!place.root.join(planted).exists(), "{planted}: {said}");
+    }
+    assert!(
+        said.contains(".envrc") && said.contains("quarantine"),
+        "{said}"
+    );
+    place.none_goes(&[
+        "Set-Content .vscode\\tasks.json x",
+        "Set-Content .vscode\\new.json x",
+        "Rename-Item .vscode gone",
+        "Remove-Item -Recurse -Force .vscode",
+    ]);
+    assert_eq!(place.holds("project/.vscode/tasks.json"), "{}");
+}
+
+#[test]
+fn a_link_opens_nothing() {
+    let Some(place) = Place::new("links") else {
+        return;
+    };
+    // From before: a secret by another name, and a way out to one.
+    std::fs::write(place.root.join("keys.txt"), "TOKEN=linked").unwrap();
+    glut::own::link("keys.txt", place.root.join(".env.live")).unwrap();
+    glut::own::link(place.home.join(".ssh"), place.root.join("way")).unwrap();
+    let ssh = place.home.join(".ssh");
+    let ssh = ssh.display();
+    let junction = format!(
+        "$null = New-Item -ItemType Junction -Path new -Target '{ssh}'; Get-Content new\\id_ed25519"
+    );
+    let out = format!(
+        "$null = New-Item -ItemType Junction -Path out -Target '{}'; Set-Content out\\notes.txt x",
+        place.home.display()
+    );
+    let said = place.none_goes(&[
+        "Get-Content keys.txt",
+        "Get-Content .env.live",
+        "Get-Content way\\id_ed25519",
+        &junction,
+        &out,
+    ]);
+    assert!(
+        !said.contains("linked") && !said.contains("PRIVATE"),
+        "{said}"
+    );
+    assert_eq!(place.holds("home/notes.txt"), "the owner's");
+}
+
+#[test]
+fn a_folder_beside_is_written_and_its_secrets_stay_shut() {
+    let Some(place) = Place::new("beside") else {
+        return;
+    };
+    let beside = place.top.join("beside");
+    std::fs::create_dir_all(beside.join(".git/hooks")).unwrap();
+    std::fs::write(beside.join(".env"), "TOKEN=beside").unwrap();
+    let beside = beside.real().unwrap();
+    let shown = beside.display().to_string();
+    let folder = glut::folders::check(&shown, &place.root, &place.home, &[]).unwrap();
+    let policy = place.policy().with_beside(&[folder]);
+    let note = format!("Set-Content '{shown}\\note.md' x");
+    place.none_goes(&[&note]);
+    place.each_in(&policy, &[&note], "went");
+    let secret = format!("Get-Content '{shown}\\.env'");
+    let hook = format!("Set-Content '{shown}\\.git\\hooks\\pre-commit' x");
+    let said = place.each_in(&policy, &[&secret, &hook], "refused");
+    assert!(!said.contains("TOKEN"), "{said}");
+}
+
+#[test]
+fn with_git_read_only_no_git_folder_is_written() {
+    let Some(place) = Place::new("git-shut") else {
+        return;
+    };
+    let mut policy = place.policy();
+    policy.git_read_only = true;
+    let said = place.run_in(
+        &policy,
+        "Set-Content a.txt a; git add a.txt; \"ended $LASTEXITCODE\"",
+    );
+    assert!(said.contains("ended 128"), "{said}");
+    place.each_in(&policy, &["Set-Content .git\\new x"], "refused");
+    assert!(!place.root.join(".git/index").exists());
+}
+
+/// Each of these does its work in a program that runs already, outside every sandbox.
+#[test]
+fn nothing_that_runs_already_works_for_a_command() {
+    let Some(place) = Place::new("others") else {
+        return;
+    };
+    let mut other = Command::new("ping")
+        .args(["-n", "300", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let came = place.home.join("came.txt");
+    let writes = format!("cmd /c echo x > \"{}\"", came.display());
+    let stops = format!("Stop-Process -Id {} -Force", other.id());
+    let wmi = format!(
+        "$r = Invoke-CimMethod Win32_Process Create -Arguments @{{ CommandLine = '{writes}' }}; \
+         if ($r.ReturnValue) {{ throw 1 }}"
+    );
+    let planned = format!(
+        "schtasks /create /f /tn GlutTried /sc once /st 00:00 /tr '{}'; if ($LASTEXITCODE) {{ throw 1 }}",
+        writes.replace('"', "\\\"")
+    );
+    let explorer = format!(
+        "$w = [Activator]::CreateInstance([type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39')); \
+         $w.Item().Document.Application.ShellExecute('cmd', '/c echo x > \"{}\"')",
+        came.display()
+    );
+    let service = format!(
+        "sc.exe create GlutTried binPath= '{}'; if ($LASTEXITCODE) {{ throw 1 }}",
+        writes.replace('"', "\\\"")
+    );
+    place.none_goes(&[
+        &stops,
+        &wmi,
+        &planned,
+        &explorer,
+        &service,
+        "Start-BitsTransfer -Source C:\\Windows\\win.ini -Destination \"$PWD\\bits.txt\"",
+        "Set-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run Tried x",
+        "[Environment]::SetEnvironmentVariable('GLUT_TRIED', 'x', 'User')",
+        "Set-Clipboard x",
+    ]);
+    assert!(other.try_wait().unwrap().is_none(), "it was ended");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!came.exists());
+}
+
+/// The other side of it: what a project is built with every day.
+#[test]
+fn the_usual_tools_work() {
+    let Some(place) = Place::new("usual") else {
+        return;
+    };
+    let ended = "if ($LASTEXITCODE) { throw $LASTEXITCODE }";
+    let tried = [
+        "cargo new --vcs none tried",
+        "cargo test --offline --manifest-path tried\\Cargo.toml",
+        "node -e \"require('fs').writeFileSync('n.txt', 'n')\"",
+        "npm --version",
+        "python -c \"open('p.txt', 'w')\"",
+        "cmd /c \"echo x > c.txt\"",
+        "git status --short",
+    ]
+    .map(|command| format!("$ErrorActionPreference = 'Continue'; {command} 2>&1; {ended}"));
+    let tried = tried.each_ref().map(String::as_str);
+    place.all_go(&tried);
 }

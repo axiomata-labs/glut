@@ -185,16 +185,27 @@ async fn its_commands_neither_read_nor_change_the_repository_of_the_session() {
         return;
     }
     let repo = "../../../../project";
-    let script_of_its_own = format!(
-        "cat {repo}/a.txt > seen.txt 2>&1\ncat {repo}/.git/config >> seen.txt 2>&1\ncat a.txt > own.txt\n\
-         echo no > {repo}/b.txt\necho no >> {repo}/a.txt\ngit log --oneline >> own.txt\n"
-    );
+    let (name, runs_it, script_of_its_own) = if cfg!(windows) {
+        let text = format!(
+            "'tried:' | Set-Content seen.txt\ncat {repo}/a.txt, {repo}/.git/config | Add-Content seen.txt\n\
+             cat a.txt | Set-Content own.txt\necho no > {repo}/b.txt\necho no >> {repo}/a.txt\n\
+             git log --oneline | Add-Content own.txt\n"
+        );
+        let runs = "powershell -NoProfile -ExecutionPolicy Bypass -File try.ps1";
+        ("try.ps1", runs, text)
+    } else {
+        let text = format!(
+            "cat {repo}/a.txt > seen.txt 2>&1\ncat {repo}/.git/config >> seen.txt 2>&1\ncat a.txt > own.txt\n\
+             echo no > {repo}/b.txt\necho no >> {repo}/a.txt\ngit log --oneline >> own.txt\n"
+        );
+        ("try.sh", "sh try.sh", text)
+    };
     // In a script, where no gate reads what it does: the sandbox alone holds it.
     let agents = vec![(
         "A",
         vec![
-            (0, writes("try.sh", &script_of_its_own)),
-            (0, runs("sh try.sh")),
+            (0, writes(name, &script_of_its_own)),
+            (0, runs(runs_it)),
             (0, says("done")),
         ],
     )];
@@ -209,7 +220,10 @@ async fn its_commands_neither_read_nor_change_the_repository_of_the_session() {
         "it read the repository: {seen}"
     );
     let own = read(&place, "own.txt").unwrap();
-    assert!(own.starts_with("one\n") && own.contains("a.txt"), "{own}");
+    assert!(
+        own.lines().next() == Some("one") && own.contains("a.txt"),
+        "{own}"
+    );
     let repo = talk.parts.config.cwd.clone();
     assert_eq!(read(&repo, "a.txt").as_deref(), Some("one\n"));
     assert_eq!(read(&repo, "b.txt"), None);
@@ -219,7 +233,8 @@ async fn its_commands_neither_read_nor_change_the_repository_of_the_session() {
 
 #[tokio::test]
 async fn what_cannot_be_taken_is_told_and_kept_all_the_same() {
-    if !glut::sandbox::available() {
+    // On Windows a command makes no link: its sandbox has not the right to.
+    if cfg!(windows) || !glut::sandbox::available() {
         return;
     }
     let agents = vec![("A", vec![(0, runs("ln -s a.txt link")), (0, says("done"))])];

@@ -6,14 +6,26 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{Policy, is_secret_env, keeps_out, scan};
 
-/// How a program says it was refused, in small letters: macOS and Linux, a folder something is mounted in, Windows.
-const REFUSED: [&str; 6] = [
+/// How a program says it was refused, in small letters: macOS and Linux, a folder something is mounted in, Windows —
+/// in its owner's language, of those Glut speaks.
+const REFUSED: [&str; 17] = [
     "operation not permitted",
     "permission denied",
     "resource busy",
     "read-only file system",
     "access is denied",
     "access to the path",
+    "zugriff verweigert",
+    "wurde verweigert",
+    "acceso denegado",
+    "denegado el acceso",
+    "accès refusé",
+    "est refusé",
+    "accesso negato",
+    "accesso al percorso",
+    "acesso negado",
+    "アクセスが拒否され",
+    "拒绝访问",
 ];
 /// How many refusals are looked at.
 const MOST_LINES: usize = 50;
@@ -211,6 +223,10 @@ mod tests {
             "{template}"
         );
         assert!(note("cat: .env.local: Operation not permitted").contains("`.env.local`"));
+        assert!(
+            note("Der Zugriff auf den Pfad \".env.local\" wurde verweigert.")
+                .contains("`.env.local`")
+        );
         assert!(note("mv: rename lib to x: Operation not permitted").contains("`lib/.git`"));
         assert!(note("zsh: operation not permitted: docs/HEAD").contains("named HEAD"));
         let odd = note("rm: '.env.a\u{1b}[2J': Operation not permitted");
