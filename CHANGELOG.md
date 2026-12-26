@@ -219,7 +219,7 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - `glut::edits` holds the one rule by which an edit is made, for a surface that shows the change before.
 - `glut::paths` writes and compares paths in one form on every system: `text`, `slashed`, `short`, `leads_away`,
   `is_same_name`, `is_within`, and `Real::real` in place of `canonicalize`, `folder` in place of a `Root`'s own `path`.
-  `is_remote`, `is_elsewhere` and `named_in` tell a path to another machine (`\\\\server\\share`, on Windows) before
+  `is_remote`, `is_elsewhere` and `named_in` tell a path to another machine (`\\server\share`, on Windows) before
   anything touches it.
 - `glut::repository` reads a repository's folders from git's own files.
 - What the systems do each in their own way has one place each: `ambient` (the owner's home and temporary folder), `own`
