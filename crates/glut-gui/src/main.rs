@@ -128,7 +128,8 @@ fn main() -> ExitCode {
     }
     // The Linux sandbox starts this program again inside it as its helper (T59): before anything else, no thread yet.
     if let Some(code) = glut::sandbox::serve_helper() {
-        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        // Whole: Windows says with a large number why a program did not start.
+        std::process::exit(code);
     }
     #[cfg(windows)]
     if let Err(reason) = glut::desktop::take_unseen_console() {

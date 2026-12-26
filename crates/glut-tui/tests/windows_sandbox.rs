@@ -206,7 +206,7 @@ fn a_command_goes_through_as_it_was_written_and_so_does_its_end() {
         return;
     }
     for port in [None, Some(proxy())] {
-        let line = r#"cmd /d /s /c "echo "a  b" %A_WORD%& echo wrong>&2& exit 7""#;
+        let line = r#"cmd /d /s /c "echo "a  b" %A_WORD%& echo wrong>&2& exit 70000""#;
         let ran = through_the_starter(
             if port.is_some() { "whole" } else { "direct" },
             port,
@@ -215,7 +215,7 @@ fn a_command_goes_through_as_it_was_written_and_so_does_its_end() {
         );
         assert_eq!(text(&ran.stdout), r#""a  b" as it is"#);
         assert_eq!(text(&ran.stderr), "wrong");
-        assert_eq!(ran.status.code(), Some(7));
+        assert_eq!(ran.status.code(), Some(70000));
     }
     let ran = through_the_starter("none", None, &[], "glut-no-such-program");
     assert_eq!(ran.status.code(), Some(125));
@@ -576,7 +576,7 @@ fn the_usual_tools_work() {
     };
     let ended = "if ($LASTEXITCODE) { throw $LASTEXITCODE }";
     let tried = [
-        "cargo new --vcs none tried",
+        "cargo new --vcs none tried; Add-Content tried\\Cargo.toml '[workspace]'",
         "cargo test --offline --manifest-path tried\\Cargo.toml",
         "node -e \"require('fs').writeFileSync('n.txt', 'n')\"",
         "npm --version",
