@@ -22,13 +22,12 @@ pub fn program() -> &'static Path {
         let on_path = std::env::split_paths(&path)
             .filter(|folder| folder.is_absolute())
             .map(|folder| folder.join("pwsh.exe"));
-        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         installed
             .into_iter()
             .chain(on_path)
             .find(|program| program.is_file())
             .unwrap_or_else(|| {
-                PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+                crate::ambient::system_program(r"WindowsPowerShell\v1.0\powershell.exe")
             })
     });
     &PROGRAM

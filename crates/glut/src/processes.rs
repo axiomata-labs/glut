@@ -14,13 +14,19 @@ pub fn has_ended(id: u32) -> bool {
     system::has_ended(id)
 }
 
-/// Asks the program `id` to end; Windows has no way to ask one without a window, there it is ended.
+/// Asks the program `id` to end. Windows has no way to ask one without a window: one that waits for the word
+/// ([`asked_to_end`]) gets it there, any other is ended.
 ///
 /// # Errors
 ///
 /// What the system says: there is none, or it is another user's.
 pub fn ask_to_end(id: u32) -> io::Result<()> {
     system::ask_to_end(id)
+}
+
+/// Until this program is asked to end ([`ask_to_end`], or by the system); where it cannot be told, for ever.
+pub async fn asked_to_end() {
+    system::asked_to_end().await;
 }
 
 /// Makes this program into `command`, with this one's terminal: what it held is gone. Windows cannot: there the new one
@@ -47,6 +53,7 @@ mod system {
 
     use rustix::io::Errno;
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+    use tokio::signal::unix::{SignalKind, signal};
 
     fn known(id: u32) -> Option<Pid> {
         Pid::from_raw(i32::try_from(id).ok()?)
@@ -66,6 +73,15 @@ mod system {
         Ok(kill_process(id, Signal::TERM)?)
     }
 
+    pub(super) async fn asked_to_end() {
+        match signal(SignalKind::terminate()) {
+            Ok(mut told) => {
+                told.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    }
+
     pub(super) fn become_it(mut command: Command) -> io::Result<i32> {
         // Only comes back when it could not start.
         Err(command.exec())
@@ -74,6 +90,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
+    use std::ffi::OsStr;
     use std::io;
     use std::os::windows::io::AsRawHandle as _;
     use std::process::Command;
@@ -86,11 +103,11 @@ mod system {
     };
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
     use windows_sys::Win32::System::Threading::{
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-        TerminateProcess, WaitForSingleObject,
+        CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SetEvent, TerminateProcess, WaitForSingleObject,
     };
 
-    use crate::win;
+    use crate::win::{self, Rights};
 
     pub(super) fn is_ours(id: u32) -> bool {
         win::program(id, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE).is_ok_and(
@@ -113,7 +130,55 @@ mod system {
         }
     }
 
+    /// The event a program that waits to be asked to end is told by, made with rights for the user alone.
+    fn word_to(id: u32) -> Vec<u16> {
+        win::wide(OsStr::new(&format!("Local\\glut-end-{id}")))
+    }
+
+    pub(super) async fn asked_to_end() {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        // Made before anything is waited for: whoever asks from now on is heard.
+        if let Ok(event) = Rights::of("D:P(A;;GA;;;{user})").and_then(|rights| {
+            let (name, attributes) = (word_to(std::process::id()), rights.attributes());
+            // SAFETY: the rights and the name live through the call.
+            let made = unsafe { CreateEventW(&raw const attributes, 1, 0, name.as_ptr()) };
+            win::owned(made)
+        }) {
+            // A thread of its own: a wait like this one is not given up, and nothing waits for it at the end.
+            std::thread::spawn(move || {
+                // SAFETY: the handle is open for as long as the thread waits.
+                let waited = unsafe { WaitForSingleObject(event.as_raw_handle(), INFINITE) };
+                if waited == WAIT_OBJECT_0 {
+                    let _ = tell.send(());
+                }
+            });
+        }
+        let word = async {
+            if told.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        let closed = async {
+            match tokio::signal::windows::ctrl_close() {
+                Ok(mut closed) => {
+                    closed.recv().await;
+                }
+                Err(_) => std::future::pending().await,
+            }
+        };
+        tokio::select! { () = word => {}, () = closed => {} }
+    }
+
     pub(super) fn ask_to_end(id: u32) -> io::Result<()> {
+        // SAFETY: the name ends with a zero and outlives the call.
+        let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, word_to(id).as_ptr()) };
+        if let Ok(event) = win::owned(event) {
+            // SAFETY: the handle is open and may set the event.
+            return match unsafe { SetEvent(event.as_raw_handle()) } {
+                0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            };
+        }
         let program = win::program(id, PROCESS_TERMINATE)?;
         // SAFETY: the handle is open and may end the program.
         if unsafe { TerminateProcess(program.as_raw_handle(), 1) } == 0 {
@@ -206,6 +271,16 @@ mod tests {
         drop(child);
         assert!(has_ended(id) && !is_ours(id));
         assert!(ask_to_end(id).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_program_that_waits_for_the_word_is_told_not_ended() {
+        let mut waits = std::pin::pin!(asked_to_end());
+        let soon = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(soon, &mut waits).await.is_err());
+        ask_to_end(std::process::id()).unwrap();
+        waits.await;
     }
 
     #[cfg(windows)]

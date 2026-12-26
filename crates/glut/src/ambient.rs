@@ -42,6 +42,13 @@ pub fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Windows' own program `name` (`schtasks.exe`, or one in a folder below) by its full path: one of that name in a
+/// project or on the `PATH` is another.
+pub fn system_program(name: &str) -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(windows).join("System32").join(name)
+}
+
 /// Whether `key` is the variable `name`: Windows tells two apart by more than their case.
 pub fn is(key: &OsStr, name: &str) -> bool {
     if cfg!(windows) {

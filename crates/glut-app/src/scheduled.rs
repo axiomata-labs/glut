@@ -58,6 +58,13 @@ pub enum Command {
         /// The plan's name.
         name: String,
     },
+    /// What Windows' Task Scheduler starts at a plan's times.
+    #[command(hide = true)]
+    Begin {
+        #[arg(long)]
+        glut_home: Option<PathBuf>,
+        name: String,
+    },
     /// Hold a plan: it does not run until resume.
     Pause {
         /// The plan's name.
@@ -145,6 +152,10 @@ pub async fn headless(command: Command) -> ExitCode {
             scheduled,
             by_hand,
         } => return run(&home, &name, scheduled, by_hand).await,
+        Command::Begin { name, glut_home } => {
+            return begin(&home, &name, glut_home.as_deref())
+                .unwrap_or_else(|reason| failed(&reason));
+        }
         Command::Stop { name } => stop(&home, &name),
         Command::Pause { name } => hold(&home, &name, true, schedule::system()),
         Command::Resume { name } => hold(&home, &name, false, schedule::system()),
@@ -352,9 +363,14 @@ pub fn unknown(name: &str) -> String {
 
 /// Whether the system starts `plan` already just as it is to be: `kept`'s files say the same, and lie there.
 fn standing(home: &Path, kept: &Plan, plan: &Plan, program: &Path, agents: &dyn Agents) -> bool {
+    // A task of Windows' names the first time it is due, which counts from there.
+    let plan = Plan {
+        changed: kept.changed,
+        ..plan.clone()
+    };
     kept.when == plan.when
         && agents
-            .files(home, plan, program)
+            .files(home, &plan, program)
             .iter()
             .all(|(file, text)| std::fs::read_to_string(file).is_ok_and(|written| written == *text))
 }
@@ -467,24 +483,54 @@ pub fn run_beside(name: &str) -> Result<(), String> {
         .get(name)
         .cloned()
         .ok_or_else(|| unknown(name))?;
-    let mut command = std::process::Command::new(program()?);
-    if !plan.path.is_empty() {
-        // The plan's own, as at its times: this program's may reach a folder its commands write, and the run would
-        // not begin.
-        command.env("PATH", &plan.path);
-    }
-    // The terminal's ⌃C and its closing are Glut's, never the run's.
-    glut::group::apart(&mut command);
-    let mut child = command
-        .args(["schedule", "run", "--scheduled", "--by-hand", name])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+    let mut child = run_of(&plan)?
+        .args(["--by-hand", name])
         .spawn()
         .map_err(|err| err.to_string())?;
     // Waited for beside the screen, so its end leaves no zombie behind while Glut is open.
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// `glut schedule run --scheduled` for `plan`, whose name is still to be said, with the plan's own `PATH`, as at its
+/// times: this program's may reach a folder its commands write, and the run would not begin.
+fn run_of(plan: &Plan) -> Result<std::process::Command, String> {
+    let mut command = std::process::Command::new(program()?);
+    if !plan.path.is_empty() {
+        command.env("PATH", &plan.path);
+    }
+    // The terminal's ⌃C and its closing are Glut's, never the run's.
+    glut::group::apart(&mut command);
+    command
+        .args(["schedule", "run", "--scheduled"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    Ok(command)
+}
+
+/// `glut schedule begin` ([`schedule::tasks`]): the plan's run started as launchd starts one, waited for. `glut_home`:
+/// the home it was made in, where that is no usual one — the Task Scheduler hands on no variable.
+fn begin(home: &Path, name: &str, glut_home: Option<&Path>) -> Result<ExitCode, String> {
+    let home = glut_home.unwrap_or(home);
+    let plan = Schedules::load(home)?;
+    let plan = plan.get(name).ok_or_else(|| unknown(name))?;
+    schedule::check_name(name)?;
+    let log = schedule::dir(home).join(format!("{name}.log"));
+    let log = glut::own::open(&log, glut::own::options().append(true).create(true));
+    let log = log.map_err(|err| err.to_string())?;
+    let mut run = run_of(plan)?;
+    if let Some(glut_home) = glut_home {
+        run.env("GLUT_HOME", glut_home);
+    }
+    let ended = run
+        .arg(name)
+        .stdout(log.try_clone().map_err(|err| err.to_string())?)
+        .stderr(log)
+        .status()
+        .map_err(|err| err.to_string())?;
+    let code = ended.code().and_then(|code| u8::try_from(code).ok());
+    Ok(ExitCode::from(code.unwrap_or(1)))
 }
 
 /// The plan `args` make of `kept` (none for a new one), a new one in the folder `here` unless `--cwd` names one.
@@ -792,6 +838,19 @@ pub fn run_asked(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<C
     let rest = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["schedule", "run", "--scheduled", name] => (name.to_owned(), false),
         ["schedule", "run", "--scheduled", "--by-hand", name] => (name.to_owned(), true),
+        ["schedule", "begin", name] => {
+            let name = name.to_owned();
+            return Some(Command::Begin {
+                name,
+                glut_home: None,
+            });
+        }
+        ["schedule", "begin", "--glut-home", glut_home, name] => {
+            return Some(Command::Begin {
+                name: name.to_owned(),
+                glut_home: Some(glut_home.into()),
+            });
+        }
         _ => return None,
     };
     let (name, by_hand) = rest;
@@ -885,19 +944,6 @@ fn keep_record(home: &Path, name: &str, record: &Record) -> Result<(), String> {
     schedule::keep_run(home, name, record)
 }
 
-/// Until the system tells this program to end; where it has no way to, or cannot, never.
-async fn told_to_end() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut told) = signal(SignalKind::terminate()) {
-            told.recv().await;
-            return;
-        }
-    }
-    std::future::pending().await
-}
-
 /// The plan's run, called off when it outlasts its time limit or launchd ends it (`bootout`, SIGTERM): what it did
 /// until then is kept and told, as for a run that ended by itself.
 async fn watched(home: &Path, plan: &Plan) -> Attempt {
@@ -908,7 +954,7 @@ async fn watched(home: &Path, plan: &Plan) -> Attempt {
     let ended = tokio::select! {
         done = &mut work => return done,
         () = tokio::time::sleep(limit) => Outcome::Timeout,
-        () = told_to_end() => Outcome::Stopped,
+        () = glut::processes::asked_to_end() => Outcome::Stopped,
     };
     cancel.cancel();
     match tokio::time::timeout(STOP_WAIT, &mut work).await {
@@ -1922,6 +1968,22 @@ mod tests {
             .skip(2)
             .map(|arg| arg.split('<').next().unwrap());
         assert!(run_asked(args.map(Into::into)).is_some());
+        for home in [None, Some(Path::new("D:/glut"))] {
+            let text = schedule::tasks::task_text(&schedule::sample("tests"), Path::new("g"), home);
+            let words = text
+                .split_once("\"g\" ")
+                .unwrap()
+                .1
+                .split('<')
+                .next()
+                .unwrap();
+            let begun = asked(&words.replace('"', ""));
+            assert!(
+                matches!(begun, Some(Command::Begin { ref name, ref glut_home })
+                    if name == "tests" && glut_home.as_deref() == home),
+                "{words}"
+            );
+        }
     }
 
     #[tokio::test]

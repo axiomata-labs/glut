@@ -248,10 +248,9 @@ impl Family {
     }
 }
 
-/// Windows' own command program, by its full path.
+/// Windows' own command program.
 fn cmd() -> PathBuf {
-    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    PathBuf::from(windows).join(r"System32\cmd.exe")
+    crate::ambient::system_program("cmd.exe")
 }
 
 /// What PowerShell runs a command in, taken from the environment, so no quoting can break it: the output in UTF-8 and

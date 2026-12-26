@@ -12,7 +12,7 @@ use super::built::{IN_PACKAGES, is_built};
 use super::links::{self, Hop, Link, Search, UnderWay};
 use super::{GIT_RUNS, JJ_RUNS, PACKAGED, PACKAGES, PROTECTED_IN_ROOT};
 use crate::folder::{self, Folder, Number};
-use crate::paths::Real as _;
+use crate::paths::{self, Real as _};
 
 /// Folders searched for git's folders alone where they carry their tool's mark: what a build or a package manager
 /// fills, where a project keeps no `.env` of its own. One of such a name without its mark is searched like any other —
@@ -807,6 +807,14 @@ fn guard(found: &mut Found, path: PathBuf, writable: bool) {
     }
 }
 
+/// Whether the link at `path` names another machine ([`paths::is_elsewhere`]): whoever opens what it seems to be — an
+/// editor, the owner's git — signs the owner in there.
+fn names_a_machine(path: &Path) -> bool {
+    cfg!(windows)
+        && std::fs::read_link(path)
+            .is_ok_and(|named| paths::is_elsewhere(&named.to_string_lossy(), path))
+}
+
 /// Whether `name` is one of the `.env` files.
 pub(super) fn is_env(name: &str) -> bool {
     name == ".env"
@@ -887,6 +895,15 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, lef
                 || lower == ".envrc"
             {
                 guard(found, path.clone(), false);
+            }
+            if kind.is_symlink() && names_a_machine(&path) {
+                let meta = std::fs::symlink_metadata(&path).ok();
+                let id = meta.map(|meta| Identity::of(&path, &meta));
+                let writable = false;
+                let guard = id.map(|id| Guard { id, writable });
+                found
+                    .guarded
+                    .extend(guard.map(|guard| (path.clone(), guard)));
             }
             if is_env(&name) {
                 if kind.is_file() {
@@ -1179,7 +1196,8 @@ impl Rules {
 
     /// Whether `name`, new in the folder `dir`, is one the sandbox refuses: a git folder's runnable part or a new
     /// folder for git folders in it, a git folder in those, a protected name in the working folder, a `.git` or an
-    /// `.envrc` anywhere, a protected name at any depth and in any case in a folder beside the working one.
+    /// `.envrc` anywhere, a protected name at any depth and in any case in a folder beside the working one; and a link
+    /// to another machine, whatever its name.
     pub fn refuses(&self, dir: &Path, name: &str) -> bool {
         let lower = super::folded(name);
         // Linux's disks tell `HOOKS`, a name of its own, from git's.
@@ -1224,6 +1242,7 @@ impl Rules {
         }
         self.beside.iter().any(|folder| dir.starts_with(folder))
             && PROTECTED_IN_ROOT.contains(&lower.as_str())
+            || names_a_machine(&dir.join(name))
     }
 
     /// Whether `path` is no new thing of the command's: a guarded path the sandbox mounted (what appears there is the
@@ -1444,6 +1463,27 @@ mod tests {
         assert!(below.join("sub/.git/hooks").is_dir());
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(held).unwrap();
+    }
+
+    /// Whoever looks into what it seems to be would sign in at the other machine.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_another_machine_is_found_and_refused() {
+        let root = folder();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        let before = search(&root, &[], &[]);
+        for (name, to) in [
+            ("docs/far", r"\\server.invalid\share\a"),
+            ("docs/near", "a.txt"),
+        ] {
+            std::os::windows::fs::symlink_file(to, root.join(name)).unwrap();
+        }
+        let after = search(&root, &[], &[]);
+        assert_eq!(appeared(&before, &after), [root.join("docs").join("far")]);
+        let rules = Rules::new(&root, &[], &[], &before);
+        assert!(rules.refuses(&root.join("docs"), "far"));
+        assert!(!rules.refuses(&root.join("docs"), "near"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

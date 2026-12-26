@@ -1,10 +1,12 @@
 //! Timed runs while Glut is closed (T60b): the owner's plans in `~/.glut/schedules.json`,
-//! each one a LaunchAgent of its own that starts `glut schedule run --scheduled <name>` at its times. What a plan may
+//! each one a LaunchAgent (on Linux a systemd timer, on Windows a task, [`tasks`]) of its own that starts `glut schedule run --scheduled <name>` at its times. What a plan may
 //! do is fixed when it is made — its folder, provider, model, mode and rules — and only the owner's `~/.glut/` counts
 //! beside it, never the project's. Every run is kept in `~/.glut/schedules/<name>.jsonl`.
 //!
 //! launchd starts a job only while the owner is logged in (the Keychain is reached then alone), never twice at once,
 //! and a time missed asleep once on waking, never more.
+
+pub mod tasks;
 
 use std::fs::TryLockError;
 use std::io::{BufRead as _, Read as _};
@@ -897,7 +899,8 @@ pub fn news(seen: &mut Option<Seen>, home: &Path, now: DateTime<Utc>) -> Option<
     Some(News::Ended(ended))
 }
 
-/// What starts and ends a plan on this system: launchd's LaunchAgent, systemd's timer (T94), or a test's stand-in.
+/// What starts and ends a plan on this system: launchd's LaunchAgent, systemd's timer (T94), Windows' task, or a
+/// test's stand-in.
 pub trait Agents {
     /// The files that hold `plan` here, each with its text, the one handed to [`Agents::start`] first: a LaunchAgent
     /// unless the system says otherwise.
@@ -939,30 +942,15 @@ pub trait Agents {
 const BOOTSTRAP_TRIES: u32 = 5;
 const BOOTSTRAP_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The system's own way to start plans: launchd on macOS, systemd's timers on Linux.
+/// The system's own way to start plans: launchd on macOS, systemd's timers on Linux, the Task Scheduler on Windows.
 pub fn system() -> &'static (dyn Agents + Sync) {
     if cfg!(windows) {
-        &NoPlans
+        &tasks::Tasks
     } else if cfg!(target_os = "linux") {
         &Systemd
     } else {
         &Launchd
     }
-}
-
-/// Where Glut starts no plans yet: Windows.
-struct NoPlans;
-
-impl Agents for NoPlans {
-    fn unready(&self) -> Option<String> {
-        Some(tr!(schedule_not_on_windows).to_owned())
-    }
-
-    fn start(&self, _label: &str, _file: &Path) -> Result<(), String> {
-        Err(tr!(schedule_not_on_windows).to_owned())
-    }
-
-    fn stop(&self, _label: &str) {}
 }
 
 /// The owner's number, by which launchd and systemd know them.

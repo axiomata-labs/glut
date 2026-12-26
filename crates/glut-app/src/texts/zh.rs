@@ -2314,7 +2314,6 @@ pub const TEXTS: Texts = Texts {
     schedule_system_failed: "系统未接受计划 {name}：{reason}",
     schedule_no_systemd: "这里的计划需要 systemd，但它没有响应：{why}",
     schedule_no_systemd_wsl: "计划需要 systemd，但这个 WSL 不会启动它：在 /etc/wsl.conf 的 [boot] 下设置 systemd=true，然后执行 wsl --shutdown（{why}）",
-    schedule_not_on_windows: "计划暂时还不能在 Windows 上运行",
     schedule_shown_lingering: "注销后也会运行（lingering 已开启）；机器关机时错过的时间会补跑一次",
     schedule_linger_off: "计划在你登录时运行。要在注销后也运行：loginctl enable-linger {user}",
     schedule_unknown: "没有计划 {name} — glut schedule list 会列出它们",

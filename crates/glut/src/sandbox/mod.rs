@@ -16,6 +16,8 @@
 //! The profile is built per run from real (resolved) paths: Seatbelt matches what a path resolves to, so `/tmp` must
 //! be written `/private/tmp`.
 
+#[cfg(any(windows, test))]
+mod app_keys;
 pub mod built;
 #[cfg(unix)]
 pub mod bwrap;
@@ -84,7 +86,7 @@ const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 /// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
 /// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
 /// secrets of its agent sessions), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 150] = [
+const HOME_SECRETS: [&str; 155] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -205,6 +207,10 @@ const HOME_SECRETS: [&str; 150] = [
     "AppData/Roaming/Microsoft/Crypto",
     "AppData/Local/Microsoft/Vault",
     "AppData/Roaming/Microsoft/Vault",
+    "AppData/Local/Microsoft/TokenBroker",
+    "AppData/Local/Microsoft/OneAuth",
+    "AppData/Local/Microsoft/IdentityCache",
+    "AppData/Local/.IdentityService",
     "AppData/Roaming/GitHub CLI",
     "AppData/Roaming/glab-cli",
     "AppData/Local/glab-cli",
@@ -243,6 +249,8 @@ const HOME_SECRETS: [&str; 150] = [
     "AppData/Local/nvim-data/shada",
     "_netrc",
     "_viminfo",
+    // The disks of WSL's distributions, a home folder in each.
+    "AppData/Local/wsl",
 ];
 
 /// Names in the working folder no command writes (the same configuration the file tools protect; the git folder is
@@ -582,9 +590,17 @@ fn secrets_in(home: &Path, other: Option<&Path>, extra: &[PathBuf]) -> Vec<PathB
     if let Some(other) = other.filter(|other| *other != home) {
         homes.push(other);
     }
+    #[cfg(windows)]
+    let app_keys: Vec<PathBuf> = homes
+        .iter()
+        .flat_map(|home| app_keys::in_home(home))
+        .collect();
+    #[cfg(not(windows))]
+    let app_keys = Vec::new();
     let mut found: Vec<PathBuf> = homes
         .into_iter()
         .flat_map(|home| HOME_SECRETS.iter().map(move |rel| home.join(rel)))
+        .chain(app_keys)
         .map(real)
         .chain(extra.iter().cloned().map(real))
         .collect();

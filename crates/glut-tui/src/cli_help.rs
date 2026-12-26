@@ -85,7 +85,8 @@ pub fn untranslated(cmd: &Command, lang: Lang) -> Vec<String> {
     for arg in cmd.get_arguments() {
         seen(arg.get_help());
     }
-    for sub in cmd.get_subcommands() {
+    // One the system alone starts stands in no help.
+    for sub in cmd.get_subcommands().filter(|sub| !sub.is_hide_set()) {
         for text in untranslated(sub, lang) {
             if !missing.contains(&text) {
                 missing.push(text);
