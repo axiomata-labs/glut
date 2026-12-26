@@ -234,13 +234,33 @@ pub fn open(url: &str) -> Result<(), String> {
     if !safe(url) {
         return Err("only a web link opens".into());
     }
+    hand_over(url.as_ref())
+}
+
+/// Hands `what`, a web address or a file, to the program the owner opens it with.
+///
+/// # Errors
+///
+/// A message when that program cannot start.
+#[cfg(windows)]
+pub fn hand_over(what: &std::ffi::OsStr) -> Result<(), String> {
+    glut::desktop::open(what).map_err(|err| err.to_string())
+}
+
+/// Hands `what`, a web address or a file, to the program the owner opens it with.
+///
+/// # Errors
+///
+/// A message when that program cannot start.
+#[cfg(not(windows))]
+pub fn hand_over(what: &std::ffi::OsStr) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
     let mut child = std::process::Command::new(opener)
-        .arg(url)
+        .arg(what)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

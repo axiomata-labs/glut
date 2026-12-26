@@ -366,6 +366,31 @@ fn analyze_at(command: &str, depth: usize) -> Analysis {
 pub fn names_protected(path: &str) -> bool {
     path.split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-')))
         .any(|component| PROTECTED_NAMES.contains(&crate::sandbox::folded(component).as_str()))
+        || cfg!(windows) && names_short(path)
+}
+
+/// Whether `path` names a protected name by the short one Windows gives it beside its own (`GIT~1` for `.git`): the
+/// first letters of the name, or two of them and four signs made of the whole.
+fn names_short(path: &str) -> bool {
+    path.match_indices('~').any(|(at, _)| {
+        if !path[at + 1..].starts_with(|c: char| c.is_ascii_digit()) {
+            return false;
+        }
+        let of_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        let before = path[..at].trim_end_matches(of_a_name).len();
+        let short = path[before..at].to_ascii_lowercase();
+        PROTECTED_NAMES.iter().any(|name| {
+            let stem = name
+                .trim_start_matches('.')
+                .split('.')
+                .next()
+                .unwrap_or(name);
+            let made = |short: &str| {
+                short.len() == 6 && short[2..].bytes().all(|sign| sign.is_ascii_hexdigit())
+            };
+            short == stem[..stem.len().min(6)] || made(&short) && short[..2] == stem[..2]
+        })
+    })
 }
 
 /// What a glob may expand to, as far as protected names go.
@@ -454,11 +479,7 @@ fn may_glob_dots(analysis: &Analysis, globbed: &[String]) -> bool {
 
 /// Whether `word`'s glob, read in `folder`, matches a protected name that lies there now ([`GlobRisk::IfPresent`]).
 fn glob_hits_protected(folder: &Path, word: &str) -> bool {
-    let (dir, pattern) = match word.rsplit_once('/') {
-        Some(("", pattern)) => ("/", pattern),
-        Some((dir, pattern)) => (dir, pattern),
-        None => (".", word),
-    };
+    let (dir, pattern) = crate::paths::split_name(word);
     let Ok(matcher) = GlobBuilder::new(pattern)
         .case_insensitive(true)
         .build()
@@ -1071,6 +1092,25 @@ mod tests {
         let analysis = analyze("FOO=1 cargo test");
         assert_eq!(analysis.parts[0].assignments, ["FOO=1"]);
         assert_eq!(analysis.parts[0].words, ["cargo", "test"]);
+    }
+
+    #[test]
+    fn a_protected_name_is_known_by_the_short_one_windows_gives_it() {
+        for short in [
+            "GIT~1",
+            "src/git~2/config",
+            "GITMOD/../GIT~1",
+            "OPENCO~1.JSO",
+            "GI7EBA~1",
+            "MCP~1.JSO",
+        ] {
+            assert!(names_short(short), "{short}");
+        }
+        for other in [
+            "HEAD~1", "PROGRA~1", "~/a", "a~", "GIT~", "GITHUB~1", "gi~1", "~1", "ä~1", "RUNNER~1",
+        ] {
+            assert!(!names_short(other), "{other}");
+        }
     }
 
     #[test]

@@ -295,7 +295,7 @@ pub(super) fn substituted(seen: &mut Seen, begins: usize) -> Option<String> {
     let mut told = |name: String, path: &std::path::Path| {
         seen.sets.push(Set {
             name: name.clone(),
-            value: Some(Word::plain(path.to_string_lossy())),
+            value: Some(Word::plain(crate::paths::text(path))),
             at: 0,
             listed: false,
         });
@@ -540,7 +540,7 @@ fn of(sets: &[Set], name: &str, at: usize, deep: usize) -> Option<Vec<(Word, boo
         (true, HOME) => return Some(vec![(Word::plain(given(name)?), true)]),
         (true, "TMPDIR") => {
             let folder = std::env::temp_dir();
-            return Some(vec![(Word::plain(folder.to_string_lossy()), true)]);
+            return Some(vec![(Word::plain(crate::paths::text(&folder)), true)]);
         }
         (true, _) => return None,
         // Read before it is set: what it holds then does not show.

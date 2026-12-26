@@ -739,7 +739,9 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
     let folder: Vec<String> = folder
         .into_iter()
         .map(|typed| match std::env::current_dir() {
-            Ok(here) if !typed.starts_with(['~', '/']) => here.join(&typed).display().to_string(),
+            Ok(here) if !crate::paths::leads_away(&typed) => {
+                here.join(&typed).display().to_string()
+            }
             _ => typed,
         })
         .collect();

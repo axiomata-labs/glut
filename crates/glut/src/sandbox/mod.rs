@@ -1254,8 +1254,14 @@ fn is_secret_env(file: &Path) -> bool {
 /// `name` as protected names are compared: folded as APFS folds a name, whole — the long s, the Kelvin sign and the
 /// ligatures too (`.vſcode` opens `.vscode`, `conﬁg` opens `config`; measured over every character on macOS 27:
 /// [`FOLDS`] is all that opens a name in ASCII). The same on Linux, so a name refused on one system is refused on the
-/// other (a casefolded ext4 folder, or a copy onto APFS).
+/// other (a casefolded ext4 folder, or a copy onto APFS). Windows cuts dots and spaces off a name's end (`.git.` opens
+/// `.git`), so there they are cut off here too.
 pub fn folded(name: &str) -> String {
+    let name = if cfg!(windows) {
+        name.trim_end_matches(['.', ' '])
+    } else {
+        name
+    };
     if name.is_ascii() {
         return name.to_ascii_lowercase();
     }

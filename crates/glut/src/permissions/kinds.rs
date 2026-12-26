@@ -232,7 +232,7 @@ pub fn judgeable(analysis: &Analysis) -> bool {
     }
     // A path out of the folder, an option, or a glob that may name a parent (`.*` matches `..` in some shells).
     let outside = |word: &str| {
-        word.starts_with(['/', '~'])
+        crate::paths::leads_away(word)
             || word.contains(".*")
             || word.split('/').any(|step| step == "..")
     };

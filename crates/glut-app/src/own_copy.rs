@@ -112,7 +112,7 @@ impl Look {
         let inside = |path: &String| -> Result<String, String> {
             top.join(path)
                 .strip_prefix(&cwd)
-                .map(|inside| inside.display().to_string())
+                .map(glut::paths::text)
                 .map_err(|_| {
                     format!("{path} lies outside your folder: take it from the repository's top")
                 })

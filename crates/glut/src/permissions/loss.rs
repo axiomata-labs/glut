@@ -955,8 +955,7 @@ impl Looking<'_> {
             }
             // Where its first sign stands, whatever the text moves below may be among what it matches.
             let fixed = target.text.split(['*', '?', '[']).next().unwrap_or("");
-            let (dir, begins) = fixed.rsplit_once('/').unwrap_or((".", fixed));
-            let dir = if dir.is_empty() { "/" } else { dir };
+            let (dir, begins) = crate::paths::split_name(fixed);
             self.brought_there(&folder.join(dir), begins, target)?;
         }
         Ok(())
@@ -1831,7 +1830,7 @@ fn not_back(path: &Path, store: Option<&Store>) -> String {
         .unwrap_or(path);
     format!(
         "undo cannot bring back {}",
-        super::named(&shown.to_string_lossy())
+        super::named(&crate::paths::text(shown))
     )
 }
 

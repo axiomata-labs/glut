@@ -1022,7 +1022,8 @@ impl Host for Unattended {
     }
 }
 
-/// Whether `target`, a file as the gate names it — a whole path without its first `/` —, lies beside `places`.
+/// Whether `target`, a file as the gate names it — a whole path without its first `/`, on Windows with its drive —, lies
+/// beside `places`.
 fn outside(target: &str, places: &[PathBuf]) -> bool {
     let whole = Path::new("/").join(target);
     let begins = Path::new(target).components().next();
@@ -1031,7 +1032,7 @@ fn outside(target: &str, places: &[PathBuf]) -> bool {
     };
     // One that begins with a folder of the plan's is named from there.
     let known = places.iter().any(|place| place.join(first).exists());
-    !known && above.is_dir() && above != Path::new("/") && !reached(&whole, places)
+    !known && above.is_dir() && !glut::paths::is_top(above) && !reached(&whole, places)
 }
 
 /// Whether `rule` lets something run that is asked about even in the `auto` mode: it deletes, publishes or changes the

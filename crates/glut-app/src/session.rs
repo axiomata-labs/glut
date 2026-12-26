@@ -1386,13 +1386,13 @@ fn readable(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
     let real = path.real().ok()?;
     let cwd = parts.config.cwd.real().ok()?;
     let named = match real.strip_prefix(&cwd) {
-        Ok(inside) => inside.display().to_string(),
+        Ok(inside) => glut::paths::text(inside),
         Err(_) => {
             let beside = parts.tools.folders().list();
             beside
                 .iter()
                 .any(|folder| real.starts_with(folder.real()))
-                .then(|| real.display().to_string())?
+                .then(|| glut::paths::text(&real))?
         }
     };
     let held = parts
@@ -1415,10 +1415,11 @@ pub(crate) fn references(text: &str) -> Vec<(String, usize, usize)> {
             let (path, lines) = word.strip_prefix('@')?.split_once("#L")?;
             let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
             let (first, last): (usize, usize) = (first.parse().ok()?, last.parse().ok()?);
+            let path = glut::paths::slashed(path);
             let plain = !path.is_empty()
-                && !path.starts_with('/')
+                && !glut::paths::is_full(&path)
                 && !path.split('/').any(|part| part == "..");
-            (plain && first >= 1 && last >= first).then(|| (path.to_owned(), first, last))
+            (plain && first >= 1 && last >= first).then(|| (path.into_owned(), first, last))
         })
         .collect()
 }
@@ -1472,7 +1473,7 @@ const READ_DIR: &str = "read";
 /// Where the handoff of the session in `cwd` is kept: `~/.glut/handoffs/<the folder's last names>-<a hash of its
 /// whole path>.md` — readable, and never the same file for two folders.
 pub fn handoff_path(home: &Path, cwd: &Path) -> PathBuf {
-    let whole = cwd.to_string_lossy();
+    let whole = glut::paths::text(cwd);
     let tail: Vec<&str> = whole
         .rsplit('/')
         .filter(|part| !part.is_empty())

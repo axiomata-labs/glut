@@ -18,6 +18,8 @@ pub mod codemode;
 pub mod commands;
 pub mod compact;
 pub mod config;
+#[cfg(windows)]
+pub mod desktop;
 pub(crate) mod diagnostics;
 pub mod editor;
 pub mod edits;

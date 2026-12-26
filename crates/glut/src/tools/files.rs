@@ -21,7 +21,7 @@ use crate::edits::{self, Unclear};
 use crate::error::HarnessError;
 use crate::folders::Folders;
 use crate::model::ToolSpec;
-use crate::paths::Real as _;
+use crate::paths::{self, Real as _};
 use crate::permissions::{Access, Gate};
 
 /// Lines `read_file` gives out when the model does not say how many.
@@ -67,6 +67,7 @@ const PROTECTED_FILES: [&str; 3] = [".mcp.json", "opencode.json", ".envrc"];
 /// them: macOS volumes do not tell `.git` from `.GIT`, nor `.vscode` from `.vſcode`.
 fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
     let is = |part: &str, names: &[&str]| names.contains(&crate::sandbox::folded(part).as_str());
+    let path = paths::slashed(path);
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.iter().any(|part| is(part, dirs)) || parts.last().is_some_and(|name| is(name, files)) {
         return Err(format!("{path} is protected: the run may not touch it"));
@@ -100,11 +101,11 @@ fn real_path(root: &Root, path: &str) -> String {
                 true => inside,
                 false => inside.join(rest),
             };
-            let text = joined.to_string_lossy();
+            let text = paths::text(&joined);
             if text.is_empty() {
                 ".".to_owned()
             } else {
-                text.into_owned()
+                text
             }
         }
         None => path.to_owned(),
@@ -151,7 +152,7 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
         let rest = full
             .strip_prefix(existing)
             .unwrap_or(std::path::Path::new(""));
-        guard(&inside.join(rest).to_string_lossy(), dirs, files)?;
+        guard(&paths::text(&inside.join(rest)), dirs, files)?;
     }
     Ok(())
 }
@@ -417,7 +418,7 @@ fn searched_folder(places: &Places, pattern: &str) -> String {
             None => folder.shown,
         };
     }
-    if pattern.starts_with(['/', '~']) {
+    if paths::leads_away(pattern) {
         return ".".into();
     }
     match fixed_part(pattern) {
@@ -971,7 +972,7 @@ pub(crate) fn shown(gate: Option<&Gate>, rel: &str) -> bool {
 /// the run (`~/Vault/**`, T60c) — a `~/…` in none of them is refused there, not searched here for nothing.
 fn searches_elsewhere(glob: &str) -> bool {
     let glob = rel(glob);
-    skill_path(glob).is_some() || glob == "~" || glob.starts_with("~/") || glob.starts_with('/')
+    skill_path(glob).is_some() || glob == "~" || glob.starts_with("~/") || paths::is_full(glob)
 }
 
 /// What an empty search adds when its glob names a hidden file or folder (`.env*`, `.github/**`): the walk never

@@ -506,9 +506,7 @@ fn rule_words(text: &str) -> Vec<String> {
 
 /// Whether a word of a command names a place by a path of its own: from the root, the owner's folder, or a drive.
 fn leads_away(word: &str) -> bool {
-    word.starts_with(['/', '~'])
-        || crate::paths::is_full(word)
-        || powershell::is_the_shell() && powershell::names_a_drive(word)
+    crate::paths::leads_away(word) || powershell::is_the_shell() && powershell::names_a_drive(word)
 }
 
 /// The full path `target` as one from the folder `root`, where it lies in it by its name.
@@ -526,8 +524,9 @@ fn below(target: &str, root: &Path) -> Option<String> {
 
 /// A path as the rules see it: relative, `.` and `..` resolved by their names, doubled `/` gone, `.` for the folder
 /// itself. A path that climbs out of the folder keeps its leading `..` — no rule below the folder matches it, and the
-/// file tools refuse it.
+/// file tools refuse it. A full path on Windows keeps its drive or its share in front.
 pub fn normal_path(path: &str) -> String {
+    let mut drive = None;
     let mut parts: Vec<&str> = Vec::new();
     let mut above = 0usize;
     for component in Path::new(path).components() {
@@ -538,15 +537,20 @@ pub fn normal_path(path: &str) -> String {
                     above += 1;
                 }
             }
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+            Component::Prefix(named) => drive = named.as_os_str().to_str(),
+            Component::CurDir | Component::RootDir => {}
         }
     }
-    let mut out: Vec<&str> = std::iter::repeat_n("..", above).collect();
+    let mut out: Vec<&str> = match drive {
+        // Nothing lies above it.
+        Some(drive) => vec![drive],
+        None => std::iter::repeat_n("..", above).collect(),
+    };
     out.extend(parts);
     if out.is_empty() {
         ".".into()
     } else {
-        out.join("/")
+        crate::paths::slashed(&out.join("/")).into_owned()
     }
 }
 
@@ -4884,6 +4888,16 @@ mod tests {
             Some(Verdict::Deny)
         );
         assert_eq!(normal_path("../x"), "../x");
+        assert_eq!(normal_path("/a/./b//c"), "a/b/c");
+        #[cfg(windows)]
+        for (path, kept) in [
+            (r"C:\a\..\b", "C:/b"),
+            ("C:/../x", "C:/x"),
+            (r"\\server\share\x", "//server/share/x"),
+            (r"src\a.rs", "src/a.rs"),
+        ] {
+            assert_eq!(normal_path(path), kept);
+        }
         assert_eq!(normal_path("./"), ".");
         // Another folder than `docs`, however alike they look: a rule about that one says nothing of it.
         assert_eq!(normal_path("./ docs/x"), " docs/x");

@@ -523,7 +523,9 @@ impl Server {
                 Ok(message) => {
                     if message.get("method").and_then(Value::as_str)
                         == Some("textDocument/publishDiagnostics")
-                        && message["params"]["uri"].as_str() == Some(uri.as_str())
+                        && message["params"]["uri"]
+                            .as_str()
+                            .is_some_and(|said| is_same_file(said, &uri))
                     {
                         last = Some(errors_in(&message["params"]["diagnostics"]));
                     } else {
@@ -575,9 +577,9 @@ fn errors_in(diagnostics: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The `file://` address of the full path `path`: on Windows `file:///C:/…`, the drive's letter as it stands.
 pub(crate) fn uri_of(path: &Path) -> String {
-    let encoded: String = path
-        .to_string_lossy()
+    let encoded: String = crate::paths::text(path)
         .split('/')
         .map(|part| {
             part.bytes()
@@ -591,7 +593,12 @@ pub(crate) fn uri_of(path: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("/");
-    format!("file://{encoded}")
+    // A drive stands behind the slash that ends the empty name of the machine; a share's machine is that name.
+    match (encoded.strip_prefix("//"), encoded.starts_with('/')) {
+        (Some(share), _) if cfg!(windows) => format!("file://{share}"),
+        (_, true) => format!("file://{encoded}"),
+        _ => format!("file:///{encoded}"),
+    }
 }
 
 /// A file's text, refused past [`axiomata_files::MAX_READ_BYTES`] as `read_file` refuses it.
@@ -620,7 +627,23 @@ pub(crate) fn path_of(uri: &str) -> Option<PathBuf> {
             rest = tail;
         }
     }
-    String::from_utf8(bytes).ok().map(PathBuf::from)
+    let named = String::from_utf8(bytes).ok()?;
+    #[cfg(windows)]
+    let named = match named.strip_prefix('/') {
+        Some(below) => below.replace('/', "\\"),
+        None => format!(r"\\{}", named.replace('/', "\\")),
+    };
+    Some(named.into())
+}
+
+/// Whether two addresses name one file: servers write a drive and its colon each their own way (`file:///c%3A/a.rs`,
+/// `file:///C:/a.rs`).
+fn is_same_file(one: &str, other: &str) -> bool {
+    let path = |uri| path_of(uri).map(|path| crate::paths::text(&path));
+    one == other
+        || path(one)
+            .zip(path(other))
+            .is_some_and(|(one, other)| crate::paths::is_same_name(&one, &other))
 }
 
 /// A server that would start for an edit: its id and the command line the gate judges.
@@ -918,6 +941,31 @@ mod tests {
         ]);
         assert_eq!(errors_in(&diagnostics), ["5:3: mismatched types"]);
         assert_eq!(uri_of(Path::new("/a b/c.rs")), "file:///a%20b/c.rs");
+        assert_eq!(
+            path_of("file:///a%20b/c.rs").map(|path| crate::paths::text(&path)),
+            Some(
+                if cfg!(windows) {
+                    "a b/c.rs"
+                } else {
+                    "/a b/c.rs"
+                }
+                .to_owned()
+            )
+        );
+        assert!(is_same_file("file:///a%2Db.rs", "file:///a-b.rs"));
+        assert!(!is_same_file("file:///a.rs", "file:///b.rs") && !is_same_file("x:/a", "y:/a"));
+        assert_eq!(
+            is_same_file("file:///c%3A/a.rs", "file:///C:/A.rs"),
+            cfg!(windows)
+        );
+        #[cfg(windows)]
+        for (path, uri) in [
+            (r"C:\a b\c.rs", "file:///C%3A/a%20b/c.rs"),
+            (r"\\server\share\c.rs", "file://server/share/c.rs"),
+        ] {
+            assert_eq!(uri_of(Path::new(path)), uri);
+            assert_eq!(path_of(uri), Some(path.into()));
+        }
         // The project's own code never runs: no build scripts or proc macros for rust-analyzer, no server that loads
         // a project's config or plugins.
         let ra = settings_for("rust-analyzer");

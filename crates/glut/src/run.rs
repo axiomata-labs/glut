@@ -3694,7 +3694,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             return None;
         };
         // The language servers know the working folder's project only; a folder beside it (T60c) is no part of it.
-        if path.starts_with(['~', '/']) {
+        if crate::paths::leads_away(&path) {
             return None;
         }
         if self.servers_allowed(&path, &call.id, sink).await.is_err() {
@@ -3715,7 +3715,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         };
         let named = args.path.trim_start_matches("./");
         // The servers know the working folder's project only; a folder beside it (T60c) is no part of it.
-        if named.starts_with(['~', '/']) {
+        if crate::paths::leads_away(named) {
             return (
                 false,
                 "error: lsp knows the working folder's project only: give a path relative to it"
@@ -3917,7 +3917,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 .as_ref()
                 .filter(|real| **real == path)
                 .and_then(|real| real.strip_prefix(root).ok())
-                .map(|rel| rel.to_string_lossy().into_owned());
+                .map(crate::paths::text);
             let Some(rel) = rel else {
                 return (
                     false,

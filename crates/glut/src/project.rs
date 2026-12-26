@@ -101,10 +101,9 @@ pub fn look(home: &Path, cwd: &Path, guides: &[PathBuf]) -> Project {
         map.push(line);
     }
     for guide in guides {
-        let shown = guide.strip_prefix(&cwd).map_or_else(
-            |_| guide.display().to_string(),
-            |rel| rel.display().to_string(),
-        );
+        let shown = guide
+            .strip_prefix(&cwd)
+            .map_or_else(|_| crate::paths::text(guide), crate::paths::text);
         map.push(format!("guide: {} (read, below)", clean(&shown)));
     }
     let todos = to_do_list(&cwd);

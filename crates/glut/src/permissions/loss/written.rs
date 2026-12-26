@@ -305,11 +305,7 @@ pub(super) fn shown(word: &Word) -> Option<(&str, &str)> {
     if fixed.is_empty() || !told {
         return None;
     }
-    let (dir, begins) = match fixed.rsplit_once('/') {
-        Some(("", begins)) => ("/", begins),
-        Some((dir, begins)) => (dir, begins),
-        None => (".", fixed),
-    };
+    let (dir, begins) = crate::paths::split_name(fixed);
     let only_dots = |name: &str| name.chars().all(|c| c == '.');
     let told = if begins.is_empty() {
         // `./$x` and `../$x` name nothing.

@@ -6,12 +6,14 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{Policy, is_secret_env, keeps_out, scan};
 
-/// How a program says it was refused, in small letters: macOS and Linux, and a folder something is mounted in.
-const REFUSED: [&str; 4] = [
+/// How a program says it was refused, in small letters: macOS and Linux, a folder something is mounted in, Windows.
+const REFUSED: [&str; 6] = [
     "operation not permitted",
     "permission denied",
     "resource busy",
     "read-only file system",
+    "access is denied",
+    "access to the path",
 ];
 /// How many refusals are looked at.
 const MOST_LINES: usize = 50;
@@ -84,7 +86,7 @@ impl Held {
                 ));
             }
             let named = below.file_name().is_some_and(|name| name.eq_ignore_ascii_case("HEAD"));
-            if self.things.contains(path) || keeps_out(&below.to_string_lossy()) {
+            if self.things.contains(path) || keeps_out(&crate::paths::text(below)) {
                 // After a `cd` of the command's own its word names the file from there.
                 let mut there = self.things.iter().filter(|thing| thing.ends_with(below));
                 let shown = match (self.things.contains(path), there.next(), there.next()) {
@@ -123,7 +125,7 @@ fn name_of(path: &Path) -> std::borrow::Cow<'_, str> {
 
 /// A path within the note: whoever named the file chose the words, so it stays one short line.
 fn shown(path: &Path) -> String {
-    crate::permissions::named(&path.to_string_lossy()).replace('`', "")
+    crate::permissions::named(&crate::paths::text(path)).replace('`', "")
 }
 
 /// The words of a program's line that may be paths: what stands in quotes whole, else what stands between spaces.

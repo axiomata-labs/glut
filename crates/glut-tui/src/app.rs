@@ -8264,7 +8264,7 @@ impl App {
     fn copy_text(&mut self, text: &str) {
         let count = text.chars().count();
         match select::copy(text) {
-            Ok(Copied::Pbcopy) => self.say(crate::texts::t().copied.of(count as u64)),
+            Ok(Copied::System) => self.say(crate::texts::t().copied.of(count as u64)),
             Ok(Copied::Terminal) => self.say(format!(
                 "{} ({})",
                 crate::texts::t().copied.of(count as u64),

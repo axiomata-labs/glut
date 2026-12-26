@@ -38,13 +38,13 @@ impl EditorTool {
         let real = path.real().ok()?;
         let cwd = self.cwd.real().ok()?;
         if let Ok(inside) = real.strip_prefix(&cwd) {
-            return Some(inside.display().to_string());
+            return Some(crate::paths::text(inside));
         }
         self.beside
             .list()
             .iter()
             .any(|folder| real.starts_with(&folder.real))
-            .then(|| real.display().to_string())
+            .then(|| crate::paths::text(&real))
     }
 }
 

@@ -272,7 +272,7 @@ fn at(agents: &Agents, id: u64) -> Option<usize> {
 fn inside(path: &str, cwd: &Path) -> String {
     Path::new(path)
         .strip_prefix(cwd)
-        .map_or_else(|_| path.to_owned(), |inside| inside.display().to_string())
+        .map_or_else(|_| path.to_owned(), glut::paths::text)
 }
 
 /// Whether an agent can take something now, as `who` says it.

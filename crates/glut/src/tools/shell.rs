@@ -1792,7 +1792,7 @@ impl Tool for Bash {
         let cwd = self.here().unwrap_or_else(|| self.0.root.clone());
         let folder = cwd
             .strip_prefix(&self.0.root)
-            .map(|rel| rel.to_string_lossy().into_owned())
+            .map(crate::paths::text)
             .unwrap_or_default();
         let escape = arguments
             .get("dangerously_disable_sandbox")

@@ -323,7 +323,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
     if typed.is_empty() {
         return Err(tr!(projects_no_folder).into());
     }
-    let named = match typed.strip_prefix('~') {
+    let named = match glut::paths::slashed(typed).strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
             home.join(rest.trim_start_matches('/'))
         }
@@ -344,11 +344,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
 
 /// `folder` as the list writes it: the owner's home as `~`.
 pub fn shown_path(folder: &Path, home: &Path) -> String {
-    match folder.strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => folder.display().to_string(),
-    }
+    glut::paths::short(folder, Some(home))
 }
 
 /// How long ago `then` was, in a few words.

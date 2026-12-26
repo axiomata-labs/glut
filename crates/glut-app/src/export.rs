@@ -135,7 +135,7 @@ pub fn default_path(home: &Path, cwd: &Path, format: Format, now: DateTime<Local
 
 /// A named path as the owner typed it: `~/` is the home, a relative one is below `cwd`.
 pub fn named_path(typed: &str, home: &Path, cwd: &Path) -> PathBuf {
-    match typed.strip_prefix("~/") {
+    match glut::paths::slashed(typed).strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None => cwd.join(typed),
     }

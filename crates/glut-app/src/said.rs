@@ -931,10 +931,8 @@ pub fn init_with(
 
 /// A path as the working folder names it.
 fn shown_in(parts: &Parts, path: &Path) -> String {
-    path.strip_prefix(&parts.config.cwd).map_or_else(
-        |_| path.display().to_string(),
-        |rel| rel.display().to_string(),
-    )
+    path.strip_prefix(&parts.config.cwd)
+        .map_or_else(|_| glut::paths::text(path), glut::paths::text)
 }
 
 /// `/route` (T90): which hosts serve the model on OpenRouter — alone the order Glut sends and why, with the owner's

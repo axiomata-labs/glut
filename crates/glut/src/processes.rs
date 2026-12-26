@@ -169,12 +169,10 @@ mod system {
             return Vec::new();
         };
         let here = u32::from_ne_bytes([127, 0, 0, 1]);
-        rest.chunks_exact(LINE)
+        let (rows, _) = rest.as_chunks::<LINE>();
+        rows.iter()
             .take(*lines as usize)
-            .filter_map(|line| {
-                let [_state, address, at, _far, _far_port, program] = *line else {
-                    return None;
-                };
+            .filter_map(|&[_state, address, at, _far, _far_port, program]| {
                 // The port's two bytes as the net sends them.
                 let at = u16::from_be_bytes([at.to_ne_bytes()[0], at.to_ne_bytes()[1]]);
                 (at == port && [here, 0].contains(&address)).then_some(program)

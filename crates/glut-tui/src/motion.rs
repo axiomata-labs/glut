@@ -63,26 +63,38 @@ pub fn look() -> usize {
     LOOK.load(Ordering::Relaxed)
 }
 
-/// Whether the system asks for reduced motion: macOS "Reduce motion", read once — the owner of the machine asked for
+/// Whether the system asks for reduced motion: macOS "Reduce motion", Windows' animations turned off; read once — the owner of the machine asked for
 /// it there. Current macOS keeps it in `com.apple.Accessibility`, older ones in `com.apple.universalaccess`.
 fn system_reduced() -> bool {
     static REDUCED: OnceLock<bool> = OnceLock::new();
     *REDUCED.get_or_init(|| {
-        if cfg!(test) || !cfg!(target_os = "macos") {
+        if cfg!(test) {
             return false;
         }
-        let read = |domain: &str, key: &str| {
-            std::process::Command::new("defaults")
-                .args(["read", domain, key])
-                .stderr(std::process::Stdio::null())
-                .output()
-                .is_ok_and(|out| {
-                    out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1"
-                })
-        };
-        read("com.apple.Accessibility", "ReduceMotionEnabled")
-            || read("com.apple.universalaccess", "reduceMotion")
+        #[cfg(windows)]
+        return glut::desktop::reduces_motion();
+        #[cfg(not(windows))]
+        asked_of_macos()
     })
+}
+
+/// [`system_reduced`] on macOS; on Linux nobody can be asked.
+#[cfg(not(windows))]
+fn asked_of_macos() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let read = |domain: &str, key: &str| {
+        std::process::Command::new("defaults")
+            .args(["read", domain, key])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|out| {
+                out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1"
+            })
+    };
+    read("com.apple.Accessibility", "ReduceMotionEnabled")
+        || read("com.apple.universalaccess", "reduceMotion")
 }
 
 /// The keys' symbols and their words, as a screen reader should say them — by the system's names in the language read

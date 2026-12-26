@@ -144,9 +144,7 @@ pub(crate) fn short(name: &str) -> String {
 pub(crate) fn inside(root: &Path, path: &Path) -> Option<String> {
     let root = root.real().ok()?;
     let real = path.real().ok()?;
-    real.strip_prefix(&root)
-        .ok()
-        .map(|rel| rel.to_string_lossy().into_owned())
+    real.strip_prefix(&root).ok().map(crate::paths::text)
 }
 
 /// The one name a `grep` pattern looks for — `Letter`, `\.send\(`, `fn send|async fn send` —, for the hint that

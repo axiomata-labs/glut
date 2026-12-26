@@ -82,7 +82,7 @@ pub fn typed(
             path = after.trim_start();
         }
         let is_fixed =
-            !path.contains(['/', ' ']) && fixed.iter().any(|fixed| fixed.starts_with(path));
+            !path.contains([' ', '/', '\\']) && fixed.iter().any(|fixed| fixed.starts_with(path));
         return (!path.is_empty() && !is_fixed).then_some(Typed {
             word: path,
             wants,
@@ -91,9 +91,10 @@ pub fn typed(
     }
     let word = text.split_whitespace().last()?;
     // A message (or a first word with a slash in it, which is one): only what starts like a path.
-    let pathlike = ["~/", "/", "./", "../"]
+    let pathlike = ["~/", "./", "../"]
         .iter()
-        .any(|start| word.starts_with(start));
+        .any(|start| glut::paths::slashed(word).starts_with(start))
+        || glut::paths::is_full(word);
     // A lone command being typed (`/mod`) is the command list's.
     let command_typed =
         text.starts_with('/') && !text.contains(char::is_whitespace) && !text[1..].contains('/');
@@ -121,13 +122,13 @@ pub fn list(typed: Typed, home: &Path, cwd: &Path) -> Option<Listing> {
         wants,
         spaces,
     } = typed;
+    let word = glut::paths::slashed(word);
     let (parent, start) = match word.rfind('/') {
         Some(at) => (&word[..=at], &word[at + 1..]),
-        None => ("", word),
+        None => ("", &*word),
     };
     let folder = match parent.strip_prefix("~/") {
         Some(rest) => home.join(rest),
-        None if parent.starts_with('/') => PathBuf::from(parent),
         None => cwd.join(parent),
     };
     let secret = home.join(glut::providers::DIR).join(SECRET);

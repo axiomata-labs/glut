@@ -173,13 +173,14 @@ impl Folders {
     /// Takes away the folder `named` — as shown, by its full path, or as `/folder add` took it (`~/…`, or relative
     /// to `cwd`); the one taken, if there was one.
     pub fn remove(&self, named: &str, cwd: &Path, home: &Path) -> Option<Folder> {
-        let named = named.trim().trim_end_matches('/');
+        let named = paths::slashed(named.trim());
+        let named = named.trim_end_matches('/');
         let home = &crate::permissions::settings::user_home_beside(home);
         let real = typed_path(named, cwd, home).real().ok();
         let mut folders = self.0.write().unwrap_or_else(|poison| poison.into_inner());
         let at = folders.iter().position(|folder| {
             folder.shown == named
-                || folder.real.to_string_lossy() == named
+                || paths::text(&folder.real) == named
                 || real.as_ref().is_some_and(|real| *real == folder.real)
         })?;
         Some(folders.remove(at))
@@ -237,42 +238,46 @@ fn joined(shown: &str, inside: &str) -> String {
 
 fn place_in(folders: &[Folder], path: &str) -> Option<(Folder, String)> {
     let path = path.trim();
-    if !path.starts_with(['/', '~']) {
+    if !path.starts_with('~') && !paths::is_full(path) {
         return None;
     }
     let parts = lexical_parts(path)?;
     folders.iter().find_map(|folder| {
-        let real = folder.real.to_string_lossy();
-        [folder.shown.as_str(), real.as_ref()]
+        let real = paths::text(&folder.real);
+        [folder.shown.as_str(), real.as_str()]
             .into_iter()
             .find_map(|form| {
                 let base = lexical_parts(form)?;
-                let rest = parts.strip_prefix(base.as_slice())?;
-                Some((folder.clone(), rest.join("/")))
+                let (begins, rest) = parts.split_at_checked(base.len())?;
+                let is_in = begins
+                    .iter()
+                    .zip(&base)
+                    .all(|(one, other)| paths::is_same_name(one, other));
+                is_in.then(|| (folder.clone(), rest.join("/")))
             })
     })
 }
 
-/// The parts of a full path (`/` or `~` first) by their names, `.` and `..` resolved; `None` when it climbs above
-/// its start.
+/// The parts of a full path (`/`, its drive or `~` first) by their names, `.` and `..` resolved; `None` when it climbs
+/// above its start, or leads to wherever a drive stands (`C:notes`).
 fn lexical_parts(path: &str) -> Option<Vec<String>> {
-    let mut parts: Vec<String> = Vec::new();
+    let path = paths::slashed(path);
     let (lead, rest) = match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => ("~", rest),
-        Some(_) => return None,
-        None => ("/", path),
+        Some(rest) => ("~".into(), rest),
+        None => paths::drive(&path),
     };
-    parts.push(lead.to_owned());
-    for component in Path::new(rest).components() {
-        match component {
-            Component::Normal(name) => parts.push(name.to_string_lossy().into_owned()),
-            Component::ParentDir => {
-                if parts.len() == 1 {
-                    return None;
-                }
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    let mut parts = vec![lead];
+    for name in rest.split('/') {
+        match name {
+            "" | "." => {}
+            ".." if parts.len() == 1 => return None,
+            ".." => {
                 parts.pop();
             }
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+            name => parts.push(name.to_owned()),
         }
     }
     Some(parts)
@@ -280,7 +285,7 @@ fn lexical_parts(path: &str) -> Option<Vec<String>> {
 
 /// What the owner typed as a path: `~` the home folder, a relative path below `cwd`.
 fn typed_path(typed: &str, cwd: &Path, home: &Path) -> PathBuf {
-    match typed.strip_prefix('~') {
+    match paths::slashed(typed).strip_prefix('~') {
         Some("") => home.to_path_buf(),
         Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => cwd.join(typed),

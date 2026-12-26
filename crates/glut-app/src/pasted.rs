@@ -33,8 +33,8 @@ pub fn image_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
         .collect()
 }
 
-/// `text` split as a shell would split a line of paths: spaces part them, a backslash escapes the next character,
-/// quotes hold spaces. `None` for a line that is no such list (an open quote, a line break).
+/// `text` split as a shell would split a line of paths: spaces part them, a backslash escapes the next character — on
+/// Windows it is part of a path —, quotes hold spaces. `None` for a line that is no such list (an open quote, a line break).
 fn shell_words(text: &str) -> Option<Vec<String>> {
     if text.contains('\n') {
         return None;
@@ -47,7 +47,7 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
         match (quote, c) {
             (Some(open), c) if c == open => quote = None,
             (Some(_), c) => word.push(c),
-            (None, '\\') => word.push(chars.next()?),
+            (None, '\\') if !cfg!(windows) => word.push(chars.next()?),
             (None, '\'' | '"') => quote = Some(c),
             (None, ' ') => {
                 if !word.is_empty() {
@@ -78,11 +78,15 @@ mod tests {
         let two = dir.join("b.JPG");
         std::fs::write(&one, b"x").unwrap();
         std::fs::write(&two, b"x").unwrap();
-        let escaped = format!(
-            "{} {}",
-            one.display().to_string().replace(' ', "\\ "),
-            two.display()
-        );
+        let escaped = if cfg!(windows) {
+            format!("\"{}\" {}", one.display(), two.display())
+        } else {
+            format!(
+                "{} {}",
+                one.display().to_string().replace(' ', "\\ "),
+                two.display()
+            )
+        };
         assert_eq!(
             image_paths(&escaped, None),
             Some(vec![one.clone(), two.clone()])

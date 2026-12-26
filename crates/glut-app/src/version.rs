@@ -333,6 +333,9 @@ pub fn update_commands(exe: Option<&Path>) -> Vec<&'static str> {
     const BREW: &str = "brew upgrade glut";
     const CARGO: &str = "cargo install glut-tui";
     const SCRIPT: &str = "curl -fsSL https://glut-ai.com/install.sh | sh";
+    if cfg!(windows) {
+        return vec![CARGO];
+    }
     let Some(exe) = exe else {
         return vec![BREW, CARGO, SCRIPT];
     };

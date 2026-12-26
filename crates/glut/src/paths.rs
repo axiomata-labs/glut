@@ -64,9 +64,42 @@ pub fn is_full(path: &str) -> bool {
     path.starts_with('/') || cfg!(windows) && (path.starts_with('\\') || has_drive(path))
 }
 
+/// Whether `path`, as a person or a model wrote it, names a place by itself, whatever folder it is read in: a full one
+/// ([`is_full`]) or one below a home folder (`~/…`).
+pub fn leads_away(path: &str) -> bool {
+    path.starts_with('~') || is_full(path)
+}
+
+/// The folder and the name `path` (`/` between its parts) ends in: `.` for a name alone, `/` or `C:/` for one at the
+/// top.
+pub(crate) fn split_name(path: &str) -> (&str, &str) {
+    match path.rfind('/') {
+        None => (".", path),
+        Some(at) if at == 0 || cfg!(windows) && at == 2 && has_drive(path) => {
+            (&path[..=at], &path[at + 1..])
+        }
+        Some(at) => (&path[..at], &path[at + 1..]),
+    }
+}
+
 /// Whether `path` holds everything of its drive: `/`, `C:\`.
 pub fn is_top(path: &Path) -> bool {
     path.has_root() && path.parent().is_none()
+}
+
+/// Whether two names on a path are one name: Windows tells no letters apart by their case. Beyond ASCII only the same
+/// ones count, so nothing hangs on which letters it takes for each other.
+pub fn is_same_name(one: &str, other: &str) -> bool {
+    one == other || cfg!(windows) && one.eq_ignore_ascii_case(other)
+}
+
+/// The drive a full path begins with (`C:`, in one form) and what follows it: `/` and the path itself without one.
+pub(crate) fn drive(path: &str) -> (String, &str) {
+    if cfg!(windows) && has_drive(path) {
+        (path[..2].to_ascii_uppercase(), &path[2..])
+    } else {
+        ("/".into(), path)
+    }
 }
 
 /// Whether `path` begins with the letter of a drive.
@@ -122,6 +155,31 @@ mod tests {
         ] {
             assert_eq!(without_prefix(path), short, "{path}");
         }
+    }
+
+    #[test]
+    fn a_drive_is_part_of_a_path_where_there_are_drives() {
+        assert_eq!(drive("/a"), ("/".into(), "/a"));
+        let told = if cfg!(windows) {
+            ("C:".into(), "/a")
+        } else {
+            ("/".into(), "c:/a")
+        };
+        assert_eq!(drive("c:/a"), told);
+        let top = if cfg!(windows) { "c:/" } else { "c:" };
+        for (path, parts) in [
+            ("a", (".", "a")),
+            ("a/b", ("a", "b")),
+            ("a/", ("a", "")),
+            ("/a", ("/", "a")),
+            ("/a/b", ("/a", "b")),
+            ("c:/a", (top, "a")),
+            ("c:/a/b", ("c:/a", "b")),
+        ] {
+            assert_eq!(split_name(path), parts, "{path}");
+        }
+        assert_eq!(is_same_name("Vault", "vault"), cfg!(windows));
+        assert!(is_same_name("ä", "ä") && !is_same_name("ä", "Ä"));
     }
 
     #[test]

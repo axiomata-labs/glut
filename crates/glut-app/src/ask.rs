@@ -222,7 +222,7 @@ pub fn proposed(
         return None;
     };
     let held = gate.is_some_and(|gate| gate.read_held_back(&request.target));
-    if held || request.target.starts_with('/') || request.target.starts_with('~') {
+    if held || glut::paths::leads_away(&request.target) {
         return None;
     }
     let root = Root::dir(&folder(parts), LinkPolicy::Contained).ok()?;
@@ -277,7 +277,7 @@ pub fn renamed(parts: &Parts, request: &AskRequest) -> Option<Renamed> {
         .iter()
         .map(|file| {
             let path = text(file, "path")?;
-            if gate.read_held_back(&path) || path.starts_with(['/', '~']) {
+            if gate.read_held_back(&path) || glut::paths::leads_away(&path) {
                 return None;
             }
             Some((path, text(file, "oldText")?, text(file, "newText")?))

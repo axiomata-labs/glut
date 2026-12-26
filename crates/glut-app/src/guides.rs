@@ -44,10 +44,8 @@ pub fn too_large(paths: &[PathBuf], warn: u64, checked: &BTreeMap<String, u64>) 
 /// guide (`nearest`): a farther one is shortened by an `/init` in its own folder.
 pub fn note(large: &Large, cwd: &Path, nearest: Option<&Path>) -> String {
     let shown_path = |path: &Path| {
-        path.strip_prefix(cwd).map_or_else(
-            |_| path.display().to_string(),
-            |rel| rel.display().to_string(),
-        )
+        path.strip_prefix(cwd)
+            .map_or_else(|_| glut::paths::text(path), glut::paths::text)
     };
     let shown = shown_path(&large.path);
     let how = if nearest == Some(large.path.as_path()) {

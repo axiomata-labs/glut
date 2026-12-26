@@ -1837,10 +1837,10 @@ fn message_of(home: &Path, blocks: &[Value], first: u32) -> (String, Vec<glut::i
 
 /// A link as the message names it: a `file://` one by its path, on one line, no longer than a path, never Glut's word.
 fn link_text(uri: &str) -> String {
-    let path = uri
-        .strip_prefix("file://")
-        .unwrap_or(uri)
-        .replace(['\n', '\r'], " ");
+    let path = uri.strip_prefix("file://").unwrap_or(uri);
+    // `file:///C:/a` is `C:/a`.
+    let drive = path.strip_prefix('/').filter(|_| cfg!(windows));
+    let path = drive.unwrap_or(path).replace(['\n', '\r'], " ");
     let plain = crate::transcript::clean(&crate::transcript::cut(&path, 1_000));
     glut::planning::unforged(plain)
 }

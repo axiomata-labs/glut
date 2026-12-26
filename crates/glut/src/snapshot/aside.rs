@@ -296,7 +296,8 @@ impl Copying<'_> {
             // Named itself it is what goes: a command cannot read a `.env`, but it may write one anew. Below a folder
             // the sandbox lets no command take these, and a copy of a secret would only lie in one more place.
             let within = deep > 0;
-            if within && (crate::sandbox::keeps_out(&below.to_string_lossy()) || made_again(below))
+            if within
+                && (crate::sandbox::keeps_out(&crate::paths::text(below)) || made_again(below))
             {
                 return Ok(());
             }
