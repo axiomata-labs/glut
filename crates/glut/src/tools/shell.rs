@@ -42,11 +42,31 @@ pub const SANDBOXED_ENV: &str = "GLUT_SANDBOXED";
 /// What a command given the Keychain runs with (T74b): git finds no bare repository by itself — one a model made in the
 /// project (`x.git`, its config and hooks its own) would run them with the Keychain open; the project's own `.git` is
 /// the sandbox's to keep.
-const KEYCHAIN_GIT: [(&str, &str); 3] = [
-    ("GIT_CONFIG_COUNT", "1"),
-    ("GIT_CONFIG_KEY_0", "safe.bareRepository"),
-    ("GIT_CONFIG_VALUE_0", "explicit"),
-];
+const KEYCHAIN_GIT: (&str, &str) = ("safe.bareRepository", "explicit");
+
+/// What git is told in the sandbox on a drive that is not Windows' own. Windows says no folder's real name in there,
+/// and a git that makes symbolic links asks for it before it works: `git diff` fails. It knows those that are there all
+/// the same; one it would make becomes a file that says where it leads.
+const NO_NEW_LINKS: (&str, &str) = ("core.symlinks", "false");
+
+/// `settings` of git's as the environment tells them, which goes before every file of its own.
+fn told_to_git(settings: &[(&str, &str)]) -> Vec<(String, String)> {
+    let each = settings.iter().enumerate().flat_map(|(at, (key, value))| {
+        [
+            (format!("GIT_CONFIG_KEY_{at}"), (*key).to_owned()),
+            (format!("GIT_CONFIG_VALUE_{at}"), (*value).to_owned()),
+        ]
+    });
+    let count =
+        (!settings.is_empty()).then(|| ("GIT_CONFIG_COUNT".to_owned(), settings.len().to_string()));
+    count.into_iter().chain(each).collect()
+}
+
+/// Whether `folder` lies on the drive Windows itself is on.
+fn is_on_the_systems_drive(folder: &Path) -> bool {
+    let own = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    crate::paths::drive(&folder.to_string_lossy()).0 == own.to_ascii_uppercase()
+}
 /// A command's time limit when the model names none.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest time limit the model may ask for.
@@ -752,6 +772,13 @@ impl Session {
             }
             None => Command::new(&program),
         };
+        let mut git = Vec::new();
+        if keychain_open {
+            git.push(KEYCHAIN_GIT);
+        }
+        if cfg!(windows) && sandbox.is_some() && !is_on_the_systems_drive(cwd) {
+            git.push(NO_NEW_LINKS);
+        }
         self.family.hand(&mut process, command, purpose);
         // PowerShell and `cmd` begin where they are started; the others are told in their script.
         let begins = match self.family {
@@ -768,15 +795,7 @@ impl Session {
             .env("AXH_CWD", cwd)
             .env("AXH_SNAPSHOT", snapshot.as_deref().unwrap_or(Path::new("")))
             .env("AXH_CWD_FILE", cwd_file.unwrap_or(Path::new("")))
-            .envs(
-                if keychain_open {
-                    KEYCHAIN_GIT.as_slice()
-                } else {
-                    &[]
-                }
-                .iter()
-                .copied(),
-            )
+            .envs(told_to_git(&git))
             .current_dir(begins)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -2256,6 +2275,24 @@ mod tests {
             "{guarded}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_is_told_each_of_its_settings_by_number() {
+        assert!(told_to_git(&[]).is_empty());
+        let told = told_to_git(&[KEYCHAIN_GIT, NO_NEW_LINKS]);
+        let told: Vec<_> = told
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        let named = [
+            "GIT_CONFIG_COUNT=2",
+            "GIT_CONFIG_KEY_0=safe.bareRepository",
+            "GIT_CONFIG_VALUE_0=explicit",
+            "GIT_CONFIG_KEY_1=core.symlinks",
+            "GIT_CONFIG_VALUE_1=false",
+        ];
+        assert_eq!(told, named);
     }
 
     /// T61: a confined command writes its own folder and private home alone — not the shared temporary folder nor

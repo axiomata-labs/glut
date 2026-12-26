@@ -266,6 +266,9 @@ on to the run's proxy over a pipe it was started with, which is the only way out
   leads to, in its snapshots, its undo and wherever it takes over the work of a copy. An undo takes away the junctions
   made since, and one that stands where a recorded folder was: the junction alone, what it leads to stays as it is.
 - **No link to another machine is followed** (`\\server\share`), by Glut or for a command: Windows would sign you in there.
+- **On another drive than Windows' own** the system tells a command no folder's real name. Git asks for it where it makes
+  symbolic links, so there it is told to make none: a link that a checkout brings becomes a file that says where it
+  leads. Other programs that ask (`fs.realpathSync.native` in Node.js) get an error.
 
 An older Windows and Windows Server have no such sandbox. There Glut runs in WSL2, with the Linux one.
 
