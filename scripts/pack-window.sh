@@ -5,7 +5,8 @@
 #   scripts/pack-window.sh --app <program> <folder>        # macOS: <folder>/Glut.app alone (scripts/build-app.sh)
 #
 # macOS: Glut.app, signed ad hoc. No hardened runtime: under it macOS refuses the machine code of the owner's plugins
-# without an entitlement. Linux: the program, its desktop entry and its icon. Windows: the program, which holds its icon.
+# without an entitlement. Linux: the program, its desktop entry and its icon. Windows: the program, which holds its
+# icon.
 set -euo pipefail
 
 usage() {

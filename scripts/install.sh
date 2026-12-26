@@ -90,7 +90,9 @@ else
 fi
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fetch() {
   # HTTPS only, also after a redirect.
@@ -120,7 +122,27 @@ place() {
   mv -f "$2/.$program.new" "$2/$program"
 }
 
-# Both are here and whole before either is put in place: the window and the terminal share what they keep.
+# Chooses where Glut.app goes ($app, in $apps): where one is already, else in /Applications where that needs no
+# password. Ends the script where what lies there is not to be replaced.
+find_app() {
+  apps="/Applications"
+  if [ -d "$HOME/Applications/Glut.app" ] || [ ! -w "$apps" ]; then
+    apps="$HOME/Applications"
+  fi
+  app="$apps/Glut.app"
+  # A link, such as one to Homebrew's app, is replaced itself, never what it leads to.
+  if [ -e "$app" ] && [ ! -L "$app" ]; then
+    found="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)"
+    [ "$found" = "com.glut-ai.glut-gui" ] || fail "$app is another program: it is left as it is"
+    # Its agent may be at work, and a bundle taken from under a running app is no longer whole.
+    if pgrep -f "^$app/Contents/MacOS/glut-gui" >/dev/null 2>&1; then
+      fail "Glut's window is open: quit it, then run this again"
+    fi
+  fi
+}
+
+# Both are here, whole and free to go in place before either does: the window and the terminal share what they keep, so
+# they stay in one version.
 unpack "glut-$target"
 [ -f "$work/glut-$target/glut" ] || fail "the archive holds no glut-$target/glut"
 if $window; then
@@ -130,32 +152,31 @@ if $window; then
     fail "the window needs a Linux with glibc; without --window, glut runs in this one's terminal"
   fi
   unpack "glut-window-$window_target"
+  from="$work/glut-window-$window_target"
+  case "$target" in
+    *-apple-darwin)
+      [ -d "$from/Glut.app" ] || fail "the archive holds no Glut.app"
+      find_app
+      ;;
+    *)
+      [ -f "$from/glut-gui" ] || fail "the archive holds no glut-gui"
+      needs="$(ldd "$from/glut-gui" 2>&1 || true)"
+      if echo "$needs" | grep -q 'GLIBC_.* not found'; then
+        fail "the window needs a newer glibc, 2.35 or later; without --window, glut runs in this one's terminal"
+      fi
+      ;;
+  esac
 fi
 
 place "$work/glut-$target/glut" "$to"
 echo "glut: installed $("$to/glut" --version 2>/dev/null || echo glut) to $to/glut"
 
-# Glut.app among the apps: where one is already, else in /Applications where that needs no password.
+# Glut.app among the apps, where `find_app` said.
 install_app() {
-  new="$work/glut-window-$window_target/Glut.app"
-  [ -d "$new" ] || fail "the archive holds no Glut.app"
-  apps="/Applications"
-  if [ -d "$HOME/Applications/Glut.app" ] || [ ! -w "$apps" ]; then
-    apps="$HOME/Applications"
-  fi
-  app="$apps/Glut.app"
-  if [ -e "$app" ]; then
-    found="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)"
-    [ "$found" = "com.glut-ai.glut-gui" ] || fail "$app is another program: it is left as it is"
-    # Its agent may be at work, and a bundle taken from under a running app is no longer whole.
-    if pgrep -f "^$app/Contents/MacOS/glut-gui" >/dev/null 2>&1; then
-      fail "Glut's window is open: quit it, then run this again"
-    fi
-  fi
   mkdir -p "$apps"
   # Copied beside the old one first: a copy that fails leaves that as it is.
   rm -rf "$apps/.Glut.app.new"
-  cp -R "$new" "$apps/.Glut.app.new"
+  cp -R "$from/Glut.app" "$apps/.Glut.app.new"
   rm -rf "$app"
   mv "$apps/.Glut.app.new" "$app"
   echo "glut: installed the window to $app"
@@ -164,9 +185,7 @@ install_app() {
 # The program, its entry among the desktop's programs and its icon, all in the folders of the user's own.
 install_entry() {
   id="com.glut-ai.glut-gui"
-  from="$work/glut-window-$window_target"
-  [ -f "$from/glut-gui" ] || fail "the archive holds no glut-gui"
-  missing="$(ldd "$from/glut-gui" 2>&1 | sed -n -e 's/^[[:space:]]*\(.*\) => not found.*/\1/p' -e '/GLIBC_.* not found/p')"
+  missing="$(echo "$needs" | sed -n 's/^[[:space:]]*\(.*\) => not found.*/\1/p')"
   place "$from/glut-gui" "$to"
   to="$(cd "$to" && pwd)"
   data="${XDG_DATA_HOME:-$HOME/.local/share}"
