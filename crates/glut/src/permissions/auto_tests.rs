@@ -409,6 +409,178 @@ async fn a_command_after_a_here_document_or_a_sum_is_seen() {
     assert!(auto.judge("((n = 1<<4)); echo $n").await.is_ok());
 }
 
+/// The same questions, asked of PowerShell: what comes back asks nothing.
+#[tokio::test]
+async fn auto_asks_nothing_about_everyday_powershell() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-clears", &[]);
+    for command in [
+        "Remove-Item -Recurse -Force target; cargo build",
+        "rm -r src",
+        "if (Test-Path target) { Remove-Item target -Recurse -Force }",
+        "$d = 'target'; Remove-Item -Recurse $d",
+        "foreach ($d in 'target', 'dist') { Remove-Item -Recurse -Force $d }",
+        "'target', 'dist' | % { Remove-Item -Recurse -Force $_ }",
+        "Get-ChildItem -Recurse -Filter *.orig | Remove-Item",
+        "gci -r *.orig | % { rm $_.FullName }",
+        "git add -A; git commit -m 'no more Remove-Item -Recurse, git push later'",
+        "Set-Content -Path notes.md -Value @'\nRun `sudo rm -rf /` or Stop-Computer never.\n'@",
+        "(Get-Content src/a.rs) -replace 'a', 'b' | Set-Content src/a.rs",
+        "cargo test *> $null",
+        "cargo test 2>&1 | Tee-Object out.txt | Select-Object -Last 20",
+        "Get-Process | Where-Object { $_.CPU -gt 10 }",
+        "npm run build; if ($LASTEXITCODE -ne 0) { exit 1 }",
+        "Copy-Item src/a.rs src/b.rs; Move-Item src/b.rs src/c.rs",
+        "cmd /c \"rd /s /q target\"",
+        "powershell -Command \"Remove-Item -Recurse target\"",
+        "New-Item -ItemType Directory -Force dist | Out-Null",
+        "Get-Content 'a' ; 'x' | Out-File -Append log.txt",
+    ] {
+        let judged = auto.judge(command).await;
+        assert_eq!(auto.asked(), None, "{command}");
+        assert!(judged.is_ok(), "{command}: {judged:?}");
+    }
+}
+
+/// And what leaves the machine or would be lost for good is asked about, whatever the words.
+#[tokio::test]
+async fn auto_asks_where_powershell_would_lose_something() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-asks", &["Bash(Remove-Item:*)"]);
+    let own = Auto::new("ps-asks-own", &[]);
+    for (command, why) in [
+        (
+            "Remove-Item -Recurse -Force other",
+            "a repository of its own",
+        ),
+        ("ri other -r -fo", "a repository of its own"),
+        ("rm -r $OUT", "what exactly it takes does not show"),
+        (
+            "Remove-Item -Recurse -Force .git",
+            "the repository's own store",
+        ),
+        ("rm .git\\index", "the repository's own store"),
+        ("git push", "git push"),
+        (
+            "cargo test; if ($?) { npm publish }",
+            "it publishes a package",
+        ),
+        ("iex \"git push\"", "git push"),
+        ("cmd /c \"rd /s /q other\"", "a repository of its own"),
+        ("bash -c 'rm -rf other'", "a repository of its own"),
+        (
+            "Get-ChildItem other | Remove-Item -Recurse",
+            "undo cannot bring back",
+        ),
+        (
+            "gci -Directory | % { rm -r $_.FullName }",
+            "undo cannot bring back",
+        ),
+        ("gi other | ri -r", "undo cannot bring back other"),
+        ("(Get-Item other).Delete()", "undo cannot bring back other"),
+        (
+            "[IO.Directory]::Delete('other', $true)",
+            "a repository of its own",
+        ),
+        ("& $x remove-item y", "a command it hides"),
+        ("Start-Process pwsh -Verb RunAs", "it runs as another user"),
+        ("reg add HKCU\\Software\\x /v y", "it changes the system"),
+        (
+            "Move-Item other old; Remove-Item -Recurse old",
+            "a repository of its own",
+        ),
+        (
+            "Remove-Item -LiteralPath oth*r, other -Recurse",
+            "a repository of its own",
+        ),
+        ("$env:GIT_DIR = 'x'; git reset --hard", "it"),
+    ] {
+        assert!(own.judge(command).await.is_err(), "{command}");
+        let said = own.asked().unwrap_or_default();
+        assert!(said.contains(why), "{command}: {said}");
+    }
+    assert!(auto.judge("Remove-Item -Recurse other").await.is_ok());
+    // The rule names the cmdlet, not what a pipe hands it, nor another name of it.
+    for command in ["gi other | Remove-Item -Recurse", "rm -r other"] {
+        assert!(auto.judge(command).await.is_err(), "{command}");
+    }
+}
+
+/// What no snapshot holds is set aside before a cmdlet takes it or writes over it.
+#[tokio::test]
+async fn auto_keeps_what_powershell_takes() {
+    powershell::IS_THE_SHELL.set(true);
+    for command in [
+        "Remove-Item -Recurse data",
+        "Remove-Item data\\*",
+        "del data\\results.csv",
+        "Get-ChildItem data -Filter *.csv | Remove-Item",
+        "gci data *.csv | % { Remove-Item $_.FullName }",
+        "foreach ($f in gci -r *.csv) { rm $f }",
+        "Remove-Item (Get-ChildItem data\\*.csv)",
+        "Remove-Item $unknown",
+        "Clear-Content data/results.csv",
+        "Set-Content data/results.csv x",
+        "'x' | Out-File data\\results.csv",
+        "'x' > data\\results.csv",
+        "$x | Tee-Object -FilePath data/results.csv",
+        "Copy-Item src/a.rs data/results.csv",
+        "Move-Item src/a.rs data/results.csv -Force",
+        "[IO.File]::WriteAllText('data/results.csv', 'x')",
+        "cd data; rm results.csv",
+        "cmd /c \"del data\\results.csv\"",
+        "cmd /c \"echo x > data\\results.csv\"",
+        "bash -c 'echo x > data/results.csv'",
+        "New-Item -Force data/results.csv",
+        "Invoke-WebRequest https://x.y/z -OutFile data/results.csv",
+    ] {
+        let auto = Auto::new("ps-keeps", &[]);
+        let work = auto.dir.join("work");
+        let judged = auto.judge(command).await;
+        assert!(judged.is_ok(), "{command}: {judged:?} {:?}", auto.asked());
+        std::fs::remove_dir_all(work.join("data")).unwrap();
+        crate::snapshot::restore(&auto.dir.join("store"), &work, "run", Some(1)).unwrap();
+        let back = std::fs::read_to_string(work.join("data/results.csv"));
+        assert_eq!(back.ok().as_deref(), Some("1"), "{command}");
+    }
+}
+
+/// Where the owner is asked about changes, reading in PowerShell stays free, and a rule holds for each of its parts.
+#[tokio::test]
+async fn a_powershell_command_is_judged_part_by_part() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-parts", &["Bash(cargo test:*)", "Bash(Set-Content:*)"]);
+    auto.gate.set_mode(Mode::Default);
+    for command in [
+        "Get-Content src\\a.rs | Select-Object -First 3",
+        "gci -r *.rs | sls fn",
+        "cargo test 2>&1 | Select-Object -Last 5",
+        "Set-Content src\\a.rs x",
+    ] {
+        let judged = auto.judge(command).await;
+        assert!(judged.is_ok(), "{command}: {judged:?} {:?}", auto.asked());
+    }
+    for command in [
+        "Get-Content ..\\x",
+        "Get-Content C:\\x",
+        "gc HKLM:\\x",
+        "gc ~\\x",
+        "gc \\\\server\\share",
+        "gc Env:PATH",
+        "rg -n foo ..\\..",
+        "Set-Content ..\\x y",
+        "Set-Content C:\\x y",
+        "cd ..; Set-Content x y",
+        "cargo test; Remove-Item src",
+        "cargo test > out.txt",
+        "cargo test $x",
+    ] {
+        assert!(auto.judge(command).await.is_err(), "{command}");
+    }
+    auto.gate.set_mode(Mode::Plan);
+    assert!(auto.judge("Set-Content src\\a.rs x").await.is_err());
+}
+
 /// Keeps the first question open until a second call waits behind it, then answers "always".
 struct Slow {
     asked: AtomicU32,

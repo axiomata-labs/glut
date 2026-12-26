@@ -1,4 +1,4 @@
-//! The shell tools (HS2, S1–S6): `bash` runs a command in the owner's shell, in the
+//! The shell tools (HS2, S1–S6): `bash` runs a command in the owner's shell — on Windows in PowerShell —, in the
 //! foreground or as a background job; `bash_output` and `kill_shell` look after the jobs.
 //!
 //! One [`Session`] per run holds what the commands share: the shell, the profile snapshot (S2), the folder the last
@@ -73,6 +73,8 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
 /// The shell when `$SHELL` names none that can be used.
 const FALLBACK_SHELL: &str = "/bin/sh";
+/// The longest command PowerShell is handed, in the 16-bit units Windows counts: it takes no longer variable.
+const MAX_FOR_POWERSHELL: usize = 32_000;
 
 /// Which shell runs the commands, and how the session should start.
 #[derive(Debug, Clone)]
@@ -117,8 +119,11 @@ pub struct DirectProgram {
 
 impl ShellOptions {
     /// The owner's shell from `$SHELL` (an absolute path to a file), else `/bin/sh`, with the profile snapshot. A shell
-    /// other than zsh or bash runs as `/bin/sh` (see [`shell_tools`]).
+    /// other than zsh or bash runs as `/bin/sh` (see [`shell_tools`]). On Windows PowerShell, without its profile.
     pub fn from_environment() -> Self {
+        #[cfg(windows)]
+        let shell = crate::powershell::program().to_path_buf();
+        #[cfg(not(windows))]
         let shell = std::env::var_os("SHELL")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_file())
@@ -157,10 +162,24 @@ enum Family {
     Bash,
     /// `/bin/sh`: no snapshot, plain POSIX.
     Posix,
+    /// The one shell of Windows: no snapshot, since its profile is the owner's own to wait for.
+    PowerShell,
+}
+
+/// What a command is run for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// The model's own: its two channels as one, the folder it ends in noted.
+    Command,
+    /// A hook of the owner's (HS7, D5).
+    Hook,
 }
 
 impl Family {
     fn of(shell: &Path) -> Self {
+        if cfg!(windows) {
+            return Family::PowerShell;
+        }
         match shell.file_name().and_then(|name| name.to_str()) {
             Some("zsh") => Family::Zsh,
             Some("bash") => Family::Bash,
@@ -182,7 +201,7 @@ impl Family {
                 "umask 077; ",
                 "{ declare -f; alias -p; printf 'export PATH=%q\\n' \"$PATH\"; } > \"$AXH_SNAPSHOT\" 2>/dev/null"
             )),
-            Family::Posix => None,
+            Family::Posix | Family::PowerShell => None,
         }
     }
 
@@ -191,10 +210,69 @@ impl Family {
     fn builtin(self) -> &'static str {
         match self {
             Family::Zsh | Family::Bash => "builtin ",
-            Family::Posix => "",
+            Family::Posix | Family::PowerShell => "",
+        }
+    }
+
+    /// The program that runs a command for `purpose`: `shell`, but for a hook on Windows. PowerShell reads all a hook
+    /// is given on its input before it starts anything, so a script would find it empty; there `cmd` hands it on.
+    fn program(self, shell: &Path, purpose: Purpose) -> PathBuf {
+        match (self, purpose) {
+            (Family::PowerShell, Purpose::Hook) => cmd(),
+            _ => shell.to_path_buf(),
+        }
+    }
+
+    /// Hands `command`, to be run for `purpose`, to `process`, its [`Family::program`].
+    fn hand(self, process: &mut Command, command: &str, purpose: Purpose) {
+        match (self, purpose) {
+            (Family::PowerShell, Purpose::Command) => {
+                process.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+                process.arg(IN_POWERSHELL);
+            }
+            (Family::PowerShell, Purpose::Hook) => {
+                process.args(["/d", "/s", "/c"]);
+                // `/s`: all between the first quote and the last, as it stands.
+                #[cfg(windows)]
+                process.raw_arg(format!("\"{command}\""));
+                #[cfg(not(windows))]
+                process.arg(command);
+            }
+            (_, Purpose::Command) => {
+                process.args(["-c", &command_script(self)]);
+            }
+            (_, Purpose::Hook) => {
+                process.args(["-c", &hook_script(self)]);
+            }
         }
     }
 }
+
+/// Windows' own command program, by its full path.
+fn cmd() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(windows).join(r"System32\cmd.exe")
+}
+
+/// What PowerShell runs a command in, taken from the environment, so no quoting can break it: the output in UTF-8 and
+/// neither cut to a terminal's width nor coloured, no progress bars, and the files it writes in UTF-8, where the one
+/// that comes with Windows writes UTF-16 or the language's old code page. A command that does not read as PowerShell
+/// is said so and not run at all; else how it went is kept as its last line, since nothing after it could tell any
+/// more. In PowerShell 5.1 a program's words on its error channel count as a failure where the command took them for
+/// its output (`2>&1`): there the program's own exit code decides.
+const IN_POWERSHELL: &str = r#"[Console]::OutputEncoding=$OutputEncoding=[Text.UTF8Encoding]::new($false)
+$ProgressPreference='SilentlyContinue'
+if($PSStyle){$PSStyle.OutputRendering='PlainText'}
+if($PSVersionTable.PSVersion.Major -lt 6){foreach($c in 'Out-File','Set-Content','Add-Content','Get-Content'){$PSDefaultParameterValues[$c+':Encoding']='utf8'}}
+try{$size=$Host.UI.RawUI.BufferSize;$size.Width=[Math]::Max($size.Width,240);$Host.UI.RawUI.BufferSize=$size}catch{}
+try{[void][scriptblock]::Create($env:AXH_COMMAND)}catch{[Console]::Error.WriteLine($_.Exception.InnerException.Message);exit 1}
+$Error.Clear();$global:LASTEXITCODE=0;$global:GlutWent=$true
+. ([scriptblock]::Create($env:AXH_COMMAND+"`n`$global:GlutWent=`$?")) | Out-Default
+if($env:AXH_CWD_FILE){[IO.File]::WriteAllText($env:AXH_CWD_FILE,$ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath)}
+if($GlutWent){exit 0}
+if($LASTEXITCODE){exit $LASTEXITCODE}
+if($Error.Count -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*'){exit 0}
+exit 1"#;
 
 /// The script every command runs in: stderr into stdout, the snapshot, the folder, the command (from the environment,
 /// so no quoting can break it), and where it ended.
@@ -212,7 +290,7 @@ fn command_script(family: Family) -> String {
         Family::Bash => {
             "builtin shopt -u dotglob 2>/dev/null; builtin unset GLOBIGNORE 2>/dev/null\n"
         }
-        Family::Posix => "unset GLOBIGNORE 2>/dev/null\n",
+        Family::Posix | Family::PowerShell => "unset GLOBIGNORE 2>/dev/null\n",
     };
     let b = family.builtin();
     format!(
@@ -370,7 +448,8 @@ impl Session {
             path: std::env::temp_dir().display().to_string(),
             reason: format!("no scratch folder for the shell: {err}"),
         })?;
-        // The wrapper is POSIX shell: a fish, nu or csh would not run it, so anything but zsh and bash is `/bin/sh`.
+        // The wrapper is POSIX shell: a fish, nu or csh would not run it, so anything but zsh and bash is `/bin/sh` —
+        // and on Windows everything PowerShell.
         let family = Family::of(&options.shell);
         let shell = if family == Family::Posix {
             PathBuf::from(FALLBACK_SHELL)
@@ -515,15 +594,23 @@ impl Session {
         }
     }
 
-    /// A command ready to spawn: the shell running `script` for `command` in `cwd`.
+    /// A command ready to spawn: the shell running `command` in `cwd` for `purpose`.
     async fn command(
         &self,
         command: &str,
         cwd: &Path,
         cwd_file: Option<&Path>,
         sandbox: Sandboxing,
-        script: &str,
+        purpose: Purpose,
     ) -> Result<Ready, String> {
+        if self.family == Family::PowerShell && command.encode_utf16().count() > MAX_FOR_POWERSHELL
+        {
+            return Err(format!(
+                "the command is too long for PowerShell (more than {MAX_FOR_POWERSHELL} characters): write what it \
+                 holds into a file first and name the file"
+            ));
+        }
+        let program = self.family.program(&self.shell, purpose);
         let mut proxy_env = Vec::new();
         // T36c: a pane's role without a `Network` rule keeps its commands offline, as a subagent's narrowing does.
         let role_online = match &sandbox {
@@ -634,8 +721,7 @@ impl Session {
                     .as_ref()
                     .filter(|_| policy.proxy_port.is_some())
                     .map(crate::sandbox::proxy::Bridge::path);
-                let process =
-                    Command::from(policy.command(&self.shell, &self.root, &found, relay)?);
+                let process = Command::from(policy.command(&program, &self.root, &found, relay)?);
                 if searched {
                     // It follows every folder the search went through: off the async threads too.
                     let watched = policy.clone();
@@ -655,11 +741,15 @@ impl Session {
                 }
                 process
             }
-            None => Command::new(&self.shell),
+            None => Command::new(&program),
+        };
+        self.family.hand(&mut process, command, purpose);
+        // PowerShell and `cmd` begin where they are started; the others are told in their script.
+        let begins = match self.family {
+            Family::PowerShell => cwd,
+            _ => &self.root,
         };
         process
-            .arg("-c")
-            .arg(script)
             .env_clear()
             .envs(self.env.iter().cloned())
             .envs(self.confinement.environment())
@@ -678,11 +768,16 @@ impl Session {
                 .iter()
                 .copied(),
             )
-            .current_dir(&self.root)
+            .current_dir(begins)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if self.family == Family::PowerShell {
+            // Windows as it is installed refuses every script file, `npm`'s own among them; what the owner's
+            // organisation sets goes before this.
+            process.env("PSExecutionPolicyPreference", "RemoteSigned");
+        }
         group::lead(process.as_std_mut());
         Ok(Ready {
             process,
@@ -748,18 +843,11 @@ impl Session {
             held,
             sandbox: _sandbox,
         } = self
-            .command(
-                command,
-                &cwd,
-                Some(&note),
-                sandbox,
-                &command_script(self.family),
-            )
+            .command(command, &cwd, Some(&note), sandbox, Purpose::Command)
             .await?;
         // What comes here comes before the command: the script sends its own errors after its output.
         process.stderr(Stdio::piped());
-        let mut child = process
-            .spawn()
+        let mut child = spawn_as_one(process)
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
         // Dropped with this future (the run timed out or was stopped while waiting here): the group goes with it.
         let group = Guard(Group::of(child.id()));
@@ -992,7 +1080,7 @@ impl Session {
                     keychain: false,
                     reads: false,
                 },
-                &hook_script(self.family),
+                Purpose::Hook,
             )
             .await
             .map_err(|err| format!("the hook could not start: {err}"))?;
@@ -1101,15 +1189,14 @@ impl Session {
         }
         let (cwd, _) = self.start_dir();
         let Ready {
-            mut process,
+            process,
             watch,
             sandbox,
             ..
         } = self
-            .command(command, &cwd, None, sandbox, &command_script(self.family))
+            .command(command, &cwd, None, sandbox, Purpose::Command)
             .await?;
-        let mut child = process
-            .spawn()
+        let mut child = spawn_as_one(process)
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
         let group = Group::of(child.id());
         let output = Arc::new(Mutex::new(Capture::keep_tail(MAX_JOB_BYTES)));
@@ -1337,6 +1424,23 @@ impl Drop for Session {
     }
 }
 
+/// Starts a command whose two channels are to be read as one, in the order it writes them: a script does that itself
+/// (`exec 2>&1`), PowerShell cannot.
+fn spawn_as_one(mut process: Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    {
+        let (read, write) = std::io::pipe()?;
+        process.stdout(write.try_clone()?).stderr(write);
+        let mut child = process.spawn()?;
+        // The ends to write at go with `process`: held here, the output would never end.
+        let read = std::process::ChildStdout::from(std::os::windows::io::OwnedHandle::from(read));
+        child.stdout = Some(tokio::process::ChildStdout::from_std(read)?);
+        Ok(child)
+    }
+    #[cfg(not(windows))]
+    process.spawn()
+}
+
 /// Reads a child's output into `output` until the pipe closes.
 fn collect(child: &mut Child, output: Arc<Mutex<Capture>>) -> tokio::task::JoinHandle<()> {
     collect_from(child.stdout.take(), output)
@@ -1349,17 +1453,55 @@ where
 {
     tokio::spawn(async move {
         let Some(mut pipe) = pipe else { return };
+        let push = |bytes: &[u8]| {
+            let mut output = output.lock().unwrap_or_else(|poison| poison.into_inner());
+            output.push(bytes);
+        };
         let mut chunk = [0u8; 8192];
+        let mut ends = LineEnds::default();
         while let Ok(n) = pipe.read(&mut chunk).await {
             if n == 0 {
                 break;
             }
-            output
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push(&chunk[..n]);
+            if cfg!(windows) {
+                push(&ends.made_one(&chunk[..n]));
+            } else {
+                push(&chunk[..n]);
+            }
         }
+        push(ends.left());
     })
+}
+
+/// Windows ends a line with two characters; everything after this looks for the last one alone. What is read comes in
+/// pieces, and a line's end may lie across two.
+#[derive(Default)]
+struct LineEnds {
+    /// The piece before ended with the first of the two.
+    begun: bool,
+}
+
+impl LineEnds {
+    /// The next piece with every line's end as one character.
+    fn made_one(&mut self, piece: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(piece.len() + 1);
+        for byte in piece {
+            if std::mem::take(&mut self.begun) && *byte != b'\n' {
+                out.push(b'\r');
+            }
+            if *byte == b'\r' {
+                self.begun = true;
+            } else {
+                out.push(*byte);
+            }
+        }
+        out
+    }
+
+    /// What was held back for a piece that never came.
+    fn left(self) -> &'static [u8] {
+        if self.begun { b"\r" } else { b"" }
+    }
 }
 
 /// A capped output buffer: the first bytes (a hook), the first and the latest ones (a foreground command — its end is
@@ -1592,9 +1734,31 @@ struct JobArgs {
 
 struct Bash(Arc<Session>);
 
+/// What a model is told of the PowerShell at `program`: its name, and what it must not write there.
+fn of_powershell(program: &Path) -> (String, &'static str) {
+    let comes_with_windows = program
+        .file_stem()
+        .is_some_and(|name| name.eq_ignore_ascii_case("powershell"));
+    if comes_with_windows {
+        (
+            "Windows PowerShell 5.1".into(),
+            " Write PowerShell, not bash: this one knows no && and || (use ; or if ($?) { … }), and errors are in the \
+             output already, without 2>&1.",
+        )
+    } else {
+        (
+            "PowerShell 7 on Windows".into(),
+            " Write PowerShell, not bash; errors are in the output already, without 2>&1.",
+        )
+    }
+}
+
 impl Tool for Bash {
     fn spec(&self) -> ToolSpec {
-        let shell = self.0.shell.display().to_string();
+        let (shell, its_own) = match self.0.family {
+            Family::PowerShell => of_powershell(&self.0.shell),
+            _ => (self.0.shell.display().to_string(), ""),
+        };
         let sandbox = if self.0.policy.is_some() {
             " Commands run in a sandbox: they write only in the working folder, the temporary folders and the package \
              caches, read no secrets (keys, credentials, .env files) and reach the network only through the run's \
@@ -1606,7 +1770,7 @@ impl Tool for Bash {
         ToolSpec {
             name: "bash".into(),
             description: format!(
-                "Runs a command in {shell} and answers its output (stdout and stderr) and exit code. The folder a \
+                "Runs a command in {shell} and answers its output (stdout and stderr) and exit code.{its_own} The folder a \
                  command ends in is where the next one starts (inside the working folder); variables do not carry \
                  over. Time limit {} s unless timeout_secs says otherwise (at most {} s). Whatever a command leaves \
                  running (`server &`) is stopped when it ends: for a server or a watcher, set run_in_background and \
@@ -2597,6 +2761,53 @@ mod tests {
             path.starts_with(&home.join("bin").display().to_string()),
             "{path}"
         );
+    }
+
+    #[test]
+    fn a_line_that_ends_in_two_signs_ends_in_one_wherever_it_is_cut() {
+        let read = |pieces: &[&str]| {
+            let mut ends = LineEnds::default();
+            let mut out = Vec::new();
+            for piece in pieces {
+                out.extend(ends.made_one(piece.as_bytes()));
+            }
+            out.extend(ends.left());
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(read(&["a\r\nb\n"]), "a\nb\n");
+        assert_eq!(read(&["a\r", "\nb"]), "a\nb");
+        // A progress line written over stays one.
+        assert_eq!(read(&["1%\r2%\r", "3%\r"]), "1%\r2%\r3%\r");
+        assert_eq!(read(&["\r", "", "\r\n"]), "\r\n");
+        assert_eq!(read(&[]), "");
+    }
+
+    #[test]
+    fn a_model_is_told_which_powershell_it_writes_for() {
+        let (name, its_own) = of_powershell(Path::new("/x/powershell.exe"));
+        assert!(name.contains("5.1") && its_own.contains("no && and ||"));
+        let (name, its_own) = of_powershell(Path::new("/x/pwsh.exe"));
+        assert!(name.contains('7') && !its_own.contains("no &&"));
+    }
+
+    #[test]
+    fn powershell_gets_the_command_through_the_environment_and_a_hook_goes_to_cmd() {
+        let mut process = Command::new("x");
+        Family::PowerShell.hand(&mut process, "rm 'a", Purpose::Command);
+        let args: Vec<_> = process.as_std().get_args().collect();
+        assert_eq!(args.last().unwrap().to_str(), Some(IN_POWERSHELL));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("rm 'a"))
+        );
+        let shell = Path::new("/x/pwsh.exe");
+        assert_eq!(Family::PowerShell.program(shell, Purpose::Command), shell);
+        let hook = Family::PowerShell.program(shell, Purpose::Hook);
+        assert!(hook.ends_with("cmd.exe") || hook.to_string_lossy().ends_with(r"\cmd.exe"));
+        // What a script stands in begins no comment and leaves no quote open.
+        assert_eq!(IN_POWERSHELL.matches('\'').count() % 2, 0);
+        assert!(!IN_POWERSHELL.contains('#'));
     }
 
     #[test]

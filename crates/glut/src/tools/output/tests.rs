@@ -376,15 +376,15 @@ fn a_chain_is_split_outside_quotes_and_only_of_simple_commands() {
     );
     // An operator inside quotes or escaped belongs to the part — which is then no simple command.
     assert_eq!(
-        split_chain(r#"echo "a && b"; ls"#).unwrap().0,
+        split_chain(r#"echo "a && b"; ls"#, true).unwrap().0,
         [r#"echo "a && b""#, "ls"]
     );
     assert_eq!(
-        split_chain(r"echo 'x;y' && ls").unwrap().0,
+        split_chain(r"echo 'x;y' && ls", true).unwrap().0,
         ["echo 'x;y'", "ls"]
     );
     assert_eq!(
-        split_chain(r"echo a\;b; ls").unwrap().0,
+        split_chain(r"echo a\;b; ls", true).unwrap().0,
         [r"echo a\;b", "ls"]
     );
     assert_eq!(parts(r#"echo "a && b"; ls"#), None);
@@ -404,6 +404,33 @@ fn a_chain_is_split_outside_quotes_and_only_of_simple_commands() {
     ] {
         assert_eq!(parts(command), None, "{command}");
     }
+}
+
+/// In PowerShell a mark is a text between two parts, a backslash a sign like any other, and `ls` prints a table.
+#[test]
+fn a_chain_in_powershell_is_told_apart_by_its_semicolons() {
+    powershell::IS_THE_SHELL.set(true);
+    let parted = chain(r"cd src\x; cargo.exe test").unwrap();
+    assert_eq!(parted.parts, [r"cd src\x", "cargo.exe test"]);
+    assert_eq!(
+        marked(&parted, "glut-mark-00ff", ""),
+        "'glut-mark-00ff'+'-0'\ncd src\\x\n'glut-mark-00ff'+'-1'\ncargo.exe test\n"
+    );
+    for command in [
+        "cargo build && cargo test",
+        "cargo test; $x",
+        "cargo test; Get-ChildItem | Remove-Item",
+        "ls; find x",
+        "cargo test; if ($?) { git status }",
+        "cargo test; echo `",
+    ] {
+        assert_eq!(chain(command), None, "{command}");
+    }
+    assert_eq!(kind_of(&["ls", "-R"]), None);
+    assert_eq!(
+        kind_of(&[r"C:\tools\git.exe", "status"]),
+        Some(Kind::GitStatus)
+    );
 }
 
 #[test]

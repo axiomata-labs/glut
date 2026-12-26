@@ -9,6 +9,7 @@
 pub mod command;
 pub mod kinds;
 pub(crate) mod loss;
+pub(crate) mod powershell;
 mod seen;
 pub mod settings;
 mod tracked;
@@ -117,7 +118,7 @@ const MCP_PREFIX: &str = "mcp__";
 const PLUGIN_PREFIX: &str = "plugin__";
 
 /// Path globs ignore case where the file system does: on macOS `src/A.rs` and `src/a.rs` are one file.
-const CASE_INSENSITIVE_PATHS: bool = cfg!(target_os = "macos");
+const CASE_INSENSITIVE_PATHS: bool = cfg!(any(target_os = "macos", windows));
 
 /// One rule: `Bash`, `Bash(cargo test:*)`, `Read(src/**)`, `Edit(**/*.rs)`, or a tool's own name.
 #[derive(Clone)]
@@ -503,6 +504,26 @@ fn rule_words(text: &str) -> Vec<String> {
     }
 }
 
+/// Whether a word of a command names a place by a path of its own: from the root, the owner's folder, or a drive.
+fn leads_away(word: &str) -> bool {
+    word.starts_with(['/', '~'])
+        || crate::paths::is_full(word)
+        || powershell::is_the_shell() && powershell::names_a_drive(word)
+}
+
+/// The full path `target` as one from the folder `root`, where it lies in it by its name.
+fn below(target: &str, root: &Path) -> Option<String> {
+    let (target, root) = (normal_path(target), normal_path(&crate::paths::text(root)));
+    // Windows tells no two names apart by their case, the drive's letter least of all.
+    let (told, of) = if cfg!(windows) {
+        (target.to_ascii_lowercase(), root.to_ascii_lowercase())
+    } else {
+        (target.clone(), root)
+    };
+    let inside = Path::new(&told).strip_prefix(of).ok()?.to_str()?;
+    Some(target[target.len() - inside.len()..].to_owned())
+}
+
 /// A path as the rules see it: relative, `.` and `..` resolved by their names, doubled `/` gone, `.` for the folder
 /// itself. A path that climbs out of the folder keeps its leading `..` — no rule below the folder matches it, and the
 /// file tools refuse it.
@@ -800,7 +821,9 @@ impl RuleSet {
         // A file it cannot place is said only once every other was held against the rules: one write out of the folder
         // must not hide the next.
         let (mut asked, mut unplaced) = (None, None);
-        for target in &analysis.writes {
+        let by_name = analysis.writes_by_name.iter().map(|target| (target, true));
+        let targets = analysis.writes.iter().map(|target| (target, false));
+        for (target, by_name) in targets.chain(by_name) {
             if names_protected(target) {
                 return Said::Verdict(
                     Verdict::Deny,
@@ -815,16 +838,10 @@ impl RuleSet {
             // A full path into the working folder is held against its rules too, but allowed by none of them: where
             // it leads, links and all, only the file tools look.
             let by_full_path = root
-                .filter(|_| !inside_beside && target.starts_with('/'))
-                .and_then(|root| Some((normal_path(target), normal_path(root.to_str()?))))
-                .and_then(|(target, root)| {
-                    let inside = std::path::Path::new(&target).strip_prefix(root).ok()?;
-                    Some(inside.to_str()?.to_owned())
-                });
+                .filter(|_| !inside_beside && crate::paths::is_full(target))
+                .and_then(|root| below(target, root));
             let outside = !inside_beside
-                && (target.starts_with(['/', '~'])
-                    || target.contains('$')
-                    || path.starts_with(".."));
+                && (leads_away(target) || target.contains('$') || path.starts_with(".."));
             if outside {
                 unplaced.get_or_insert_with(|| {
                     format!(
@@ -857,7 +874,9 @@ impl RuleSet {
                     format!("rule {} (the command writes {path})", rule.text)
                 });
             }
-            written_inside.push(edit);
+            if !by_name {
+                written_inside.push(edit);
+            }
         }
         if let Some(why) = asked {
             return Said::Verdict(Verdict::Ask, why);
@@ -871,13 +890,13 @@ impl RuleSet {
         }
         // A `cd` in the same command moves where its relative writes land, past what was just checked.
         let moves = analysis.parts.iter().any(|part| {
-            part.words.first().is_some_and(|word| {
+            part.means().first().is_some_and(|word| {
                 ["cd", "pushd", "popd"]
                     .iter()
                     .any(|c| command::same_command(c, word))
             })
         });
-        if moves && !analysis.writes.is_empty() {
+        if moves && !(analysis.writes.is_empty() && analysis.writes_by_name.is_empty()) {
             return Said::Unsure("the command changes folder and writes a file".into());
         }
         if analysis.is_opaque() {
@@ -901,17 +920,17 @@ impl RuleSet {
         }
         let mut by = Vec::new();
         for part in &analysis.parts {
-            match self
-                .allow
-                .iter()
-                .find(|rule| rule.is_command_rule(tool) && rule.matches_words(&part.words))
-            {
+            match self.allow.iter().find(|rule| {
+                rule.is_command_rule(tool)
+                    && (rule.pattern.is_none() || !part.is_handed())
+                    && rule.matches_words(&part.words)
+            }) {
                 Some(rule) => by.push(rule.text.clone()),
                 // A part that only reads needs no rule of its own (`cargo test | head`), as it needs none alone.
                 None if readers_free
-                    && kinds::reader(&part.words)
+                    && kinds::reader(part.means())
                     && self
-                        .reads_beyond(&part.words, &analysis.reads, folder, beside)
+                        .reads_beyond(part.means(), &analysis.reads, folder, beside)
                         .is_none() => {}
                 None => return Said::Silent,
             }
@@ -967,15 +986,17 @@ impl RuleSet {
                 }
                 continue;
             }
-            if word.starts_with(['/', '~', '$'])
-                || normal_path(&format!("{folder}/{word}")).starts_with("..")
-            {
+            // Where PowerShell is the shell, `\` separates a path's names as well.
+            let path = if powershell::is_the_shell() {
+                word.replace('\\', "/")
+            } else {
+                word.to_owned()
+            };
+            let path = normal_path(&format!("{folder}/{path}"));
+            if leads_away(word) || word.starts_with('$') || path.starts_with("..") {
                 return Some(READS_OUTSIDE);
             }
-            if any_read_rule
-                && (word.contains(':')
-                    || self.read_held_back(&normal_path(&format!("{folder}/{word}"))))
-            {
+            if any_read_rule && (word.contains(':') || self.read_held_back(&path)) {
                 return Some("the command reads a file a rule holds back");
             }
         }
@@ -1822,14 +1843,17 @@ impl Gate {
             .unwrap_or_else(|poison| poison.into_inner());
         seen.commands
             .iter()
-            .map(|words| {
+            .enumerate()
+            .map(|(at, words)| {
+                let typed = seen.typed(at).unwrap_or_default();
                 stays
                     && !seen.unread
                     && words.iter().all(seen::Word::is_literal)
                     && !loss::names_any_store(words)
-                    && rules.allow.iter().any(|rule| {
-                        rule.is_command_rule(tool) && rule.matches_words(&seen::texts(words))
-                    })
+                    && rules
+                        .allow
+                        .iter()
+                        .any(|rule| rule.is_command_rule(tool) && rule.matches_words(&typed))
             })
             .collect()
     }
@@ -2706,7 +2730,10 @@ impl Gate {
         // Plan mode writes nothing, whatever a rule says (P3) — neither with the file tools nor by a redirection.
         let writes = match access {
             Access::Edit { .. } | Access::Memory { .. } | Access::GlutFile { .. } => true,
-            Access::Bash { command, .. } => !analyze(command).writes.is_empty(),
+            Access::Bash { command, .. } => {
+                let analysis = analyze(command);
+                !(analysis.writes.is_empty() && analysis.writes_by_name.is_empty())
+            }
             _ => false,
         };
         if self.mode() == Mode::Plan && writes {
@@ -2841,7 +2868,7 @@ impl Gate {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
                 analysis.parts.iter().find_map(|part| {
-                    rules.reads_beyond(&part.words, &analysis.reads, folder, &beside)
+                    rules.reads_beyond(part.means(), &analysis.reads, folder, &beside)
                 })
             };
             return Some(match beyond {
@@ -3196,7 +3223,7 @@ fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
             let doing: Vec<_> = analysis
                 .parts
                 .iter()
-                .filter(|part| !kinds::reader(&part.words))
+                .filter(|part| !kinds::reader(part.means()))
                 .collect();
             let parts = if doing.is_empty() {
                 analysis.parts.iter().collect()

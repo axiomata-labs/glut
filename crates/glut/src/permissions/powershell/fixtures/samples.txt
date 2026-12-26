@@ -1,0 +1,538 @@
+Remove-Item -Recurse -Force build
+%%
+rm a, b,c
+%%
+rm a,b c
+%%
+ri .\a.txt,'b c.txt'
+%%
+rm -rec:$false a
+%%
+rm -Path:a -Recurse: $true
+%%
+rm -Path:a,b c
+%%
+echo a`
+ b; rm x
+%%
+echo a `
+ b
+%%
+rm a # b; rm c
+%%
+rm a<# x #> b
+%%
+rm <# x #> b
+%%
+rm a#b
+%%
+rm “a b” ‘c d’ „e f“
+%%
+Remove-Item –Recurse —Force a
+%%
+rm 'it''s'
+%%
+rm "a`"b" "a""b"
+%%
+rm "a".txt
+%%
+rm 'a'.txt
+%%
+rm 'a'b
+%%
+rm "a"b
+%%
+rm a"b c"d'e f'g
+%%
+rm a'b'
+%%
+rm "$x".txt
+%%
+rm $x.txt
+%%
+rm $x\a.txt
+%%
+rm $x/a.txt
+%%
+rm $x-a
+%%
+rm ${x}a
+%%
+rm $x[0]
+%%
+rm $x[0]a
+%%
+rm $x.y.z
+%%
+rm $x.y()
+%%
+rm $x.y(1, 2).z
+%%
+rm a$x
+%%
+rm a.$x
+%%
+rm $(a)b
+%%
+rm b$(a)
+%%
+rm (a)b
+%%
+rm b(a)
+%%
+rm a{b}
+%%
+rm {b}a
+%%
+rm @'
+a b
+'@
+%%
+rm @"
+a $x
+"@; rm b
+%%
+rm a; rm b
+rm c
+%%
+rm a && rm b || rm c
+%%
+rm a 2>$null
+%%
+rm a>b
+%%
+rm a > b
+%%
+rm a 2>b
+%%
+rm a2>b
+%%
+rm a 2>&1
+%%
+rm a *> b
+%%
+rm a >> b c
+%%
+rm a 2>&1 > b
+%%
+rm a > "b c" d
+%%
+if (Test-Path a) { rm a } elseif (b) { rm c } else { rm b }
+%%
+foreach ($x in 1..3) { rm a }
+%%
+foreach ($x in Get-ChildItem *.log) { rm $x }
+%%
+foreach ($f in @('a','b')) { rm $f }
+%%
+for ($i = 0; $i -lt 3; $i++) { rm a }
+%%
+while ($true) { rm a; break }
+%%
+do { rm a } while ($x)
+rm b
+%%
+do { rm a } until ($x)
+rm b
+%%
+try { rm a } catch [IO.IOException], [Exception] { rm b } finally { rm c }
+%%
+function f($a) { rm a }; f x
+%%
+function f { param([string]$a, $b = (get-x)) rm a }
+f x
+%%
+switch ($x) { 'a' { rm a } default { rm b } }
+%%
+switch -Regex ($x) { 'a' { rm a } { $_ -gt 1 } { rm c } }
+%%
+echo "x $(rm a) y"
+%%
+echo "x $(rm "a b") y"
+%%
+$x = rm a
+%%
+$x = rm a | sort
+%%
+$x, $y = rm a
+%%
+[string]$x = rm a
+%%
+$x.y = rm a
+%%
+$x[0] += rm a
+%%
+$x = if ($y) { rm a } else { rm b }
+%%
+(rm a).Length
+%%
+(rm a) + (rm b)
+%%
+@{ a = rm a; b = 1; 'c d' = (rm c) }
+%%
+$y = @(rm a; rm b)
+%%
+$h = @{
+  Path = 'a'
+  Force = $true
+}
+rm @h
+%%
+Invoke-Command { rm a }
+%%
+& { rm a } b
+%%
+& 'C:\Program Files\x.exe' a
+%%
+& $x a
+%%
+. .\x.ps1 a
+%%
+.\x.ps1 a
+%%
+./x a
+%%
+C:\x\y.exe a
+%%
+[void](rm a)
+%%
+[void] (rm a)
+%%
+[IO.File]::Delete('a')
+%%
+[IO.File]::Delete((rm a))
+%%
+gci | ? { $_.Name -like '*x*' -and $_.Length -gt 1kb } | select FullName, Length
+%%
+gci | % { rm $_.FullName }
+%%
+gci | % FullName
+%%
+gci |
+  sort
+%%
+gci
+| sort
+%%
+git log --format=%h,%s
+%%
+git log --format="%h %s" -n 5
+%%
+git show HEAD:path/x
+%%
+git commit -m "a" -m 'b'
+%%
+git checkout HEAD~1 -- a
+%%
+git stash push -u
+%%
+git diff @{u}
+%%
+npm i @types/node
+%%
+npm i '@types/node'
+%%
+cmd /c "del a & dir"
+%%
+cmd /c del a
+%%
+cargo test -- --nocapture
+%%
+cargo run --% -- a "b c" %x%
+%%
+rg -n 'a|b' src
+%%
+rg "\bfoo\b" src
+%%
+foo -a:b
+%%
+foo -a: b
+%%
+foo --a=b
+%%
+foo --a="b c"
+%%
+foo -a="b c"
+%%
+foo -a=b
+%%
+foo -a.b
+%%
+foo -a,b
+%%
+foo -1
+%%
+foo - a
+%%
+foo -- -a
+%%
+foo -I"$x\inc"
+%%
+foo -I$x
+%%
+foo a=b
+%%
+foo a:b
+%%
+foo %x%
+%%
+foo ^a
+%%
+foo a!b
+%%
+foo !a
+%%
+foo a+b
+%%
+foo +a
+%%
+foo *.x ?y [ab]c
+%%
+foo ~\x
+%%
+foo ''
+%%
+foo "" a
+%%
+foo 1 1.5 0x1f 1kb
+%%
+foo $true $null
+%%
+foo @a b
+%%
+foo a@b
+%%
+foo a @(1, 2)
+%%
+foo ('a')
+%%
+foo ('a', 'b')
+%%
+foo ("a" + "b")
+%%
+foo $env:X
+%%
+foo $env:X\y
+%%
+foo ${env:X}
+%%
+foo "$env:X\y"
+%%
+foo "${x}y"
+%%
+foo "$x.y"
+%%
+foo "$x[0]"
+%%
+foo "$x:y"
+%%
+foo "`$x"
+%%
+foo '`$x'
+%%
+foo `$x
+%%
+foo a`,b
+%%
+foo a` b
+%%
+foo "a`nb"
+%%
+foo "a
+b"
+%%
+7z a x.7z
+%%
+7 + 1; rm a
+%%
+'a' | rm
+%%
+'a', 'b' | rm
+%%
+"a" -replace 'a', 'b' | sc x
+%%
+(gc a) -replace 'a', 'b' | sc a
+%%
+-not (rm a)
+%%
+!(rm a)
+%%
+,(rm a)
+%%
+1..3 | % { rm $_ }
+%%
+$x::y(1)
+%%
+$x | rm
+%%
+$a = 'b'; rm $a
+%%
+start-job { rm a } | wait-job
+%%
+rm a &
+%%
+rm a & rm b
+%%
+try { a } catch { throw }
+%%
+return rm a
+%%
+exit 1
+%%
+throw "a $(rm a)"
+%%
+{ rm a }
+%%
+{ rm a }.Invoke()
+%%
+$s = { rm a }; & $s
+%%
+if ($?) { rm a }; rm b
+%%
+if ($LASTEXITCODE -ne 0) { exit 1 }
+%%
+foreach a in b
+%%
+process x
+%%
+data x
+%%
+in x
+%%
+begin x
+%%
+sort-object { $_.Length } -Descending
+%%
+sort @{ e = { $_.a }; Descending = $true }, b
+%%
+select -exp a
+%%
+gc a -tail 5 -wait
+%%
+echo a;;echo b
+%%
+echo a,
+b
+%%
+echo (
+  rm a
+)
+%%
+echo $(
+  rm a
+  rm b
+)
+%%
+echo "a" "b"
+%%
+echo "a""b" 'c''d'
+%%
+echo a"b"
+%%
+echo $x"b"
+%%
+echo $x'b'
+%%
+echo "$x"'b'
+%%
+echo ($x)b
+%%
+echo $x,b
+%%
+echo $x, $y
+%%
+echo a | findstr /s x *.txt
+%%
+robocopy a b /MIR /XD c
+%%
+reg add HKCU\Software\x /v y /t REG_SZ /d "a b" /f
+%%
+Set-Content -Path a.md -Value @'
+# x
+rm a; $(rm b)
+'@ -Encoding utf8
+%%
+$t = @"
+`$x = $(rm a)
+"@
+rm b
+%%
+rm a <# b
+c #> d
+%%
+#Requires -Version 5
+rm a
+%%
+rm a;#b
+rm c
+%%
+rm $_
+%%
+rm $$ $^ $?
+%%
+rm $x?a
+%%
+rm $x:y
+%%
+rm $
+%%
+rm a$
+%%
+rm "a$"
+%%
+rm $x+$y
+%%
+rm $x=1
+%%
+rm -$x
+%%
+rm --x
+%%
+rm –x
+%%
+rm a–b
+%%
+rm -LiteralPath 'a[1].txt' -Verbose:$false
+%%
+Get-ChildItem -Path . -Recurse -Include *.tmp,*.bak | Remove-Item -Force -ErrorAction SilentlyContinue
+%%
+Get-Process | Where-Object CPU -gt 10 | Stop-Process -WhatIf
+%%
+[System.IO.File]::WriteAllText("$PWD\a", 'b')
+%%
+[Environment]::GetEnvironmentVariable('PATH', 'User') -split ';'
+%%
+$env:PATH = "C:\x;$env:PATH"; foo
+%%
+($a = rm x)
+%%
+$a++; $b--; ++$c
+%%
+$a = $b = rm x
+%%
+$a = 1, 2; rm b
+%%
+$x = @{}; $x['a'] = 'b'; $x.c = 'd'
+%%
+:outer foreach ($x in $y) { rm a; continue outer }
+%%
+class A { [int] F() { return 1 } }
+rm b
+%%
+enum E { A; B }
+rm b
+%%
+using namespace System.IO
+rm b
+%%
+param($a) rm $a
+%%
+$x ? 'a' : 'b'
+%%
+$x ?? (rm a)
+%%
+$x?.y
+%%
+${x}?.y
+%%
+$x ??= rm a

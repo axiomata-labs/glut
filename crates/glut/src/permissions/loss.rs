@@ -23,7 +23,7 @@ use super::command::{base, is_wrapper, without_git_globals};
 use super::kinds;
 use super::seen::{self, Seen, Word, is_shell, texts};
 use super::tracked::{self, Tracked};
-use crate::paths::Real as _;
+use crate::paths::{Real as _, is_full};
 use crate::snapshot::{
     self, Cover, Store, Unrecorded,
     aside::{Reach, Why},
@@ -223,7 +223,7 @@ fn leaves_store(word: &Word) -> bool {
 fn names_store(word: &Word) -> bool {
     let store = |part: &str| STORES.iter().any(|store| part.eq_ignore_ascii_case(store));
     // `dd of=.git/index`: the path begins behind the `=`.
-    word.text.split(['/', '=']).any(|part| {
+    word.text.split(['/', '=', '\\']).any(|part| {
         store(part)
             || (word.glob
                 && part.starts_with(['.', '['])
@@ -378,7 +378,7 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
     let mut gone = None;
     for at in 0..=seen.commands.len() {
         for file in seen.over.iter().filter(|over| over.at == at) {
-            let from_root = file.file.text.starts_with('/').then_some(&anywhere[..]);
+            let from_root = is_full(&file.file.text).then_some(&anywhere[..]);
             let Some(places) = folders.places().or(from_root) else {
                 looking.anything();
                 continue;
@@ -498,7 +498,7 @@ fn from_root(words: &[Word]) -> bool {
     !named.is_empty()
         && named
             .iter()
-            .all(|word| word.is_literal() && word.text.starts_with('/'))
+            .all(|word| word.is_literal() && is_full(&word.text))
 }
 
 /// What a command of the text moves or links, and to where: deleted there, it is gone as if deleted where it lies now
@@ -1735,11 +1735,13 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
     if word.contains(['(', '#', '^', '~']) || word.ends_with('/') && word.contains("**") {
         return None;
     }
-    let mut dirs = vec![if word.starts_with('/') {
-        PathBuf::from("/")
-    } else {
-        folder.to_path_buf()
-    }];
+    // From the root, from a drive's, or from the folder.
+    let (from, word) = match word.split_once('/') {
+        Some((drive, rest)) if is_full(word) => (PathBuf::from(format!("{drive}/")), rest),
+        _ if is_full(word) => return None,
+        _ => (folder.to_path_buf(), word),
+    };
+    let mut dirs = vec![from];
     let parts: Vec<&str> = word.split('/').filter(|part| !part.is_empty()).collect();
     let mut left = MOST_IN_STORE;
     for (at, part) in parts.iter().enumerate() {
@@ -1752,7 +1754,7 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
             }
             out
         } else if part.contains(['*', '?', '[']) {
-            let hits = glob(part, false)?;
+            let hits = glob(part, cfg!(windows))?;
             let mut out = Vec::new();
             for dir in &dirs {
                 let dir = standing(dir).ok()?;
@@ -1847,8 +1849,10 @@ fn in_store(path: &Path, store: &Store) -> bool {
 
 /// Below a folder for temporary files, the ones every program shares.
 fn in_temporary(path: &Path) -> bool {
-    [PathBuf::from("/tmp"), std::env::temp_dir()]
-        .iter()
+    let shared = (!cfg!(windows)).then(|| PathBuf::from("/tmp"));
+    shared
+        .into_iter()
+        .chain([std::env::temp_dir()])
         .filter_map(|folder| folder.real().ok())
         .any(|folder| path != folder && path.starts_with(&folder))
 }

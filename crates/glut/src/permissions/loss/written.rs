@@ -43,7 +43,7 @@ pub(super) fn writes_each(program: &str, given: &[Word]) -> Option<bool> {
         let mut words = vec![Word::plain(program)];
         words.extend_from_slice(given);
         let script = seen::given_with_c(&words)?;
-        let script = seen::read(&script.text);
+        let script = seen::read_posix(&script.text);
         let over = script.over.iter().any(|over| over.file.text != "/dev/null");
         let loses =
             |words: &Vec<Word>| matches!(weigh(words), Some(Weight::Takes(_) | Weight::Loses(_)));

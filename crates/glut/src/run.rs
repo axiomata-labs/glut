@@ -1452,9 +1452,9 @@ fn reads_only(command: &str) -> bool {
         && analysis
             .parts
             .iter()
-            .all(|part| match part.words.first().map(String::as_str) {
+            .all(|part| match part.means().first().map(String::as_str) {
                 Some("git") => part
-                    .words
+                    .means()
                     .get(1)
                     .is_some_and(|sub| READ_ONLY_GIT.contains(&sub.as_str())),
                 Some(word) => READ_ONLY_COMMANDS.contains(&word),

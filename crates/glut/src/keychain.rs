@@ -328,7 +328,7 @@ impl Keychain {
                     found.get_or_insert(entry);
                 }
                 Some(_) => return None,
-                None if crate::permissions::kinds::reader(words) => {}
+                None if crate::permissions::kinds::reader(part.means()) => {}
                 None => return None,
             }
         }
