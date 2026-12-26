@@ -62,7 +62,7 @@ case "$(uname -s)/$(uname -m)" in
   Darwin/x86_64) target="x86_64-apple-darwin" ;;
   Linux/x86_64 | Linux/amd64) target="x86_64-unknown-linux-musl" ;;
   Linux/aarch64 | Linux/arm64) target="aarch64-unknown-linux-musl" ;;
-  MINGW* | MSYS* | CYGWIN*) fail "on Windows, Glut runs in WSL2: wsl --install in PowerShell, then this line in its Ubuntu terminal" ;;
+  MINGW* | MSYS* | CYGWIN*) fail "on Windows, in PowerShell: irm https://glut-ai.com/install.ps1 | iex" ;;
   *) fail "no prebuilt glut for $(uname -s) $(uname -m); build it with: cargo install glut-tui" ;;
 esac
 

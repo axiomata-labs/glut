@@ -312,8 +312,39 @@ fn git_alone(pin: &Pin, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>
     run_bytes(command, limit, input)
 }
 
+/// [`git_alone`] over the owner's own files, with the line ends theirs are checked out with ([`line_ends`]).
+fn git_alone_there(repo: &Pin, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    let ends = line_ends(repo);
+    let (command, limit) = alone_with(repo, &ends, args);
+    run_bytes(command, limit, input)
+}
+
+/// How `repo`'s files are checked out, as the settings `core.autocrlf` and `core.eol`, wherever the owner has them:
+/// Git for Windows sets the first for the whole system. A copy with other line ends than the owner's folder differs
+/// from it in every line, and nothing of it goes back in.
+fn line_ends(repo: &Pin) -> Vec<String> {
+    let known: [(&str, &[&str]); 2] = [
+        ("core.autocrlf", &["true", "false", "input"]),
+        ("core.eol", &["lf", "crlf", "native"]),
+    ];
+    known
+        .into_iter()
+        .filter_map(|(key, values)| {
+            let value = git(repo, &["config", "--get", key]).ok()?.to_lowercase();
+            values
+                .contains(&value.as_str())
+                .then(|| format!("{key}={value}"))
+        })
+        .collect()
+}
+
 /// [`git_alone`]'s command, and how long it may take.
 fn alone(pin: &Pin, args: &[&str]) -> (Command, Duration) {
+    alone_with(pin, &[], args)
+}
+
+/// [`alone`] with `settings` (`key=value`) of its own.
+fn alone_with(pin: &Pin, settings: &[String], args: &[&str]) -> (Command, Duration) {
     let (mut command, limit) = pinned(pin, &[]);
     command
         .env("GIT_CONFIG_GLOBAL", glut::own::nowhere())
@@ -323,6 +354,7 @@ fn alone(pin: &Pin, args: &[&str]) -> (Command, Duration) {
             "-c",
             &format!("core.attributesFile={}", glut::own::nowhere()),
         ])
+        .args(settings.iter().flat_map(|set| ["-c", set.as_str()]))
         .args(args);
     let limit = match args.first() {
         Some(&("add" | "apply" | "checkout")) => TIMEOUT_CHANGING,
@@ -977,6 +1009,17 @@ pub fn clone_for_arena(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, S
             common: &own,
         };
         git_alone_text(&model, &["remote", "remove", "origin"])?;
+        let ours = Pin {
+            work_tree: &store,
+            git_dir: &store,
+            common: &store,
+        };
+        for set in line_ends(&repo.pin()) {
+            let (key, value) = set.split_once('=').unwrap_or((set.as_str(), ""));
+            for copy in [&model, &ours] {
+                git_alone_text(copy, &["config", key, value])?;
+            }
+        }
         git_alone_text(&model, &["checkout", "--quiet", "-b", branch, &head])?;
         own_dir(&place.join(".git").join(PRIVATE_HOME))?;
         // Glut's store reads the owner's objects and starts from the files as checked out.
@@ -1492,7 +1535,7 @@ fn overwritten(repo: &Repo, brought: &[&str]) -> Result<Vec<String>, String> {
     for some in there.chunks(MOST_ASKED_AT_ONCE) {
         let mut ask = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
         ask.extend(some.iter().map(String::as_str));
-        let said = git_alone(&repo.pin(), &ask, None)?;
+        let said = git_alone_there(&repo.pin(), &ask, None)?;
         let said = String::from_utf8_lossy(&said);
         own.extend(names(&said).into_iter().map(crate::text::clean));
     }
@@ -2462,6 +2505,7 @@ pub fn check_copy(
         glut::own::make_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
     }
     copy_files(&task.join("start"), place)?;
+    let ends = line_ends(&tree.repo.pin());
     let scratch = |args: &[&str], input: Option<Vec<u8>>| {
         let mut command = Command::new("git");
         command.current_dir(place);
@@ -2484,6 +2528,7 @@ pub fn check_copy(
                 "-c",
                 "user.email=glut@localhost",
             ])
+            .args(ends.iter().flat_map(|set| ["-c", set.as_str()]))
             .args(args);
         run_bytes(command, TIMEOUT_CHANGING, input)
     };
@@ -2569,7 +2614,8 @@ pub fn apply_after(
         return Ok(taking);
     }
     let goes_in = |args: &[&str], patch| {
-        git_alone(&repo, args, Some(patch)).map_err(|reason| tr!(arena_conflict, reason = reason))
+        git_alone_there(&repo, args, Some(patch))
+            .map_err(|reason| tr!(arena_conflict, reason = reason))
     };
     goes_in(&["apply", "--check", "--binary", "-"], patch.clone())?;
     before(&taking)?;
@@ -2601,7 +2647,7 @@ pub fn uncommitted(repo: &Repo, files: &[String]) -> Result<Vec<String>, String>
             .into_iter()
             .chain(some.iter().map(String::as_str))
             .collect();
-        let said = git_alone(&repo.pin(), &ask, None)?;
+        let said = git_alone_there(&repo.pin(), &ask, None)?;
         // `XY path`, one state after the other.
         let said = String::from_utf8_lossy(&said);
         let changed: std::collections::HashSet<&str> =
@@ -3046,6 +3092,36 @@ mod tests {
             left_behind("dist", "Dist/app.js"),
             "a case the volume folds"
         );
+        remove(&tree, true).unwrap();
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// Git for Windows checks files out with `\r\n` and keeps them with `\n`, by a setting of the whole system.
+    #[test]
+    fn an_arena_clone_has_the_line_ends_of_the_owners_folder() {
+        let (home, top) = repo("arena-line-ends");
+        plain(&top, &["config", "core.autocrlf", "true"]).unwrap();
+        commit(&top, "kept.txt", "one\r\ntwo\r\nthree\r\n");
+        commit(&top, "same.txt", "one\r\n");
+        // Written anew as it was: the time is another, the text is not.
+        std::fs::write(top.join("same.txt"), "one\r\n").unwrap();
+        let begun = "one\r\ntwo\r\nthree\r\nfour\r\n";
+        std::fs::write(top.join("kept.txt"), begun).unwrap();
+
+        let tree = clone_for_arena(&home, &pinned(&top), "glut/arena-1").unwrap();
+        let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        assert_eq!(read(&tree.place, "same.txt"), "one\r\n");
+        let mirrored = mirror(&tree).unwrap();
+        assert_eq!(
+            (mirrored.copied, read(&tree.place, "kept.txt")),
+            (1, begun.into())
+        );
+        std::fs::write(tree.place.join("kept.txt"), begun.replace("two", "2")).unwrap();
+
+        let now = snapshot(&tree).unwrap();
+        let taken = apply(&tree, &mirrored.start, &now, &head(&tree.repo).unwrap()).unwrap();
+        assert_eq!(taken.files, ["kept.txt"]);
+        assert_eq!(read(&top, "kept.txt"), begun.replace("two", "2"));
         remove(&tree, true).unwrap();
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }

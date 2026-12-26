@@ -1,8 +1,9 @@
-# A tag `vX.Y.Z` makes a release: the program for macOS (arm64, x86_64) and Linux (x86_64, arm64; static, musl), each
-# packed with the licences and the README, their SHA-256 checksums, the install script, and the notes of that version
-# from CHANGELOG.md. A program of 60 MB or more fails the release (the site and the README say "under 60 MB"). Once
-# the release stands, the Homebrew tap's formula is written anew — where the secret HOMEBREW_TAP_TOKEN (a token that
-# may push to axiomata-labs/homebrew-tap) is set; without it that step is skipped with a note.
+# A tag `vX.Y.Z` makes a release: the program for macOS (arm64, x86_64), Linux (x86_64, arm64; static, musl) and
+# Windows (x86_64, arm64), each packed with the licences and the README, their SHA-256 checksums, the install scripts,
+# and the notes of that version from CHANGELOG.md. A program of 60 MB or more fails the release (the site and the README
+# say "under 60 MB"). Once the release stands, the Homebrew tap's formula and the Scoop bucket's manifest are written
+# anew — each where its secret is set (HOMEBREW_TAP_TOKEN, a token that may push to axiomata-labs/homebrew-tap;
+# SCOOP_BUCKET_TOKEN, one for axiomata-labs/scoop-bucket); without it that step is skipped with a note.
 #
 # The builds are unsigned for now (docs/install.md says how macOS lets them run); Developer ID signing and
 # notarisation come with an Apple developer account.
@@ -79,9 +80,16 @@ jobs:
             os: ubuntu-24.04
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
     runs-on: ${{ matrix.os }}
     # Link-time optimisation over one codegen unit makes the build much longer than the plain one.
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,11 +119,15 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+          # Microsoft's C runtime inside the program: it asks for no other package on the machine.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked -p glut-tui --target "${{ matrix.target }}"
       - name: under 60 MB, and it runs
         working-directory: glut
         run: |
           program="target/${{ matrix.target }}/release/glut"
+          if [ "$RUNNER_OS" = "Windows" ]; then program="$program.exe"; fi
           bytes="$(wc -c < "$program" | tr -d ' ')"
           echo "glut for ${{ matrix.target }}: $bytes bytes"
           if [ "$bytes" -ge "$MOST_BYTES" ]; then
@@ -124,18 +136,34 @@ jobs:
           fi
           # An x86_64 program on the arm64 Mac runs under Rosetta where it is there; elsewhere it runs natively.
           "$program" --version || [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]
-          if [ "$RUNNER_OS" = "Linux" ]; then file "$program" | grep -q "static" || { file "$program"; exit 1; }; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            kind="$(file "$program")"
+            case "$kind" in *static*) ;; *) echo "$kind"; exit 1 ;; esac
+          fi
+          if [ "$RUNNER_OS" = "Windows" ] && grep -aqi 'vcruntime140' "$program"; then
+            echo "::error::it asks for the C runtime's package"
+            exit 1
+          fi
       - name: pack
         working-directory: glut
         run: |
           name="glut-${{ matrix.target }}"
+          program="target/${{ matrix.target }}/release/glut"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/glut" README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          cp README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp "$program.exe" "dist/$name/"
+            pwsh -NoProfile -Command "Compress-Archive 'dist/$name' 'dist/$name.zip'"
+          else
+            cp "$program" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glut-${{ matrix.target }}
-          path: glut/dist/glut-${{ matrix.target }}.tar.gz
+          path: |
+            glut/dist/glut-${{ matrix.target }}.tar.gz
+            glut/dist/glut-${{ matrix.target }}.zip
           if-no-files-found: error
 
   release:
@@ -153,12 +181,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: checksums, the install script and the notes
+      - name: checksums, the install scripts and the notes
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          cp scripts/install.sh dist/install.sh
-          (cd dist && sha256sum glut-*.tar.gz install.sh > SHA256SUMS && cat SHA256SUMS)
+          cp scripts/install.sh scripts/install.ps1 dist/
+          (cd dist && sha256sum glut-*.tar.gz glut-*.zip install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS)
           # The version's section of the changelog, without its heading.
           awk -v v="$VERSION" '
             $0 ~ "^## \\[" v "\\]" { on = 1; next }
@@ -224,5 +252,55 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/glut.rb
+          git commit -m "glut $VERSION"
+          git push
+
+  bucket:
+    needs: [version, release]
+    runs-on: ubuntu-24.04
+    steps:
+      - id: token
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+        run: |
+          if [ -z "$SCOOP_BUCKET_TOKEN" ]; then
+            echo "::notice::SCOOP_BUCKET_TOKEN is not set: the bucket's manifest is not written."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.version.outputs.tag }}
+          path: glut
+      - if: steps.token.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/scoop-bucket
+          token: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          path: bucket
+      - if: steps.token.outputs.skip != 'true'
+        name: the manifest, from the release's own checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir .
+          sum() { awk -v name="glut-$1.zip" '$2 == name { print $1 }' SHA256SUMS; }
+          mkdir -p bucket/bucket
+          sed -e "s/@VERSION@/$VERSION/g" \
+              -e "s/@SHA_WINDOWS_ARM@/$(sum aarch64-pc-windows-msvc)/" \
+              -e "s/@SHA_WINDOWS_INTEL@/$(sum x86_64-pc-windows-msvc)/" \
+              glut/packaging/scoop/glut.json.in > bucket/bucket/glut.json
+          # A placeholder left or a checksum not found stops the push.
+          if grep -q '@SHA_\|@VERSION@\|"hash": ""' bucket/bucket/glut.json; then
+            echo "::error::the manifest misses a version or a checksum"
+            exit 1
+          fi
+          cd bucket
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/glut.json
           git commit -m "glut $VERSION"
           git push

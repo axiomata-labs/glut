@@ -1,0 +1,76 @@
+# What `release.yml` builds for Windows, tried on the branch `windows` before a tag asks for it: the program as a
+# release holds it (optimised, the C runtime inside), its size, and that it starts. Goes with the branch.
+name: Windows release build
+
+on:
+  push:
+    branches: [windows]
+    paths: [".github/workflows/windows-release.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_LTO: "fat"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+  CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: glut
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/Axiomata-Foundation
+          ref: windows
+          path: Axiomata-Foundation
+          persist-credentials: false
+      - run: |
+          mkdir -p glut/.cargo
+          {
+            echo '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]'
+            for crate in files projects plugin; do
+              echo "axiomata-$crate = { path = \"../Axiomata-Foundation/crates/axiomata-$crate\" }"
+            done
+          } > glut/.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: build
+        working-directory: glut
+        run: cargo build --release -p glut-tui --target "${{ matrix.target }}"
+      - name: its size, what it asks of Windows, and that it starts
+        working-directory: glut
+        run: |
+          program="target/${{ matrix.target }}/release/glut.exe"
+          bytes="$(wc -c < "$program" | tr -d ' ')"
+          echo "glut for ${{ matrix.target }}: $bytes bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$program" --version
+          if grep -aqi 'vcruntime140' "$program"; then echo "::error::it asks for the C runtime's package"; exit 1; fi
+          name="glut-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp README.md LICENSE-MIT LICENSE-APACHE "$program" "dist/$name/"
+          pwsh -NoProfile -Command "Compress-Archive 'dist/$name' 'dist/$name.zip'"
+          ls -l "dist/$name.zip"
+          [ "$bytes" -lt 60000000 ]

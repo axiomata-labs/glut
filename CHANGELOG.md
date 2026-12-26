@@ -210,6 +210,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 - **An edit over several lines finds its place in a file with Windows' line ends** (`\r\n`), where it never did, and
   neither an edit nor a file written anew changes how the lines of a file end.
+- **A subagent's, a helper's or an arena's copy has the line ends of your folder.** Where git turns them for you
+  (`core.autocrlf`, `core.eol` — Git for Windows sets the first), a copy had others: every line of a file you had
+  changed stood as another, and what was done there did not go back in.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 
 ### For hosts that build on the library
@@ -220,7 +223,7 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - `glut::paths` writes and compares paths in one form on every system: `text`, `slashed`, `short`, `leads_away`,
   `is_same_name`, `is_within`, and `Real::real` in place of `canonicalize`, `folder` in place of a `Root`'s own `path`.
   `is_remote`, `is_elsewhere` and `named_in` tell a path to another machine (`\\server\share`, on Windows) before
-  anything touches it.
+  anything touches it, `is_read_otherwise` a name Windows opens as another (`GIT~1`, `.git::…`).
 - `glut::repository` reads a repository's folders from git's own files.
 - What the systems do each in their own way has one place each: `ambient` (the owner's home and temporary folder), `own`
   (files and folders of the owner alone), `lock`, `group` (a command with all it started), `processes`, `wire` (the
