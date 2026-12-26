@@ -3,8 +3,8 @@
 # and the notes of that version from CHANGELOG.md. A program of 65 MB or more fails the release (the site and the README
 # say "under 65 MB"). The window's packages come from `window-packages.yml`. Once the release stands, the Homebrew tap's
 # formulas and the Scoop bucket's manifests are written anew — each where its secret is set (HOMEBREW_TAP_TOKEN, a token
-# that may push to axiomata-labs/homebrew-tap;
-# SCOOP_BUCKET_TOKEN, one for axiomata-labs/scoop-bucket); without it that step is skipped with a note.
+# that may push to axiomata-labs/homebrew-tap; SCOOP_BUCKET_TOKEN, one for axiomata-labs/scoop-bucket); without it that
+# step is skipped with a note.
 #
 # The builds are unsigned for now (docs/install.md says how macOS lets them run); Developer ID signing and
 # notarisation come with an Apple developer account.
@@ -60,6 +60,12 @@ jobs:
           shared="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/glut-app/Cargo.toml | head -1)"
           if [ "$version" != "$shared" ]; then
             echo "::error::the tag says $version, crates/glut-app/Cargo.toml says $shared"
+            exit 1
+          fi
+          # Glut.app takes its version from there.
+          window="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/glut-gui/Cargo.toml | head -1)"
+          if [ "$version" != "$window" ]; then
+            echo "::error::the tag says $version, crates/glut-gui/Cargo.toml says $window"
             exit 1
           fi
           grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section [$version]"; exit 1; }

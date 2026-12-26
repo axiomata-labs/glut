@@ -51,7 +51,8 @@ class GlutWindow < Formula
 
     <<~EOS
       Homebrew puts no app of a formula among yours. Once, for Glut among your apps:
-        mkdir -p ~/Applications && ln -sfn #{opt_prefix}/Glut.app ~/Applications/Glut.app
+        mkdir -p ~/Applications && ln -s #{opt_prefix}/Glut.app ~/Applications
+      Where a Glut.app from the install script lies there or in /Applications, move that to the Trash first.
       `glut-gui` in a terminal opens it too.
     EOS
   end

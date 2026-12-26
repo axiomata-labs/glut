@@ -66,9 +66,10 @@ scoop install axiomata-labs/glut-window                            # with the bu
 
 - **macOS** 13 or later: the script puts `Glut.app` into `/Applications`, or into the `Applications` folder of your home
   where that one needs a password. Homebrew keeps the app in its own folder and says the line that puts it among yours.
-- **Linux**: Glut stands among your desktop's programs; the program is `~/.local/bin/glut-gui`. It needs glibc 2.35 or
-  later (Ubuntu 22.04, Debian 12, Fedora 36), Wayland or X11, and a Vulkan driver, which a desktop's Mesa brings. On a
-  system without glibc, such as Alpine, Glut runs in the terminal alone.
+- **Linux**: the script puts Glut among your desktop's programs, and the program into `~/.local/bin/glut-gui`. Homebrew
+  keeps both in its own folder; the entry shows where `XDG_DATA_DIRS` names `$(brew --prefix)/share`. The window needs
+  glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36), Wayland or X11, and a Vulkan driver, which a desktop's Mesa
+  brings. On a system without glibc, such as Alpine, Glut runs in the terminal alone.
 - **Windows**: Glut stands in the Start menu; the program lies beside `glut.exe`.
 
 `glut-gui <folder>` in a terminal opens it on that folder.
