@@ -485,6 +485,30 @@ async fn auto_asks_where_powershell_would_lose_something() {
         ("& $x remove-item y", "a command it hides"),
         ("Start-Process pwsh -Verb RunAs", "it runs as another user"),
         ("reg add HKCU\\Software\\x /v y", "it changes the system"),
+        ("cmd /c \"if exist src git push\"", "git push"),
+        (
+            "cmd /c \"if exist src sudo npm publish\"",
+            "it runs as another user",
+        ),
+        (
+            "cmd /c \"if not exist x rd /s /q other\"",
+            "a repository of its own",
+        ),
+        ("cmd /c \"if what is this git push\"", "a command it hides"),
+        ("cmd /c \"start x git push\"", "a command it hides"),
+        ("cmd /c \"cmd /c git push\"", "git push"),
+        ("forfiles /c \"cmd /c git push\"", "git push"),
+        ("(gi other).ForEach('Delete')", "undo cannot bring back"),
+        (
+            "gi other | % -MemberName:Delete",
+            "undo cannot bring back other",
+        ),
+        ("Remove-Item -Recurse Temp:\\", "does not show"),
+        (
+            "Remove-Item -Recurse FileSystem::other",
+            "a repository of its own",
+        ),
+        ("spsv x", "it changes the system"),
         (
             "Move-Item other old; Remove-Item -Recurse old",
             "a repository of its own",
@@ -537,6 +561,13 @@ async fn auto_keeps_what_powershell_takes() {
         "cmd /c \"echo x > data\\results.csv\"",
         "bash -c 'echo x > data/results.csv'",
         "New-Item -Force data/results.csv",
+        "gi data\\results.csv | % CreateText",
+        "gi data/results.csv | % CopyTo x $true",
+        "(gi data/results.csv).CreateText()",
+        "Remove-Item -Recurse -Force data -WhatIf:0x0",
+        "[IO.File]::OpenWrite('data/results.csv')",
+        "Start-Process git -RedirectStandardOutput data/results.csv",
+        "cmd /c \"if exist data rd /s /q data\"",
         "Invoke-WebRequest https://x.y/z -OutFile data/results.csv",
     ] {
         let auto = Auto::new("ps-keeps", &[]);
@@ -572,6 +603,17 @@ async fn a_powershell_command_is_judged_part_by_part() {
         "gc ~\\x",
         "gc \\\\server\\share",
         "gc Env:PATH",
+        "gc Temp:\\x",
+        "gc FileSystem::C:\\x",
+        "Get-Command \\\\server\\share\\x",
+        "Get-Module -ListAvailable C:\\x",
+        "Split-Path -Resolve \\\\server\\share\\x",
+        "Join-Path \\\\server\\share x -Resolve",
+        "findstr /c:password C:\\me\\secret.txt",
+        "rg --files C:\\me",
+        "rg --regexp=. \\me",
+        "gi src\\a.rs | % CreateText",
+        "Remove-Item src -Recurse -WhatIf:0x0",
         "rg -n foo ..\\..",
         "Set-Content ..\\x y",
         "Set-Content C:\\x y",
@@ -584,6 +626,26 @@ async fn a_powershell_command_is_judged_part_by_part() {
     }
     auto.gate.set_mode(Mode::Plan);
     assert!(auto.judge("Set-Content src\\a.rs x").await.is_err());
+}
+
+/// PowerShell's readers look for the names a pattern fits themselves: where a rule holds files back, which ones those
+/// are does not show.
+#[tokio::test]
+async fn a_pattern_reads_nothing_a_rule_holds_back() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-read-rules", &[]);
+    auto.gate.set_mode(Mode::Default);
+    let patterns = ["Get-Content sr*\\a.rs", "Select-String fn -Path s?c\\a.rs"];
+    for command in patterns {
+        assert!(auto.judge(command).await.is_ok(), "{command}");
+    }
+    let rule = Rule::parse("Read(src/**)").unwrap();
+    auto.gate.rules.lock().unwrap().deny.push(rule);
+    for command in patterns {
+        assert!(auto.judge(command).await.is_err(), "{command}");
+    }
+    assert!(auto.judge("Get-ChildItem *.toml").await.is_ok());
+    assert!(auto.judge("Get-Content Cargo.toml").await.is_ok());
 }
 
 /// Keeps the first question open until a second call waits behind it, then answers "always".

@@ -31,7 +31,7 @@ pub(crate) fn is_the_shell() -> bool {
     cfg!(windows)
 }
 
-pub(super) use cmdlets::{changes_the_system, heavy_among, names_a_drive};
+pub(super) use cmdlets::{changes_the_system, heavy_among, names_a_drive, of_cmd};
 
 /// How deep texts handed to another shell are followed.
 const MAX_DEPTH: usize = 4;
@@ -106,6 +106,72 @@ const OF_TEXTS: [&str; 18] = [
     "gettype",
 ];
 
+/// Methods of `[IO.Path]` that only take a path's text apart or put one together.
+const OF_NAMES: [&str; 16] = [
+    "changeextension",
+    "combine",
+    "join",
+    "getdirectoryname",
+    "getextension",
+    "getfilename",
+    "getfilenamewithoutextension",
+    "getpathroot",
+    "getinvalidpathchars",
+    "getinvalidfilenamechars",
+    "getrandomfilename",
+    "hasextension",
+    "ispathrooted",
+    "ispathfullyqualified",
+    "endsindirectoryseparator",
+    "trimendingdirectoryseparator",
+];
+
+/// Types a value is made into without anything else happening; made into any other, its class is at work: a
+/// `[IO.StreamWriter]'x'` writes the file anew.
+const OF_VALUES: [&str; 41] = [
+    "string",
+    "char",
+    "bool",
+    "boolean",
+    "byte",
+    "sbyte",
+    "int",
+    "int16",
+    "int32",
+    "int64",
+    "short",
+    "long",
+    "uint",
+    "uint16",
+    "uint32",
+    "uint64",
+    "ushort",
+    "ulong",
+    "single",
+    "float",
+    "double",
+    "decimal",
+    "bigint",
+    "numerics.biginteger",
+    "datetime",
+    "datetimeoffset",
+    "timespan",
+    "version",
+    "semver",
+    "guid",
+    "regex",
+    "text.regularexpressions.regex",
+    "uri",
+    "array",
+    "object",
+    "void",
+    "switch",
+    "hashtable",
+    "ordered",
+    "pscustomobject",
+    "psobject",
+];
+
 /// Types whose methods only work something out.
 const ONLY_COUNT: [&str; 10] = [
     "math", "string", "char", "int", "long", "double", "datetime", "timespan", "version", "guid",
@@ -113,7 +179,7 @@ const ONLY_COUNT: [&str; 10] = [
 
 /// Which language a text handed to another shell is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Language {
+pub(crate) enum Language {
     PowerShell,
     Posix,
     /// `cmd /c`.
@@ -122,7 +188,7 @@ pub(super) enum Language {
 
 /// Where a word's value comes from, by the place of the command that writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Whence {
+pub(crate) enum Whence {
     /// All it writes: `(Get-ChildItem *.log)`.
     Output(usize),
     /// Each of it in turn, by its full path: `$_.FullName`.
@@ -131,7 +197,7 @@ pub(super) enum Whence {
 
 /// One word of a command, as PowerShell hands it on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) struct Arg {
+pub(crate) struct Arg {
     /// Its text, quotes and escapes resolved; a variable whose value does not show stands as it is written (`$x`).
     pub text: String,
     /// `-Name`, not quoted: a cmdlet's parameter.
@@ -176,7 +242,7 @@ impl Arg {
 
 /// A command as it was read.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Call {
+pub(crate) struct Call {
     /// Its words, the program first.
     pub words: Vec<Arg>,
     /// It reads from a pipe …
@@ -193,7 +259,7 @@ pub(super) struct Call {
 
 /// What a text runs.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Script {
+pub(crate) struct Script {
     pub calls: Vec<Call>,
     /// What the rules cannot read in it.
     pub why: Vec<&'static str>,
@@ -232,7 +298,10 @@ pub(super) fn analyze(command: &str) -> Analysis {
 }
 
 fn analyze_at(command: &str, depth: usize) -> Analysis {
-    let script = read(command);
+    analyzed(read(command), depth)
+}
+
+fn analyzed(script: Script, depth: usize) -> Analysis {
     let mut analysis = Analysis {
         opaque: script.why,
         ..Analysis::default()
@@ -252,12 +321,7 @@ fn analyze_at(command: &str, depth: usize) -> Analysis {
         let nested = match shell {
             Language::PowerShell => analyze_at(&text, depth + 1),
             Language::Posix => super::command::analyze_posix(&text),
-            Language::Cmd => {
-                let mut nested = Analysis::default();
-                let calls = commands_of_cmd(&text);
-                calls.iter().for_each(|call| take_in(&mut nested, call));
-                nested
-            }
+            Language::Cmd => analyzed(cmdlets::of_cmd(&text), depth + 1),
         };
         analysis.protected |= nested.protected;
         analysis.nested.push(nested);
@@ -323,11 +387,6 @@ fn may_be_protected(pattern: &str) -> bool {
                 .iter()
                 .any(|name| glob.is_match(name))
         })
-}
-
-/// The commands of a text for `cmd`, each as its words.
-pub(super) fn commands_of_cmd(text: &str) -> Vec<Call> {
-    cmdlets::of_cmd(text)
 }
 
 /// The variables the text sets exactly once, in small letters: only their value can be told where it is used. Where it
@@ -1028,8 +1087,11 @@ impl Reader {
                     self.lose();
                     self.at += 1;
                 }
-                _ if self.starts_with("--%") && self.peek_at(3).is_none_or(ends_word) => {
+                _ if self.stops_reading() => {
                     // Handed on as it stands, but for what `cmd` would put into it.
+                    if !self.starts_with("--%") {
+                        self.lose();
+                    }
                     self.at += 3;
                     let rest = self.verbatim();
                     self.why(UNREADABLE);
@@ -1047,6 +1109,14 @@ impl Reader {
             self.items.pop();
         }
         self.take_in(call)
+    }
+
+    /// Whether a `--%` comes next; written with another dash it may be one or not.
+    fn stops_reading(&self) -> bool {
+        self.peek().is_some_and(is_dash)
+            && self.peek_at(1).is_some_and(is_dash)
+            && self.peek_at(2) == Some('%')
+            && self.peek_at(3).is_none_or(ends_word)
     }
 
     /// What stands behind a `--%`, up to the line's end, a pipe or a `&&` outside quotes.
@@ -1085,7 +1155,7 @@ impl Reader {
         self.blank(false);
         match self.word(false) {
             Some(file) if is_nowhere(&file.text) => {}
-            Some(file) => call.over.push((cmdlets::slashed(&file), adds)),
+            Some(file) => call.over.push((cmdlets::path(&file), adds)),
             None => self.lose(),
         }
         true
@@ -1102,8 +1172,22 @@ impl Reader {
                 word.from = None;
             }
         }
+        let kept = cmdlets::keeps(&call);
+        if !kept.is_empty() {
+            self.why(SETS);
+            self.held.clear();
+            self.once.clear();
+        }
+        let a_name = |arg: &Arg| {
+            let name = arg.text.trim_start_matches('+');
+            !arg.unknown && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        };
+        let files = kept.iter().filter(|name| !a_name(name));
+        call.over
+            .extend(files.map(|file| (cmdlets::slashed(file), false)));
         let files = call.fed.is_some_and(|by| self.names_files(by));
         let meant = cmdlets::meaning(&call, files);
+        call.over.extend(meant.over);
         let hides = call.words.first().is_none_or(|name| name.unknown);
         if hides {
             self.script.suspects.push(None);
@@ -1631,11 +1715,33 @@ impl Reader {
 
     /// Takes in a method called on `on`, or on a type: what it does that a command would be asked about.
     fn called(&mut self, on: &Arg, name: &str, given: &[Arg], begins: usize) {
-        let name = name.to_lowercase();
+        let mut name = name.to_lowercase();
+        let (mut on, mut given) = (on.clone(), given);
+        // `$file.Delete.Invoke()`, `$files.ForEach('Delete')`: that method.
+        if name == "invoke"
+            && let Some((object, method)) = on.text.clone().rsplit_once('.')
+        {
+            name = method.to_lowercase();
+            on.text = object.to_owned();
+        } else if name == "foreach"
+            && let Some((method, rest)) = given.split_first()
+            && !method.text.starts_with(['{', '['])
+        {
+            name = method.text.to_lowercase();
+            given = rest;
+        }
         let of = on.text.to_lowercase();
         let of = of.trim_start_matches('[').trim_end_matches(']');
         let of = of.strip_prefix("system.").unwrap_or(of);
-        if ONLY_COUNT.contains(&of) || of == "io.path" && name != "gettempfilename" {
+        // Another computer's is asked for there, and so is what a short name (`A~1`) stands for.
+        let a_name = |arg: &Arg| {
+            let named = cmdlets::slashed(arg).text;
+            !arg.unknown && !named.contains('~') && !named.trim_start().starts_with("//")
+        };
+        if ONLY_COUNT.contains(&of)
+            || of == "io.path" && OF_NAMES.contains(&name.as_str())
+            || of == "io.path" && name == "getfullpath" && given.iter().all(a_name)
+        {
             return;
         }
         if !on.text.starts_with('[') && OF_TEXTS.contains(&name.as_str()) {
@@ -1643,24 +1749,32 @@ impl Reader {
         }
         self.why(CALLS);
         let nth = |at: usize| given.get(at).cloned().unwrap_or_else(Arg::hidden);
-        let of_files = ["io.file", "io.directory"].contains(&of);
+        let of_files = ["io.file", "io.directory", "io.path"].contains(&of);
         let means = match name.as_str() {
             "delete" if of_files => vec![Arg::plain("rm"), Arg::plain("-r"), nth(0)],
-            "move" if of_files => vec![Arg::plain("mv"), nth(0), nth(1)],
+            "move" | "replace" if of_files => vec![Arg::plain("mv"), nth(0), nth(1)],
             "copy" if of_files => vec![Arg::plain("cp"), nth(0), nth(1)],
+            "createdirectory" if of_files => vec![Arg::plain("mkdir"), Arg::plain("-p"), nth(0)],
+            "createsymboliclink" if of_files => {
+                vec![Arg::plain("ln"), Arg::plain("-s"), nth(1), nth(0)]
+            }
+            _ if of_files && name.starts_with("set") => vec![Arg::plain("chmod"), nth(0)],
+            "open" | "openwrite" if of_files => vec![Arg::plain("tee"), nth(0)],
             _ if of_files && name.starts_with("append") => {
                 vec![Arg::plain("tee"), Arg::plain("-a"), nth(0)]
             }
             _ if of_files && (name.starts_with("write") || name.starts_with("create")) => {
                 vec![Arg::plain("tee"), nth(0)]
             }
-            _ if of_files && (name.starts_with("read") || name.starts_with("get")) => {
+            _ if of_files
+                && ["read", "get", "open", "exists", "enumerate"]
+                    .iter()
+                    .any(|begins| name.starts_with(begins)) =>
+            {
                 vec![Arg::plain("cat"), nth(0)]
             }
-            "exists" if of_files => return,
             // A file's own, one of what a command lists: `(Get-Item x).Delete()`.
-            "delete" | "kill" | "moveto" => {
-                let mut on = on.clone();
+            "delete" | "kill" | "moveto" | "createtext" | "openwrite" => {
                 on.unknown = true;
                 vec![Arg::plain("rm"), Arg::plain("-r"), on]
             }
@@ -1676,6 +1790,26 @@ impl Reader {
             means: words,
             ..Call::default()
         });
+    }
+
+    /// Takes in that a value is made into the type `written`, or a variable declared as one.
+    fn made_into(&mut self, written: &str) {
+        let lower: String = written
+            .to_lowercase()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let of = lower
+            .trim_start_matches('[')
+            .trim_end_matches(['[', ']', ',']);
+        let of = of.strip_prefix("system.").unwrap_or(of);
+        if !OF_VALUES.contains(&of) {
+            self.why(CALLS);
+        }
+        // `[ValidateScript({ … })]$x`: what stands in it is run.
+        if written.contains(['(', '{', '$']) {
+            self.script.suspects.push(Some(written.to_owned()));
+        }
     }
 
     /// A type in square brackets, as it is written.
@@ -1868,6 +2002,8 @@ impl Reader {
         let mut values: Vec<Arg> = Vec::new();
         let mut worked_out = false;
         let mut joined = true;
+        // Behind `-is` a type is only compared with.
+        let mut asks = false;
         loop {
             self.blank(end.is_some() || joined && !values.is_empty());
             let Some(c) = self.peek() else {
@@ -1907,6 +2043,9 @@ impl Reader {
                     let value = self.value();
                     if cast && value.text.starts_with('[') && value.text.ends_with(']') {
                         // `[int]'5'`: made into something of that type.
+                        if !asks {
+                            self.made_into(&value.text);
+                        }
                         worked_out |= !matches!(value.text.to_lowercase().as_str(), "[string]");
                         continue;
                     }
@@ -1922,9 +2061,12 @@ impl Reader {
                 _ if is_dash(c) && self.peek_at(1).is_some_and(char::is_alphabetic) => {
                     // An operator: `-eq`, `-not`, `-split`.
                     self.at += 1;
+                    let begins = self.at;
                     while self.peek().is_some_and(char::is_alphanumeric) {
                         self.at += 1;
                     }
+                    let operator: String = self.chars[begins..self.at].iter().collect();
+                    asks = ["is", "isnot"].contains(&operator.to_lowercase().as_str());
                     worked_out = true;
                     joined = true;
                 }

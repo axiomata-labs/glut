@@ -260,7 +260,10 @@ fn read_powershell(text: &str, depth: usize) -> Seen {
         seen.lose();
         return seen;
     }
-    let script = powershell::read(text);
+    of_script(powershell::read(text), depth)
+}
+
+fn of_script(script: powershell::Script, depth: usize) -> Seen {
     let mut seen = Seen {
         unread: script.lost || !script.suspects.is_empty(),
         lost: script.lost,
@@ -272,11 +275,13 @@ fn read_powershell(text: &str, depth: usize) -> Seen {
         let nested = match shell {
             Language::PowerShell => read_powershell(&text, depth + 1),
             Language::Posix => read_posix(&text),
-            Language::Cmd => {
+            // `cmd /c "cmd /c …"`: as deep as a text of PowerShell's own.
+            Language::Cmd if depth >= MAX_DEPTH => {
                 let mut nested = Seen::default();
-                nested.take_in(&powershell::commands_of_cmd(&text));
+                nested.lose();
                 nested
             }
+            Language::Cmd => of_script(powershell::of_cmd(&text), depth + 1),
         };
         seen.append(nested);
     }

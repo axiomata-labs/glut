@@ -506,7 +506,8 @@ fn rule_words(text: &str) -> Vec<String> {
 
 /// Whether a word of a command names a place by a path of its own: from the root, the owner's folder, or a drive.
 fn leads_away(word: &str) -> bool {
-    crate::paths::leads_away(word) || powershell::is_the_shell() && powershell::names_a_drive(word)
+    let of_windows = || word.starts_with('\\') || powershell::names_a_drive(word);
+    crate::paths::leads_away(word) || powershell::is_the_shell() && of_windows()
 }
 
 /// The full path `target` as one from the folder `root`, where it lies in it by its name.
@@ -976,6 +977,7 @@ impl RuleSet {
         if any_read_rule && words.first().map(String::as_str) == Some("xargs") {
             return Some("the command reads files by names a rule cannot see");
         }
+        let opens = words.first().is_some_and(|first| first != "find");
         let paths = words.iter().skip(1).chain(redirected).filter_map(|word| {
             match word.strip_prefix('-') {
                 Some(option) => option.split_once('=').map(|(_, value)| value),
@@ -1000,7 +1002,9 @@ impl RuleSet {
             if leads_away(word) || word.starts_with('$') || path.starts_with("..") {
                 return Some(READS_OUTSIDE);
             }
-            if any_read_rule && (word.contains(':') || self.read_held_back(&path)) {
+            // PowerShell's readers look for the names themselves: which they find does not show.
+            let finds = powershell::is_the_shell() && opens && word.contains(['*', '?', '[']);
+            if any_read_rule && (word.contains(':') || finds || self.read_held_back(&path)) {
                 return Some("the command reads a file a rule holds back");
             }
         }

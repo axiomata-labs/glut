@@ -6,7 +6,10 @@
 //! short names or the beginning of one; where that fails every word counts as a file, so what is not known is asked
 //! about rather than let through.
 
-use super::{Arg, CALLS, Call, JOB, Language, REDEFINES, RUNS_TEXT, STARTS, Whence};
+use super::{
+    Arg, CALLS, Call, JOB, Language, OF_TEXTS, REDEFINES, RUNS_TEXT, SETS, STARTS, Script,
+    UNREADABLE, Whence,
+};
 use crate::permissions::command::base;
 
 /// What a command means.
@@ -22,6 +25,8 @@ pub(super) struct Meaning {
     pub words_matter: bool,
     /// Git or a program is pointed at another place than the folder's.
     pub elsewhere: bool,
+    /// Files it writes beside what its words do: a program's output, what a variable's name leads to.
+    pub over: Vec<(Arg, bool)>,
 }
 
 /// What a cmdlet does with its parameters.
@@ -39,6 +44,8 @@ enum Does {
     Passes,
     /// Only says something, or works something out.
     Says,
+    /// Runs a block, or calls a method, with each of what it reads.
+    Each,
     /// Changes the folder.
     Goes(&'static str),
     Deletes,
@@ -88,7 +95,7 @@ const fn cmdlet(
     }
 }
 
-/// The parameters every cmdlet has.
+/// The parameters every cmdlet has: one a cmdlet has of its own goes before them where it is shortened.
 const COMMON: &str = "verbose|vb debug|db erroraction|ea= warningaction|wa= informationaction|infa= \
                       progressaction|proga= errorvariable|ev= warningvariable|wv= informationvariable|iv= \
                       outvariable|ov= outbuffer|ob= pipelinevariable|pv= whatif|wi confirm|cf";
@@ -165,42 +172,92 @@ const CMDLETS: &[Cmdlet] = &[
         Does::Lists,
     ),
     cmdlet(
-        &[
-            "where-object",
-            "where",
-            "?",
-            "select-object",
-            "select",
-            "sort-object",
-            "sort",
-            "get-unique",
-            "gu",
-        ],
-        "",
+        &["where-object", "where", "?"],
+        "filterscript= property= value= inputobject= eq|ieq ceq ne|ine cne gt|igt cgt lt|ilt clt ge|ige cge le|ile cle \
+         like|ilike clike notlike|inotlike cnotlike match|imatch cmatch notmatch|inotmatch cnotmatch \
+         contains|icontains ccontains notcontains|inotcontains cnotcontains in|iin cin notin|inotin cnotin is isnot \
+         not",
         &[],
         Does::Passes,
     ),
     cmdlet(
+        &["select-object", "select"],
+        "inputobject= property= excludeproperty= expandproperty= unique caseinsensitive last= first= skip= skiplast= \
+         wait index= skipindex=",
+        &[],
+        Does::Passes,
+    ),
+    cmdlet(
+        &["sort-object", "sort"],
+        "property= descending unique top= bottom= stable inputobject= culture= casesensitive",
+        &[],
+        Does::Passes,
+    ),
+    cmdlet(
+        &["get-unique", "gu"],
+        "inputobject= asstring ontype caseinsensitive",
+        &[],
+        Does::Passes,
+    ),
+    cmdlet(
+        &["foreach-object", "foreach", "%"],
+        "inputobject= begin= process= end= remainingscripts= membername= argumentlist|args= parallel= throttlelimit= \
+         timeoutseconds= asjob usenewrunspace",
+        &["process", "argumentlist", "end"],
+        Does::Each,
+    ),
+    cmdlet(
+        &["write-output", "echo", "write"],
+        "inputobject= noenumerate",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["write-host"],
+        "object|msg|message= nonewline separator= foregroundcolor= backgroundcolor=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["write-error"],
+        "message|msg= exception= errorrecord= category= errorid= targetobject= recommendedaction= \
+         categoryactivity|activity= categoryreason|reason= categorytargetname|targetname= \
+         categorytargettype|targettype=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
         &[
-            "foreach-object",
-            "foreach",
-            "%",
-            "write-output",
-            "echo",
-            "write",
-            "write-host",
-            "write-error",
             "write-warning",
             "write-verbose",
-            "write-information",
             "write-debug",
-            "write-progress",
+            "write-information",
+        ],
+        "message|msg|messagedata= tags=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["write-progress"],
+        "activity= status= id= percentcomplete= secondsremaining= currentoperation= parentid= completed sourceid=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &[
             "out-string",
             "oss",
             "out-host",
             "oh",
             "out-null",
             "out-default",
+        ],
+        "inputobject= stream width= nonewline paging transcript",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &[
             "format-table",
             "ft",
             "format-list",
@@ -209,72 +266,193 @@ const CMDLETS: &[Cmdlet] = &[
             "fw",
             "format-custom",
             "fc",
-            "measure-object",
-            "measure",
-            "group-object",
-            "group",
-            "compare-object",
-            "compare",
-            "diff",
-            "convertto-json",
-            "convertfrom-json",
-            "convertto-csv",
-            "convertfrom-csv",
-            "convertfrom-stringdata",
-            "convertto-html",
-            "convertto-xml",
-            "join-string",
-            "get-date",
-            "date",
-            "get-location",
-            "gl",
-            "pwd",
-            "get-member",
-            "gm",
-            "get-command",
-            "gcm",
-            "get-process",
-            "gps",
-            "ps",
-            "get-service",
-            "gsv",
-            "get-random",
-            "get-host",
-            "get-culture",
-            "get-uiculture",
-            "get-history",
-            "ghy",
-            "h",
-            "history",
-            "get-alias",
-            "gal",
-            "get-module",
-            "gmo",
-            "get-psdrive",
-            "gdr",
-            "get-job",
-            "gjb",
-            "get-verb",
-            "get-timezone",
-            "gtz",
-            "get-uptime",
-            "get-computerinfo",
-            "get-executionpolicy",
-            "split-path",
-            "join-path",
-            "new-timespan",
-            "new-guid",
-            "start-sleep",
-            "sleep",
-            "clear-host",
-            "clear",
-            "cls",
-            "set-strictmode",
         ],
-        "",
+        "property= groupby= view= showerror displayerror force expand= inputobject= autosize hidetableheaders wrap \
+         repeatheader column= depth= excludeproperty=",
         &[],
         Does::Says,
     ),
+    cmdlet(
+        &["measure-object", "measure"],
+        "property= inputobject= standarddeviation sum allstats average maximum minimum line word character \
+         ignorewhitespace",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["group-object", "group"],
+        "property= noelement ashashtable|aht asstring inputobject= culture= casesensitive",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["compare-object", "compare", "diff"],
+        "referenceobject= differenceobject= syncwindow= property= excludedifferent includeequal passthru culture= \
+         casesensitive",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["convertto-json", "convertfrom-json"],
+        "inputobject= depth= compress enumsasstrings asarray escapehandling= ashashtable noenumerate datekind=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["convertto-csv", "convertfrom-csv", "convertfrom-stringdata"],
+        "inputobject= delimiter= useculture|uc includetypeinformation|iti notypeinformation|nti quotefields|qf= \
+         usequotes|uq= noheader header= stringdata=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["convertto-html", "convertto-xml"],
+        "inputobject= property= body= head= title= as= cssuri|uri= postcontent= precontent= meta= charset= \
+         transitional fragment notypeinformation depth=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["join-string"],
+        "property= separator= outputprefix|op= outputsuffix|os= singlequote doublequote formatstring= useculture \
+         inputobject=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-date", "date"],
+        "date|lastwritetime= unixtimeseconds|unixtime= year= month= day= hour= minute= second= millisecond= \
+         displayhint= uformat= format= asutc",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-location", "gl", "pwd"],
+        "psprovider= psdrive= stack stackname=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-member", "gm"],
+        "inputobject= name= membertype|type= view= static force",
+        &[],
+        Does::Says,
+    ),
+    // `-ArgumentList` is left out: it has a provider look for what it is given.
+    cmdlet(
+        &["get-command", "gcm"],
+        "name= verb= noun= module|pssnapin= fullyqualifiedmodule= commandtype|type= totalcount= syntax showcommandinfo \
+         all listimported parametername= parametertype= usefuzzymatching fuzzyminimumdistance= \
+         useabbreviationexpansion",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-module", "gmo"],
+        "name= fullyqualifiedname= all listavailable psedition= skipeditioncheck refresh pssession= cimsession= \
+         cimresourceuri= cimnamespace=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-process", "gps", "ps"],
+        "name|processname= id|pid= inputobject= includeusername module fileversioninfo|fv|fvi computername|cn=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-service", "gsv"],
+        "name|servicename= dependentservices|ds requiredservices|sdo|servicesdependedon displayname= include= \
+         exclude= inputobject= computername|cn=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-random"],
+        "setseed= maximum= minimum= inputobject= count= shuffle",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &[
+            "get-host",
+            "get-uiculture",
+            "clear-host",
+            "clear",
+            "cls",
+            "get-uptime",
+        ],
+        "since",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-culture"],
+        "name= nouseroverrides listavailable",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-timezone", "gtz"],
+        "id= name= listavailable",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(&["get-computerinfo", "gin"], "property=", &[], Does::Says),
+    cmdlet(&["get-verb"], "verb= group=", &[], Does::Says),
+    cmdlet(&["get-executionpolicy"], "scope= list", &[], Does::Says),
+    cmdlet(
+        &["get-history", "ghy", "h", "history"],
+        "id= count=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-alias", "gal"],
+        "name= exclude= scope= definition=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-psdrive", "gdr"],
+        "name= literalname= scope= psprovider=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["get-job", "gjb"],
+        "id= name= instanceid= state= command= filter= hasmoredata= before= after= newest= includechildjob \
+         childjobstate=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["split-path"],
+        "path= literalpath|pspath|lp= parent leaf leafbase extension qualifier noqualifier resolve isabsolute \
+         credential=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["join-path"],
+        "path|pspath= childpath= additionalchildpath= resolve credential=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(
+        &["new-timespan"],
+        "start|lastwritetime= end= days= hours= minutes= seconds= milliseconds=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(&["new-guid"], "empty inputobject=", &[], Does::Says),
+    cmdlet(
+        &["start-sleep", "sleep"],
+        "seconds= milliseconds|ms= duration|ts=",
+        &[],
+        Does::Says,
+    ),
+    cmdlet(&["set-strictmode"], "version|v= off", &[], Does::Says),
     cmdlet(
         &["set-location", "cd", "chdir", "sl"],
         "path= literalpath|pspath|lp= passthru stackname=",
@@ -403,9 +581,9 @@ const CMDLETS: &[Cmdlet] = &[
     ),
     cmdlet(
         &["start-process", "saps", "start"],
-        "filepath|path= argumentlist|args= credential= workingdirectory= loaduserprofile|lup nonewwindow|nnw \
-         passthru redirectstandarderror|rse= redirectstandardinput|rsi= redirectstandardoutput|rso= verb= \
-         windowstyle= wait usenewenvironment environment=",
+        "filepath|path|pspath= argumentlist|args= credential|runas= workingdirectory= loaduserprofile|lup \
+         nonewwindow|nnw passthru redirectstandarderror|rse= redirectstandardinput|rsi= redirectstandardoutput|rso= \
+         verb= windowstyle= wait usenewenvironment environment=",
         &["filepath", "argumentlist"],
         Does::Starts,
     ),
@@ -416,16 +594,28 @@ const CMDLETS: &[Cmdlet] = &[
         Does::RunsText,
     ),
     cmdlet(
-        &[
-            "invoke-command",
-            "icm",
-            "measure-command",
-            "start-job",
-            "sajb",
-            "start-threadjob",
-        ],
-        "",
-        &[],
+        &["invoke-command", "icm"],
+        "scriptblock|command= argumentlist|args= inputobject= nonewscope session= computername|cn= credential= port= \
+         usessl configurationname= applicationname= throttlelimit= connectionuri|uri|cu= asjob \
+         indisconnectedsession|disconnected sessionname= hidecomputername|hcn jobname= filepath|pspath= \
+         allowredirection sessionoption= authentication= enablenetworkaccess runasadministrator vmid|vmguid= vmname= \
+         containerid= certificatethumbprint= hostname= username= keyfilepath|identityfilepath= subsystem= \
+         connectingtimeout= sshtransport sshconnection= remotedebug options=",
+        &["scriptblock"],
+        Does::RunsBlock,
+    ),
+    cmdlet(
+        &["measure-command"],
+        "expression= inputobject=",
+        &["expression"],
+        Does::RunsBlock,
+    ),
+    cmdlet(
+        &["start-job", "sajb", "start-threadjob"],
+        "scriptblock|command= argumentlist|args= inputobject= name= filepath= literalpath|pspath|lp= definitionname= \
+         definitionpath= type= credential= authentication= initializationscript= workingdirectory= runas32 \
+         psversion= throttlelimit= streaminghost=",
+        &["scriptblock", "initializationscript"],
         Does::RunsBlock,
     ),
     cmdlet(
@@ -496,11 +686,16 @@ impl Cmdlet {
 /// A command's name without its module and in small letters (`Microsoft.PowerShell.Management\Get-Item`).
 fn plain_name(name: &str) -> String {
     let lower = name.to_lowercase();
-    match lower.rsplit_once('\\') {
-        // Any other name in front may be a folder's, with a script of the cmdlet's name in it.
+    match lower.split_once('\\') {
+        // Any other name in front is a folder's, with a script of the cmdlet's name in it.
         Some((module, name)) if module.starts_with("microsoft.powershell.") => name.to_owned(),
         _ => lower,
     }
+}
+
+/// Whether a cmdlet is named with its module: where that has none of this name, it is a folder's and a script in it.
+fn with_module(name: &str) -> bool {
+    name.contains('\\')
 }
 
 fn known(name: &str) -> Option<&'static Cmdlet> {
@@ -515,34 +710,76 @@ struct Takes {
     name: &'static str,
     short: Vec<&'static str>,
     valued: bool,
-    /// Added by the file system.
-    added: bool,
+    by: By,
 }
 
-fn parameters(takes: &'static str) -> impl Iterator<Item = Takes> {
-    takes.split_whitespace().map(|told| {
-        let valued = told.ends_with('=');
-        let added = told.starts_with('~');
-        let mut names = told.trim_matches(['~', '=']).split('|');
-        Takes {
-            name: names.next().unwrap_or_default(),
-            short: names.collect(),
-            valued,
-            added,
+/// Who a cmdlet has a parameter from, in the order PowerShell looks for one that is shortened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    Itself,
+    /// Every cmdlet has it.
+    All,
+    FileSystem,
+}
+
+/// The parameters of `cmdlet`, those every cmdlet has among them.
+fn parameters(cmdlet: &Cmdlet) -> Vec<Takes> {
+    let of = |takes: &'static str, by: By| {
+        takes.split_whitespace().map(move |told| {
+            let mut names = told.trim_matches(['~', '=']).split('|');
+            Takes {
+                name: names.next().unwrap_or_default(),
+                short: names.collect(),
+                valued: told.ends_with('='),
+                by: if told.starts_with('~') {
+                    By::FileSystem
+                } else {
+                    by
+                },
+            }
+        })
+    };
+    of(cmdlet.takes, By::Itself)
+        .chain(of(COMMON, By::All))
+        .collect()
+}
+
+/// The parameter PowerShell takes `written` for: by its name or a short one, else the only one that begins so.
+fn parameter<'a>(known: &'a [Takes], written: &str) -> Option<&'a Takes> {
+    let written = written.trim_start_matches('-').to_lowercase();
+    let named = |takes: &&Takes| takes.name == written || takes.short.contains(&written.as_str());
+    if let Some(named) = known.iter().find(named) {
+        return Some(named);
+    }
+    for by in [By::Itself, By::All, By::FileSystem] {
+        let mut begin = known
+            .iter()
+            .filter(|takes| takes.by == by && takes.name.starts_with(&written));
+        if let Some(only) = begin.next() {
+            return begin.next().is_none().then_some(only);
         }
-    })
+    }
+    None
 }
 
 /// A cmdlet's words by the parameters they fill.
 #[derive(Debug, Default)]
 struct Bound {
     on: Vec<&'static str>,
+    /// Those of [`Self::on`] whose value may turn them off after all (`-WhatIf:$x`, `-WhatIf:0.0`).
+    unsure: Vec<&'static str>,
     given: Vec<(&'static str, Vec<Arg>)>,
 }
 
 impl Bound {
+    /// Whether it may be on: for one that makes a cmdlet do more.
     fn has(&self, name: &str) -> bool {
         self.on.contains(&name)
+    }
+
+    /// Whether it is on: for one that makes it do less.
+    fn surely(&self, name: &str) -> bool {
+        self.has(name) && !self.unsure.contains(&name)
     }
 
     fn values(&self, name: &str) -> &[Arg] {
@@ -560,7 +797,7 @@ impl Bound {
             return Vec::new();
         };
         let exact = !["path", "filepath"].contains(name);
-        let files = self.values(name).iter().map(slashed);
+        let files = self.values(name).iter().map(path);
         files
             .map(|file| Arg {
                 exact: file.exact || exact,
@@ -572,26 +809,7 @@ impl Bound {
 
 /// `args` as PowerShell binds them to `cmdlet`; `None` where it knows one of them not, and runs nothing.
 fn bind(cmdlet: &Cmdlet, args: &[Arg]) -> Option<Bound> {
-    let known: Vec<Takes> = parameters(cmdlet.takes).chain(parameters(COMMON)).collect();
-    let find = |written: &str| -> Option<&Takes> {
-        let written = written.trim_start_matches('-').to_lowercase();
-        known
-            .iter()
-            .find(|takes| takes.name == written || takes.short.contains(&written.as_str()))
-            .or_else(|| {
-                let shortened = |added: bool| {
-                    let mut all = known
-                        .iter()
-                        .filter(|takes| takes.added == added && takes.name.starts_with(&written));
-                    (all.next(), all.next())
-                };
-                let of = match shortened(false) {
-                    (None, _) => shortened(true),
-                    own => own,
-                };
-                of.0.filter(|_| of.1.is_none())
-            })
-    };
+    let known = parameters(cmdlet);
     let mut bound = Bound::default();
     let mut plain: Vec<Vec<Arg>> = Vec::new();
     let mut at = 0;
@@ -613,7 +831,7 @@ fn bind(cmdlet: &Cmdlet, args: &[Arg]) -> Option<Bound> {
             continue;
         }
         at += 1;
-        let takes = find(&arg.text)?;
+        let takes = parameter(&known, &arg.text)?;
         if takes.valued {
             let mut values = Vec::new();
             match &arg.value {
@@ -631,11 +849,13 @@ fn bind(cmdlet: &Cmdlet, args: &[Arg]) -> Option<Bound> {
                 }
             }
             bound.given.push((takes.name, values));
-        } else if arg
-            .value
-            .as_ref()
-            .is_none_or(|value| !value.text.eq_ignore_ascii_case("$false") && value.text != "0")
-        {
+        } else {
+            let value = arg.value.as_ref().map(|value| value.text.to_lowercase());
+            match value.as_deref() {
+                Some("$false") => continue,
+                None | Some("$true") => {}
+                Some(_) => bound.unsure.push(takes.name),
+            }
             bound.on.push(takes.name);
         }
     }
@@ -666,6 +886,34 @@ pub(super) fn slashed(arg: &Arg) -> Arg {
     }
 }
 
+/// A path as a cmdlet takes it, told as a program would be handed it: `FileSystem::src` is `src`. Where one lies on a
+/// drive only the shell knows (`Temp:/x`, one of `New-PSDrive`) does not show.
+pub(super) fn path(arg: &Arg) -> Arg {
+    let mut arg = slashed(arg);
+    if arg.unknown {
+        return arg;
+    }
+    if let Some((provider, rest)) = arg.text.split_once("::") {
+        let provider = provider.rsplit('/').next().unwrap_or_default();
+        if provider.eq_ignore_ascii_case("filesystem") {
+            arg.text = rest.to_owned();
+        }
+    }
+    if drive(&arg.text).is_some() {
+        return arg;
+    }
+    let on_a_drive = arg
+        .text
+        .split_once(':')
+        .is_some_and(|(drive, _)| drive.chars().count() > 1 && !drive.contains('/'));
+    if on_a_drive {
+        arg.text.insert(0, '$');
+        arg.expands = true;
+        arg.unknown = true;
+    }
+    arg
+}
+
 fn word(text: &str) -> Arg {
     Arg::plain(text)
 }
@@ -677,7 +925,7 @@ fn words(texts: &[&str]) -> Vec<Arg> {
 /// Stands for a value of the text itself when it is handed on through a pipe: `'a', 'b' | Remove-Item`.
 pub(super) fn listed(values: &[Arg]) -> Vec<Arg> {
     let mut out = words(&["find"]);
-    out.extend(values.iter().map(slashed));
+    out.extend(values.iter().map(path));
     out.extend(words(&["-maxdepth", "0"]));
     out
 }
@@ -704,7 +952,7 @@ pub(crate) fn names_a_drive(path: &str) -> bool {
 }
 
 /// Windows' own programs and cmdlets that change the system, whatever their words.
-const SYSTEM: [&str; 40] = [
+const SYSTEM: &[&str] = &[
     "diskpart",
     "format",
     "bcdedit",
@@ -732,8 +980,21 @@ const SYSTEM: [&str; 40] = [
     "mshta",
     "wmic",
     "invoke-cimmethod",
+    "icim",
+    "new-ciminstance",
+    "ncim",
+    "set-ciminstance",
+    "scim",
+    "remove-ciminstance",
+    "rcim",
     "invoke-wmimethod",
+    "iwmi",
     "set-wmiinstance",
+    "swmi",
+    "remove-wmiobject",
+    "rwmi",
+    "sasv",
+    "spsv",
     "set-executionpolicy",
     "set-mppreference",
     "add-mppreference",
@@ -769,7 +1030,22 @@ const SYSTEM_BUT: [(&str, &[&str]); 5] = [
     ("schtasks", &["/query", "/?"]),
     (
         "sc",
-        &["query", "queryex", "qc", "getdisplayname", "getkeyname"],
+        &[
+            "query",
+            "queryex",
+            "qc",
+            "qdescription",
+            "qfailure",
+            "qfailureflag",
+            "qsidtype",
+            "qprivs",
+            "qtriggerinfo",
+            "qprotection",
+            "enumdepend",
+            "sdshow",
+            "getdisplayname",
+            "getkeyname",
+        ],
     ),
     ("net", &["view", "statistics", "config", "help", "time"]),
     (
@@ -853,19 +1129,76 @@ pub(super) fn meaning(call: &Call, of_files: bool) -> Meaning {
     };
     // `sc query`: the program of that name, in the newer PowerShell.
     let of_services = args.first().is_some_and(|arg| {
-        let verbs = [
-            "query", "queryex", "create", "delete", "start", "stop", "config", "qc", "failure",
-        ];
-        !arg.parameter && verbs.contains(&arg.text.to_lowercase().as_str())
+        let verb = arg.text.to_lowercase();
+        !arg.parameter && (SC_VERBS.contains(&verb.as_str()) || verb.starts_with("\\\\"))
     });
     if first.text.eq_ignore_ascii_case("sc") && of_services {
         return of_program(first, args);
     }
+    let mut meaning = of_cmdlet(cmdlet, first, args, call, of_files);
+    if with_module(&first.text) {
+        meaning.why = meaning.why.or(Some(UNREADABLE));
+    }
+    meaning
+}
+
+/// What `sc` begins with where the program for services is meant, not `Set-Content`.
+const SC_VERBS: [&str; 35] = [
+    "query",
+    "queryex",
+    "start",
+    "pause",
+    "interrogate",
+    "continue",
+    "stop",
+    "config",
+    "description",
+    "failure",
+    "failureflag",
+    "sidtype",
+    "privs",
+    "managedaccount",
+    "qc",
+    "qdescription",
+    "qfailure",
+    "qfailureflag",
+    "qsidtype",
+    "qprivs",
+    "qtriggerinfo",
+    "qprotection",
+    "delete",
+    "create",
+    "control",
+    "sdshow",
+    "sdset",
+    "showsid",
+    "triggerinfo",
+    "preferrednode",
+    "getdisplayname",
+    "getkeyname",
+    "enumdepend",
+    "boot",
+    "lock",
+];
+
+fn of_cmdlet(
+    cmdlet: &'static Cmdlet,
+    first: &Arg,
+    args: &[Arg],
+    call: &Call,
+    of_files: bool,
+) -> Meaning {
+    let means = |words: Vec<Arg>| Meaning {
+        words,
+        words_matter: true,
+        ..Meaning::default()
+    };
     match cmdlet.does {
-        Does::Says => return says(cmdlet, first, args, call),
-        Does::Passes => return passes(args),
+        Does::Says => return says(cmdlet, first, args),
+        Does::Each => return each(cmdlet, args, call),
+        Does::Passes => return passes(cmdlet, args),
         Does::Fetches => return means(fetches(args)),
-        Does::RunsBlock => return runs_block(first, args),
+        Does::RunsBlock => return runs_block(cmdlet, first, args),
         Does::Redefines => {
             return Meaning {
                 why: Some(REDEFINES),
@@ -879,18 +1212,33 @@ pub(super) fn meaning(call: &Call, of_files: bool) -> Meaning {
     let bound = bind(cmdlet, args);
     let sure = bound.is_some();
     // What it cannot bind PowerShell does not run; should it after all, every word may be a file.
-    let mut bound = bound.unwrap_or_else(|| Bound {
-        on: vec!["recurse", "force"],
-        given: vec![(
-            cmdlet.places.first().copied().unwrap_or("path"),
-            args.iter().filter(|arg| !arg.parameter).cloned().collect(),
-        )],
+    let bound = bound.unwrap_or_else(|| {
+        let given = args.iter().filter_map(|arg| match &arg.value {
+            Some(value) => Some((**value).clone()),
+            None => (!arg.parameter).then(|| arg.clone()),
+        });
+        Bound {
+            on: vec!["recurse", "force"],
+            given: vec![(
+                cmdlet.places.first().copied().unwrap_or("path"),
+                given.collect(),
+            )],
+            ..Bound::default()
+        }
     });
-    if bound.has("whatif") {
+    if bound.surely("whatif") {
         return means(words(&["echo"]));
     }
     // A command that is handed its files through the pipe names none.
     let mut files = bound.files(&["path", "filepath", "literalpath"]);
+    if cmdlet.names.contains(&"start-transcript") && files.is_empty() {
+        // Under a name of its own there, or else in the owner's folder.
+        files = bound.files(&["outputdirectory"]);
+        match files.first_mut() {
+            Some(folder) => folder.text.push_str("/PowerShell_transcript.txt"),
+            None => files.push(Arg::hidden()),
+        }
+    }
     let handed = files.is_empty() && call.piped;
     let of_registry = files
         .iter()
@@ -911,12 +1259,13 @@ pub(super) fn meaning(call: &Call, of_files: bool) -> Meaning {
         let renames = files
             .iter()
             .any(|file| matches!(drive(&file.text), Some("alias" | "function")));
-        let elsewhere = files.iter().any(|file| {
-            let (_, name) = file.text.split_once(':').unwrap_or_default();
-            points_elsewhere(&name.trim_start_matches('/').to_lowercase())
+        let elsewhere = args.iter().any(|arg| {
+            let text = &arg.value.as_deref().unwrap_or(arg).text;
+            let name = text.rsplit([':', '\\', '/']).next().unwrap_or(text);
+            points_elsewhere(&name.to_lowercase())
         });
         return Meaning {
-            why: renames.then_some(REDEFINES),
+            why: Some(if renames { REDEFINES } else { SETS }),
             suspect: (renames && cmdlet.does != Does::Deletes).then(|| Some(texts(args))),
             elsewhere,
             ..means(words(&["echo"]))
@@ -965,7 +1314,7 @@ pub(super) fn meaning(call: &Call, of_files: bool) -> Meaning {
             if files.is_empty() && !bound.values("variable").is_empty() {
                 return means(words(&["echo"]));
             }
-            let adds = cmdlet.does == Does::Adds || bound.has("append");
+            let adds = cmdlet.does == Does::Adds || bound.surely("append");
             let mut out = words(if adds { &["tee", "-a"] } else { &["tee"] });
             if files.is_empty() {
                 files.push(Arg::hidden());
@@ -1033,7 +1382,7 @@ pub(super) fn meaning(call: &Call, of_files: bool) -> Meaning {
             out.push(to.into_iter().next().or(own).unwrap_or_else(Arg::hidden));
             means(out)
         }
-        Does::Starts => starts(&mut bound),
+        Does::Starts => starts(&bound, args, sure),
         Does::RunsText => {
             let text = bound.values("command").first();
             match text.filter(|text| !text.unknown) {
@@ -1088,58 +1437,204 @@ fn by_pipe(handed: bool, program: &[&str]) -> Vec<Arg> {
     out
 }
 
-/// A drive of the shell's own a path begins with (`HKLM:`, `Env:`), in small letters without its colon; none for a
-/// disk's one letter.
-fn drive(path: &str) -> Option<&str> {
-    const DRIVES: [&str; 13] = [
-        "hklm",
-        "hkcu",
-        "hkcr",
-        "hku",
-        "hkcc",
-        "registry",
-        "env",
-        "alias",
-        "function",
-        "variable",
-        "cert",
-        "wsman",
-        "microsoft.powershell.core/registry",
+/// A drive of the shell's own a path begins with (`HKLM:`, `Env:`, `Environment::`), in small letters without its
+/// colon; none for a disk's one letter.
+fn drive(path: &str) -> Option<&'static str> {
+    const DRIVES: [(&str, &str); 14] = [
+        ("hklm", "hklm"),
+        ("hkcu", "hkcu"),
+        ("hkcr", "hkcr"),
+        ("hku", "hku"),
+        ("hkcc", "hkcc"),
+        ("registry", "registry"),
+        ("env", "env"),
+        ("environment", "env"),
+        ("alias", "alias"),
+        ("function", "function"),
+        ("variable", "variable"),
+        ("cert", "cert"),
+        ("certificate", "cert"),
+        ("wsman", "wsman"),
     ];
-    let (begins, _) = path.split_once(':')?;
-    DRIVES
-        .iter()
-        .find(|drive| drive.eq_ignore_ascii_case(begins))
-        .copied()
+    let begins = path.split_once(':')?.0.to_ascii_lowercase();
+    // `Microsoft.PowerShell.Core\Registry::…`: the module it comes from.
+    let begins = match begins.split_once(['/', '\\']) {
+        Some((module, provider)) if module.starts_with("microsoft.") => provider,
+        _ => &begins,
+    };
+    let known = DRIVES.iter().find(|(name, _)| *name == begins);
+    known.map(|(_, drive)| *drive)
 }
 
 fn is_registry(drive: &str) -> bool {
     !matches!(drive, "env" | "alias" | "function" | "variable")
 }
 
-/// One that says something, or runs a block with each of what it reads.
-fn says(cmdlet: &Cmdlet, first: &Arg, args: &[Arg], call: &Call) -> Meaning {
-    let mut meaning = Meaning {
-        words: words(&["echo"]),
+/// Every parameter `args` name of `cmdlet`, with what each is given; `None` where one of them is not known.
+fn told<'a>(cmdlet: &Cmdlet, args: &'a [Arg]) -> Option<Vec<(&'static str, Option<&'a Arg>)>> {
+    let known = parameters(cmdlet);
+    let mut told = Vec::new();
+    for (at, arg) in args.iter().enumerate().filter(|(_, arg)| arg.parameter) {
+        let takes = parameter(&known, &arg.text)?;
+        let next = args
+            .get(at + 1)
+            .filter(|next| takes.valued && !next.parameter);
+        told.push((takes.name, arg.value.as_deref().or(next)));
+    }
+    Some(told)
+}
+
+/// The variables a cmdlet keeps something in by a parameter (`-OutVariable x`): what they held before shows no more,
+/// and one that names a drive (`c:notes.txt`) is a file it writes.
+pub(super) fn keeps(call: &Call) -> Vec<Arg> {
+    let Some((first, args)) = call.words.split_first() else {
+        return Vec::new();
+    };
+    let Some(cmdlet) = known(&first.text) else {
+        return Vec::new();
+    };
+    let known = parameters(cmdlet);
+    let named = |arg: &Arg| {
+        parameter(&known, &arg.text).is_some_and(|takes| takes.name.ends_with("variable"))
+    };
+    let names = args
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| arg.parameter && named(arg));
+    names
+        .filter_map(|(at, arg)| arg.value.as_deref().or(args.get(at + 1)).cloned())
+        .collect()
+}
+
+/// One that says something, whatever its words: but for those that ask another computer, or look for a file.
+fn says(cmdlet: &Cmdlet, first: &Arg, args: &[Arg]) -> Meaning {
+    let says = |words: Vec<Arg>, why: Option<&'static str>| Meaning {
+        words,
+        why,
         ..Meaning::default()
     };
-    let each = cmdlet.full(&first.text) == Some("foreach-object");
-    // `… | ForEach-Object Delete` calls that method on each.
-    let member = args
-        .iter()
-        .find(|arg| !arg.parameter && !arg.text.starts_with('{') && !arg.unknown);
-    if each && let Some(member) = member {
-        let name = member.text.to_lowercase();
-        if ["delete", "kill", "moveto", "invoke"].contains(&name.as_str()) {
-            meaning.why = Some(CALLS);
-            meaning.words = by_pipe(call.piped, &["rm", "-r"]);
+    let Some(told) = told(cmdlet, args) else {
+        return says(words(&["echo"]), Some(UNREADABLE));
+    };
+    let given = |names: &[&str]| told.iter().any(|(name, _)| names.contains(name));
+    if given(&["computername", "cimsession", "pssession"]) {
+        return says(words(&["ssh"]), None);
+    }
+    if given(&["resolve"]) {
+        return says([words(&["cat"]), vec![Arg::hidden()]].concat(), None);
+    }
+    // `Get-Command C:\x`: looked for there, not among the commands.
+    if let Some("get-command" | "get-module") = cmdlet.full(&first.text) {
+        let named = args.iter().filter_map(|arg| match &arg.value {
+            Some(value) => Some(&**value),
+            None => (!arg.parameter).then_some(arg),
+        });
+        let mut places = named
+            .filter(|arg| arg.unknown || arg.text.contains(['/', '\\', ':']))
+            .map(path)
+            .peekable();
+        if places.peek().is_some() {
+            return says(words(&["cat"]).into_iter().chain(places).collect(), None);
         }
     }
-    meaning
+    says(words(&["echo"]), None)
+}
+
+/// What `ForEach-Object Name` may name that only answers something; any other name may be a method that changes what it
+/// is called on (`Delete`, `CreateText`, `CopyTo`).
+const PROPERTIES: [&str; 44] = [
+    "name",
+    "fullname",
+    "basename",
+    "extension",
+    "length",
+    "directory",
+    "directoryname",
+    "parent",
+    "root",
+    "exists",
+    "mode",
+    "attributes",
+    "isreadonly",
+    "creationtime",
+    "creationtimeutc",
+    "lastaccesstime",
+    "lastaccesstimeutc",
+    "lastwritetime",
+    "lastwritetimeutc",
+    "versioninfo",
+    "linktype",
+    "target",
+    "path",
+    "pspath",
+    "psparentpath",
+    "pschildname",
+    "psiscontainer",
+    "filename",
+    "line",
+    "linenumber",
+    "matches",
+    "groups",
+    "captures",
+    "value",
+    "values",
+    "key",
+    "keys",
+    "count",
+    "id",
+    "processname",
+    "version",
+    "source",
+    "definition",
+    "displayname",
+];
+
+/// `ForEach-Object`: the blocks it runs stand among the commands already; a name in their place is a property's, or a
+/// method's it calls on each.
+fn each(cmdlet: &Cmdlet, args: &[Arg], call: &Call) -> Meaning {
+    let is_block = |arg: &Arg| arg.text.starts_with('{') && !arg.unknown;
+    let bound = bind(cmdlet, args);
+    let harmless = bound.as_ref().is_some_and(|bound| {
+        let mut member = bound.values("membername").iter();
+        let mut others = ["begin", "process", "end", "remainingscripts", "parallel"]
+            .iter()
+            .flat_map(|name| bound.values(name))
+            .filter(|arg| !is_block(arg));
+        let Some(member) = member.next().or_else(|| others.next()) else {
+            // Blocks alone: what is handed to them besides is none.
+            return bound.values("argumentlist").iter().all(is_block);
+        };
+        let name = member.text.to_lowercase();
+        !member.unknown
+            && others.next().is_none()
+            && (OF_TEXTS.contains(&name.as_str())
+                || PROPERTIES.contains(&name.as_str()) && bound.values("argumentlist").is_empty())
+    });
+    let beside = bound.as_ref().is_some_and(|bound| bound.has("asjob"));
+    if harmless {
+        return Meaning {
+            words: words(&["echo"]),
+            why: beside.then_some(JOB),
+            ..Meaning::default()
+        };
+    }
+    let mut takes = by_pipe(call.piped, &["rm", "-r"]);
+    if !call.piped {
+        let on = bound
+            .map(|bound| bound.files(&["inputobject"]))
+            .unwrap_or_default();
+        let hidden = on.is_empty().then(Arg::hidden);
+        takes.extend(on.into_iter().chain(hidden));
+    }
+    Meaning {
+        words: takes,
+        why: Some(CALLS),
+        ..Meaning::default()
+    }
 }
 
 /// One that hands on what it reads: `head`, as long as it hands on the files themselves.
-fn passes(args: &[Arg]) -> Meaning {
+fn passes(cmdlet: &Cmdlet, args: &[Arg]) -> Meaning {
     let expands = args.iter().position(|arg| {
         arg.parameter
             && arg.text.len() > 3
@@ -1149,6 +1644,7 @@ fn passes(args: &[Arg]) -> Meaning {
     let whole = property.is_none_or(|property| property.text.eq_ignore_ascii_case("fullname"));
     Meaning {
         words: words(if whole { &["head"] } else { &["cut"] }),
+        why: told(cmdlet, args).is_none().then_some(UNREADABLE),
         ..Meaning::default()
     }
 }
@@ -1201,9 +1697,9 @@ fn lists(bound: &Bound, files: Vec<Arg>, inside: bool) -> Vec<Arg> {
     if several {
         out.push(word(")"));
     }
-    if bound.has("file") {
+    if bound.surely("file") {
         out.extend(words(&["-type", "f"]));
-    } else if bound.has("directory") {
+    } else if bound.surely("directory") {
         out.extend(words(&["-type", "d"]));
     }
     out
@@ -1267,20 +1763,34 @@ fn makes(does: Does, bound: &Bound, files: Vec<Arg>) -> Vec<Arg> {
             }
         }
     }
-    let kind = bound.values("itemtype").first();
-    let kind = kind
-        .map(|kind| kind.text.to_lowercase())
-        .unwrap_or_default();
-    let mut out = match kind.as_str() {
+    // The beginning of a kind is enough, and a pattern counts: the first that fits. What fits none may be a link.
+    const KINDS: [&str; 6] = [
+        "directory",
+        "container",
+        "file",
+        "symboliclink",
+        "junction",
+        "hardlink",
+    ];
+    let kind = bound.values("itemtype").first().map(|kind| {
+        let text = kind.text.to_lowercase();
+        let fits = KINDS.iter().find(|known| known.starts_with(&text));
+        fits.filter(|_| !kind.unknown)
+            .copied()
+            .unwrap_or("symboliclink")
+    });
+    let mut out = match kind.unwrap_or("file") {
         _ if does == Does::MakesFolder => words(&["mkdir", "-p"]),
         "directory" | "container" => words(&["mkdir", "-p"]),
-        "symboliclink" | "junction" | "hardlink" => {
+        kind @ ("symboliclink" | "junction" | "hardlink") => {
             let mut out = words(if kind == "hardlink" {
                 &["ln", "-f"]
             } else {
                 &["ln", "-s", "-f"]
             });
-            out.extend(bound.files(&["value"]));
+            let to = bound.files(&["value"]);
+            let hidden = to.is_empty().then(Arg::hidden);
+            out.extend(to.into_iter().chain(hidden));
             out
         }
         _ if bound.has("force") => words(&["tee"]),
@@ -1294,58 +1804,61 @@ fn makes(does: Does, bound: &Bound, files: Vec<Arg>) -> Vec<Arg> {
 fn fetches(args: &[Arg]) -> Vec<Arg> {
     let mut out = words(&["curl"]);
     let into = args.iter().position(|arg| {
-        arg.parameter && arg.text.len() > 4 && "-outfile".starts_with(&arg.text.to_lowercase())
+        arg.parameter && arg.text.len() > 1 && "-outfile".starts_with(&arg.text.to_lowercase())
     });
     if let Some(at) = into {
         let file = args[at].value.as_deref().or(args.get(at + 1));
         out.push(word("-o"));
-        out.push(file.map_or_else(Arg::hidden, slashed));
+        out.push(file.map_or_else(Arg::hidden, path));
     }
     out
 }
 
 /// A block it runs stands among the commands already; what it runs elsewhere does not.
-fn runs_block(first: &Arg, args: &[Arg]) -> Meaning {
-    let name = plain_name(&first.text);
-    let begins = |names: &[&str]| {
-        args.iter().any(|arg| {
-            arg.parameter
-                && arg.text.len() > 2
-                && names
-                    .iter()
-                    .any(|name| name.starts_with(&arg.text.to_lowercase()))
-        })
+fn runs_block(cmdlet: &Cmdlet, first: &Arg, args: &[Arg]) -> Meaning {
+    const HERE: [&str; 5] = [
+        "scriptblock",
+        "argumentlist",
+        "inputobject",
+        "nonewscope",
+        "expression",
+    ];
+    let name = cmdlet.full(&first.text).unwrap_or_default();
+    let bound = bind(cmdlet, args);
+    let block = |arg: &Arg| arg.text.starts_with('{') && !arg.unknown;
+    let shows = bound.as_ref().is_some_and(|bound| {
+        let blocks = ["scriptblock", "expression", "initializationscript"];
+        let mut blocks = blocks.iter().flat_map(|name| bound.values(name)).peekable();
+        blocks.peek().is_some() && blocks.all(block)
+    });
+    let of_another = |bound: &Bound| {
+        let own = parameters(cmdlet);
+        let own = |name: &str| own.iter().any(|of| of.name == name && of.by == By::Itself);
+        let given = bound.given.iter().map(|(name, _)| name);
+        let mut named = given.chain(&bound.on);
+        named.any(|name| own(name) && !HERE.contains(name))
     };
-    let elsewhere = begins(&[
-        "-computername",
-        "-hostname",
-        "-session",
-        "-vmname",
-        "-containerid",
-    ]) || args
-        .iter()
-        .any(|arg| arg.parameter && arg.text.eq_ignore_ascii_case("-cn"));
-    let by_file = begins(&["-filepath"]);
-    let shows = args.iter().any(|arg| arg.text.starts_with('{'));
+    // Any way to name another computer: by a parameter, or by a word before the block.
+    let elsewhere = name == "invoke-command" && bound.as_ref().is_none_or(of_another);
+    let hides = elsewhere || !shows;
     Meaning {
         words: words(if elsewhere { &["ssh"] } else { &["echo"] }),
-        why: if name.contains("job") {
+        why: if name.ends_with("job") {
             Some(JOB)
-        } else if elsewhere || by_file || !shows {
-            Some(RUNS_TEXT)
         } else {
-            None
+            hides.then_some(RUNS_TEXT)
         },
-        suspect: (elsewhere || by_file || !shows).then(|| Some(texts(args))),
+        suspect: hides.then(|| Some(texts(args))),
         words_matter: true,
         ..Meaning::default()
     }
 }
 
 /// `Start-Process`: the program it starts, with its words — as another user where it asks for more rights.
-fn starts(bound: &mut Bound) -> Meaning {
-    let Some(program) = bound.values("filepath").first().cloned() else {
+fn starts(bound: &Bound, args: &[Arg], sure: bool) -> Meaning {
+    let Some(program) = bound.values("filepath").first().filter(|_| sure).cloned() else {
         return Meaning {
+            words: args.to_vec(),
             why: Some(STARTS),
             suspect: Some(None),
             ..Meaning::default()
@@ -1370,9 +1883,12 @@ fn starts(bound: &mut Bound) -> Meaning {
         .values("verb")
         .iter()
         .any(|verb| verb.unknown || verb.text.to_lowercase().starts_with("runas"));
-    if raised {
+    if raised || !bound.values("credential").is_empty() {
         meaning.words.insert(0, word("sudo"));
     }
+    let into = ["redirectstandardoutput", "redirectstandarderror"];
+    let into = into.iter().flat_map(|name| bound.values(name));
+    meaning.over = into.map(|file| (path(file), false)).collect();
     meaning
 }
 
@@ -1466,6 +1982,18 @@ fn of_program(first: &Arg, args: &[Arg]) -> Meaning {
                 None => meaning.suspect = Some(Some(String::new())),
             }
         }
+        // It hands the command to `cmd`, for each file it finds; `@path` is that file.
+        "forfiles" => {
+            meaning.why = Some(RUNS_TEXT);
+            let at = args.iter().position(|arg| option(arg, "c", 1));
+            match at.and_then(|at| args.get(at + 1)) {
+                Some(text) if !text.unknown => {
+                    meaning.nested = Some((Language::Cmd, text.text.replace('@', "%@%")));
+                }
+                Some(_) => meaning.suspect = Some(None),
+                None => {}
+            }
+        }
         _ => {}
     }
     meaning.words = match of_windows(&name, &out[1..]) {
@@ -1529,7 +2057,8 @@ fn of_windows(name: &str, args: &[Arg]) -> Option<Vec<Arg>> {
                 .collect(),
         ),
         "find" | "more" | "where" | "comp" | "fc" | "tree" | "hostname" if of_git => None,
-        "findstr" | "find" => {
+        "findstr" => Some(findstr(args)),
+        "find" => {
             let mut out = words(&["grep"]);
             out.extend(named().skip(1));
             Some(out)
@@ -1557,22 +2086,72 @@ fn of_windows(name: &str, args: &[Arg]) -> Option<Vec<Arg>> {
     }
 }
 
-/// `args` with nothing said of the first that is no option: what a search looks for.
+/// `findstr` as a `grep`: the first word is what it looks for, unless an option says it (`/c:text`, `/g:file`). Its
+/// options stand behind a `/` or a `-`, several behind one, the last of them with its value.
+fn findstr(args: &[Arg]) -> Vec<Arg> {
+    let mut out = words(&["grep"]);
+    let mut told = false;
+    let mut files = Vec::new();
+    for arg in args {
+        let Some(options) = arg.text.strip_prefix(['/', '-']) else {
+            files.push(slashed(arg));
+            continue;
+        };
+        let Some((letters, value)) = options.split_once(':') else {
+            continue;
+        };
+        match letters.to_lowercase().chars().next_back() {
+            Some('c') => told = true,
+            // The words from a file, the names of the files to read, the folders to read in.
+            Some(letter @ ('g' | 'f' | 'd')) => {
+                told |= letter == 'g';
+                let places = value.split(';').map(|place| Arg {
+                    text: place.replace('\\', "/"),
+                    ..arg.clone()
+                });
+                out.extend(places);
+            }
+            _ => {}
+        }
+    }
+    out.extend(files.into_iter().skip(usize::from(!told)));
+    out
+}
+
+/// `args` with nothing said of the first that is no option where it reads like a path (`\bname\b`, `TODO:`) and is
+/// what a search looks for. One that names a disk or another computer stays, and so does every word where an option
+/// says what to look for, or that nothing is.
 fn behind_pattern(args: &[Arg]) -> Vec<Arg> {
-    let pattern = args.iter().position(|arg| !arg.text.starts_with('-'));
+    const TELLS: [&str; 7] = [
+        "--regexp",
+        "--file",
+        "--type-list",
+        "--ignore-file",
+        "--exclude-from",
+        "--include-from",
+        "--pre",
+    ];
+    let tells = args.iter().any(|arg| {
+        let of_letters = arg.text.starts_with('-') && !arg.text.starts_with("--");
+        TELLS.iter().any(|option| arg.text.starts_with(option))
+            || of_letters && arg.text.contains(['e', 'f'])
+    });
     let mut out = args.to_vec();
-    if let Some(at) = pattern {
-        let looks_like_a_path = out[at].text.starts_with('\\') || names_a_drive(&out[at].text);
-        if looks_like_a_path && !out[at].expands {
+    let pattern = args.iter().position(|arg| !arg.text.starts_with('-'));
+    if let Some(at) = pattern.filter(|_| !tells) {
+        let text = &out[at].text;
+        let of_a_disk = text.chars().nth(1) == Some(':');
+        let reads_like_a_path = text.starts_with('\\') || text.contains(':');
+        if reads_like_a_path && !of_a_disk && !text.starts_with("\\\\") && !out[at].expands {
             out[at] = word(".");
         }
     }
     out
 }
 
-/// The commands of a text for `cmd`, joined by `&`, `&&`, `|` and `||`.
-pub(super) fn of_cmd(text: &str) -> Vec<Call> {
-    let mut calls = Vec::new();
+/// What a text for `cmd` runs, its commands joined by `&`, `&&`, `|` and `||`.
+pub(crate) fn of_cmd(text: &str) -> Script {
+    let mut script = Script::default();
     let mut call = Call::default();
     let mut word_at_hand = Arg::default();
     let (mut started, mut quoted, mut over) = (false, false, None::<bool>);
@@ -1592,8 +2171,11 @@ pub(super) fn of_cmd(text: &str) -> Vec<Call> {
     let mut end = |call: &mut Call| {
         let mut done = std::mem::take(call);
         if !done.words.is_empty() || !done.over.is_empty() {
-            done.means = means_in_cmd(&done.words);
-            calls.push(done);
+            let meant = means_in_cmd(&done.words);
+            done.means = meant.words;
+            script.suspects.extend(meant.suspect);
+            script.nested.extend(meant.nested);
+            script.calls.push(done);
         }
     };
     while let Some(c) = chars.next() {
@@ -1601,6 +2183,10 @@ pub(super) fn of_cmd(text: &str) -> Vec<Call> {
             '"' => {
                 quoted = !quoted;
                 started = true;
+                // `"%x%"==""`: compared with nothing, which is a word all the same.
+                if !quoted && word_at_hand.text.ends_with("==") {
+                    word_at_hand.text.push('"');
+                }
             }
             '%' => {
                 started = true;
@@ -1641,15 +2227,53 @@ pub(super) fn of_cmd(text: &str) -> Vec<Call> {
     }
     end_word(&mut word_at_hand, &mut started, &mut over, &mut call);
     end(&mut call);
-    calls
+    script
+}
+
+/// The words behind the condition of an `if`; `None` where it does not show where that ends.
+fn behind_condition(args: &[Arg]) -> Option<&[Arg]> {
+    let is = |at: usize, words: &[&str]| {
+        args.get(at)
+            .is_some_and(|arg| words.contains(&arg.text.to_lowercase().as_str()))
+    };
+    let at = (0..args.len()).find(|at| !is(*at, &["/i", "not"]))?;
+    let next = args.get(at + 1);
+    let ends = if is(at, &["exist", "defined", "errorlevel", "cmdextversion"]) {
+        at + 2
+    } else if let Some((_, with)) = args[at].text.split_once("==") {
+        at + 1 + usize::from(with.is_empty())
+    } else if let Some(with) = next.and_then(|next| next.text.strip_prefix("==")) {
+        at + 2 + usize::from(with.is_empty())
+    } else if is(at + 1, &["equ", "neq", "lss", "leq", "gtr", "geq"]) {
+        at + 3
+    } else {
+        return None;
+    };
+    Some(args.get(ends..).unwrap_or_default())
 }
 
 /// One command of `cmd`'s in the words of a POSIX system.
-fn means_in_cmd(all: &[Arg]) -> Vec<Arg> {
-    let Some((first, args)) = all.split_first() else {
-        return Vec::new();
+fn means_in_cmd(all: &[Arg]) -> Meaning {
+    let means = |words: Vec<Arg>| Meaning {
+        words,
+        ..Meaning::default()
     };
-    let name = program_name(first.text.trim_start_matches('@'));
+    let hides = |suspect: Option<String>| Meaning {
+        suspect: Some(suspect),
+        ..means(words(&["echo"]))
+    };
+    let Some((first, args)) = all.split_first() else {
+        return Meaning::default();
+    };
+    if first.unknown {
+        return hides(None);
+    }
+    // `@git push` is not said before it is run, `'git push'` in a `for /f` a command whose lines are read.
+    let first = Arg {
+        text: first.text.trim_start_matches(['@', '\'', '`']).to_owned(),
+        ..first.clone()
+    };
+    let name = program_name(&first.text);
     // Its options may be glued to each other and to the name (`rd/s/q`).
     let (name, glued) = name
         .split_once('/')
@@ -1669,7 +2293,7 @@ fn means_in_cmd(all: &[Arg]) -> Vec<Arg> {
     let with = |program: &[&str]| {
         let mut out = words(program);
         out.extend(files());
-        out
+        means(out)
     };
     match name {
         "del" | "erase" | "rd" | "rmdir" => with(if option("s") { &["rm", "-r"] } else { &["rm"] }),
@@ -1679,20 +2303,45 @@ fn means_in_cmd(all: &[Arg]) -> Vec<Arg> {
         "dir" => with(&["ls"]),
         "cd" | "chdir" | "pushd" => with(&["cd"]),
         "md" | "mkdir" => with(&["mkdir", "-p"]),
-        "echo" | "rem" | "set" | "ver" | "cls" | "exit" => words(&["echo"]),
+        "mklink" => {
+            let mut out = words(&["ln", "-s", "-f"]);
+            out.extend(files().skip(1));
+            out.extend(files().take(1));
+            means(out)
+        }
+        "echo" | "rem" | "set" | "ver" | "cls" | "exit" => means(words(&["echo"])),
         // The program behind them.
-        "call" | "start" | "for" | "if" if !args.is_empty() => {
+        "do" | "else" | "call" => means_in_cmd(args),
+        "if" => match behind_condition(args) {
+            Some(behind) => means_in_cmd(behind),
+            None => hides(None),
+        },
+        "for" => {
             let at = args
                 .iter()
-                .position(|arg| arg.text.eq_ignore_ascii_case("do"))
-                .map_or(0, |at| at + 1);
-            let behind: Vec<Arg> = args[at..]
-                .iter()
-                .skip_while(|arg| arg.text.starts_with('/'))
-                .cloned()
-                .collect();
-            means_in_cmd(&behind)
+                .position(|arg| arg.text.eq_ignore_ascii_case("do"));
+            at.map_or_else(
+                || means(words(&["echo"])),
+                |at| means_in_cmd(&args[at + 1..]),
+            )
         }
-        _ => of_program(first, args).words,
+        "start" => {
+            // A window's title may stand before the program, a folder behind `/d`: which it is does not always show.
+            let mut behind = args;
+            while let Some((word, rest)) = behind.split_first() {
+                let title = word.text.is_empty() || word.text.contains(char::is_whitespace);
+                if !title && !word.text.starts_with('/') {
+                    break;
+                }
+                let of_folder = word.text.eq_ignore_ascii_case("/d");
+                behind = rest.get(usize::from(of_folder)..).unwrap_or_default();
+            }
+            let meant = means_in_cmd(behind);
+            Meaning {
+                suspect: Some(meant.suspect.flatten().or(Some(texts(args)))),
+                ..meant
+            }
+        }
+        _ => of_program(&first, args),
     }
 }

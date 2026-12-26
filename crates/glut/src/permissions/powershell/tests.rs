@@ -304,6 +304,207 @@ fn what_only_reads_runs_like_a_read() {
     }
 }
 
+/// What the security audit of 2026-12-26 found taken for a reader: each of them writes, starts or reaches something.
+#[test]
+fn what_only_looks_like_a_read_is_none() {
+    for text in [
+        // A method called on each, whatever its name and however the parameter is written.
+        "gi data\\results.csv | % CreateText",
+        "gi a | % -MemberName OpenWrite",
+        "gi a | ForEach-Object -MemberName:Delete",
+        "gi a | % CopyTo b $true",
+        "gi a | % Del*",
+        "gi a | % $m",
+        "Get-Service x | % Stop",
+        "gi a | % Name b",
+        "ForEach-Object Delete -InputObject (gi a)",
+        "(gi a).ForEach('Delete')",
+        "(gi a).Delete.Invoke()",
+        // A type at work.
+        "Write-Output ([IO.StreamWriter]'data\\results.csv')",
+        "Write-Output ('a' -as [IO.StreamWriter])",
+        "echo ([System.IO.StreamWriter] 'a')",
+        "[wmiclass]'win32_process'",
+        // Not surely only told.
+        "Remove-Item a -WhatIf:0x0",
+        "Remove-Item a -WhatIf:0.0",
+        "Remove-Item a -WhatIf:(1 -eq 0)",
+        "Remove-Item a -WhatIf:$x",
+        // A folder with a script of the name.
+        "Microsoft.PowerShell.zz\\Get-Content a",
+        "Microsoft.PowerShell.Utility\\Get-Content a",
+        "& Microsoft.PowerShell.Utility\\..\\evil\\Get-Content a",
+        // Another computer.
+        "Invoke-Command server { ls }",
+        "Invoke-Command -ConnectionUri http://x { ls }",
+        "icm { ls } -cu http://x",
+        "icm { ls } -co:server",
+        "Get-Process -ComputerName server",
+        "gps -comp server",
+        "Get-Service -cn server",
+        "Get-Module -CimSession x",
+        "Get-Module -PSSession x",
+        "[IO.Path]::Exists('\\\\server\\share')",
+        "[IO.Path]::GetFullPath('\\\\server\\share\\a~1')",
+        // A file of its own, and the shell's.
+        "Start-Transcript",
+        "Start-Transcript -OutputDirectory data",
+        "Get-Content a -OutVariable c:data\\results.csv",
+        "echo a -ov x",
+        "Set-Item Env:PATH evil",
+        "New-Item -Force Env:PATH -Value evil",
+        "Set-Content Env:PSModulePath evil",
+        "Set-Item Variable:x y",
+        "Set-Item Environment::PATH evil",
+        "New-Item l -ItemType j -Value ..",
+        "New-Item l -Type sym -Value ..",
+        "echo a -Bogus",
+        "foo –-% a",
+    ] {
+        assert!(!reads(text), "{text}: {:?}", analyze(text));
+    }
+    for text in [
+        "gci | % FullName",
+        "gci | % { $_.Name } { 1 } { 2 }",
+        "gc a | % Trim",
+        "gc a | % Split ','",
+        "gci | % -MemberName Length",
+        "[int]'5'",
+        "echo ([string[]]('a', 'b'))",
+        "gci | ? { $_ -is [IO.FileInfo] }",
+        "echo ('5' -as [int])",
+        "Remove-Item a -WhatIf",
+        "Remove-Item a -WhatIf:$true",
+        "Get-Process -Name glut",
+        "ps | sort CPU -Descending | select -First 5",
+        "gci | ft -a",
+        "Get-Command git",
+        "Split-Path src\\a.rs -Leaf",
+        "Join-Path src a.rs",
+        "[IO.Path]::GetFileName('src\\a.rs')",
+        "[IO.Path]::GetFullPath('src\\a.rs')",
+        "gc a -Encoding utf8",
+        "gci | Where-Object Length -gt 5",
+        "Measure-Object -Line -InputObject 'a'",
+        "Get-Date -UFormat %Y",
+        "rg --files src",
+        "rg TODO: src",
+        "rg std::fs src",
+        "findstr /s /i foo a.txt",
+    ] {
+        assert!(reads(text), "{text}: {:?}", analyze(text));
+    }
+}
+
+/// And what such a command does is told, where `auto` asks for it.
+#[test]
+fn what_hides_behind_another_name_is_told() {
+    for (text, meant) in [
+        ("gi a | % CreateText", "find a -maxdepth 0; xargs rm -r"),
+        ("ForEach-Object Delete -InputObject a", "rm -r a"),
+        ("Invoke-Command server { rm a }", "rm a; ssh"),
+        ("Invoke-Command { rm a } -ArgumentList b", "rm a; echo"),
+        ("Get-Process -cn server", "ssh"),
+        // Read as files, so that the folder's fence is asked.
+        ("Get-Command \\\\server\\share\\x", "cat //server/share/x"),
+        ("gmo -ListAvailable C:\\x", "cat C:/x"),
+        ("Split-Path -Resolve \\\\server\\x", "cat $"),
+        ("Join-Path \\\\server\\share x -Resolve", "cat $"),
+        (
+            "Start-Transcript -OutputDirectory logs",
+            "tee logs/PowerShell_transcript.txt",
+        ),
+        ("New-Item l -ItemType j -Value t", "ln -s -f t l"),
+        ("New-Item l -ItemType h -Value t", "ln -f t l"),
+        ("New-Item l -ItemType *link -Value t", "ln -s -f t l"),
+        ("New-Item d -ItemType d", "mkdir -p d"),
+        ("New-Item a -ItemType f", "touch a"),
+        ("Remove-Item -Recurse FileSystem::other", "rm -r other"),
+        ("Remove-Item -Recurse Temp:\\", "rm -r $Temp:/"),
+        ("Start-Process git push -Credential $c", "sudo git push"),
+        ("sc pause x", "sc pause x"),
+        ("sc \\\\server stop x", "sc \\\\server stop x"),
+        ("sc pauses.txt x", "tee pauses.txt"),
+        ("iwr https://x.y/z -o z.bin", "curl -o z.bin"),
+        ("Out-File a.txt -Append:$false", "tee a.txt"),
+        ("Out-File a.txt -Append:0x0", "tee a.txt"),
+        ("[IO.Directory]::CreateDirectory('a')", "mkdir -p a"),
+        ("[IO.File]::Replace('a', 'b', 'c')", "mv a b"),
+        ("[IO.Path]::Exists('a')", "cat a"),
+        // Where an option says what to look for, every word is a place to look in.
+        ("rg --files \\Users\\me", "rg --files \\Users\\me"),
+        ("rg --regexp=. \\Users\\me", "rg --regexp=. \\Users\\me"),
+        ("rg -e . \\Users\\me", "rg -e . \\Users\\me"),
+        ("rg C:\\Users\\me", "rg C:\\Users\\me"),
+        ("rg \\\\server\\share", "rg \\\\server\\share"),
+        (
+            "git grep --no-index --regexp=. \\x",
+            "git grep --no-index --regexp=. \\x",
+        ),
+        (
+            "findstr /c:password C:\\me\\secret.txt",
+            "grep C:/me/secret.txt",
+        ),
+        ("findstr /sic:password a.txt", "grep a.txt"),
+        ("findstr -g:C:\\words a.txt", "grep C:/words a.txt"),
+        ("findstr /f:list foo", "grep list"),
+    ] {
+        assert_eq!(means(text).join("; "), meant, "{text}");
+    }
+}
+
+/// What `cmd` runs, behind its conditions and loops too.
+#[test]
+fn a_text_for_cmd_is_read_command_by_command() {
+    let told = |text: &str| {
+        let script = of_cmd(text);
+        let calls = script.calls.iter().map(|call| {
+            let words: Vec<_> = call.means.iter().map(|word| word.text.as_str()).collect();
+            words.join(" ")
+        });
+        (calls.collect::<Vec<_>>().join("; "), script.suspects.len())
+    };
+    for (text, meant) in [
+        ("if exist src git push", "git push"),
+        ("if not exist src sudo npm publish", "sudo npm publish"),
+        ("if /i not \"%x%\"==\"\" rd /s /q data", "rm -r data"),
+        ("if a == b del c", "rm c"),
+        ("if a==b del c", "rm c"),
+        ("if %x% geq 3 del c", "rm c"),
+        ("if errorlevel 1 (del a) else git push", "; rm a; git push"),
+        ("if exist a (del a) else (del b)", "; rm a; ; rm b"),
+        ("if defined x if exist y del c", "rm c"),
+        ("for %i in (a b) do git push", "echo; a b; git push"),
+        (
+            "for /f %i in ('git push') do echo %i",
+            "echo; git push'; echo",
+        ),
+        ("@git push", "git push"),
+        ("call git push & @echo off", "git push; echo"),
+        ("mklink /d l t", "ln -s -f t l"),
+    ] {
+        assert_eq!(told(text), (meant.into(), 0), "{text}");
+    }
+    // What it runs does not show, or only in part.
+    for text in [
+        "if what is this git push",
+        "%x% push",
+        "start \"\" git push",
+        "start /d x git push",
+    ] {
+        assert_eq!(told(text).1, 1, "{text}");
+    }
+    let nested = |text: &str| of_cmd(text).nested;
+    assert_eq!(
+        nested("powershell -Command \"git push\""),
+        [(Language::PowerShell, "git push".into())]
+    );
+    assert_eq!(
+        read("forfiles /m *.log /c \"cmd /c del @path\"").nested,
+        [(Language::Cmd, "cmd /c del %@%path".into())]
+    );
+}
+
 #[test]
 fn a_rule_holds_for_every_name_of_a_command() {
     let denied = |text: &str, rule: &str| {
@@ -366,6 +567,13 @@ fn what_changes_the_system_is_heavy() {
         "Register-ScheduledTask x",
         "Stop-Service x",
         "sc.exe create x",
+        "sc.exe pause x",
+        "sc.exe \\\\server stop x",
+        "spsv x",
+        "sasv x",
+        "icim -ClassName Win32_Process -MethodName Create",
+        "forfiles /c \"cmd /c git push\"",
+        "cmd /c \"if exist src git push\"",
         "net user x /add",
         "Stop-Computer",
         "Set-ExecutionPolicy Bypass",
@@ -427,7 +635,7 @@ fn no_text_makes_the_reader_stand_still_or_fall() {
             text.push_str(pieces[(at >> 8) % pieces.len()]);
         }
         analyze(&text);
-        commands_of_cmd(&text);
+        of_cmd(&text);
     }
 }
 

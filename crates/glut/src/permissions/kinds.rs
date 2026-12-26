@@ -206,7 +206,9 @@ pub fn judgeable(analysis: &Analysis) -> bool {
         "a compound command (if, for, while, …)",
         "a variable or other expansion",
     ];
-    if !analysis.opaque.iter().all(|why| WEIGHABLE.contains(why))
+    // The words weighed here are a POSIX shell's.
+    if powershell::is_the_shell()
+        || !analysis.opaque.iter().all(|why| WEIGHABLE.contains(why))
         || !analysis.writes.is_empty()
         || !analysis.reads.is_empty()
         || !analysis.nested.is_empty()
