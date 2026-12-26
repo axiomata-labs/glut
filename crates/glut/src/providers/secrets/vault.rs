@@ -79,8 +79,34 @@ fn unless_missing() -> io::Result<()> {
     }
 }
 
-/// The secret of the entry `target`, if it is `account`'s: the system tells no names apart by their letters' case, and
-/// a server's address (`…/a`, `…/A`) does.
+/// `account` as an entry's name: a capital has a `^` before it, since the system tells no two names apart by their
+/// letters' case, and a server's address (`…/a`, `…/A`) does.
+fn marked(account: &str) -> String {
+    let mut name = String::with_capacity(account.len());
+    for c in account.chars() {
+        if c == '^' || c.is_uppercase() {
+            name.push('^');
+        }
+        name.push(c);
+    }
+    name
+}
+
+/// The account whose name is `marked`.
+fn unmarked(name: &str) -> String {
+    let mut account = String::with_capacity(name.len());
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        account.push(if c == '^' {
+            chars.next().unwrap_or(c)
+        } else {
+            c
+        });
+    }
+    account
+}
+
+/// The secret of the entry `target`, if it is `account`'s.
 fn read(target: &str, account: &str) -> io::Result<Option<String>> {
     let target = wide(OsStr::new(target));
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
@@ -174,12 +200,12 @@ impl Vault {
 
     /// The account's own entry.
     fn target(&self, account: &str) -> String {
-        format!("{}:{account}", self.service)
+        format!("{}:{}", self.service, marked(account))
     }
 
     /// How the entries begin that hold parts of the account's secret.
     fn parts_of(&self, account: &str) -> String {
-        format!("{}-part:{account}#", self.service)
+        format!("{}-part:{}#", self.service, marked(account))
     }
 
     fn part(&self, account: &str, mark: &str, at: usize) -> String {
@@ -268,7 +294,8 @@ impl SecretStore for Vault {
     }
 
     fn accounts(&self) -> Result<Vec<String>, HarnessError> {
-        let mut accounts = names(&self.target("")).map_err(Self::fail)?;
+        let names = names(&self.target("")).map_err(Self::fail)?;
+        let mut accounts: Vec<String> = names.iter().map(|name| unmarked(name)).collect();
         accounts.sort();
         Ok(accounts)
     }
@@ -323,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_differs_by_its_letters_case_finds_no_secret() {
+    fn two_names_that_differ_by_their_letters_case_keep_a_secret_each() {
         let own = Own::new("case");
         let store = &own.0;
         let (one, other) = ("mcp-oauth:a@https://host/a", "mcp-oauth:a@https://host/A");
@@ -331,15 +358,17 @@ mod tests {
         assert_eq!(store.get(other).unwrap(), None);
         store.delete(other).unwrap();
         assert_eq!(store.get(one).unwrap().as_deref(), Some("of one"));
-        // One Windows keeps one entry for both, where the later one stands and the other is asked for anew; another
-        // (Server 2025) keeps two.
-        store.set(other, "of the other").unwrap();
-        let kept = store.get(one).unwrap();
-        assert!(
-            kept.is_none() || kept.as_deref() == Some("of one"),
-            "{kept:?}"
-        );
-        assert_eq!(store.get(other).unwrap().as_deref(), Some("of the other"));
+        let long = "x".repeat(MOST + 1);
+        for secret in ["of the other", &long, "again"] {
+            store.set(other, secret).unwrap();
+            assert_eq!(store.get(one).unwrap().as_deref(), Some("of one"));
+            assert_eq!(store.get(other).unwrap().as_deref(), Some(secret));
+        }
+        assert_eq!(store.accounts().unwrap(), [other, one]);
+        for account in ["", "a", "A^", "^a", "^^Ä", other] {
+            assert_eq!(unmarked(&marked(account)), account);
+        }
+        assert_ne!(marked("^a").to_lowercase(), marked("A").to_lowercase());
     }
 
     #[test]

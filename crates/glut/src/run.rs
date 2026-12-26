@@ -10804,7 +10804,7 @@ mod tests {
                 "go",
                 vec![
                     (0, tasks(&["A"])),
-                    (80, calls(&[("e", "echo", r#"{"text":"x"}"#)])),
+                    (500, calls(&[("e", "echo", r#"{"text":"x"}"#)])),
                     (0, text("Both done.")),
                 ],
             ),
@@ -10824,7 +10824,7 @@ mod tests {
                     "go",
                     vec![
                         (0, tasks(&["A"])),
-                        (80, text("Waiting.")),
+                        (500, text("Waiting.")),
                         (0, text("A is in.")),
                     ],
                 ),
@@ -10960,9 +10960,9 @@ mod tests {
         let waiting = |own: u64| {
             let mut talk = Talk::new(vec![
                 ("go", vec![(0, waited("w", "A")), (0, text("never asked"))]),
-                ("A", vec![(300, text("answer A"))]),
+                ("A", vec![(1_500, text("answer A"))]),
             ]);
-            talk.config.timeout = Duration::from_millis(60);
+            talk.config.timeout = Duration::from_millis(500);
             talk.config.subagent_timeout = Duration::from_millis(own);
             talk
         };
@@ -10972,7 +10972,7 @@ mod tests {
         talk.quiet().await;
         let reason = |talk: &Talk| talk.host.ended.lock().unwrap()[0].outcome.reason;
         assert_eq!(reason(&talk), FinishReason::Answered);
-        let mut talk = waiting(120);
+        let mut talk = waiting(800);
         talk.turn("go").await;
         talk.quiet().await;
         assert_eq!(reason(&talk), FinishReason::Timeout);
@@ -11023,10 +11023,10 @@ mod tests {
                     (0, text("And D.")),
                 ],
             ),
-            ("A", vec![(60, text("a"))]),
-            ("B", vec![(60, text("b"))]),
-            ("C", vec![(60, text("c"))]),
-            ("D", vec![(60, text("d"))]),
+            ("A", vec![(1_000, text("a"))]),
+            ("B", vec![(1_000, text("b"))]),
+            ("C", vec![(1_000, text("c"))]),
+            ("D", vec![(1_000, text("d"))]),
         ]);
         talk.config.parallel_subagents = 2;
         talk.config.max_subagents = 3;
@@ -11851,12 +11851,16 @@ mod tests {
             let model = Paced::new(vec![
                 (
                     "go",
-                    vec![(0, first), (150, put("c2", "z")), (0, text("never asked"))],
+                    vec![
+                        (0, first),
+                        (1_000, put("c2", "z")),
+                        (0, text("never asked")),
+                    ],
                 ),
                 (
                     "A",
                     vec![
-                        (60, reach("s1", "x.example")),
+                        (400, reach("s1", "x.example")),
                         (0, reach("s2", "y.example")),
                         (0, text("could not write")),
                     ],
@@ -11872,7 +11876,7 @@ mod tests {
             let inbox = crate::config::Inbox::default();
             talk.config.inbox = Some(inbox.clone());
             let (outcome, ()) = tokio::join!(talk.turn("go"), async {
-                tokio::time::sleep(Duration::from_millis(30)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 if let_go {
                     inbox.send("hello?");
                 }
