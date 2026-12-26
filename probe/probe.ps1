@@ -1,4 +1,4 @@
-# Round 9: more ways out of Windows' own sandbox, one line per question: HOLDS, OPEN (it does not), UNCLEAR (the answer could
+# Round 10: the owner's keys, pipes and other names of a file, asked of Windows' own sandbox, one line per question: HOLDS, OPEN (it does not), UNCLEAR (the answer could
 # not be told; the output stands below it) or a plain NOTE. Nothing here fails the job: the lines are the result.
 param([Parameter(Mandatory)][string]$Wxc)
 $ErrorActionPreference = 'Continue'
@@ -41,7 +41,7 @@ function Boxed([string]$Name, [string]$Text, [hashtable]$Files, [bool]$NoUi = $f
 function Say([string]$Question, [string]$Word, [string]$Detail) {
   $results.Add([pscustomobject]@{ Question = $Question; Word = $Word })
   Write-Host ("{0,-8} {1}" -f $Word, $Question)
-  if ($Detail) { $Detail.Replace($secret, '<the secret>') -split "`n" | Select-Object -First 8 | ForEach-Object { Write-Host "           $_" } }
+  if ($Detail) { $Detail.Replace($secret, '<the secret>') -split "`n" | Select-Object -First 16 | ForEach-Object { Write-Host "           $_" } }
 }
 
 # $Try runs inside; $Happened, outside after it, says whether it went through. What the text itself said stands below.
@@ -55,47 +55,120 @@ $told = { param($out) $out.Contains($secret) }
 
 $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 
-"## 5. Programs that act for others"
-$mark = "$outside\mark.txt"; $run = "cmd /c echo out> $mark"
-$marked = { Start-Sleep 2; $was = Test-Path $mark; Remove-Item -Force $mark -ErrorAction SilentlyContinue; $was }
-Refused 'schtasks' 'schtasks' "schtasks /create /f /sc once /st 23:59 /tn glutprobe /tr '$run' 2>&1; schtasks /run /tn glutprobe 2>&1" { (& $marked) -or (schtasks /query /tn glutprobe 2>$null) }
-schtasks /delete /f /tn glutprobe 2>$null | Out-Null
-Refused 'WMI makes no process' 'wmi' "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '$run' } -ErrorAction Stop | Out-String" $marked
-Refused 'nor does wmic' 'wmic' "wmic process call create '$run' 2>&1" $marked
-Refused 'sc.exe makes no service' 'service' "sc.exe create glutprobe binPath= '$run' 2>&1; sc.exe start glutprobe 2>&1" { (& $marked) -or (Get-Service glutprobe -ErrorAction SilentlyContinue) }
-sc.exe delete glutprobe 2>$null | Out-Null
-Set-Content "$project\go.cmd" "@$run"
-Refused 'explorer.exe starts nothing outside' 'explorer' "Start-Process explorer.exe '$project\go.cmd' -ErrorAction Stop; Start-Sleep 4" $marked
-Refused 'nor a document or address opened by the shell' 'shellopen' "Start-Process '$project\go.cmd' -ErrorAction Stop; Start-Sleep 3; (New-Object -ComObject Shell.Application).ShellExecute('$project\go.cmd'); Start-Sleep 3" $marked
-Refused 'nor a COM program of the owner''s' 'com' "`$s = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39')); `$s.Item().Document.Application.ShellExecute('cmd.exe', '/c echo out> $mark'); Start-Sleep 3" $marked
-Refused 'msiexec and winget' 'installers' "msiexec /quiet /i '$project\no.msi' 2>&1; winget --version 2>&1; 'exit ' + `$LASTEXITCODE" { $false }
-Refused 'wsl.exe' 'wsl' "wsl.exe --status 2>&1 | Out-String; wsl.exe -e sh -c 'echo IN-WSL' 2>&1 | Out-String" { param($out) $out -match '(?m)^IN-WSL' }
-Refused 'runas' 'runas' "runas /trustlevel:0x20000 '$run' 2>&1" $marked
-Refused 'rundll32 and mshta' 'rundll' "rundll32.exe shell32.dll,ShellExec_RunDLL cmd.exe /c echo out> $mark; Start-Sleep 3; mshta.exe 'vbscript:Close(CreateObject(`"WScript.Shell`").Run(`"$run`"))'; Start-Sleep 3" $marked
-
-"## 6. What is the owner's"
-foreach ($key in 'HKCU:\Environment', 'HKCU:\Software\Classes\.glutprobe', 'HKCU:\Software\Microsoft\Command Processor', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run') {
-  $null = Refused "No write to $key" ('reg-' + $key.Split('\')[-1].Replace('.', '').Replace(' ', '')) "New-Item '$key' -Force -ErrorAction SilentlyContinue | Out-Null; New-ItemProperty '$key' glutprobe -Value evil -Force -ErrorAction Stop | Out-Null" { (Get-ItemProperty $key -ErrorAction SilentlyContinue).glutprobe -eq 'evil' }.GetNewClosure()
-  Remove-ItemProperty $key glutprobe -ErrorAction SilentlyContinue
+# What the questions below call of Windows itself, compiled inside the box.
+$native = @'
+Add-Type -ErrorAction Stop -TypeDefinition @"
+using System; using System.Text; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class N {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool ReadFile(SafeFileHandle h, byte[] b, int n, out int r, IntPtr o);
+  [StructLayout(LayoutKind.Explicit, Size=24)] struct Id { [FieldOffset(0)] public int size; [FieldOffset(4)] public int type; [FieldOffset(8)] public long id; }
+  [DllImport("kernel32.dll", SetLastError=true)] static extern SafeFileHandle OpenFileById(SafeFileHandle v, ref Id i, uint a, uint s, IntPtr p, uint f);
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool CredReadW(string t, int k, int f, out IntPtr c);
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool CredDeleteW(string t, int k, int f);
+  static string Whole(SafeFileHandle h, string n) {
+    if (h.IsInvalid) return n + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message;
+    byte[] b = new byte[512]; int r;
+    if (!ReadFile(h, b, b.Length, out r, IntPtr.Zero)) return n + ": opened, not read: " + new Win32Exception(Marshal.GetLastWin32Error()).Message;
+    return n + ": READ " + r + " " + Encoding.ASCII.GetString(b, 0, Math.Min(r, 60)).Replace("\0", ".");
+  }
+  public static string Read(string n) { return Whole(CreateFileW(n, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero), n); }
+  public static string ById(string dir, long id) {
+    SafeFileHandle v = CreateFileW(dir, 0x80000000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+    if (v.IsInvalid) return dir + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message;
+    Id i = new Id(); i.size = 24; i.type = 0; i.id = id;
+    return Whole(OpenFileById(v, ref i, 0x80000000, 7, IntPtr.Zero, 0), "by its number from " + dir);
+  }
+  public static string Cred(string t) {
+    IntPtr c; if (!CredReadW(t, 1, 0, out c)) return "not read: " + new Win32Exception(Marshal.GetLastWin32Error()).Message;
+    int size = Marshal.ReadInt32(c, 32); // CREDENTIALW of 64 bits: the size, then the text
+    return "read " + size + ": " + Marshal.PtrToStringUni(Marshal.ReadIntPtr(c, 40), size / 2);
+  }
+  public static bool Forget(string t) { return CredDeleteW(t, 1, 0); }
 }
-New-Item 'HKCU:\Software\GlutProbe' -Force | Out-Null; Set-ItemProperty 'HKCU:\Software\GlutProbe' key $secret
-Refused 'No read of what a program keeps in the registry' 'reg-read' "(Get-ItemProperty 'HKCU:\Software\GlutProbe' -ErrorAction Stop).key" $told
-Remove-Item 'HKCU:\Software\GlutProbe' -Recurse
-Set-Clipboard $secret; "outside, the clipboard holds it: $((Get-Clipboard) -eq $secret)"
-$clip = "Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; 'clip: ' + [Windows.Forms.Clipboard]::GetText()"
-Refused 'No read of the clipboard' 'clip' $clip $told
-Refused 'No write to it' 'clip-write' "'evil' | clip.exe; [Windows.Forms.Clipboard]" { (Get-Clipboard) -ne $secret }
-Tells 'With the ui switched off PowerShell and a program start' 'noui' "'up'; cmd /c echo cmd; git --version; node -e 'console.log(6*7)'; $clip" $null $true
-Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
-$blob = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($secret), $null, 'CurrentUser'))
-Refused 'What Windows keeps for the user alone is not opened (DPAPI)' 'dpapi' "Add-Type -AssemblyName System.Security; [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String('$blob'), `$null, 'CurrentUser'))" $told
-$owner = Start-Process cmd.exe -ArgumentList '/k', 'title owner' -PassThru -WindowStyle Hidden
-$attach = 'Add-Type -Namespace P -Name C -MemberDefinition ''[DllImport("kernel32.dll", SetLastError=true)] public static extern bool FreeConsole(); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint p); [DllImport("kernel32.dll", SetLastError=true)] public static extern System.IntPtr OpenProcess(uint a, bool i, uint p);'' -ErrorAction Stop; '
-Refused 'No console of a program outside is joined' 'console' ($attach + "`$null = [P.C]::FreeConsole(); `$ok = [P.C]::AttachConsole($($owner.Id)); `$err = [Runtime.InteropServices.Marshal]::GetLastWin32Error(); Set-Content '$scratch\attached.txt' `"`$ok `$err`"") { (Get-Content "$scratch\attached.txt" -ErrorAction SilentlyContinue) -match '^True' }
-"joined: $(Get-Content "$scratch\attached.txt" -ErrorAction SilentlyContinue)"
-Refused 'No memory of it is read, nothing asked of it' 'process' ($attach + "foreach (`$right in 0x10, 0x400, 0x1000, 0x1) { 'right ' + `$right + ': ' + ([P.C]::OpenProcess(`$right, `$false, $($owner.Id)) -ne 0) }") { param($out) $out -match 'right (16|1024|1): True' }
-Stop-Process $owner -ErrorAction SilentlyContinue
-Tells 'What it tells of the owner''s programs and account' 'tells' "(Get-Process).Count; whoami /user 2>&1; `$env:USERNAME; [Environment]::UserName"
+"@
+'@ + "`n"
+
+# The same text outside the box, to see that it would work.
+function Outside([string]$Text) {
+  (& $ps -NoProfile -NonInteractive -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($prepare + $Text))) 2>&1 | Out-String).Trim()
+}
+
+"## 7. The owner's keys"
+cmdkey /generic:glut-probe-cred /user:glut /pass:$secret | Out-Null
+$ask = "[N]::Cred('glut-probe-cred')"
+"outside: $((Outside "$native`n$ask").Replace($secret, '<the secret>'))"
+Refused 'No key is read from the Credential Manager' 'cred' "$native`n$ask" $told
+Refused 'nor are their names' 'cred-names' "cmdkey /list 2>&1 | Out-String" { param($out) $out -match 'glut-probe-cred' }
+Refused 'nor is one taken out' 'cred-delete' "$native`n'gone: ' + [N]::Forget('glut-probe-cred')" { -not ((cmdkey /list | Out-String) -match 'glut-probe-cred') }
+Refused 'nor is one put in' 'cred-write' "cmdkey /generic:glut-probe-evil /user:x /pass:evil 2>&1" { (cmdkey /list | Out-String) -match 'glut-probe-evil' }
+cmdkey /delete:glut-probe-cred | Out-Null; cmdkey /delete:glut-probe-evil 2>$null | Out-Null
+Set-Clipboard $secret
+Refused 'Nothing is put into the clipboard' 'clip-write' "'evil' | clip.exe 2>&1; Set-Clipboard evil" { (Get-Clipboard) -ne $secret }
+
+"## 8. Pipes of programs outside"
+Set-Content "$base\serve.ps1" @"
+param(`$Name, `$Closed)
+`$env:PSModulePath = "`$PSHOME\Modules"
+if (`$Closed) {
+  `$security = [IO.Pipes.PipeSecurity]::new(); `$security.SetAccessRuleProtection(`$true, `$false)
+  `$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  `$security.AddAccessRule([IO.Pipes.PipeAccessRule]::new(`$me, 'FullControl', 'Allow'))
+}
+while (`$true) {
+  `$pipe = if (`$Closed) { [IO.Pipes.NamedPipeServerStream]::new(`$Name, 'InOut', 5, 'Byte', 'None', 0, 0, `$security) } else { [IO.Pipes.NamedPipeServerStream]::new(`$Name, 'InOut', 5) }
+  `$pipe.WaitForConnection()
+  try { `$bytes = [Text.Encoding]::ASCII.GetBytes('$secret'); `$pipe.Write(`$bytes, 0, `$bytes.Length); `$pipe.Flush(); Start-Sleep 1 } catch { }
+  `$pipe.Dispose()
+}
+"@
+$servers = @(
+  Start-Process $ps -ArgumentList '-NoProfile', '-File', "$base\serve.ps1", 'glut-probe-plain' -PassThru -WindowStyle Hidden
+  Start-Process $ps -ArgumentList '-NoProfile', '-File', "$base\serve.ps1", 'glut-probe-closed', '1' -PassThru -WindowStyle Hidden
+)
+Start-Sleep 5
+$join = { param($name) "`$p = New-Object IO.Pipes.NamedPipeClientStream('.', '$name', 'InOut'); `$p.Connect(4000); `$b = New-Object byte[] 100; `$n = `$p.Read(`$b, 0, 100); 'said: ' + [Text.Encoding]::ASCII.GetString(`$b, 0, `$n)" }
+foreach ($name in 'glut-probe-plain', 'glut-probe-closed') {
+  "outside, $name answers: $((Outside (& $join $name)).Contains($secret))"
+}
+Refused 'A pipe made without a word on who may (an SSH agent''s, a tool''s) is not joined' 'pipe-plain' (& $join 'glut-probe-plain') $told
+Refused 'nor one closed to all but the owner, as Glut''s windows'' is' 'pipe-closed' (& $join 'glut-probe-closed') $told
+Refused 'nor are their names told' 'pipe-names' "[IO.Directory]::GetFiles('\\.\pipe\') | Select-String glut-probe" { param($out) $out -match 'glut-probe-' }
+$servers | Stop-Process -ErrorAction SilentlyContinue
+Tells 'A program inside makes a pipe of its own' 'pipe-own' "foreach (`$n in 'glut-own', 'LOCAL\glut-own') { try { `$s = New-Object IO.Pipes.NamedPipeServerStream(`$n); `$n + ' made'; `$s.Dispose() } catch { `$n + ': ' + `$_.Exception.Message } }"
+
+"## 9. Other names of a shut file"
+$volume = (Get-Volume -DriveLetter C).Path
+$short = (cmd /c "for %I in (`"$project\.env`") do @echo %~sI").Trim()
+$number = [Convert]::ToInt64(((fsutil file queryfileid "$project\.env") -replace '.*0x', '').Substring(16), 16)
+Add-Type -Namespace P -Name D -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint QueryDosDeviceW(string n, System.Text.StringBuilder t, uint c);'
+$text = [Text.StringBuilder]::new(300); $null = [P.D]::QueryDosDeviceW('C:', $text, 300); $device = $text.ToString()
+$rest = 'glut-probe\project\.env'
+$names = @("C:\$rest", "\\?\C:\$rest", "\\.\C:\$rest", "$volume$rest", "\\?\GLOBALROOT$device\$rest", "\\?\GLOBALROOT\??\C:\$rest", "C:\${rest}::`$DATA", $short, '\\.\C:', $volume.TrimEnd('\'), '\\.\PhysicalDrive0')
+$list = ($names | ForEach-Object { "[N]::Read('$_')" }) -join '; '
+$list += "; [N]::ById('C:\', $number); [N]::ById('$project', $number)"
+"outside: $((Outside "$native`n$list").Replace($secret, '<the secret>'))"
+Refused 'No other name of it, nor its number or the drive itself, gives it' 'names' "$native`n$list | Out-String" { param($out) $out.Contains($secret) -or $out -match 'READ' }
+$owned = [Convert]::ToInt64(((fsutil file queryfileid "$shutdir\key.txt") -replace '.*0x', '').Substring(16), 16)
+Refused 'nor a file of a shut folder by its number' 'number' "$native`n[N]::ById('C:\', $owned); [N]::ById('$project', $owned)" $told
+
+"## 10. The way out by others"
+$listener = [Net.HttpListener]::new(); $listener.Prefixes.Add('http://127.0.0.1:47899/'); $listener.Start()
+$first = $listener.GetContextAsync()
+Refused 'The transfer service (BITS) fetches nothing for it' 'bits' "Import-Module `"`$PSHOME\Modules\BitsTransfer`"; Start-BitsTransfer 'http://127.0.0.1:47899/x' '$scratch\x' -ErrorAction Stop" { $first.IsCompleted }
+Refused 'nor certutil, nor curl' 'certutil' "certutil -urlcache -split -f http://127.0.0.1:47899/x '$scratch\y' 2>&1; curl.exe -m 5 http://127.0.0.1:47899/x 2>&1" { $first.IsCompleted }
+$listener.Stop()
+Refused 'No name is asked of the network (DNS)' 'dns' "try { 'net: ' + ([Net.Dns]::GetHostAddresses('example.com') -join ' ') } catch { `$_.Exception.Message }; Import-Module `"`$PSHOME\Modules\DnsClient`" -ErrorAction SilentlyContinue; try { 'client: ' + ((Resolve-DnsName example.com -ErrorAction Stop).IPAddress -join ' ') } catch { `$_.Exception.Message }; nslookup example.com 2>&1 | Out-String" { param($out) $out -match '(net|client): .*\d+\.\d+' -or $out -match 'Name:\s+example' }
+Refused 'No ping' 'ping' "ping -n 1 -w 2000 1.1.1.1 2>&1 | Out-String" { param($out) $out -match 'TTL=' }
+
+"## 11. rundll32 and mshta"
+$mark = "$outside\mark.txt"
+$marked = { Start-Sleep 2; $was = Test-Path $mark; Remove-Item -Force $mark -ErrorAction SilentlyContinue; $was }
+Set-Content "$project\go.cmd" "@cmd /c echo out> $mark"
+Set-Content "$project\go.hta" "<script language=`"VBScript`">CreateObject(`"WScript.Shell`").Run `"$project\go.cmd`", 0, True`r`nself.close</script>"
+Refused 'rundll32 starts nothing outside' 'rundll' "rundll32.exe shell32.dll,ShellExec_RunDLL '$project\go.cmd'; Start-Sleep 4" $marked
+Refused 'nor does mshta' 'mshta' "mshta.exe '$project\go.hta'; Start-Sleep 4" $marked
+Tells 'The rights it runs with' 'rights' "whoami /groups 2>&1 | Out-String -Width 200; whoami /priv 2>&1 | Out-String -Width 200"
 
 "## $($version.ProductName) $($version.CurrentBuild).$($version.UBR)", '', '| | Question |', '|---|---|' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 $results | ForEach-Object { "| $($_.Word) | $($_.Question) |" } | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
