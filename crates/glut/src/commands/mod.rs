@@ -14,7 +14,7 @@ use axiomata_files::{EntryKind, LinkPolicy, Root, list_dir, read_text};
 
 use crate::config::Effort;
 use crate::error::HarnessError;
-use crate::paths;
+use crate::paths::{self, stays_here};
 use crate::permissions::settings::{self, SandboxSettings};
 use crate::permissions::{Gate, Rule};
 
@@ -236,7 +236,7 @@ impl Registry {
         source: Source,
         files: &mut usize,
     ) -> Result<(), HarnessError> {
-        match std::fs::symlink_metadata(&dir) {
+        match stays_here(&dir).and_then(|()| std::fs::symlink_metadata(&dir)) {
             // No command folder is the ordinary case: the built-ins are there all the same.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(refuse(&dir, err.to_string())),

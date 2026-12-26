@@ -88,7 +88,7 @@ fn fail(message: &str) -> ExitCode {
 /// The folder's servers, as a run in it reads them: the owner's first, then the project's.
 fn servers(home: &Path, cwd: &Path) -> Result<Vec<ServerEntry>, String> {
     let cwd = cwd
-        .real()
+        .opened()
         .map_err(|err| say!(cannot_use, path = cwd.display(), err = err))?;
     config::load(home, &cwd).map_err(|err| err.to_string())
 }
@@ -165,7 +165,7 @@ async fn login(home: &Path, cwd: &Path, name: &str) -> Result<(), String> {
     let entry = server(home, cwd, name)?;
     // A project's server signs in only once the owner approved this very server — asked here, as `glut run` asks.
     if entry.origin == Origin::Project {
-        let canonical = cwd.real().map_err(|err| err.to_string())?;
+        let canonical = cwd.opened().map_err(|err| err.to_string())?;
         let permitted = crate::mcp::approval::permitted(
             vec![entry.clone()],
             home,

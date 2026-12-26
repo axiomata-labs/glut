@@ -145,7 +145,8 @@ mod system {
     /// The longest name read from a line's file.
     const MOST_NAME: u64 = 256;
     /// The user this runs as may do anything with the pipe, nobody else and no other machine may do anything.
-    const OURS_ALONE: &str = "O:{user}D:P(A;;GA;;;{user})";
+    /// A program of theirs that runs with less trust than usual, as a browser's pages do, neither reads nor writes it.
+    const OURS_ALONE: &str = "O:{user}D:P(A;;GA;;;{user})S:(ML;;NWNR;;;ME)";
     /// What a pipe keeps of one side's words until the other reads them.
     const KEPT: u32 = 128 * 1024;
     /// How long one waits before asking again where every end was taken for a moment.
@@ -203,7 +204,9 @@ mod system {
             // Kept while it waits: whoever gives up waiting leaves the end there.
             let waiting = self.next.insert(waiting);
             if let Err(err) = waiting.connect().await {
-                self.next = None;
+                // The new end first: were there none for a moment, somebody else could take the name.
+                let next = end(&self.name, false).ok();
+                self.next = next;
                 return Err(err);
             }
             let taken = self.next.take().ok_or(io::ErrorKind::NotConnected)?;

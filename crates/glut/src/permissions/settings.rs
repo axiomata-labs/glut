@@ -40,9 +40,32 @@ const HOME_ENV: &str = "GLUT_HOME";
 /// # Errors
 ///
 /// [`HarnessError::Settings`] when neither variable holds an absolute path — everything below this folder
-/// (`settings.json`, `trusted.json`, `mcp.json`, `skills/`) would otherwise silently resolve somewhere else.
+/// (`settings.json`, `trusted.json`, `mcp.json`, `skills/`) would otherwise silently resolve somewhere else — and on
+/// Windows where the folder `.glut` in it is somebody else's.
 pub fn home_dir() -> Result<PathBuf, HarnessError> {
-    home_from_env(std::env::var_os(HOME_ENV), std::env::var_os(HOME))
+    let home = home_from_env(std::env::var_os(HOME_ENV), std::env::var_os(HOME))?;
+    #[cfg(windows)]
+    close_once(&home)?;
+    Ok(home)
+}
+
+/// Closes the folder `.glut` in `home` to others where it is there already, once while Glut runs: on a drive's top
+/// Windows lets every user of the machine write into a folder, and what lies in this one is run and obeyed.
+#[cfg(windows)]
+fn close_once(home: &Path) -> Result<(), HarnessError> {
+    static CLOSED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let dir = home.join(USER_DIR);
+    let closed = CLOSED.get_or_init(|| {
+        // A command in the sandbox may not even look at it.
+        if std::env::var_os(crate::tools::shell::SANDBOXED_ENV).is_some() || !dir.is_dir() {
+            return Ok(());
+        }
+        crate::own::make_dir_closed(&dir).map_err(|err| err.to_string())
+    });
+    closed.clone().map_err(|reason| HarnessError::Settings {
+        path: dir.display().to_string(),
+        reason: format!("cannot be kept from the other users of this machine: {reason}"),
+    })
 }
 
 /// The user's own home folder beside Glut's `glut_home`: `$HOME` where `GLUT_HOME` moves Glut's folder elsewhere,
@@ -433,7 +456,7 @@ fn read_capped(path: &Path) -> Result<Option<String>, HarnessError> {
         reason,
     };
     use std::io::Read as _;
-    let file = match std::fs::File::open(path) {
+    let file = match crate::own::open_to_look(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(fail(err.to_string())),
@@ -563,7 +586,9 @@ pub fn project_files(project: &Path) -> [PathBuf; 2] {
 
 /// Whether the project has settings files of its own.
 pub fn project_has_settings(project: &Path) -> bool {
-    project_files(project).iter().any(|file| file.is_file())
+    project_files(project)
+        .iter()
+        .any(|file| file.look().is_some_and(|meta| meta.is_file()))
 }
 
 /// What the project's files would add if the folder were trusted: their allow rules and mode, for the trust prompt.
@@ -797,7 +822,7 @@ pub enum Refused {
 ///
 /// [`Refused`] for any of them.
 pub fn may_trust(folder: &Path, home: &Path) -> Result<(), Refused> {
-    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.opened().unwrap_or_else(|_| home.to_path_buf());
     if folder == home {
         return Err(Refused::Home);
     }

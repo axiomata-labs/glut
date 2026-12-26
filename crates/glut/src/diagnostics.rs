@@ -106,7 +106,11 @@ pub fn starts_server(line: &str) -> bool {
     let ends = line.match_indices(' ').map(|(at, _)| at);
     ends.chain([line.len()]).any(|end| {
         let program = Path::new(&line[..end]);
-        is_safe(program) && program.is_absolute() && program.is_file()
+        // One on another machine is none of Glut's, and to look at it would sign the user in there.
+        is_safe(program)
+            && program.is_absolute()
+            && !paths::is_remote(&line[..end])
+            && program.is_file()
     })
 }
 

@@ -811,7 +811,7 @@ impl Session {
             return (self.root.clone(), None);
         }
         self.standing(|cwd| {
-            if cwd.is_dir() {
+            if cwd.look().is_some_and(|meta| meta.is_dir()) {
                 return (cwd.clone(), None);
             }
             let gone = std::mem::replace(cwd, self.root.clone());
@@ -1165,8 +1165,12 @@ impl Session {
         let ended = std::fs::read(note).ok().filter(|ended| !ended.is_empty())?;
         let ended = ended.strip_suffix(b"\n").unwrap_or(&ended);
         let ended = crate::own::path_of(ended.to_vec())?;
-        self.standing(|cwd| match ended.real() {
-            Ok(path) if path.starts_with(&self.root) => {
+        // The command wrote where it ended, and may name what it likes there.
+        let real = (!crate::paths::is_elsewhere(&ended.to_string_lossy(), &self.root))
+            .then(|| self.root.join(&ended).real().ok())
+            .flatten();
+        self.standing(|cwd| match real {
+            Some(path) if path.starts_with(&self.root) => {
                 *cwd = path;
                 None
             }
@@ -1847,7 +1851,7 @@ impl Tool for Bash {
         }
         let cwd = self.0.standing(|cwd| cwd.clone());
         // A folder gone meanwhile: the command starts at the top (`Session::start_dir`).
-        Some(if cwd.is_dir() {
+        Some(if cwd.look().is_some_and(|meta| meta.is_dir()) {
             cwd
         } else {
             self.0.root.clone()
@@ -2667,6 +2671,19 @@ mod tests {
         .await;
         let kept = either("echo \"[$AXH_X]\"", "echo \"[$env:AXH_X$AXH_X]\"");
         assert_eq!(bash(&tools, &kept).await.1, "[]\n");
+    }
+
+    /// Only Linux makes a folder of such a name.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_folder_whose_name_is_no_text_carries_over() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let (dir, tools) = setup(own_shell(), &[]);
+        bash(&tools, r#"d=$(printf 'b\377'); mkdir "$d" && cd "$d""#).await;
+        bash(&tools, "echo x > made").await;
+        let odd = std::ffi::OsStr::from_bytes(b"b\xff");
+        assert!(dir.join(odd).join("made").exists());
     }
 
     #[tokio::test]

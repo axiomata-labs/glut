@@ -5,25 +5,73 @@
 //! for the model, a rule, the owner — it is `C:/Users/me` ([`text`]). On Unix both are what the system says.
 
 use std::borrow::Cow;
+use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// A path as the system resolves it.
+///
+/// On Windows merely looking whether something lies on another machine signs the user in there, and a link in a folder
+/// somebody else made may lead to theirs. So [`Real::real`] and [`Real::look`] follow no link to another machine than
+/// the one the path itself names ([`leads_elsewhere`]).
 pub trait Real {
     /// The path itself, every link followed, in the form two of them can be compared in and programs take: to be used
     /// in place of `canonicalize`.
     ///
     /// # Errors
     ///
-    /// What the system says: nothing is there, or it may not be looked at.
+    /// What the system says: nothing is there, or it may not be looked at; `PermissionDenied` where a link leads to
+    /// another machine.
     fn real(&self) -> io::Result<PathBuf>;
+
+    /// [`Self::real`] wherever the links lead: for a folder the owner named themselves, and their home.
+    ///
+    /// # Errors
+    ///
+    /// What the system says.
+    fn opened(&self) -> io::Result<PathBuf>;
+
+    /// What lies at the path, every link followed; `None` where nothing does or a link leads to another machine: to be
+    /// used in place of `exists`, `is_dir` and `is_file` for what lies in a project.
+    fn look(&self) -> Option<Metadata>;
 }
 
 impl Real for Path {
-    #[expect(clippy::disallowed_methods, reason = "the one place it is asked")]
     fn real(&self) -> io::Result<PathBuf> {
+        if cfg!(windows) {
+            let whole = std::path::absolute(self)?;
+            axiomata_files::resolve_here(&whole, &whole).map(plain)
+        } else {
+            self.opened()
+        }
+    }
+
+    #[expect(clippy::disallowed_methods, reason = "the one place it is asked")]
+    fn opened(&self) -> io::Result<PathBuf> {
         self.canonicalize().map(plain)
     }
+
+    fn look(&self) -> Option<Metadata> {
+        stays_here(self).and_then(|()| self.metadata()).ok()
+    }
+}
+
+/// Fails where a link on the way along `path` leads to another machine than the one `path` itself names, or nobody can
+/// tell since a folder on it lets no one look. What is not there leads nowhere.
+///
+/// # Errors
+///
+/// `PermissionDenied`, and only on Windows.
+pub fn stays_here(path: &Path) -> io::Result<()> {
+    match cfg!(windows).then(|| path.real()) {
+        Some(Err(err)) if err.kind() == io::ErrorKind::PermissionDenied => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// Whether [`stays_here`] says no.
+pub fn leads_elsewhere(path: &Path) -> bool {
+    stays_here(path).is_err()
 }
 
 /// A path the system resolved, in the form of [`Real::real`].
@@ -93,9 +141,10 @@ pub fn is_elsewhere(path: &str, here: &Path) -> bool {
 }
 
 /// The path a file in the folder `at` names with `named`, read as git reads its own; `None` where that
-/// [`is_elsewhere`].
+/// [`is_elsewhere`] or [`leads_elsewhere`].
 pub fn named_in(at: &Path, named: &str) -> Option<PathBuf> {
-    (!is_elsewhere(named, at)).then(|| at.join(named))
+    let path = (!is_elsewhere(named, at)).then(|| at.join(named))?;
+    (!leads_elsewhere(&path)).then_some(path)
 }
 
 /// Whether a word of the command `text` may lead to another machine ([`is_remote`]): `\\server\share`, `-Path://server/a`,
@@ -318,6 +367,54 @@ mod tests {
         let here = std::env::temp_dir();
         assert_eq!(named_in(&here, "a/b"), Some(here.join("a/b")));
         assert_eq!(named_in(&here, "//server/a").is_none(), cfg!(windows));
+    }
+
+    /// Whoever only looked behind such a link would sign the user in at `server.invalid`; that nobody did shows in the
+    /// answer, which is another one than that of a machine nobody finds.
+    #[cfg(windows)]
+    #[test]
+    fn no_link_is_followed_to_another_machine() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+
+        let top = std::env::temp_dir().join(format!("glut-paths-far-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("in")).unwrap();
+        std::fs::write(top.join("in/a"), "a").unwrap();
+        let top = top.real().unwrap();
+        symlink_dir(r"\\server.invalid\share", top.join("far")).unwrap();
+        symlink_dir("far", top.join("through")).unwrap();
+        symlink_file(r"\\server.invalid\share\a", top.join("file")).unwrap();
+        symlink_dir("in", top.join("near")).unwrap();
+        for name in [
+            "far",
+            "far/a",
+            "far/a/b",
+            "through/a",
+            "file",
+            "near/../far/a",
+        ] {
+            let path = top.join(name);
+            let refused = |err: io::Error| err.kind() == io::ErrorKind::PermissionDenied;
+            assert!(path.real().is_err_and(refused), "{name}");
+            assert!(leads_elsewhere(&path) && path.look().is_none(), "{name}");
+            assert!(named_in(&top, name).is_none(), "{name}");
+            assert!(
+                crate::own::open_to_look(&path).is_err_and(refused),
+                "{name}"
+            );
+        }
+        for name in ["far/new", "through/new"] {
+            let mut options = crate::own::options();
+            let opened = crate::own::open(&top.join(name), options.write(true).create_new(true));
+            let refused = |err: io::Error| err.kind() == io::ErrorKind::PermissionDenied;
+            assert!(opened.is_err_and(refused), "{name}");
+        }
+        assert_eq!(top.join("near/a").real().unwrap(), top.join("in").join("a"));
+        for name in ["near/a", "near/no", "no/no", "in"] {
+            assert_eq!(named_in(&top, name), Some(top.join(name)), "{name}");
+        }
+        assert!(top.join("near/a").look().is_some_and(|meta| meta.is_file()));
+        assert!(top.join("near/no").look().is_none());
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

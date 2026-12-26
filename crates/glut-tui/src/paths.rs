@@ -131,6 +131,10 @@ pub fn list(typed: Typed, home: &Path, cwd: &Path) -> Option<Listing> {
         Some(rest) => home.join(rest),
         None => cwd.join(parent),
     };
+    // Typing alone signs nobody in at another machine: neither a path to one nor a link there is looked at.
+    if glut::paths::is_elsewhere(&word, cwd) || glut::paths::leads_elsewhere(&folder) {
+        return None;
+    }
     let secret = home.join(glut::providers::DIR).join(SECRET);
     let secret = secret.real().unwrap_or(secret);
     let lower = start.to_lowercase();
@@ -165,7 +169,7 @@ pub fn list(typed: Typed, home: &Path, cwd: &Path) -> Option<Listing> {
             }
             // The entry's own type costs nothing; only a link is followed to see what it is.
             let dir = match entry.file_type() {
-                Ok(kind) if kind.is_symlink() => path.is_dir(),
+                Ok(kind) if kind.is_symlink() => path.look().is_some_and(|meta| meta.is_dir()),
                 Ok(kind) => kind.is_dir(),
                 Err(_) => false,
             };
@@ -226,6 +230,20 @@ mod tests {
             wants,
             spaces: false,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn typing_a_path_looks_at_no_other_machine() {
+        let root = tree("far");
+        let far = std::path::Path::new(r"\\server.invalid\share");
+        std::os::windows::fs::symlink_dir(far, root.join("sfar")).unwrap();
+        for word in ["sfar/", "sfar/a", "//server.invalid/share/", "src/../sfar/"] {
+            assert!(list(t(word, Wants::Any), &root, &root).is_none(), "{word}");
+        }
+        // The link itself stands there as a name, nobody says of what.
+        let listing = list(t("s", Wants::Any), &root, &root).unwrap();
+        assert_eq!(names(&listing), ["Scripts", "src", "sfar"]);
     }
 
     fn names(listing: &Listing) -> Vec<&str> {

@@ -289,11 +289,11 @@ impl Snapshots {
         let work_tree = work_tree
             .real()
             .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
-        let home = crate::ambient::home().and_then(|home| home.real().ok());
+        let home = crate::ambient::home().and_then(|home| home.opened().ok());
         if is_top(&work_tree) || home.is_some_and(|home| home.starts_with(&work_tree)) {
             return Err("no snapshots of the home folder or a folder above it".into());
         }
-        if root.real().is_ok_and(|root| root.starts_with(&work_tree)) {
+        if root.opened().is_ok_and(|root| root.starts_with(&work_tree)) {
             return Err("no snapshots of a folder that holds the snapshot store".into());
         }
         if is_cache(&work_tree) {
@@ -410,7 +410,7 @@ impl Snapshots {
         let mut exclude = String::from(ALWAYS_LEFT_OUT);
         for entry in entries {
             let path = self.work_tree.join(entry);
-            let nested_repo = entry.ends_with('/') && path.join(".git").exists();
+            let nested_repo = entry.ends_with('/') && path.join(".git").look().is_some();
             let large = std::fs::symlink_metadata(&path)
                 .is_ok_and(|meta| meta.is_file() && meta.len() > MAX_FILE_BYTES);
             // A name with a line break cannot be written into the list; it is recorded instead.
@@ -1072,7 +1072,7 @@ fn is_project(dir: &Path) -> bool {
         "go.mod",
     ]
     .iter()
-    .any(|marker| dir.join(marker).exists())
+    .any(|marker| dir.join(marker).look().is_some())
 }
 
 /// A folder only the owner can enter: the snapshots hold the folder's files, untracked secrets included.

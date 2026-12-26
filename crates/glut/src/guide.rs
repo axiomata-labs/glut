@@ -104,7 +104,7 @@ pub fn instructions(guides: &[Guide], home: &Path) -> Option<String> {
 /// The folders from the repository's root (the nearest one above `cwd` holding `.git`) down to `cwd`. Without a
 /// repository only `cwd` itself; never the home folder or above it, which hold no project.
 fn folders(cwd: &Path, home: &Path) -> Vec<PathBuf> {
-    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.opened().unwrap_or_else(|_| home.to_path_buf());
     let home = home.as_path();
     if cwd == home || home.starts_with(cwd) {
         return Vec::new();
@@ -116,7 +116,7 @@ fn folders(cwd: &Path, home: &Path) -> Vec<PathBuf> {
             break;
         }
         chain.push(folder.to_path_buf());
-        if folder.join(".git").exists() {
+        if folder.join(".git").look().is_some() {
             chain.reverse();
             return chain;
         }

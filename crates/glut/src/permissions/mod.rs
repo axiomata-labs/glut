@@ -1879,7 +1879,9 @@ impl Gate {
         let here = self.stands_in();
         let top = here.as_ref().and_then(|here| {
             let here = here.real().ok()?;
-            let top = here.ancestors().find(|top| top.join(".git").exists());
+            let top = here
+                .ancestors()
+                .find(|top| top.join(".git").look().is_some());
             top.map(std::path::Path::to_path_buf)
         });
         let seen = seen::read_in(command, top);

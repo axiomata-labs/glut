@@ -286,7 +286,7 @@ const MADE_ON: &str = "glut-branch";
 /// Whether the worktree of `git_dir`, whose folder is called after `branch`, was made on it: a folder's name has no
 /// `/`, so `glut-fix` of the owner's is called as `glut/fix` is.
 fn made_on(git_dir: &Path, branch: &str) -> bool {
-    std::fs::read_to_string(git_dir.join(MADE_ON)).map_or(true, |made| made.trim() == branch)
+    glut::repository::small(&git_dir.join(MADE_ON)).is_none_or(|made| made.trim() == branch)
 }
 
 /// Where in an arena clone's git folder its private home lies ([`Tree::private_home`]).
@@ -557,7 +557,7 @@ pub fn repo_of(cwd: &Path) -> Result<Option<Repo>, String> {
     let kind = std::fs::symlink_metadata(&common).map_err(|_| odd())?;
     if !kind.is_dir()
         || common.file_name().is_none_or(|name| name != ".git")
-        || common.join("commondir").exists()
+        || common.join("commondir").symlink_metadata().is_ok()
     {
         return Err(odd());
     }
@@ -788,7 +788,7 @@ pub fn found(home: &Path, project: &Path, folder: &Path) -> Result<Tree, String>
             repo = repo.top.display()
         )
     })?;
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let head = glut::repository::small(&git_dir.join("HEAD")).unwrap_or_default();
     let on = head.trim().strip_prefix("ref: refs/heads/");
     let own = |branch: &&str| {
         Some(OsStr::new(&place_name(&repo, branch))) == folder.file_name()
@@ -838,7 +838,7 @@ fn listed(repo: &Repo, dot_git: &Path) -> Result<Option<PathBuf>, String> {
         .flatten()
         .map(|entry| entry.path())
         .find(|dir| {
-            std::fs::read_to_string(dir.join("gitdir")).is_ok_and(|gitdir| {
+            glut::repository::small(&dir.join("gitdir")).is_some_and(|gitdir| {
                 glut::paths::named_in(dir, gitdir.trim())
                     .is_some_and(|at| at.real().is_ok_and(|at| at == dot_git))
             })
@@ -1030,7 +1030,10 @@ pub fn clone_for_arena(home: &Path, repo: &Repo, branch: &str) -> Result<Tree, S
         .map_err(|err| err.to_string())?;
         // What the owner's own exclude file keeps out of git, the copy and the store keep out too: a worktree shared
         // it, and a model's file the owner ignores must not come back in a take.
-        if let Ok(exclude) = std::fs::read(repo.common.join("info/exclude")) {
+        let exclude = repo.common.join("info/exclude");
+        if !glut::paths::leads_elsewhere(&exclude)
+            && let Ok(exclude) = std::fs::read(exclude)
+        {
             let _ = std::fs::write(own.join("info/exclude"), &exclude);
             let _ = std::fs::write(store.join("info/exclude"), exclude);
         }

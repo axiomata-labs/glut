@@ -78,12 +78,7 @@ pub fn look(home: &Path, cwd: &Path, guides: &[PathBuf]) -> Project {
     let root = repository_root(&cwd, home).unwrap_or_else(|| cwd.clone());
     let found: Vec<&Harness> = HARNESSES
         .iter()
-        .filter(|harness| {
-            harness
-                .markers
-                .iter()
-                .any(|marker| root.join(marker).symlink_metadata().is_ok())
-        })
+        .filter(|harness| harness.markers.iter().any(|marker| is_there(&root, marker)))
         .collect();
     let key = project_key(&root);
     let memory = if found.iter().any(|harness| harness.name == "Claude Code") {
@@ -128,7 +123,7 @@ pub fn look(home: &Path, cwd: &Path, guides: &[PathBuf]) -> Project {
                     .markers
                     .iter()
                     .copied()
-                    .filter(|marker| root.join(marker).symlink_metadata().is_ok())
+                    .filter(|marker| is_there(&root, marker))
                     .collect();
                 format!("{} ({})", harness.name, markers.join(", "))
             })
@@ -179,10 +174,16 @@ impl Project {
     }
 }
 
+/// Whether something lies at `marker` below `root`, a link itself where it leads to no other machine.
+fn is_there(root: &Path, marker: &str) -> bool {
+    let path = root.join(marker);
+    !crate::paths::leads_elsewhere(&path) && path.symlink_metadata().is_ok()
+}
+
 /// The nearest folder at or above `cwd` holding `.git` (a folder, or a worktree's file), never the home folder or
 /// above it — the same root the guides are read from (`guide::read`).
 fn repository_root(cwd: &Path, home: &Path) -> Option<PathBuf> {
-    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.opened().unwrap_or_else(|_| home.to_path_buf());
     cwd.ancestors()
         .take_while(|folder| *folder != home)
         .find(|folder| folder.join(".git").symlink_metadata().is_ok())

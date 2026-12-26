@@ -1267,7 +1267,7 @@ impl Rules {
         for git in &self.git_dirs {
             folders.push(git.clone());
             for holder in ["modules", "worktrees"] {
-                if git.join(holder).is_dir() {
+                if git.join(holder).look().is_some_and(|meta| meta.is_dir()) {
                     folders.push(git.join(holder));
                 }
             }
@@ -1306,6 +1306,9 @@ fn guard_git_dir(dir: &Path, found: &mut Found) {
         let holders = ["modules", "worktrees"].map(|holder| git.join(holder));
         for holder in holders.into_iter().chain(between.then(|| git.clone())) {
             guard(found, holder.clone(), true);
+            if paths::leads_elsewhere(&holder) {
+                continue;
+            }
             let Ok(entries) = std::fs::read_dir(&holder) else {
                 continue;
             };

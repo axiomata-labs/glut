@@ -294,7 +294,7 @@ fn plain(words: &str) -> String {
 pub(super) fn can_be_copied(parts: &Parts) -> bool {
     let cwd = &parts.config.cwd;
     let repo = worktree::repo_of(cwd).ok().flatten();
-    let home = parts.home.real();
+    let home = parts.home.opened();
     repo.is_some_and(|repo| {
         worktree::mirrors(&repo, cwd) && home.is_ok_and(|home| !home.starts_with(&repo.top))
     })

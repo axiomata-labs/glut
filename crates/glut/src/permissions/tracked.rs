@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::folder::{number, times_for_git};
+use crate::paths::Real as _;
 
 /// An index larger than this is not read.
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
@@ -66,7 +67,8 @@ impl Tracked {
             Ok(read) => read,
             // Nothing added yet.
             Err(err)
-                if err.kind() == std::io::ErrorKind::NotFound && git.join("HEAD").is_file() =>
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && git.join("HEAD").look().is_some_and(|head| head.is_file()) =>
             {
                 return Some(Tracked {
                     top: top.to_path_buf(),
@@ -238,7 +240,6 @@ fn offset(bytes: &[u8]) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paths::Real as _;
 
     struct Repo(PathBuf);
 

@@ -115,7 +115,7 @@ It checks the program against the release's SHA-256 checksums, puts it into `%LO
 that folder to your `PATH`. To pick a version or a folder:
 
 ```powershell
-& ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Version 0.5.0 -To C:\Tools
+& ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Version 0.5.0 -To "$HOME\Tools"
 ```
 
 - Commands run in PowerShell: version 7 where it is installed, else the one that comes with Windows. The `bash` of Git

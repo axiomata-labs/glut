@@ -16,6 +16,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::HarnessError;
+use crate::paths::Real as _;
 
 /// The owner's MCP file, below the home folder.
 const OWNER_FILE: &str = ".glut/mcp.json";
@@ -134,7 +135,9 @@ impl ServerEntry {
             // `--config=run.js` names its file behind the sign.
             let path = word.rsplit('=').next().unwrap_or_default();
             let at = project.join(path);
-            !path.is_empty() && at.starts_with(project) && at.is_file()
+            !path.is_empty()
+                && at.starts_with(project)
+                && at.look().is_some_and(|meta| meta.is_file())
         };
         std::iter::once(command)
             .chain(args)
@@ -448,7 +451,7 @@ fn read_text(path: &Path) -> Result<Option<String>, HarnessError> {
         reason,
     };
     use std::io::Read as _;
-    let file = match std::fs::File::open(path) {
+    let file = match crate::own::open_to_look(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(fail(err.to_string())),

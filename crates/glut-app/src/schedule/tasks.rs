@@ -12,8 +12,10 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 
 use super::{Agents, LABEL, Plan, When, dir, xml};
 
-/// The folder of Glut's tasks.
+/// The folder of Glut's tasks, one for all users of the machine.
 const FOLDER: &str = r"\Glut";
+/// The program that shows no window, as a task names it.
+const CONHOST: &str = r"%SystemRoot%\System32\conhost.exe";
 /// The days as the Task Scheduler names them, Monday first (ISO's 1 to 7).
 const DAYS: [&str; 7] = [
     "Monday",
@@ -44,9 +46,15 @@ impl Tasks {
         Err(crate::text::clean(said.trim()))
     }
 
-    /// The task of the plan of `label` (`local.glut.schedule.<name>`).
-    fn task(label: &str) -> String {
-        format!("{FOLDER}\\{}", label.strip_prefix(LABEL).unwrap_or(label))
+    /// The task of the plan of `label` (`local.glut.schedule.<name>`), with the owner's own number: another user of the
+    /// machine may have a plan of that name.
+    fn task(label: &str) -> Result<String, String> {
+        let name = label.strip_prefix(LABEL).unwrap_or(label);
+        #[cfg(windows)]
+        let whose = glut::own::user().map_err(|err| err.to_string())?;
+        #[cfg(not(windows))]
+        let whose = "S-1-5-21";
+        Ok(format!("{FOLDER}\\{name}-{whose}"))
     }
 }
 
@@ -56,22 +64,47 @@ impl Agents for Tasks {
         let glut_home = std::env::var_os("GLUT_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        vec![(file, task_text(plan, program, glut_home.as_deref()))]
+        let text = task_text(plan, program, glut_home.as_deref(), &dir(home));
+        vec![(file, text)]
     }
 
     fn start(&self, label: &str, file: &Path) -> Result<(), String> {
-        let file = file.to_string_lossy();
-        Self::schtasks(&["/create", "/f", "/tn", &Self::task(label), "/xml", &file])
+        let text = std::fs::read_to_string(file).map_err(|err| err.to_string())?;
+        if names_a_variable(&text) {
+            return Err(
+                "the Task Scheduler takes a % in a path for a variable: Glut and its folder must lie in \
+                 folders without one"
+                    .into(),
+            );
+        }
+        let (task, file) = (Self::task(label)?, file.to_string_lossy());
+        Self::schtasks(&["/create", "/f", "/tn", &task, "/xml", &file])
     }
 
     fn stop(&self, label: &str) {
-        let _ = Self::schtasks(&["/delete", "/f", "/tn", &Self::task(label)]);
+        if let Ok(task) = Self::task(label) {
+            let _ = Self::schtasks(&["/delete", "/f", "/tn", &task]);
+        }
     }
 }
 
-/// The plan's task: `program schedule begin <name>` in the plan's folder at its times while the owner is signed in, a
-/// time missed made up once, never two at once. `glut_home`: where Glut keeps its own, if that is moved.
-pub fn task_text(plan: &Plan, program: &Path, glut_home: Option<&Path>) -> String {
+/// Whether something else than [`CONHOST`] in a task's `text` stands between `%`: there is no way to write one there
+/// that the Task Scheduler leaves as it is.
+fn names_a_variable(text: &str) -> bool {
+    text.replace(CONHOST, "").contains('%')
+}
+
+/// `path` as one word of a command line: a `\` at its end would else take the quote for a sign of its own.
+fn quoted(path: &Path) -> String {
+    let path = path.display().to_string();
+    let more = if path.ends_with('\\') { "\\" } else { "" };
+    format!("\"{path}{more}\"")
+}
+
+/// The plan's task: `program schedule begin <name>` at its times while the owner is signed in, a time missed made up
+/// once, never two at once. `glut_home`: where Glut keeps its own, if that is moved. It starts in `folder`, which no
+/// command of a plan's writes: the plan's own may hold a library a program would load from where it stands.
+pub fn task_text(plan: &Plan, program: &Path, glut_home: Option<&Path>, folder: &Path) -> String {
     // The first time it is due, as of when it was made: with one gone by it would run at once.
     let first = plan.when.next(plan.changed, plan.changed);
     let from = format!(
@@ -100,9 +133,9 @@ pub fn task_text(plan: &Plan, program: &Path, glut_home: Option<&Path>) -> Strin
         ),
     };
     // Its own words quoted for the program that starts it: a path holds no quote, a plan's name neither.
-    let mut arguments = format!("--headless \"{}\" schedule begin ", program.display());
+    let mut arguments = format!("--headless {} schedule begin ", quoted(program));
     if let Some(glut_home) = glut_home {
-        arguments.push_str(&format!("--glut-home \"{}\" ", glut_home.display()));
+        arguments.push_str(&format!("--glut-home {} ", quoted(glut_home)));
     }
     arguments.push_str(&plan.name);
     ascii(&format!(
@@ -119,13 +152,13 @@ pub fn task_text(plan: &Plan, program: &Path, glut_home: Option<&Path>) -> Strin
          \x20   <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n\
          \x20 </Settings>\n\
          \x20 <Actions Context=\"Author\"><Exec>\
-         <Command>%SystemRoot%\\System32\\conhost.exe</Command>\
+         <Command>{CONHOST}</Command>\
          <Arguments>{arguments}</Arguments>\
          <WorkingDirectory>{folder}</WorkingDirectory></Exec></Actions>\n\
          </Task>\n",
         description = xml(&format!("Glut's plan {}", plan.name)),
         arguments = xml(&arguments),
-        folder = xml(&plan.folder.display().to_string()),
+        folder = xml(&folder.display().to_string()),
     ))
 }
 
@@ -170,11 +203,12 @@ mod tests {
             minute: 0,
             days: Vec::new(),
         };
-        let text = task_text(&plan(daily), program, None);
+        let folder = Path::new(r"C:\Users\Jörg & Co\.glut\schedules");
+        let text = task_text(&plan(daily), program, None, folder);
         assert!(text.is_ascii());
         for part in [
             "<StartBoundary>2026-12-27T07:00:00</StartBoundary><ScheduleByDay>",
-            "<WorkingDirectory>C:\\Users\\J&#246;rg &amp; Co\\app</WorkingDirectory>",
+            "<WorkingDirectory>C:\\Users\\J&#246;rg &amp; Co\\.glut\\schedules</WorkingDirectory>",
             "<Arguments>--headless \"C:\\Tools\\glut.exe\" schedule begin tests</Arguments>",
         ] {
             assert!(text.contains(part), "{part} in {text}");
@@ -184,7 +218,9 @@ mod tests {
             minute: 5,
             days: vec![1, 7],
         };
-        let text = task_text(&plan(weekly), program, Some(Path::new(r"D:\glut home")));
+        assert!(!names_a_variable(&text));
+        let moved = Path::new(r"D:\glut home");
+        let text = task_text(&plan(weekly), program, Some(moved), folder);
         for part in [
             "<StartBoundary>2026-12-27T13:05:00</StartBoundary><ScheduleByWeek>",
             "<DaysOfWeek><Monday /><Sunday /></DaysOfWeek>",
@@ -192,7 +228,17 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part} in {text}");
         }
-        let often = task_text(&plan(When::Every { minutes: 90 }), program, None);
+        let (hourly, top) = (plan(When::Every { minutes: 90 }), Path::new(r"D:\"));
+        let often = task_text(&hourly, program, Some(top), folder);
+        let ends = "schedule begin --glut-home \"D:\\\\\" tests</Arguments>";
+        assert!(often.contains(ends), "{often}");
+        let odd = Path::new(r"C:\100%\TEMP%");
+        assert!(names_a_variable(&task_text(
+            &hourly,
+            program,
+            Some(odd),
+            folder
+        )));
         let trigger = "<TimeTrigger><Repetition><Interval>PT90M</Interval></Repetition>\
                        <StartBoundary>2026-12-26T13:30:00</StartBoundary></TimeTrigger>";
         assert!(often.contains(trigger), "{often}");
@@ -217,11 +263,11 @@ mod tests {
         ] {
             plan.when = when;
             crate::schedule::install(&home, &plan, &program, &Tasks).unwrap();
-            let task = Tasks::task(&plan.label());
+            let task = Tasks::task(&plan.label()).unwrap();
             Tasks::schtasks(&["/query", "/tn", &task]).unwrap();
         }
         crate::schedule::uninstall(&home, &plan, &Tasks);
-        let task = Tasks::task(&plan.label());
+        let task = Tasks::task(&plan.label()).unwrap();
         assert!(Tasks::schtasks(&["/query", "/tn", &task]).is_err());
         std::fs::remove_dir_all(&home).unwrap();
     }

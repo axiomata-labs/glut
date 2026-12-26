@@ -14,7 +14,7 @@ const MOST_BYTES: u64 = 64 * 1024;
 
 /// The git folder `dot_git` is or, as a worktree's or a submodule's file, names; `None` where it is neither.
 pub fn git_folder(dot_git: &Path) -> Option<PathBuf> {
-    if dot_git.is_dir() {
+    if dot_git.look()?.is_dir() {
         return Some(dot_git.to_path_buf());
     }
     let text = small(dot_git)?;
@@ -40,7 +40,10 @@ pub(crate) fn folders(root: &Path) -> Vec<PathBuf> {
             Err(_) => crate::sandbox::scan::is_git_folder(top).then(|| Some(top.to_path_buf())),
         }
     });
-    let Some(own) = own.flatten().filter(|own| own.join("HEAD").is_file()) else {
+    let Some(own) = own
+        .flatten()
+        .filter(|own| own.join("HEAD").look().is_some_and(|head| head.is_file()))
+    else {
         return Vec::new();
     };
     let real = |path: PathBuf| path.real().unwrap_or(path);
@@ -51,8 +54,8 @@ pub(crate) fn folders(root: &Path) -> Vec<PathBuf> {
 }
 
 /// The text of a small plain file without the end of its line. A pipe or a device in its place is neither waited for
-/// nor read, and no link is followed.
-fn small(path: &Path) -> Option<String> {
+/// nor read, and no link is followed to another machine.
+pub fn small(path: &Path) -> Option<String> {
     let file = crate::own::open_to_look(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MOST_BYTES {
@@ -95,6 +98,29 @@ mod tests {
             }
         }
         told
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_repository_on_another_machine_is_none() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+
+        let base = std::env::temp_dir().join(format!("glut-repository-far-{}", std::process::id()));
+        for (name, head) in [("linked", false), ("named", false), ("head", true)] {
+            let repo = base.join(name);
+            std::fs::create_dir_all(&repo).unwrap();
+            match name {
+                "linked" => symlink_dir(r"\\server.invalid\share", repo.join(".git")).unwrap(),
+                "named" => std::fs::write(repo.join(".git"), "gitdir: //server.invalid/a").unwrap(),
+                _ => {
+                    std::fs::create_dir(repo.join(".git")).unwrap();
+                    symlink_file(r"\\server.invalid\share\HEAD", repo.join(".git/HEAD")).unwrap();
+                }
+            }
+            assert_eq!(git_folder(&repo.join(".git")).is_some(), head, "{name}");
+            assert!(folders(&repo).is_empty(), "{name}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

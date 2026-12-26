@@ -20,6 +20,7 @@ use serde::Deserialize;
 
 use crate::config::{Effort, Prices};
 use crate::model::Model;
+use crate::paths::stays_here;
 use crate::permissions::{Rule, settings};
 use crate::skills::{RuleList, check_frontmatter_shape, is_skill_name};
 
@@ -265,7 +266,7 @@ impl Catalog {
     /// The agents of one folder: each `<name>.md`, read through a contained root (a link inside may lead elsewhere
     /// inside, never out).
     fn read(&mut self, dir: &Path, notes: &mut Vec<String>) {
-        match std::fs::symlink_metadata(dir) {
+        match stays_here(dir).and_then(|()| std::fs::symlink_metadata(dir)) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(err) => return notes.push(format!("{}: {err}", dir.display())),
             Ok(meta) if meta.is_dir() => {}

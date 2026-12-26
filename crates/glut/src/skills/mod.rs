@@ -23,6 +23,7 @@ use serde::de::{self, SeqAccess, Visitor};
 
 use crate::config::{Effort, ModelEndpoint, RunConfig};
 use crate::error::HarnessError;
+use crate::paths::stays_here;
 use crate::permissions::settings;
 use crate::permissions::{Gate, Rule};
 
@@ -355,7 +356,7 @@ impl Catalog {
     /// The skill folders directly below `dir` (K2), each read on its own; `capped` keeps the note about the
     /// skills limit to one (K1).
     fn read(&mut self, dir: &Path, notes: &mut Vec<String>, capped: &mut bool) {
-        match std::fs::symlink_metadata(dir) {
+        match stays_here(dir).and_then(|()| std::fs::symlink_metadata(dir)) {
             // No skills folder is the ordinary case.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(err) => {

@@ -80,7 +80,14 @@ fn named(dir: &Path, shape: Shape) -> Vec<String> {
     names
 }
 
+fn is_file(path: &Path) -> bool {
+    path.look().is_some_and(|meta| meta.is_file())
+}
+
 fn walk(dir: &Path, prefix: &str, shape: Shape, names: &mut Vec<String>) {
+    if crate::paths::leads_elsewhere(dir) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -90,7 +97,7 @@ fn walk(dir: &Path, prefix: &str, shape: Shape, names: &mut Vec<String>) {
         };
         let name = printable(&entry.file_name().to_string_lossy());
         match shape {
-            Shape::SkillFolder if kind.is_dir() && entry.path().join("SKILL.md").is_file() => {
+            Shape::SkillFolder if kind.is_dir() && is_file(&entry.path().join("SKILL.md")) => {
                 names.push(name)
             }
             Shape::MarkdownFile | Shape::MarkdownTree if kind.is_file() => {
@@ -202,7 +209,7 @@ pub fn run(command: TrustCommand) -> ExitCode {
         TrustCommand::Remove { folder } => {
             // A folder gone from the disk is still taken off the list by the path it was kept under.
             let folder = match folder {
-                Some(folder) => match folder.real() {
+                Some(folder) => match folder.opened() {
                     Ok(real) => real,
                     Err(_) => std::path::absolute(&folder).unwrap_or(folder),
                 },
@@ -234,7 +241,7 @@ fn folder_of(folder: Option<PathBuf>) -> Result<PathBuf, String> {
         None => std::env::current_dir().map_err(|err| err.to_string())?,
     };
     folder
-        .real()
+        .opened()
         .map_err(|err| say!(cannot_use, path = folder.display(), err = err))
 }
 

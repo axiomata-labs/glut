@@ -2,6 +2,7 @@
 //! every turn and whose tools narrow the session's.
 
 use glut::agents::Agent;
+use glut::paths::Real as _;
 
 use crate::session::Parts;
 
@@ -61,7 +62,14 @@ pub fn play_as(parts: &Parts, agent: Option<&Agent>) -> Result<Option<String>, S
 /// the project's file (a file of the same name wins over Glut's), and its tools — or none named, no narrowing.
 pub fn said(parts: &Parts, name: &str) -> String {
     let file = format!("{name}.md");
-    let of = |folder: &std::path::Path| folder.join(".glut").join("agents").join(&file).is_file();
+    let of = |folder: &std::path::Path| {
+        folder
+            .join(".glut")
+            .join("agents")
+            .join(&file)
+            .look()
+            .is_some_and(|meta| meta.is_file())
+    };
     let source = if of(&parts.config.cwd) {
         tr!(source_project)
     } else if of(&parts.home) {

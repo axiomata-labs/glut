@@ -71,13 +71,16 @@ pub(super) fn of<'a>(
         // the owner keeps every git folder read-only.
         let write = guard.writable && !policy.git_read_only && !policy.reads;
         // A `HEAD` is written by renaming another file over it, which none mounted by itself takes.
-        if write && path.is_file() {
+        if write && path.look().is_some_and(|meta| meta.is_file()) {
             continue;
         }
         name(path, if write { Mount::Write } else { Mount::Read });
     }
     // Only what is there: what a command makes where such a name leads is moved away after it.
-    for path in policy.linked_names(found).filter(|path| path.exists()) {
+    for path in policy
+        .linked_names(found)
+        .filter(|path| path.look().is_some())
+    {
         name(path, Mount::Read);
     }
     if policy.git_read_only {

@@ -17,7 +17,10 @@ pub fn image_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
                 (Some(rest), Some(home)) => home.join(rest),
                 _ => PathBuf::from(word),
             };
+            // What is pasted may come from anywhere: a picture on another machine stays the text it is, since only to
+            // look at it would sign the user in there.
             let image = path.is_absolute()
+                && !glut::paths::is_remote(&path.to_string_lossy())
                 && path.is_file()
                 && path
                     .extension()
@@ -69,6 +72,18 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::image_paths;
+
+    /// Quickly at that: nobody asks the network for the machine.
+    #[cfg(windows)]
+    #[test]
+    fn a_picture_on_another_machine_stays_text() {
+        for path in [
+            r"\\server.invalid\share\a.png",
+            "//server.invalid/share/a.png",
+        ] {
+            assert_eq!(image_paths(path, None), None, "{path}");
+        }
+    }
 
     #[test]
     fn a_paste_of_image_paths_is_images_and_anything_else_text() {

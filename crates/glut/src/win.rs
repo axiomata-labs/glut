@@ -17,6 +17,9 @@ use windows_sys::Win32::Security::{
     PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     WinBuiltinAdministratorsSid,
 };
+use windows_sys::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
+};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_ACCESS_RIGHTS,
 };
@@ -224,9 +227,24 @@ impl Rights {
     }
 }
 
+/// The number of the user this process runs as, as Windows writes it (`S-1-5-21-…`).
+///
+/// # Errors
+///
+/// What the system says.
+pub(crate) fn user() -> io::Result<String> {
+    User::ours()?.text()
+}
+
+/// From now on this program loads a library by its name from the system's folder and its own alone: not from the folder
+/// it was started in, which may be a project, nor from one on the `PATH`.
+pub(crate) fn load_from_known_places() {
+    // SAFETY: takes no pointers. It fails on no Windows that Glut runs on.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) };
+}
+
 /// Whether nobody but the user this process runs as, the system and the administrators is named in the rights of the
 /// file or folder `path`: as an entry of its own, or one it takes from its folder.
-#[cfg(any(test, feature = "testing"))]
 pub(crate) fn is_closed(path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Security::Authorization::{

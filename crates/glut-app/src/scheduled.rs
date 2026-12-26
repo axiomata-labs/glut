@@ -1071,6 +1071,10 @@ impl Host for Unattended {
 /// Whether `target`, a file as the gate names it — a whole path without its first `/`, on Windows with its drive —, lies
 /// beside `places`.
 fn outside(target: &str, places: &[PathBuf]) -> bool {
+    // Who looked there would be signed in at whoever the path names.
+    if glut::paths::is_remote(target) {
+        return false;
+    }
     let whole = Path::new("/").join(target);
     let begins = Path::new(target).components().next();
     let (Some(first), Some(above)) = (begins, whole.parent()) else {
@@ -1078,8 +1082,13 @@ fn outside(target: &str, places: &[PathBuf]) -> bool {
     };
     // One that begins with a folder of the plan's is named from there; a drive, which is there always, is none.
     let known = matches!(first, std::path::Component::Normal(_))
-        && places.iter().any(|place| place.join(first).exists());
-    !known && above.is_dir() && !glut::paths::is_top(above) && !reached(&whole, places)
+        && places
+            .iter()
+            .any(|place| place.join(first).look().is_some());
+    !known
+        && above.look().is_some_and(|meta| meta.is_dir())
+        && !glut::paths::is_top(above)
+        && !reached(&whole, places)
 }
 
 /// Whether `rule` lets something run that is asked about even in the `auto` mode: it deletes, publishes or changes the
@@ -1201,7 +1210,7 @@ fn launch_of(plan: &Plan, folder: PathBuf) -> Launch {
 
 /// The plan's one turn, and how it went.
 async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
-    let Some(folder) = plan.folder.real().ok().filter(|folder| folder.is_dir()) else {
+    let Some(folder) = plan.folder.opened().ok().filter(|folder| folder.is_dir()) else {
         return Attempt::ended(
             Outcome::Unstarted,
             tr!(schedule_folder_gone, folder = plan.folder.display()),
@@ -1970,7 +1979,8 @@ mod tests {
             .map(|arg| arg.split('<').next().unwrap());
         assert!(run_asked(args.map(Into::into)).is_some());
         for home in [None, Some(Path::new("D:/glut"))] {
-            let text = schedule::tasks::task_text(&schedule::sample("tests"), Path::new("g"), home);
+            let (plan, folder) = (schedule::sample("tests"), Path::new("/s"));
+            let text = schedule::tasks::task_text(&plan, Path::new("g"), home, folder);
             let words = text
                 .split_once("\"g\" ")
                 .unwrap()

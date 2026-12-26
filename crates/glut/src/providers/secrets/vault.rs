@@ -53,6 +53,22 @@ impl<T> Drop for Given<T> {
     }
 }
 
+/// The text at `place`, empty where there is none.
+///
+/// # Safety
+///
+/// It ends with a zero, or `place` is null.
+unsafe fn text(place: *const u16) -> String {
+    if place.is_null() {
+        return String::new();
+    }
+    // SAFETY: the caller's word.
+    unsafe {
+        let len = (0..).take_while(|&at| *place.add(at) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(place, len))
+    }
+}
+
 /// `None` for "there is none", which the system tells as an error.
 fn unless_missing() -> io::Result<()> {
     let err = io::Error::last_os_error();
@@ -63,7 +79,9 @@ fn unless_missing() -> io::Result<()> {
     }
 }
 
-fn read(target: &str) -> io::Result<Option<String>> {
+/// The secret of the entry `target`, if it is `account`'s: the system tells no names apart by their letters' case, and
+/// a server's address (`…/a`, `…/A`) does.
+fn read(target: &str, account: &str) -> io::Result<Option<String>> {
     let target = wide(OsStr::new(target));
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: the name ends with a zero; what is found is freed when it is dropped.
@@ -71,7 +89,12 @@ fn read(target: &str) -> io::Result<Option<String>> {
         return unless_missing().map(|()| None);
     }
     let found = Given(found);
-    // SAFETY: the call succeeded, so the entry is there, with as many bytes as it says — none perhaps, and no place.
+    // SAFETY: the call succeeded, so the entry is there; its texts end with a zero, or are none.
+    let whose = unsafe { text((*found.0).UserName) };
+    if whose != account {
+        return Ok(None);
+    }
+    // SAFETY: as above, with as many bytes as the entry says — none perhaps, and no place.
     let bytes = unsafe {
         let entry = &*found.0;
         match entry.CredentialBlobSize as usize {
@@ -125,11 +148,7 @@ fn names(begins: &str) -> io::Result<Vec<String>> {
     let named = unsafe {
         std::slice::from_raw_parts(found.0, count as usize)
             .iter()
-            .map(|entry| {
-                let name = (**entry).TargetName;
-                let len = (0..).take_while(|&at| *name.add(at) != 0).count();
-                String::from_utf16_lossy(std::slice::from_raw_parts(name, len))
-            })
+            .map(|entry| text((**entry).TargetName))
             .collect::<Vec<_>>()
     };
     let named = named
@@ -171,7 +190,7 @@ impl Vault {
     fn joined(&self, account: &str, parts: &Parts) -> io::Result<Option<String>> {
         let mut secret = String::new();
         for at in 0..parts.count {
-            match read(&self.part(account, &parts.mark, at))? {
+            match read(&self.part(account, &parts.mark, at), account)? {
                 Some(part) => secret.push_str(&part),
                 None => return Ok(None),
             }
@@ -195,7 +214,7 @@ fn pieces(text: &str) -> Vec<&str> {
 impl SecretStore for Vault {
     fn get(&self, account: &str) -> Result<Option<String>, HarnessError> {
         for _ in 0..TRIES {
-            let Some(kept) = read(&self.target(account)).map_err(Self::fail)? else {
+            let Some(kept) = read(&self.target(account), account).map_err(Self::fail)? else {
                 return Ok(None);
             };
             let Some(parts) = Parts::named_in(&kept) else {
@@ -210,7 +229,7 @@ impl SecretStore for Vault {
 
     fn set(&self, account: &str, secret: &str) -> Result<(), HarnessError> {
         let target = self.target(account);
-        let before = read(&target).map_err(Self::fail)?;
+        let before = read(&target, account).map_err(Self::fail)?;
         if secret.len() <= MOST && !secret.starts_with(IN_PARTS) {
             write(&target, account, secret.as_bytes()).map_err(Self::fail)?;
         } else {
@@ -233,7 +252,10 @@ impl SecretStore for Vault {
     }
 
     fn delete(&self, account: &str) -> Result<(), HarnessError> {
-        delete(&self.target(account)).map_err(Self::fail)?;
+        let target = self.target(account);
+        if read(&target, account).map_err(Self::fail)?.is_some() {
+            delete(&target).map_err(Self::fail)?;
+        }
         let begins = self.parts_of(account);
         for part in names(&begins).map_err(Self::fail)? {
             delete(&format!("{begins}{part}")).map_err(Self::fail)?;
@@ -298,6 +320,21 @@ mod tests {
         store.delete("other@host").unwrap();
         assert!(names(&store.parts_of("other@host")).unwrap().is_empty());
         assert_eq!(store.accounts().unwrap(), [account]);
+    }
+
+    #[test]
+    fn a_name_that_differs_by_its_letters_case_finds_no_secret() {
+        let own = Own::new("case");
+        let store = &own.0;
+        let (one, other) = ("mcp-oauth:a@https://host/a", "mcp-oauth:a@https://host/A");
+        store.set(one, "of one").unwrap();
+        assert_eq!(store.get(other).unwrap(), None);
+        store.delete(other).unwrap();
+        assert_eq!(store.get(one).unwrap().as_deref(), Some("of one"));
+        // The system keeps one entry for both: the later one stands, and the other is asked for anew.
+        store.set(other, "of the other").unwrap();
+        assert_eq!(store.get(one).unwrap(), None);
+        assert_eq!(store.get(other).unwrap().as_deref(), Some("of the other"));
     }
 
     #[test]

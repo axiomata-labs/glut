@@ -18,6 +18,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Utc};
+use glut::paths::Real as _;
 use glut_app::held::{self, By};
 use glut_app::marks::Marks;
 use glut_app::projects::{self, Project};
@@ -223,7 +224,10 @@ impl SessionsPanel {
         let read = cx.background_spawn(async move {
             let projects = projects::listed(&home);
             let folders = projects.iter().map(|project| &project.folder).chain(&open);
-            let repos = folders.filter(|folder| folder.join(".git").is_dir());
+            let repos = folders.filter(|folder| {
+                let git = folder.join(".git");
+                git.look().is_some_and(|git| git.is_dir())
+            });
             Read {
                 repos: repos.cloned().collect(),
                 projects,

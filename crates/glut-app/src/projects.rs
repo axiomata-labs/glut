@@ -331,7 +331,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
     };
     let shown = crate::text::clean(typed);
     let folder = named
-        .real()
+        .opened()
         .map_err(|_| tr!(no_such_folder, folder = shown))?;
     if !folder.is_dir() {
         return Err(tr!(not_a_folder, folder = shown));

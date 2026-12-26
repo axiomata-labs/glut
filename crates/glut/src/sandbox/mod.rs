@@ -71,7 +71,7 @@ const HOME_WRITABLE: [&str; 13] = [
 /// Whether `path` (resolved) lies in one of the package caches below the home folder: what is gone from there is
 /// fetched again.
 pub(crate) fn in_caches(path: &Path) -> bool {
-    let home = crate::ambient::home().and_then(|home| home.real().ok());
+    let home = crate::ambient::home().and_then(|home| home.opened().ok());
     home.is_some_and(|home| {
         HOME_WRITABLE
             .iter()
@@ -389,10 +389,10 @@ impl Confinement {
         for (_, part) in CONFINED_PLACES {
             let _ = std::fs::create_dir_all(home.join(part));
         }
-        let home = home.real().unwrap_or(home);
+        let home = home.opened().unwrap_or(home);
         let hidden = hidden
             .into_iter()
-            .map(|path| path.real().unwrap_or(path))
+            .map(|path| path.opened().unwrap_or(path))
             .collect();
         *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) =
             Some(Confined { home, hidden });
@@ -401,7 +401,7 @@ impl Confinement {
     /// Keeps `hidden` from every later command, which neither reads nor changes it, the folder unconfined otherwise
     /// (#142). Added to, never taken back.
     pub fn hide(&self, hidden: Vec<PathBuf>) {
-        let hidden = hidden.into_iter().map(|path| path.real().unwrap_or(path));
+        let hidden = hidden.into_iter().map(|path| path.opened().unwrap_or(path));
         self.1
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -522,6 +522,8 @@ pub fn serve_helper() -> Option<i32> {
     }
     #[cfg(windows)]
     {
+        // The first thing any of its programs does: nothing was loaded by its name yet.
+        crate::win::load_from_known_places();
         windows::serve_helper()
     }
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -585,7 +587,7 @@ const GLUT_STATE: [&str; 22] = [
 
 /// [`secrets`] with the second home handed in.
 fn secrets_in(home: &Path, other: Option<&Path>, extra: &[PathBuf]) -> Vec<PathBuf> {
-    let real = |path: PathBuf| path.real().unwrap_or(path);
+    let real = |path: PathBuf| path.opened().unwrap_or(path);
     let mut homes = vec![home];
     if let Some(other) = other.filter(|other| *other != home) {
         homes.push(other);
@@ -661,7 +663,7 @@ impl Policy {
         extra_writable: &[PathBuf],
         extra_secrets: &[PathBuf],
     ) -> Self {
-        let real = |path: PathBuf| path.real().unwrap_or(path);
+        let real = |path: PathBuf| path.opened().unwrap_or(path);
         let mut writable = vec![real(std::env::temp_dir())];
         if cfg!(unix) {
             writable.push(PathBuf::from("/private/tmp"));
@@ -888,7 +890,7 @@ impl Policy {
     /// The files secret `.env` links lead to that no command reads: the project's and the owner's, not the system's —
     /// nor what lies in a hidden folder, which Linux could not cover once more.
     fn linked_secrets<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
-        let home = self.home.real().unwrap_or(self.home.clone());
+        let home = self.home.opened().unwrap_or(self.home.clone());
         let links = found
             .held_links()
             .filter(|link| link.secret && !link.leads_elsewhere());
@@ -1182,7 +1184,7 @@ impl Policy {
         // Reading: everything but the secrets and every `.env` file — of the owner's other projects too, first, so
         // that the packages in the caches a build fills (one may ship its `.env`) are read whole.
         if self.home.is_absolute() {
-            let home = self.home.real().unwrap_or(self.home.clone());
+            let home = self.home.opened().unwrap_or(self.home.clone());
             out.push_str(&format!(
                 "(deny file-read*\n  (regex #\"^{}/(.*/)?{ENV_FILES_PATTERN}$\"))\n(allow file-read*\n",
                 regex_escape(&home)

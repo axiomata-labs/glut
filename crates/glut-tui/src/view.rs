@@ -1,5 +1,6 @@
 //! Draws a frame: the header, the stream (or Glimm's welcome), an open question, the input and a line of keys.
 
+use glut::paths::Real as _;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -1226,7 +1227,7 @@ fn draw_welcome(frame: &mut Frame, app: &mut App, area: Rect) {
     // The very first start (TUI9c): the keys to begin with, and `/init` where the folder has no guide yet.
     if app.first_start {
         let mut first = vec![tr!(welcome_keys), tr!(welcome_modes)];
-        if !app.parts.config.cwd.join("AGENTS.md").exists() {
+        if app.parts.config.cwd.join("AGENTS.md").look().is_none() {
             first.push(tr!(welcome_init));
         }
         let rows = first

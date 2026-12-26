@@ -9,22 +9,26 @@ use std::sync::LazyLock;
 /// code page.
 const IN_UTF8: &str = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);";
 
-/// The program, by its full path: nothing a folder of the project's could put in its place.
+/// Where PowerShell 7 lies below the owner's home as Scoop and .NET install it.
+const IN_HOME: [&str; 2] = [
+    r"scoop\apps\pwsh\current\pwsh.exe",
+    r".dotnet\tools\pwsh.exe",
+];
+
+/// The program, by its full path, and only where an installer puts it: a folder on the `PATH` may be a project's, or
+/// one every user of the machine writes into (`C:\Tools`).
 pub fn program() -> &'static Path {
     static PROGRAM: LazyLock<PathBuf> = LazyLock::new(|| {
-        let installed = std::env::var_os("ProgramFiles").map(|programs| {
-            PathBuf::from(programs)
-                .join("PowerShell")
-                .join("7")
-                .join("pwsh.exe")
-        });
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let on_path = std::env::split_paths(&path)
-            .filter(|folder| folder.is_absolute())
-            .map(|folder| folder.join("pwsh.exe"));
+        let installed = std::env::var_os("ProgramFiles")
+            .map(|programs| PathBuf::from(programs).join(r"PowerShell\7\pwsh.exe"));
+        let home = crate::ambient::home();
+        let own = IN_HOME
+            .iter()
+            .filter_map(|program| Some(home.as_ref()?.join(program)));
         installed
             .into_iter()
-            .chain(on_path)
+            .chain(own)
+            .filter(|program| program.is_absolute())
             .find(|program| program.is_file())
             .unwrap_or_else(|| {
                 crate::ambient::system_program(r"WindowsPowerShell\v1.0\powershell.exe")

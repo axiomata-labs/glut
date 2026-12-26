@@ -116,13 +116,17 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   seccomp=unconfined --security-opt systempaths=unconfined`); the library's own tests reach the helper through
   `GLUT_TEST_HELPER`.
 - **What the systems do differently has one place each** (`crates/glut/src/{paths,folder,own,lock,processes,group,wire,
-  ambient,desktop,win}.rs`): never `canonicalize`, `File::lock`, a socket, a signal or `HOME` beside them (`clippy.toml`
-  refuses some). Paths stand with `/` wherever they are shown, judged or kept (`paths::text`, `Real::real`), are
-  compared by `is_same_name`/`is_within`, a folder is asked for by `paths::folder`. A path from a model, a project or git
-  goes through `paths::is_elsewhere`/`named_in` before anything touches it: on Windows a look at `\\server\share` signs
-  the owner in there. A name taken from a branch or a copy goes through `is_read_otherwise` (`GIT~1`, `.git::…`, a dot at
-  the end). A Windows call with a path takes `win::wide_path`. A program of Windows' own is started by
-  `ambient::system_program`, never by its name, and everything Glut starts there gets `ambient::NOT_FROM_HERE`.
+  ambient,desktop,win}.rs`): never `canonicalize`, `File::lock`, a socket, a signal or `HOME` beside them
+  (`clippy.toml` refuses some). Paths stand with `/` wherever they are shown, judged or kept (`paths::text`,
+  `Real::real`), are compared by `is_same_name`/`is_within`, a folder is asked for by `paths::folder`. A path from a
+  model, a project or git goes through `paths::is_elsewhere`/`named_in` before anything touches it: on Windows a look
+  at `\\server\share` signs the owner in there, and so does one at a link that leads there. `Real::real` and `look` (in
+  place of `exists`, `is_dir`, `is_file` for what lies in a project), `own::open` and `open_to_look` follow no such
+  link; `opened` does, for the owner's home and a folder they named alone. A name taken from a branch or a copy goes
+  through `is_read_otherwise` (`GIT~1`, `.git::…`, a dot at the end). A Windows call with a path takes
+  `win::wide_path`. A program of Windows' own is started by `ambient::system_program`, never by its name, and
+  everything Glut starts there gets `ambient::NOT_FROM_HERE`. A `~/.glut` other users may write into is closed at the
+  start (`settings::home_dir`).
 - **On Windows commands run in PowerShell, and the gate reads them as such** (`permissions/powershell.rs`,
   `powershell/cmdlets.rs`): a reader of its own, held against the answers of the real parsers of 5.1 and 7
   (`powershell/fixtures`; a new sample needs its answer from the workflow `powershell-parser.yml`). What it does not

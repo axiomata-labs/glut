@@ -52,7 +52,9 @@ impl Branch {
 /// The top of the working tree holding `cwd`: the nearest folder up from it with a `.git`, its links resolved — two
 /// windows that name it differently (`/tmp`, `/private/tmp`) name one tree.
 fn tree_of(cwd: &Path) -> Option<std::path::PathBuf> {
-    let top = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
+    let top = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").look().is_some())?;
     Some(top.real().unwrap_or_else(|_| top.to_path_buf()))
 }
 

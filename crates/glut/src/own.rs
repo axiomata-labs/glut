@@ -38,11 +38,12 @@ pub fn make_dir_all(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// [`make_dir_all`], and one that was there is closed to others where the folder itself says who may enter it.
+/// [`make_dir_all`], and one that was there is closed to others.
 ///
 /// # Errors
 ///
-/// What the system says.
+/// What the system says; on Windows also where the folder, or something in it that was open to others, belongs to
+/// somebody else.
 pub fn make_dir_closed(dir: &Path) -> io::Result<()> {
     make_dir_all(dir)?;
     system::close_dir(dir)
@@ -63,13 +64,15 @@ pub fn options_of(mode: u32) -> OpenOptions {
 ///
 /// # Errors
 ///
-/// What the system says; a link in the file's place.
+/// What the system says; a link in the file's place, or one on the way to it that leads to another machine
+/// ([`crate::paths::stays_here`]).
 pub fn open(path: &Path, options: &OpenOptions) -> io::Result<File> {
     system::open(path, options)
 }
 
-/// Opens the file `path` for reading, wherever a link there leads, waiting for no pipe and no device: whoever reads it
-/// asks first whether it is a plain file.
+/// Opens the file `path` for reading, wherever a link there leads but to another machine
+/// ([`crate::paths::stays_here`]), waiting for no pipe and no device: whoever reads it asks first whether it is a plain
+/// file.
 ///
 /// # Errors
 ///
@@ -156,6 +159,16 @@ pub fn is_program(path: &Path, meta: &Metadata) -> bool {
 /// The path a program wrote as `bytes`: any on Unix, on Windows one in UTF-8 alone.
 pub fn path_of(bytes: Vec<u8>) -> Option<PathBuf> {
     system::path_of(bytes)
+}
+
+/// The user this process runs as, by the number that is theirs alone on this machine (`S-1-5-21-…`).
+///
+/// # Errors
+///
+/// What the system says.
+#[cfg(windows)]
+pub fn user() -> io::Result<String> {
+    crate::win::user()
 }
 
 /// Whether the file or folder `path` is its owner's alone, for a test: on Unix by its mode, on Windows by everybody
@@ -331,6 +344,7 @@ mod system {
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
     };
 
+    use crate::paths::{Real as _, stays_here};
     use crate::win;
 
     /// The user and the system itself (backup, the virus scanner), for a folder and all that comes into it; nothing
@@ -338,7 +352,11 @@ mod system {
     const OURS_ALONE: &str = "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)";
 
     pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
-        let rights = win::Rights::of(OURS_ALONE)?;
+        make_dir_for(OURS_ALONE, dir)
+    }
+
+    pub(super) fn make_dir_for(whom: &str, dir: &Path) -> io::Result<()> {
+        let rights = win::Rights::of(whom)?;
         let attributes = rights.attributes();
         let path = win::wide_path(dir)?;
         // SAFETY: the path ends with a zero, and the rights live through the call.
@@ -348,8 +366,13 @@ mod system {
         Ok(())
     }
 
-    pub(super) fn close_dir(_dir: &Path) -> io::Result<()> {
-        Ok(())
+    pub(super) fn close_dir(dir: &Path) -> io::Result<()> {
+        // The owner may keep it elsewhere, by a link of theirs.
+        let dir = dir.opened()?;
+        if is_ours(&dir) && win::is_closed(&dir) {
+            return Ok(());
+        }
+        axiomata_files::held::make_private_dir(&dir).map_err(io::Error::from)
     }
 
     pub(super) fn options(_mode: u32) -> OpenOptions {
@@ -360,6 +383,7 @@ mod system {
     }
 
     pub(super) fn open(path: &Path, options: &OpenOptions) -> io::Result<File> {
+        path.parent().map_or(Ok(()), stays_here)?;
         let file = options.open(path)?;
         if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(io::Error::from_raw_os_error(ERROR_CANT_ACCESS_FILE as i32));
@@ -368,6 +392,7 @@ mod system {
     }
 
     pub(super) fn open_to_look(path: &Path) -> io::Result<File> {
+        stays_here(path)?;
         File::open(path)
     }
 
@@ -508,6 +533,29 @@ mod tests {
         // Returns at once: with nobody writing, a plain open would wait for ever.
         let opened = open(&pipe, options().read(true)).unwrap();
         assert!(!opened.metadata().unwrap().is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_open_to_everybody_is_closed_with_what_lies_in_it() {
+        let folder = Own::new("open");
+        let open = folder.0.join("open");
+        system::make_dir_for("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;WD)", &open).unwrap();
+        std::fs::create_dir(open.join("in")).unwrap();
+        std::fs::write(open.join("in/a"), "a").unwrap();
+        assert!(!is_closed(&open) && !is_closed(open.join("in/a")));
+        make_dir_all(&open).unwrap();
+        assert!(!is_closed(&open));
+        make_dir_closed(&open).unwrap();
+        assert!(is_closed(&open) && is_closed(open.join("in/a")));
+        make_dir_closed(&open).unwrap();
+        assert_eq!(std::fs::read_to_string(open.join("in/a")).unwrap(), "a");
+        // By a link of the owner's, what it leads to is closed.
+        let other = folder.0.join("other");
+        system::make_dir_for("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;WD)", &other).unwrap();
+        link("other", folder.0.join("link")).unwrap();
+        make_dir_closed(&folder.0.join("link")).unwrap();
+        assert!(is_closed(&other));
     }
 
     #[test]

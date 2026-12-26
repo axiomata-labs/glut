@@ -23,7 +23,7 @@ use super::command::{base, is_wrapper, without_git_globals};
 use super::kinds;
 use super::seen::{self, Seen, Word, is_shell, texts};
 use super::tracked::{self, Tracked};
-use crate::paths::{Real as _, is_full};
+use crate::paths::{Real as _, is_full, leads_elsewhere};
 use crate::snapshot::{
     self, Cover, Store, Unrecorded,
     aside::{Reach, Why},
@@ -433,9 +433,10 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
             break;
         }
     }
+    let taken = looking.taken.into_inner();
     Taken {
-        gone,
-        ..looking.taken.into_inner()
+        gone: gone.or(taken.gone),
+        ..taken
     }
 }
 
@@ -580,8 +581,11 @@ fn stepped(path: &Path) -> Option<PathBuf> {
             Component::CurDir => {}
             other => {
                 out.push(other);
-                if let Ok(real) = out.real() {
-                    out = real;
+                match out.real() {
+                    Ok(real) => out = real,
+                    // Nobody has said yes yet to looking there.
+                    Err(_) if leads_elsewhere(&out) => return None,
+                    Err(_) => {}
                 }
             }
         }
@@ -591,6 +595,9 @@ fn stepped(path: &Path) -> Option<PathBuf> {
 
 /// [`stepped`] but for the last name, which may be a link that is meant itself.
 fn standing(path: &Path) -> Result<PathBuf, String> {
+    if path.parent().is_some_and(leads_elsewhere) {
+        return Err(UNCLEAR.into());
+    }
     let goes_up = path.components().any(|part| part == Component::ParentDir);
     match (goes_up, path.components().next_back(), path.parent()) {
         (false, ..) => Some(path.to_path_buf()),
@@ -699,7 +706,7 @@ impl Folders {
                 };
                 // The pattern itself as well: a way up from a folder the text makes first cannot be told.
                 let shown = to.glob.then(|| place.join(&to.text));
-                let next = next.into_iter().filter(|next| !to.glob || next.is_dir());
+                let next = next.into_iter().filter(|next| !to.glob || is_dir(next));
                 for next in next.chain(shown) {
                     let next = named(&next);
                     if !places.contains(&next) {
@@ -713,6 +720,16 @@ impl Folders {
         }
         true
     }
+}
+
+/// Whether `path` is a folder or leads to one, on no other machine.
+fn is_dir(path: &Path) -> bool {
+    path.look().is_some_and(|meta| meta.is_dir())
+}
+
+/// Whether `path` is a file or leads to one, on no other machine.
+fn is_file(path: &Path) -> bool {
+    path.look().is_some_and(|meta| meta.is_file())
 }
 
 /// `path` with its `..` gone by name, as a shell's `cd` goes back the way it came whatever links it took.
@@ -1250,7 +1267,7 @@ impl Looking<'_> {
                 return Err(not_back(&real, Some(store)));
             }
             let matches = |path: &Path| {
-                if flat && (path.parent() != Some(&real) || path.is_dir()) {
+                if flat && (path.parent() != Some(&real) || is_dir(path)) {
                     return false;
                 }
                 path.strip_prefix(&real).is_ok_and(|below| {
@@ -1573,7 +1590,7 @@ fn outside_repositories(path: &Path) -> Vec<PathBuf> {
     let mut left = MOST_LOOKED_AT;
     let entries = || std::fs::read_dir(path).into_iter().flatten().flatten();
     let holds_one = entries().any(|entry| {
-        entry.path().is_dir() && beside_repositories(&entry.path(), &mut left).is_none()
+        is_dir(&entry.path()) && beside_repositories(&entry.path(), &mut left).is_none()
     });
     if !holds_one {
         return vec![path.to_path_buf()];
@@ -1749,6 +1766,9 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
             // zsh goes through every folder, bash through one: the more counts.
             let mut out = dirs.clone();
             for dir in &dirs {
+                if leads_elsewhere(dir) {
+                    return None;
+                }
                 below(dir, last, &mut left, &mut out)?;
             }
             out
@@ -1756,7 +1776,7 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
             let hits = glob(part, cfg!(windows))?;
             let mut out = Vec::new();
             for dir in &dirs {
-                let dir = standing(dir).ok()?;
+                let dir = standing(dir).ok().filter(|dir| !leads_elsewhere(dir))?;
                 let entries = match std::fs::read_dir(&dir) {
                     Ok(entries) => entries,
                     Err(err) if is_nowhere(&err) => continue,
@@ -1800,7 +1820,6 @@ fn below(dir: &Path, files: bool, left: &mut usize, out: &mut Vec<PathBuf>) -> O
 
 /// What `from`, copied to `there`, writes over: every file that is there already, handed to `over`.
 fn merged(from: &Path, there: &Path, left: &mut usize, over: &impl Fn(&Path)) {
-    let is_dir = |path: &Path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir());
     if !is_dir(from) || !is_dir(there) {
         return over(there);
     }
@@ -2015,7 +2034,7 @@ fn is_cache(dir: &Path) -> bool {
         .and_then(|name| name.to_str())
         .is_some_and(|name| CACHES.contains(&name))
         || snapshot::is_tagged_cache(dir)
-        || dir.join("pyvenv.cfg").is_file()
+        || is_file(&dir.join("pyvenv.cfg"))
 }
 
 fn is_rebuilt(dir: &Path, ignored: bool, builds: &Builds) -> bool {
@@ -2031,7 +2050,7 @@ fn is_rebuilt(dir: &Path, ignored: bool, builds: &Builds) -> bool {
         };
         ignored
             && OUTPUTS.contains(&name)
-            && BUILDS.iter().any(|file| parent.join(file).is_file())
+            && BUILDS.iter().any(|file| is_file(&parent.join(file)))
             && !holds_data(dir, &mut MOST_LOOKED_AT.clone())
     };
     let is_dir = std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
@@ -3586,6 +3605,30 @@ mod tests {
             "git stash; git clean -fd",
         ] {
             assert!(project.loses(lost).is_some(), "{lost}");
+        }
+    }
+
+    /// The question comes before anybody looks: only to look would sign the user in there.
+    #[cfg(windows)]
+    #[test]
+    fn what_lies_behind_a_link_to_another_machine_is_asked_about() {
+        let project = Project::new("far");
+        let here = &project.ground.here;
+        std::os::windows::fs::symlink_dir(r"\\server.invalid\share", here.join("far")).unwrap();
+        for lost in [
+            "rm -rf far/data",
+            "rm far/*.txt",
+            "rm -rf far/",
+            "cd far && rm a",
+            "rm -rf far/../far/a",
+            "find far -delete",
+            "echo x > far/a",
+            "echo x >> far/a",
+            "echo x | tee far/a",
+            "cp notes far/a",
+            "mkdir a && echo x > far/a",
+        ] {
+            assert_eq!(project.loses(lost).as_deref(), Some(UNCLEAR), "{lost}");
         }
     }
 

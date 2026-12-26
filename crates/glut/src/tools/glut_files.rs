@@ -143,12 +143,15 @@ impl GlutFiles {
     fn ask_text(&self, scope: Scope, kind: Kind, name: &str, content: &str) -> String {
         let path = self.base(scope).join(relative(kind, name));
         let mut head = format!("write {}", path.display());
-        head.push_str(if path.symlink_metadata().is_ok() {
+        // A project's `.glut` may be a link to another machine: the write is refused, and nobody looks there for this.
+        let here = !crate::paths::leads_elsewhere(&path);
+        head.push_str(if here && path.symlink_metadata().is_ok() {
             " — replaces the file there"
         } else {
             " — a new file"
         });
         if kind == Kind::Hooks
+            && here
             && let Ok(old) = std::fs::read_to_string(&path)
         {
             head.push_str(&hooks_change(&old, content));

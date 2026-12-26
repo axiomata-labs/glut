@@ -388,7 +388,7 @@ pub async fn build(
     let home = glut::permissions::settings::home_dir().map_err(|err| err.to_string())?;
     let cwd = launch
         .cwd
-        .real()
+        .opened()
         .map_err(|err| tr!(cannot_use, path = launch.cwd.display(), reason = err))?;
     let mut notes = Vec::new();
 

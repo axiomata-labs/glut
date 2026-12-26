@@ -11,7 +11,7 @@ use super::{
     Fed, Found, Looking, MOST_LOOKED_AT, TRUNCATE_VALUED, Tracked, UNCLEAR, Way, Weight, matching,
     merged, positional, synced, weigh,
 };
-use crate::paths::Real as _;
+use crate::paths::{Real as _, leads_elsewhere};
 
 /// Programs that write a file anew which their words name, each in its own way ([`named`]).
 pub(super) const WRITERS: [&str; 31] = [
@@ -324,6 +324,9 @@ pub(super) fn at_most(folder: &Path, word: &Word) -> Option<Vec<PathBuf>> {
         return Some(vec![dir]);
     }
     let begins = crate::sandbox::folded(begins);
+    if leads_elsewhere(&dir) {
+        return None;
+    }
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(err) if super::is_nowhere(&err) => return Some(Vec::new()),
@@ -450,7 +453,7 @@ impl Looking<'_> {
     /// Any file at or below `paths` may be written over; without one, any in the folder at hand.
     fn below_named(&self, paths: &[Word], folder: &Path) {
         // The value of an option it does not know (`rg -g '*.rs'`) is none.
-        let named = |path: &Word| !path.is_literal() || folder.join(&path.text).exists();
+        let named = |path: &Word| !path.is_literal() || folder.join(&path.text).look().is_some();
         if !paths.iter().any(named) {
             self.may_write_at(folder);
         }
@@ -463,13 +466,23 @@ impl Looking<'_> {
         }
     }
 
+    /// Whether a file lies at `there` that is written over. One behind a link to another machine is asked about: only to
+    /// look at it would sign the user in there.
+    fn is_over(&self, there: &Path) -> bool {
+        if leads_elsewhere(there) {
+            let mut taken = self.taken.borrow_mut();
+            taken.gone.get_or_insert_with(|| super::UNCLEAR.to_owned());
+            return false;
+        }
+        std::fs::metadata(there).is_ok_and(|meta| meta.is_file())
+    }
+
     /// Takes in what `file` holds now, about to be written over; `way`: a link there itself or what it leads to. What
     /// lies in no recorded folder is let go: nothing could hold it.
     pub(super) fn written_over(&self, file: &Word, folder: &Path, way: Way) {
-        let is_file = |there: &Path| std::fs::metadata(there).is_ok_and(|meta| meta.is_file());
         if file.is_literal() {
             let there = folder.join(&file.text);
-            if is_file(&there) {
+            if self.is_over(&there) {
                 let _ = self.path(&there, &file.text, way);
                 self.named_alone(&there, way);
             }
@@ -477,7 +490,7 @@ impl Looking<'_> {
         }
         match matching(folder, &file.text).filter(|_| !file.expands) {
             Some(hits) => {
-                for hit in hits.iter().filter(|hit| is_file(hit)) {
+                for hit in hits.iter().filter(|hit| self.is_over(hit)) {
                     let _ = self.path(hit, &hit.to_string_lossy(), way);
                 }
             }
@@ -489,7 +502,7 @@ impl Looking<'_> {
     pub(super) fn added_to(&self, file: &Word, folder: &Path) {
         if file.is_literal() {
             let there = folder.join(&file.text);
-            if std::fs::metadata(&there).is_ok_and(|meta| meta.is_file())
+            if self.is_over(&there)
                 && let Ok(going) = self.going(&there, &file.text, Way::Through)
             {
                 self.taken.borrow_mut().perhaps.extend(going);
@@ -573,7 +586,9 @@ impl Looking<'_> {
             for there in there {
                 let going = self.going(&there, "", Way::Whole).unwrap_or_default();
                 // A repository moves with its history, and the files alone would be half of it.
-                let whole = going.into_iter().filter(|path| !path.join(".git").exists());
+                let whole = going
+                    .into_iter()
+                    .filter(|path| path.join(".git").look().is_none());
                 self.taken.borrow_mut().likely.extend(whole);
             }
         }
@@ -609,7 +624,7 @@ impl Looking<'_> {
             }
         };
         let there = folder.join(&to.text);
-        if !to.is_literal() || !there.is_dir() {
+        if !to.is_literal() || !super::is_dir(&there) {
             return self.written_over(to, folder, way);
         }
         let mut looked = MOST_LOOKED_AT;

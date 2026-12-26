@@ -221,10 +221,12 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   its words say it otherwise, and the files it writes by naming them. Both are empty for a POSIX shell's commands.
 - `glut::edits` holds the one rule by which an edit is made, for a surface that shows the change before.
 - `glut::paths` writes and compares paths in one form on every system: `text`, `slashed`, `short`, `leads_away`,
-  `is_same_name`, `is_within`, and `Real::real` in place of `canonicalize`, `folder` in place of a `Root`'s own `path`.
-  `is_remote`, `is_elsewhere` and `named_in` tell a path to another machine (`\\server\share`, on Windows) before
+  `is_same_name`, `is_within`, `folder` in place of a `Root`'s own `path`, and the trait `Real` for what lies in a
+  project: `real` in place of `canonicalize`, `look` in place of `exists`, `is_dir` and `is_file` — neither follows a
+  link to another machine on Windows; `opened` does, for a folder the owner named. `is_remote`, `is_elsewhere`,
+  `named_in`, `stays_here` and `leads_elsewhere` tell a path or a link to another machine (`\\server\share`) before
   anything touches it, `is_read_otherwise` a name Windows opens as another (`GIT~1`, `.git::…`).
-- `glut::repository` reads a repository's folders from git's own files.
+- `glut::repository` reads a repository's folders, and its small files (`small`), from git's own files.
 - What the systems do each in their own way has one place each: `ambient` (the owner's home and temporary folder), `own`
   (files and folders of the owner alone), `lock`, `group` (a command with all it started), `processes`, `wire` (the
   socket or pipe between Glut's windows) and, on Windows alone, `desktop` and `powershell`. A provider's key lies in

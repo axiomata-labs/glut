@@ -387,7 +387,7 @@ fn owners_home(home: &Path) -> Result<(), String> {
         .split(':')
         .nth(8)
         .filter(|dir| dir.starts_with('/'));
-    let real = |path: &Path| path.real().unwrap_or_else(|_| path.to_path_buf());
+    let real = |path: &Path| path.opened().unwrap_or_else(|_| path.to_path_buf());
     match owners {
         Some(dir) if real(Path::new(dir)) == real(home) => Ok(()),
         _ => Err(say!(owners_only).to_owned()),

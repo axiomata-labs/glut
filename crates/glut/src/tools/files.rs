@@ -63,7 +63,8 @@ pub(crate) const PROTECTED_DIRS: [&str; 13] = [
 /// `.envrc` runs when the owner next enters the folder (direnv).
 const PROTECTED_FILES: [&str; 3] = [".mcp.json", "opencode.json", ".envrc"];
 
-/// Why no path like `\\server\share` is opened: these are joined to a folder of the run's, which none of them lies in.
+/// Why no path like `\\server\share` is opened, nor a link that leads there: they are joined to a folder of the run's,
+/// which none of them lies in.
 const ANOTHER_MACHINE: &str =
     "leads to another machine: the user can add a folder there with /folder add";
 
@@ -84,10 +85,9 @@ fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
 /// Taken as it is, as the file is opened: trimmed here once more, ` x/a` would be judged as `x/a` and written as
 /// itself.
 fn real_path(root: &Root, path: &str) -> String {
-    if paths::is_remote(path) {
+    let Some(full) = paths::named_in(&paths::folder(root), path) else {
         return path.to_owned();
-    }
-    let full = paths::folder(root).join(path);
+    };
     let mut existing = full.as_path();
     while !existing.exists() {
         match existing.parent() {
@@ -119,13 +119,15 @@ fn real_path(root: &Root, path: &str) -> String {
     }
 }
 
+/// The full path of `path` in the folder, refused where it or a link on it leads to another machine.
+fn here(root: &Root, path: &str) -> Result<std::path::PathBuf, String> {
+    paths::named_in(&paths::folder(root), path).ok_or_else(|| format!("{path} {ANOTHER_MACHINE}"))
+}
+
 /// Refuses to change a file with more than one name: through a hard link, a change here is also a change to a file
 /// elsewhere — perhaps in a protected folder — that no rule was asked about.
 fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
-    if paths::is_remote(path) {
-        return Err(format!("{path} {ANOTHER_MACHINE}"));
-    }
-    let full = paths::folder(root).join(path);
+    let full = here(root, path)?;
     let Some(meta) = std::fs::symlink_metadata(&full)
         .ok()
         .filter(|meta| meta.is_file())
@@ -147,10 +149,7 @@ fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
 /// open a protected folder under another name.
 fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
     guard(path, dirs, files)?;
-    if paths::is_remote(path) {
-        return Err(format!("{path} {ANOTHER_MACHINE}"));
-    }
-    let full = paths::folder(root).join(path);
+    let full = here(root, path)?;
     // The deepest part of the path that exists, resolved; what lies below it does not exist yet and cannot be a link.
     let mut existing = full.as_path();
     while !existing.exists() {
@@ -1643,6 +1642,25 @@ mod tests {
         }
         assert!(!dir.join(".glut/settings.json").exists());
         assert!(!dir.join(".v\u{17F}code").exists() && !dir.join("sub").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn no_file_is_reached_through_a_link_to_another_machine() {
+        let (dir, tools) = setup();
+        std::os::windows::fs::symlink_dir(r"\\server.invalid\share", dir.join("far")).unwrap();
+        for (tool, arguments) in [
+            ("write_file", json!({"path": "far/a", "content": "x"})),
+            (
+                "edit_file",
+                json!({"path": "far/a", "old_string": "x", "new_string": "y"}),
+            ),
+            ("read_file", json!({"path": "far/a"})),
+            ("list_dir", json!({"path": "far"})),
+        ] {
+            let (ok, text) = tools.call(tool, &arguments.to_string()).await;
+            assert!(!ok && text.contains("another machine"), "{tool}: {text}");
+        }
     }
 
     /// Allows, after giving the owner's own text as an editor's changed diff would (T91).

@@ -176,7 +176,7 @@ impl Folders {
         let named = paths::slashed(named.trim());
         let named = named.trim_end_matches('/');
         let home = &crate::permissions::settings::user_home_beside(home);
-        let real = typed_path(named, cwd, home).real().ok();
+        let real = typed_path(named, cwd, home).opened().ok();
         let mut folders = self.0.write().unwrap_or_else(|poison| poison.into_inner());
         let at = folders.iter().position(|folder| {
             folder.shown == named
@@ -319,13 +319,13 @@ pub fn check(
         return Err("name a folder".into());
     }
     let real = typed_path(typed, cwd, home)
-        .real()
+        .opened()
         .map_err(|err| not_there(typed, &err))?;
     if !real.is_dir() {
         return Err(format!("{typed} is no folder"));
     }
-    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
-    let cwd = cwd.real().unwrap_or_else(|_| cwd.to_path_buf());
+    let home = home.opened().unwrap_or_else(|_| home.to_path_buf());
+    let cwd = cwd.opened().unwrap_or_else(|_| cwd.to_path_buf());
     if is_top(&real) || home.starts_with(&real) {
         return Err(format!(
             "{typed} holds the home folder: name a folder inside it"
@@ -372,11 +372,11 @@ pub fn check(
 pub fn check_working(typed: &Path, home: &Path, deny_read: &[PathBuf]) -> Result<PathBuf, String> {
     let shown = typed.display().to_string();
     let home = &crate::permissions::settings::user_home_beside(home);
-    let real = typed.real().map_err(|err| not_there(&shown, &err))?;
+    let real = typed.opened().map_err(|err| not_there(&shown, &err))?;
     if !real.is_dir() {
         return Err(format!("{shown} is no folder"));
     }
-    let home = home.real().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.opened().unwrap_or_else(|_| home.to_path_buf());
     if is_top(&real) || home.starts_with(&real) {
         return Err(format!(
             "{shown} holds the home folder: name a folder inside it"
@@ -414,7 +414,7 @@ fn refuse_reached(
             secret.display()
         ));
     }
-    let resolved = |path: PathBuf| path.real().unwrap_or(path);
+    let resolved = |path: PathBuf| path.opened().unwrap_or(path);
     // The places whose files run, below the user's home and below Glut's where that is moved: a plan's launchd and
     // systemd files lie in Glut's.
     let homes: Vec<PathBuf> = std::iter::once(home.to_path_buf())

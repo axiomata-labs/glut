@@ -92,15 +92,18 @@ mod system {
 mod system {
     use std::ffi::OsStr;
     use std::io;
-    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
     use std::process::Command;
 
     use windows_sys::Win32::Foundation::{
-        ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     };
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     };
+    use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
+    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
     use windows_sys::Win32::System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -142,7 +145,13 @@ mod system {
             let (name, attributes) = (word_to(std::process::id()), rights.attributes());
             // SAFETY: the rights and the name live through the call.
             let made = unsafe { CreateEventW(&raw const attributes, 1, 0, name.as_ptr()) };
-            win::owned(made)
+            let was_there =
+                io::Error::last_os_error().raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32);
+            // Somebody else's of this name would let them end this program.
+            win::owned(made).and_then(|event| match was_there {
+                true => Err(io::ErrorKind::AlreadyExists.into()),
+                false => Ok(event),
+            })
         }) {
             // A thread of its own: a wait like this one is not given up, and nothing waits for it at the end.
             std::thread::spawn(move || {
@@ -171,8 +180,10 @@ mod system {
 
     pub(super) fn ask_to_end(id: u32) -> io::Result<()> {
         // SAFETY: the name ends with a zero and outlives the call.
-        let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, word_to(id).as_ptr()) };
-        if let Ok(event) = win::owned(event) {
+        let event =
+            unsafe { OpenEventW(EVENT_MODIFY_STATE | READ_CONTROL, 0, word_to(id).as_ptr()) };
+        let ours = |event: &OwnedHandle| win::is_ours(event.as_raw_handle(), SE_KERNEL_OBJECT);
+        if let Some(event) = win::owned(event).ok().filter(ours) {
             // SAFETY: the handle is open and may set the event.
             return match unsafe { SetEvent(event.as_raw_handle()) } {
                 0 => Err(io::Error::last_os_error()),
