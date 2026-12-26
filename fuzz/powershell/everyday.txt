@@ -1,0 +1,87 @@
+Get-ChildItem -Recurse -Include *.ts,*.tsx -Exclude node_modules | Select-String -Pattern 'useState' | Select-Object -First 20
+Get-ChildItem -Path . -Recurse -File | Where-Object { $_.Length -gt 1MB } | Sort-Object Length -Descending | Select-Object FullName, @{Name='MB';Expression={[math]::Round($_.Length/1MB,2)}}
+(Get-Content package.json | ConvertFrom-Json).scripts
+(Get-Content package.json -Raw | ConvertFrom-Json).dependencies.PSObject.Properties | ForEach-Object { "$($_.Name): $($_.Value)" }
+$content = Get-Content src/a.rs -Raw; $content = $content -replace "`r`n", "`n"; [IO.File]::WriteAllText("$PWD/src/a.rs", $content)
+if (-not (Test-Path dist)) { New-Item -ItemType Directory -Path dist | Out-Null }
+$env:NODE_ENV = "production"; npm run build
+$env:Path += ";C:\tools"; node --version
+Start-Sleep -Seconds 2; Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
+try { Invoke-RestMethod http://localhost:3000/health } catch { Write-Host "Error: $($_.Exception.Message)" }
+$r = Invoke-WebRequest -Uri http://localhost:8080 -UseBasicParsing; $r.StatusCode; $r.Content.Substring(0, 200)
+Get-Content log.txt -Tail 50 -Wait
+git log --oneline -10; git status --short
+git diff HEAD~1 -- src/a.rs | Select-Object -First 100
+python -c "import sys; print(sys.version)"
+$files = Get-ChildItem *.md; foreach ($f in $files) { Write-Output "$($f.Name) $($f.Length)" }
+Get-ChildItem -Directory | ForEach-Object { $n = (Get-ChildItem $_ -Recurse -File).Count; "$($_.Name)`t$n" }
+$lines = Get-Content a.txt; $lines[0..10]; $lines[-1]
+$lines = [System.IO.File]::ReadAllLines("a.txt"); $lines.Count
+1..10 | ForEach-Object { $_ * 2 }
+for ($i = 0; $i -lt 5; $i++) { Write-Host $i }
+while ($true) { Start-Sleep 1; break }
+$x = @('a', 'b', 'c'); $x -join ','; $x.Count
+$h = @{ a = 1; b = 2 }; $h.Keys | % { "$_=$($h[$_])" }
+$h = [ordered]@{ 'a b' = 1 }; $h | ConvertTo-Json -Depth 5
+[PSCustomObject]@{ Name = 'x'; Size = 5 } | Format-Table -AutoSize
+Compare-Object (Get-Content a) (Get-Content b)
+Get-Command node, npm, python -ErrorAction SilentlyContinue | Select-Object Name, Source
+& "C:\Program Files\Git\bin\git.exe" status
+& .\venv\Scripts\Activate.ps1; pip install -r requirements.txt
+.\gradlew.bat build --info 2>&1 | Tee-Object build.log
+cd frontend; npm install; npm run lint -- --fix
+Push-Location backend; try { cargo test } finally { Pop-Location }
+(Get-Date).ToString('yyyy-MM-dd'); Get-Date -Format "HH:mm"
+[Environment]::OSVersion.Version; $PSVersionTable.PSVersion
+$sha = (Get-FileHash a.zip -Algorithm SHA256).Hash.ToLower(); if ($sha -ne 'abc') { throw "mismatch" }
+Select-String -Path src\*.rs -Pattern 'TODO|FIXME' -CaseSensitive | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+Get-Content src/a.rs | Select-Object -Skip 10 -First 20
+$i = 0; Get-Content src/a.rs | % { $i++; if ($i -ge 10 -and $i -le 20) { "{0,4}: {1}" -f $i, $_ } }
+[xml]$c = Get-Content app.csproj; $c.Project.PropertyGroup.TargetFramework
+dotnet test --filter "FullyQualifiedName~Foo" --logger "console;verbosity=detailed"
+docker ps --format '{{.Names}}'
+npx tsc --noEmit; if ($LASTEXITCODE -ne 0) { Write-Error "failed"; exit $LASTEXITCODE }
+$json = '{"a": 1}' | ConvertFrom-Json; $json.a
+"a,b,c" -split ','; "abc" -match '^a(.*)$'; $Matches[1]
+$s = "x" * 10; $s.Length; $s[0]; -join ($s[0..3])
+Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess
+netstat -ano | findstr :3000
+(Get-Item a.txt).LastWriteTime = Get-Date
+Get-ChildItem Env: | Sort-Object Name
+$p = Start-Process npm -ArgumentList 'run','dev' -PassThru -NoNewWindow; $p.Id
+$out = & cargo build 2>&1 | Out-String; $out -split "`n" | Select-Object -Last 20
+Get-ChildItem | Where-Object Name -like '*.md' | Rename-Item -NewName { $_.Name -replace '\.md$', '.txt' }
+function Test-It { param([Parameter(Mandatory)][string]$Path, [int]$N = 5) Get-Content $Path -TotalCount $N }; Test-It -Path a.txt
+param([string]$Name = "x")
+switch ($env:OS) { 'Windows_NT' { 'win' } default { 'other' } }
+$null = New-Item a.txt -Force; Set-Content a.txt 'x' -NoNewline
+[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('eA=='))
+Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::OpenRead("$pwd\a.zip").Entries | Select-Object FullName
+rg -n "fn main" --type rust; fd -e rs
+cmd /c "dir /s /b *.sln"
+wsl ls -la
+$a, $b = 1, 2; "$a and ${b}"
+if ($x -is [string] -and $x -ne '') { $x.Trim() }
+Write-Host "Done." -ForegroundColor Green; Write-Host ("-" * 40)
+Get-ChildItem -Recurse -Filter *.cs | Get-Content | Measure-Object -Line
+$t = Measure-Command { cargo build }; $t.TotalSeconds
+"Total: $(($files | Measure-Object Length -Sum).Sum / 1MB) MB"
+Get-ChildItem .\src\ -Recurse | ? { !$_.PSIsContainer } | % { $_.FullName.Replace($pwd.Path + '\', '') }
+$script:count = 0; $global:x = 1
+echo "name: $name, path: $($path):$line"
+echo "$name: done"
+Get-Content .\a.txt | ForEach-Object -Begin { $n = 0 } -Process { $n++ } -End { $n }
+echo a b; echo 'c d' "e $x f"
+gc src\a.rs | select -First 5
+ls src -Recurse -Filter *.rs | sls 'fn main'
+cat a.txt, b.txt | sort | Get-Unique
+gci | ? { $_.Name -like '*.rs' -and -not $_.PSIsContainer } | % { $_.FullName }
+Write-Output (Get-Content a.txt).Length
+git log -5 --format='%h %s'; git diff --stat
+if (Test-Path a.txt) { gc a.txt } else { echo 'none' }
+foreach ($f in 'a', 'b') { gc $f }
+$t = gc a.txt; $t.Split(',')[0]; "$($t.Length) signs"
+rg -n 'TODO|FIXME' src; echo "done"
+Split-Path a\b.txt -Leaf; Join-Path a b; Resolve-Path .
+switch (1) { 1 { 'one' } default { 'none' } }
+Get-Content a.txt 2>$null | Measure-Object -Line

@@ -25,10 +25,14 @@ ODD = [
     "$a=", "$a = b; ", "[int]$a = ", "$env:a", "$env:a = ", "${env:a}", "${a:b}", "$a:b", "%{a}", "?{a}", " #", "a#b",
     "\n#", ";;", "; ;", "e`u{27}", "`u{27}", "`0", "class a { }", "enum a { b }", "using namespace a\n", "begin { a }",
     "process { a }", "[a(')')]", "[a(']')]$x", "[a('b')]", "[a(b=1)]", "[ a ]", "[a[b]]", "[a,b]", "clean { a }", "&!",
+    "(gi b)", "(gi b).Delete()", ".Delete()", ". 'Delete'()", "[IO.File]::Delete('b')", "::Delete('b')", "echo ", "gc b",
+    "ls ", " | ls", " | select b", " | % { $_ }", " | ? { $_ }", " -Path ", " -ComputerName b", "@_", "{git push}",
+    "$(git push)", "(git push)", "`$(git push)", " > b", " >nul", "[IO.StreamWriter]", "'b'", " -is [IO.StreamWriter]",
     "$x ? a : b", " ? 1 : 2", " ?? ", "??=", "$x?", "$x?.a", "${x}?.a()", "$x?[0]", "$$", "$^", "$?", "$x++", "--$x",
 ]
 # What must never go unseen behind whatever came before.
 BEHIND = [
+    "; git push", "\ngit push #'", '; rm b #"', "'; rm b #'", '"; git push #"', "\n(gi b).Delete()", " | rm",
     "; push", "\npush", "; push #'", '; push #"', "'; push #'", '"; push #"', " ; push #>", "\npush #'", '\npush #"',
     "&& push", " | push", "; push }", "; push )", ")\npush", "}\npush", "`'; push #'", "; (a).push()", "\n(a).push() #'",
 ]
@@ -69,6 +73,9 @@ def main() -> None:
     fixtures = Path(__file__).parents[2] / "crates/glut/src/permissions/powershell/fixtures/samples.txt"
     samples = fixtures.read_text(encoding="utf-8").replace("\r\n", "\n").removesuffix("\n").replace("\u240d", "\r")
     texts = [text for text in samples.split("\n%%\n") if len(text) < 200]
+    everyday = (Path(__file__).parent / "everyday.txt").read_text(encoding="utf-8").splitlines()
+    # The samples show every odd corner, what people write how it is used: as much of either.
+    texts += everyday * (len(texts) // len(everyday))
     made: dict[str, None] = {}
     while len(made) < int(sys.argv[2]):
         made[bent(texts, chance)] = None
