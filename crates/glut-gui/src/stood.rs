@@ -105,7 +105,7 @@ mod tests {
     fn stood(columns: &[&[&str]], own: &str) -> Stood {
         let seat = |id: &&str| Seat {
             id: (*id).to_owned(),
-            project: "/work".into(),
+            project: crate::live::tests::full("/work"),
         };
         let column = |ids: &&[&str]| ids.iter().map(seat).collect();
         Stood {

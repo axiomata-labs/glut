@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::card_tests::{Opened, settle};
 use super::{PageKind, Stage};
 use crate::asks::What;
+use crate::live::tests::full;
 use crate::live::{Inbox, Live, Wanted};
 use crate::overview::At;
 use crate::panel::Asked;
@@ -44,7 +45,7 @@ pub(super) fn live_in(mode: Mode) -> Live {
     parts.config.agents = Arc::new(Catalog::default().with_glut_own());
     let (reports, inbox) = mpsc::unbounded_channel();
     let inbox: Inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-    Live::new(Wanted::new("/tmp".into()), parts, engine, reports, inbox)
+    Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox)
 }
 
 /// A helper the session with `lead`'s mark asked for.

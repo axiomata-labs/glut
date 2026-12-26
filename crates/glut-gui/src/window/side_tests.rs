@@ -18,7 +18,7 @@ use super::card_tests::{Opened, scratch};
 use super::side::{To, Where};
 use super::team_tests::live_in;
 use super::{PageKind, Stage};
-use crate::live::tests::live;
+use crate::live::tests::{full, live};
 use crate::live::{Live, Wanted};
 use crate::look;
 use crate::panel::Asked;
@@ -77,7 +77,7 @@ impl Opened<'_> {
     pub(super) fn opens(&mut self, id: &str) {
         self.ask_window(Asked::Open {
             id: id.to_owned(),
-            project: "/tmp".into(),
+            project: full("/tmp"),
             find: None,
         });
     }
@@ -371,7 +371,9 @@ fn what_stood_together_is_offered_at_the_next_start_and_comes_back_as_it_was(
         opened.strikes(keys);
     }
     let stood = opened.view.update(opened.visual, |view, cx| {
-        view.project = Some(std::path::Path::new("/tmp").real().expect("a folder"));
+        // Where the sessions work, as the panel names it; Windows has no such folder.
+        let project = full("/tmp");
+        view.project = Some(project.real().unwrap_or(project));
         view.keep_sides();
         assert!(view.all_in_sight().len() == 3, "all but its own");
         // The next start: a new session, and the others where nobody sees them.
@@ -958,7 +960,7 @@ fn a_helpers_copy_and_one_nobody_wrote_in_are_offered_never(cx: &mut TestAppCont
     opened.strikes(BESIDE);
     let count = |opened: &mut Opened| {
         opened.view.update(opened.visual, |view, _| {
-            view.project = Some("/tmp".into());
+            view.project = Some(full("/tmp"));
             view.keep_sides();
             Stood::read(&view.home).map(|stood| stood.count())
         })

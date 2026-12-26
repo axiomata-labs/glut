@@ -1825,13 +1825,7 @@ pub(crate) mod tests {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        let mut live = Live::new(
-            Wanted::new(PathBuf::from("/tmp")),
-            parts,
-            engine,
-            reports,
-            inbox,
-        );
+        let mut live = Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox);
         live.event(&Event::Started {
             model: "m".into(),
             cwd: String::new(),
@@ -1944,13 +1938,7 @@ pub(crate) mod tests {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        let mut live = Live::new(
-            Wanted::new(PathBuf::from("/tmp")),
-            parts,
-            engine,
-            reports,
-            inbox,
-        );
+        let mut live = Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox);
         live.event(&Event::Usage {
             turn: 1,
             input_tokens: 1_000,
@@ -1961,17 +1949,16 @@ pub(crate) mod tests {
         assert!(!live.cache_seen && live.warm_until.is_none());
     }
 
+    /// `path` with the drive in front that Windows calls a path whole by.
+    pub(crate) fn full(path: &str) -> PathBuf {
+        std::path::absolute(path).expect("a path")
+    }
+
     pub(crate) fn live() -> Live {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        Live::new(
-            Wanted::new(PathBuf::from("/tmp")),
-            parts,
-            engine,
-            reports,
-            inbox,
-        )
+        Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox)
     }
 
     pub(crate) fn asked(

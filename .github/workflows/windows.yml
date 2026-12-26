@@ -131,7 +131,8 @@ jobs:
           pwsh -NoProfile -File scripts/install.ps1 -From $dist -To "$env:RUNNER_TEMP/never" 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0 -or (Test-Path "$env:RUNNER_TEMP/never")) { throw 'a wrong sum was taken' }
           exit 0
-      # The window itself, on the machine's own desktop: that it opens, stays, and that nothing else does (a console).
+      # The window itself, on the machine's own desktop, as nothing draws it without a screen on Windows: that it opens,
+      # stays, and that nothing else does (a console).
       - if: steps.foundation.outputs.use == 'yes' && matrix.part == 'window' && !cancelled()
         name: the window
         timeout-minutes: 40
@@ -139,19 +140,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build -p glut-gui --features shots
+          cargo build -p glut-gui
           if ($LASTEXITCODE) { throw 'no build' }
           $shots = New-Item -ItemType Directory "$env:RUNNER_TEMP/shots"
           $env:GLUT_HOME = "$(New-Item -ItemType Directory "$env:RUNNER_TEMP/home")"
           $work = New-Item -ItemType Directory "$env:RUNNER_TEMP/work"
           git -C $work init -q
-          foreach ($page in 'conversation', 'ask') {
-            $look = Start-Process target/debug/glut-gui.exe "look --page $page --shot $shots/$page.png" -PassThru -Wait
-            if ($look.ExitCode -or -not (Test-Path "$shots/$page.png")) { throw "no picture of ${page}: $($look.ExitCode)" }
-          }
           $before = (Get-Process | Where-Object MainWindowTitle).Id
-          $window = Start-Process target/debug/glut-gui.exe "`"$work`"" -PassThru
+          $said = "$env:RUNNER_TEMP/said.txt"
+          $window = Start-Process target/debug/glut-gui.exe "`"$work`"" -PassThru -RedirectStandardError $said
           Start-Sleep 20
+          Get-Content $said
           $opened = Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -notin $before }
           $opened | Format-Table Id, Name, MainWindowTitle | Out-String
           Get-CimInstance Win32_Process -Filter "ParentProcessId=$($window.Id)" | Format-Table Name, CommandLine | Out-String

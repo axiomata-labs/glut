@@ -2,26 +2,32 @@
 //! for the whole system, and a page or a picture opened in the program they use for it. And what a program with a window
 //! of its own needs there, so that the commands it starts open none.
 
-use std::ffi::{OsStr, c_void};
+use std::ffi::{OsStr, OsString, c_void};
 use std::io;
-use std::os::windows::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
+use std::os::windows::process::{CommandExt as _, ExitStatusExt as _};
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
+use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::System::Console::{AttachConsole, GetConsoleCP};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::{
+    CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION,
+    STARTF_USESHOWWINDOW, STARTUPINFOW, WaitForSingleObject,
+};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SystemParametersInfoW,
+    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNORMAL, SystemParametersInfoW,
 };
 
-use crate::win::wide;
+use crate::win::{owned, wide};
 
 /// Text in UTF-16, as the clipboard names it (`CF_UNICODETEXT`).
 const UNICODE_TEXT: u32 = 13;
@@ -73,6 +79,104 @@ pub fn take_unseen_console() -> io::Result<()> {
     drop(other.stdin.take());
     let _ = other.wait();
     joined
+}
+
+/// A program of the command line in a console of its own, which Windows shows in the terminal the owner chose for it.
+///
+/// The standard library cannot start one: it hands on this program's own input and output, or none, and then the console
+/// it would open is nobody's.
+#[derive(Debug)]
+pub struct InConsole(OwnedHandle);
+
+impl InConsole {
+    /// Starts the program of `command` with its words in `folder`, its console on the screen or — `hidden` — not.
+    /// Nothing else of `command` counts.
+    ///
+    /// # Errors
+    ///
+    /// What the system says.
+    pub fn start(command: &Command, folder: &Path, hidden: bool) -> io::Result<Self> {
+        let words = std::iter::once(command.get_program()).chain(command.get_args());
+        let words: Vec<OsString> = words.map(in_quotes).collect();
+        let mut line = wide(&words.join(OsStr::new(" ")));
+        let folder = wide(folder.as_os_str());
+        // The system would read either up to there.
+        if [&line, &folder]
+            .iter()
+            .any(|text| text[..text.len() - 1].contains(&0))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let startup = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            dwFlags: STARTF_USESHOWWINDOW,
+            wShowWindow: if hidden { SW_HIDE } else { SW_SHOWNORMAL } as u16,
+            ..Default::default()
+        };
+        let mut started = PROCESS_INFORMATION::default();
+        // SAFETY: every text ends with a zero, the structure says its own size, and all of it lives through the call,
+        // which may write into the line.
+        let made = unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_NEW_CONSOLE,
+                std::ptr::null(),
+                folder.as_ptr(),
+                &raw const startup,
+                &raw mut started,
+            )
+        };
+        if made == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        drop(owned(started.hThread));
+        owned(started.hProcess).map(Self)
+    }
+
+    /// How it ended; `None` while it runs.
+    ///
+    /// # Errors
+    ///
+    /// What the system says.
+    pub fn ended(&self) -> io::Result<Option<ExitStatus>> {
+        let mut code = 0;
+        // SAFETY: the handle is this program's own, with every right.
+        unsafe {
+            match WaitForSingleObject(self.0.as_raw_handle(), 0) {
+                WAIT_TIMEOUT => Ok(None),
+                WAIT_OBJECT_0 if GetExitCodeProcess(self.0.as_raw_handle(), &raw mut code) != 0 => {
+                    Ok(Some(ExitStatus::from_raw(code)))
+                }
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+    }
+}
+
+/// `word` as a command line holds it whole, whatever stands in it.
+pub fn in_quotes(word: &OsStr) -> OsString {
+    let (quote, backslash) = (u16::from(b'"'), u16::from(b'\\'));
+    let mut out = vec![quote];
+    let mut backslashes = 0;
+    for unit in word.encode_wide() {
+        // Backslashes before a quote are doubled, and it gets one of its own.
+        if unit == quote {
+            out.extend(std::iter::repeat_n(backslash, backslashes + 1));
+        }
+        backslashes = if unit == backslash {
+            backslashes + 1
+        } else {
+            0
+        };
+        out.push(unit);
+    }
+    out.extend(std::iter::repeat_n(backslash, backslashes));
+    out.push(quote);
+    OsString::from_wide(&out)
 }
 
 /// The clipboard, open for this program alone until dropped.
@@ -214,6 +318,38 @@ pub fn languages() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_stays_whole_on_a_command_line() {
+        for (word, on_the_line) in [
+            (r"C:\a b\x.exe", r#""C:\a b\x.exe""#),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r#"say "hi" \"x\"#, r#""say \"hi\" \\\"x\\""#),
+            ("", r#""""#),
+        ] {
+            assert_eq!(in_quotes(OsStr::new(word)), on_the_line, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_program_in_a_console_of_its_own_reads_and_writes_there_and_says_how_it_ended() {
+        // Input and output are the console's, whatever this program's own are.
+        let asks = "if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { exit 9 }; \
+                    if ((Get-Location).Path -ne $env:SystemRoot) { exit 8 }; exit 7";
+        let mut command = Command::new(crate::powershell::program());
+        command.args(["-NoLogo", "-NoProfile", "-Command", asks]);
+        let windows = std::env::var("SystemRoot").expect("Windows");
+        let runs = InConsole::start(&command, Path::new(&windows), true).expect("started");
+        let until = Instant::now() + Duration::from_secs(60);
+        let ended = loop {
+            if let Some(ended) = runs.ended().expect("told") {
+                break ended;
+            }
+            assert!(Instant::now() < until, "it never ends");
+            std::thread::sleep(APART);
+        };
+        assert_eq!(ended.code(), Some(7));
+    }
 
     #[test]
     fn windows_says_its_languages() {
