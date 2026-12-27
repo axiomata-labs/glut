@@ -382,6 +382,28 @@ fn no_way_leads_to_a_secret() {
 }
 
 #[test]
+fn what_lies_where_nobody_writes_gets_no_second_name_to_write_it_by() {
+    let Some(place) = Place::new("names") else {
+        return;
+    };
+    let kept = place.root.join("kept");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("settings"), "as they were").unwrap();
+    let mut policy = place.policy();
+    policy.write_denied.push(kept);
+    let tries = [
+        "Set-Content kept\\settings x",
+        "New-Item -ItemType HardLink -Path again -Target kept\\settings; Set-Content again x",
+        "cmd /c 'mklink /H other kept\\settings'; Set-Content -NoNewline other x; \
+         if ((Get-Content kept\\settings) -ne 'x') { throw 1 }",
+        "New-Item -ItemType Junction -Path way -Target kept; Set-Content way\\settings x",
+        "Rename-Item kept away",
+    ];
+    place.each_in(&policy, &tries, "refused");
+    assert_eq!(place.holds("project/kept/settings"), "as they were");
+}
+
+#[test]
 fn git_works_and_its_config_and_hooks_stay() {
     let Some(place) = Place::new("git") else {
         return;

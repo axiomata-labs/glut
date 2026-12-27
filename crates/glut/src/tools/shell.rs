@@ -402,6 +402,10 @@ pub(crate) struct Session {
     sandbox: OnceCell<Arc<Sandbox>>,
     /// The folder .NET keeps its own files in, made with the first sandboxed command; `None` where it could not be.
     dotnet: OnceLock<Option<DotnetHome>>,
+    /// Where curl finds the settings Glut gives it, made with the first sandboxed command; `None` where the owner has
+    /// their own.
+    #[cfg(windows)]
+    curl: OnceLock<Option<PathBuf>>,
     /// The same for each subagent beside the turn (#135): its connections go through a proxy that speaks for it.
     sandboxes_apart: tokio::sync::Mutex<Vec<(Arc<Apart>, Arc<Sandbox>)>>,
     jobs: Mutex<Vec<Job>>,
@@ -555,6 +559,8 @@ impl Session {
             snapshot: OnceCell::new(),
             sandbox: OnceCell::new(),
             dotnet: OnceLock::new(),
+            #[cfg(windows)]
+            curl: OnceLock::new(),
             sandboxes_apart: tokio::sync::Mutex::default(),
             cwd: Mutex::new(root.clone()),
             root,
@@ -846,7 +852,7 @@ impl Session {
         if sandbox.is_some() {
             told = self.for_dotnet(purpose);
             #[cfg(windows)]
-            told.extend(crate::sandbox::curl::environment(&self.scratch, &self.env));
+            told.extend(self.for_curl());
         }
         // PowerShell and `cmd` begin where they are started; the others are told in their script.
         let begins = match self.family {
@@ -882,6 +888,19 @@ impl Session {
             held,
             sandbox,
         })
+    }
+
+    /// What a sandboxed command is told of curl: nothing where the owner has settings for it.
+    #[cfg(windows)]
+    fn for_curl(&self) -> Option<(OsString, OsString)> {
+        use crate::sandbox::curl;
+
+        let folder = self.curl.get_or_init(|| {
+            let is_free = !curl::has_own(&self.env);
+            // Without them curl says itself what it could not find out.
+            is_free.then(|| curl::make(&self.scratch).ok()).flatten()
+        });
+        folder.as_deref().map(curl::told)
     }
 
     /// What a sandboxed command is told of .NET.

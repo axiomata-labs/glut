@@ -39,7 +39,12 @@ pub const NOT_FROM_HERE: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "
 
 /// Where the user moved what a tool keeps in their home folder, beside what `axiomata-files` knows: a tool that is not
 /// told looks where nothing is.
-const MOVED: [&str; 3] = ["GOMODCACHE", "NUGET_PACKAGES", "DOTNET_CLI_HOME"];
+const MOVED: [&str; 4] = [
+    "GOMODCACHE",
+    "NUGET_PACKAGES",
+    "DOTNET_CLI_HOME",
+    "CURL_HOME",
+];
 
 /// The user's home folder, as the environment names it.
 pub fn home() -> Option<PathBuf> {
