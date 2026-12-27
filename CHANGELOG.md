@@ -237,9 +237,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **Go and .NET work inside the sandbox.** `go get` and `dotnet add package` could not write where they keep what they
   fetch, and a `dotnet` that was new on the machine, or just updated, did not start at all. Commands now fill
   `~/go/pkg/mod` and `~/.nuget/packages` like the other package caches — not `~/go/bin` or `~/.dotnet`, whose programs
-  you run yourself. See [what a command may write](docs/security.md#the-os-sandbox). A .NET build of several projects
-  runs with `-m:1`, as Glut says where one hangs, and on macOS .NET fetches packages only with the Keychain open
-  (`/keychain open`) or by your own `!dotnet restore`.
+  you run yourself. See [what a command may write](docs/security.md#the-os-sandbox). Before .NET 11 a
+  build of several projects needs `-m:1`, as Glut says where one hangs, and on macOS .NET fetches packages only with
+  the Keychain open (`/keychain open`) or by your own `!dotnet restore`.
 - **The first `npm install` on a fresh machine goes on Linux too.** Commands write the package caches, but no command
   could make one that was not there yet. Glut makes the empty folder for the package managers you have.
 - **An edit over several lines finds its place in a file with Windows' line ends** (`\r\n`), where it never did, and
