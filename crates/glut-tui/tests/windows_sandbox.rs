@@ -967,6 +967,9 @@ fn a_days_work_goes_online() {
         }
     }
     println!("=== and after: {}", made());
+    // Without Glut's word to it curl hangs on whether Windows fetched a list of certificates before.
+    let alone = "curl.exe -q -sS -o NUL -w '%{http_code}' https://crates.io/api/v1/crates/serde";
+    println!("=== {alone}\n{:?}", glut.run(alone));
     // The PowerShell every Windows has looks for a proxy elsewhere.
     let mut options = ShellOptions::from_environment();
     options.shell = glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");

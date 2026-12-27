@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
 # The pictures of Glut's window on the website and in the README, from its invented project: nothing of anybody's is on
-# them. Run it after a change of the window's look, and look at them before you commit.
+# them. Run it after a change of the window's look, and look at them before you commit. Twice as many pixels as they are
+# shown at, for screens of double density; WebP without loss is still smaller than a PNG of half of them.
+# It needs cwebp (`brew install webp`).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 cargo build --locked -p glut-gui --features shots
 gui="${CARGO_TARGET_DIR:-target}/debug/glut-gui"
-size=1360x860
+drawn="$(mktemp -d)"
+trap 'rm -r "$drawn"' EXIT
+
+# picture <file without its ending> <page> <more of the look>
+picture() {
+  local file="$1" page="$2"
+  shift 2
+  "$gui" look --page "$page" "$@" --window 1360x860 --scale 2 --shot "$drawn/picture.png"
+  cwebp -quiet -lossless -m 6 "$drawn/picture.png" -o "$file.webp"
+}
 
 for lang in en de; do
-  "$gui" look --page behind-grid --dark --lang "$lang" --window "$size" --shot "site/static/window-$lang-dark.png"
-  "$gui" look --page overview-file --lang "$lang" --window "$size" --shot "site/static/window-$lang-light.png"
+  picture "site/static/window-$lang-dark" behind-grid --dark --lang "$lang"
+  picture "site/static/window-$lang-light" overview-file --lang "$lang"
 done
-cp site/static/window-en-dark.png docs/images/window.png
+cp site/static/window-en-dark.webp docs/images/window.webp

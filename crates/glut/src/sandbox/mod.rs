@@ -24,6 +24,8 @@ pub mod built;
 pub mod bwrap;
 pub mod choices;
 pub(crate) mod container;
+#[cfg(any(windows, test))]
+pub(crate) mod curl;
 pub(crate) mod dotnet;
 pub(crate) mod held;
 pub mod links;
