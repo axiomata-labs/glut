@@ -13,8 +13,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   alone. Commands run in PowerShell, which Glut reads as closely as a POSIX shell: what only reads runs unasked, and in
   `auto` a question comes only for what leaves the machine or could not be brought back. Provider keys lie in the
   Credential Manager, plans in the Task Scheduler, and undo, subagents with a copy of their own, the arena, language
-  servers and MCP work as elsewhere. `irm https://glut-ai.com/install.ps1 | iex` installs it, with no administrator.
-  Windows 10 and Windows Server have no such sandbox: use WSL2 there. See
+  servers and MCP work as elsewhere. `irm https://glut-ai.com/install.ps1 | iex` installs it, with no administrator, or
+  [Scoop](docs/install.md#scoop). Windows 10 and Windows Server have no such sandbox: use WSL2 there. See
   [what it holds and what it does not](docs/security.md#on-windows).
 - **The first frame of Glut's window** (`glut-gui`, built from source for now): pick a project, or name a folder
   (`glut-gui <folder>`), and talk to the same Glut as in the terminal — the answers drawn as they stream, each tool

@@ -127,6 +127,10 @@ brew install axiomata-labs/tap/glut
 # Windows 11, in PowerShell:
 irm https://glut-ai.com/install.ps1 | iex
 
+# Scoop, on Windows 11 too:
+scoop bucket add axiomata-labs https://github.com/axiomata-labs/scoop-bucket
+scoop install axiomata-labs/glut
+
 # From source (a current stable Rust):
 cargo install glut-tui
 ```

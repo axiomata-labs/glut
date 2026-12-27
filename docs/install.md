@@ -38,6 +38,16 @@ brew install axiomata-labs/tap/glut
 brew upgrade glut          # later
 ```
 
+## Scoop
+
+On Windows 11 (see [Windows](#windows) for what it needs):
+
+```powershell
+scoop bucket add axiomata-labs https://github.com/axiomata-labs/scoop-bucket
+scoop install axiomata-labs/glut
+scoop update glut          # later
+```
+
 ## Cargo
 
 ```sh
