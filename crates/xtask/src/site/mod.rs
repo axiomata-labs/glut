@@ -85,6 +85,8 @@ struct Words {
     news_title: &'static str,
     news_lead: &'static str,
     news_more: &'static str,
+    /// The hand-written page about the plugins there are (`plugins.html`): its link.
+    plugins: &'static str,
     other_language: &'static str,
     source: &'static str,
     /// The manual's topics in the order of `commands.rs`'s `Topic`, as the terminal UI names them.
@@ -122,6 +124,7 @@ const EN: Words = Words {
     news_title: "News",
     news_lead: "What each release brings, in short — as Glut shows it once after an update (/news).",
     news_more: "Everything, down to each change of the library:",
+    plugins: "Plugins",
     other_language: "Deutsch",
     source: "Source of this page",
     topics: [
@@ -156,6 +159,7 @@ const DE: Words = Words {
     news_title: "Neues in Glut",
     news_lead: "Was jede Version bringt, in Kürze — so, wie Glut es nach einem Update einmal zeigt (/news).",
     news_more: "Alles, bis zu jeder Änderung der Bibliothek:",
+    plugins: "Plugins",
     other_language: "English",
     source: "Quelle dieser Seite",
     topics: [
@@ -429,16 +433,20 @@ fn framed(layout: &str, page: &Page, pages: &[Page]) -> String {
     let home = format!("{}index.html", page.lang.folder());
     let manual = format!("{}manual/index.html", page.lang.folder());
     let news = news::path(page.lang);
+    let plugins = format!("{}plugins.html", page.lang.folder());
     let docs: Vec<&Page> = pages
         .iter()
         .filter(|other| other.path.starts_with("docs/"))
         .collect();
     let mut nav = format!(
-        "<a href=\"{}\">{}</a>\n<a href=\"{}\">{}</a>\n<a href=\"{}\">{}</a>\n<details{}><summary>{}</summary>\n",
+        "<a href=\"{}\">{}</a>\n<a href=\"{}\">{}</a>\n<a href=\"{}\">{}</a>\n<a href=\"{}\">{}</a>\n\
+         <details{}><summary>{}</summary>\n",
         relative(&page.path, &home),
         words.home,
         relative(&page.path, &manual),
         words.manual,
+        relative(&page.path, &plugins),
+        words.plugins,
         relative(&page.path, &news),
         words.news,
         if page.path.starts_with("docs/") {
@@ -489,7 +497,7 @@ fn framed(layout: &str, page: &Page, pages: &[Page]) -> String {
     let top = format!(
         "<header class=\"top\">\n<a class=\"brand\" href=\"{}\">Glut</a>\n<nav class=\"links\" aria-label=\"{}\">\
          <a href=\"{}\">{}</a><a href=\"{}\">{}</a><a class=\"wide\" href=\"{}\">{}</a>\
-         <a class=\"wide\" href=\"{}\">GitHub</a>\
+         <a class=\"wide\" href=\"{}\">{}</a><a class=\"wide\" href=\"{}\">GitHub</a>\
          <span class=\"lang\">{switch}</span></nav>\n</header>",
         link(&home),
         words.site_label,
@@ -497,13 +505,16 @@ fn framed(layout: &str, page: &Page, pages: &[Page]) -> String {
         words.docs,
         link(&manual),
         words.manual,
+        link(&plugins),
+        words.plugins,
         link(&news),
         words.news,
         links::GITHUB,
     );
     let foot = format!(
         "<footer class=\"foot\">\n<div><h2>{}</h2><a href=\"{}\">{}</a><a href=\"{}\">{}</a>\
-         <a href=\"{}\">{}</a><a href=\"{}\">{}</a></div>\n<div><h2>{}</h2><a href=\"{}\">GitHub</a>\
+         <a href=\"{}\">{}</a><a href=\"{}\">{}</a><a href=\"{}\">{}</a></div>\n\
+         <div><h2>{}</h2><a href=\"{}\">GitHub</a>\
          <a href=\"{}\">X</a><a href=\"{}\">{}</a><a href=\"{}\">{}</a><a href=\"{}\">{}</a>\
          <a href=\"{}\">{}</a></div>\n\
          <div><h2>{}</h2><a href=\"{}\">{}</a><a href=\"{}\">{}</a></div>\n<p class=\"fine\">{}</p>\n</footer>",
@@ -514,6 +525,8 @@ fn framed(layout: &str, page: &Page, pages: &[Page]) -> String {
         words.install,
         link(&manual),
         words.manual,
+        link(&plugins),
+        words.plugins,
         link("docs/security.html"),
         words.security,
         words.project,

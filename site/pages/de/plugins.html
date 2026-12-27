@@ -1,0 +1,84 @@
+<h1 id="plugins">Plugins</h1>
+<p class="lead">Ein Plugin gibt Glut etwas, das es von sich aus nicht hat: ein neues Werkzeug für das Modell oder
+  Diagramme in einer Antwort. Du entscheidest, welches du willst und was es darf.</p>
+
+<h2 id="mermaid">Mermaid: Diagramme in der Antwort</h2>
+<p>Frag, wie etwas funktioniert, und die Antwort zeigt es dir. Wo das Modell einen Mermaid-Block schreibt, steht im
+  Fenster von Glut das fertige Diagramm, in den Farben des Fensters, hell und dunkel. Eine Taste zeigt den Quelltext,
+  ein Klick öffnet das Diagramm groß.</p>
+<figure class="shot">
+  <img src="{{root}}static/plugin-mermaid-de.webp" width="1180" height="760" alt="Das Fenster von Glut mit einer Antwort über einen Upload: Zwischen zwei Sätzen steht ein Ablaufdiagramm mit sechs Schritten, gezeichnet vom Mermaid-Plugin">
+</figure>
+<p>Es zeichnet Ablauf-, Sequenz-, Klassen- und Zustandsdiagramme, Datenmodelle, Gantt-Diagramme, Mindmaps,
+  Tortendiagramme, Git-Graphen und mehr. Das Plugin bekommt den Text des Blocks und die Farben des Fensters, sonst
+  nichts aus dem Gespräch.</p>
+<pre>glut plugin add axiomata-labs/glut-mermaid</pre>
+<ul>
+  <li>Braucht Glut 0.6.0 und dessen <a href="{{root}}docs/install.html#the-window">Fenster</a>. Im Terminal steht wie
+    bisher der Quelltext.</li>
+  <li>Sein einziges Recht: <code>draw</code>.</li>
+  <li><a href="https://github.com/axiomata-labs/glut-mermaid">Quelltext auf GitHub</a></li>
+</ul>
+
+<h2 id="test-summary">Test summary: nur, was fehlgeschlagen ist</h2>
+<p>Ein Testlauf kann Tausende Zeilen ausgeben, und das Modell braucht davon fünf. Dieses Plugin führt die Tests des
+  Projekts aus und gibt dem Modell jeden Fehlschlag mit Datei und Zeile, oder die Fehler, an denen das
+  Kompilieren scheiterte.</p>
+<pre class="example">`cargo test --workspace --no-fail-fast`: 1 failed, 41 passed (exit code 101).
+
+Failing tests:
+1. tests::adds_wrong — src/lib.rs:9:23
+   assertion `left == right` failed: two and two
+     left: 4
+    right: 5</pre>
+<p>Es versteht cargo, pytest, vitest, jest, go und swift. Welcher Befehl läuft, bestimmst du und nicht das Modell: Du
+  stellst ihn auf der Seite des Plugins ein.</p>
+<pre>glut plugin add axiomata-labs/glut-test-summary</pre>
+<ul>
+  <li>Funktioniert im Terminal und im Fenster.</li>
+  <li>Seine Rechte: <code>tool</code>, <code>files</code>, <code>command</code>, <code>storage</code>.</li>
+  <li><a href="https://github.com/axiomata-labs/glut-test-summary">Quelltext auf GitHub</a></li>
+</ul>
+
+<h2 id="install">Installieren und verwalten</h2>
+<ul>
+  <li><strong>Im Fenster:</strong> Einstellungen → Plugins → <em>Hinzufügen …</em>, dann der Name, etwa
+    <code>axiomata-labs/glut-mermaid</code>.</li>
+  <li><strong>Im Terminal:</strong> die Befehle oben. In Glut selbst zeigt <code>/plugins</code>, was du hast.</li>
+</ul>
+<p>Bevor du Ja sagst, zeigt Glut, was ein Plugin ist und welche Rechte es verlangt. Später kannst du jedes Recht einzeln
+  zurücknehmen, das Plugin abschalten, zur Version davor zurückgehen oder es entfernen. Einmal am Tag sucht Glut nach
+  Updates; eines, das mehr verlangt als bisher, wartet immer auf dich.</p>
+
+<h2 id="rights">Was ein Plugin darf</h2>
+<p>Ein Plugin hat keine eigenen Dateien, kein eigenes Netz und keine eigenen Variablen. Was es will, geht durch Glut, und
+  nur mit dem Recht dafür:</p>
+<table>
+  <tr><th>Recht</th><th>Was es erlaubt</th></tr>
+  <tr><td><code>tool</code></td><td>Dem Modell Werkzeuge anbieten.</td></tr>
+  <tr><td><code>files</code></td><td>Dateien des Projekts lesen, soweit deine Regeln Glut das erlauben.</td></tr>
+  <tr><td><code>command</code></td><td>Einen Befehl ausführen: in der Sandbox und mit denselben Fragen wie bei einem Befehl des Modells.</td></tr>
+  <tr><td><code>draw</code></td><td>Codeblöcke einer Antwort im Fenster als Bild zeichnen.</td></tr>
+  <tr><td><code>storage</code></td><td>Eigene Daten aufbewahren.</td></tr>
+</table>
+<p>Mehr dazu im <a href="{{root}}docs/security.html#plugins">Sicherheitsmodell</a> und in der
+  <a href="{{root}}docs/configuration.html#plugins">Konfiguration</a> (beides englisch).</p>
+
+<h2 id="your-own">Ein eigenes schreiben</h2>
+<p>Ein Plugin ist eine WebAssembly-Komponente, zum Beispiel in Rust geschrieben. In der
+  <a href="https://github.com/axiomata-labs/axiomata-plugin-template">Vorlage</a> liegt ein kleines im Ordner
+  <code>glut/</code>, mit dem Skript und dem Workflow, die daraus ein Release machen. Wer es haben will, installiert es
+  aus deinem GitHub-Repository: <code>glut plugin add owner/repo</code>.</p>
+
+<h2 id="editors">Plugins für deinen Editor</h2>
+<p>Hier ist es umgekehrt: Sie laufen in deinem Editor und sagen Glut, in welcher Datei und in welchen Zeilen du gerade
+  bist. Änderungen von Glut öffnen sich dort als Diff, den du annimmst, ablehnst oder vorher noch änderst.</p>
+<ul>
+  <li><strong>VS Code, Cursor, Windsurf, VSCodium:</strong>
+    <a href="https://marketplace.visualstudio.com/items?itemName=axiomata-labs.glut">Visual Studio Marketplace</a> oder
+    <a href="https://open-vsx.org/extension/axiomata-labs/glut">Open VSX</a></li>
+  <li><strong>IntelliJ IDEA, PyCharm und die anderen IDEs von JetBrains:</strong>
+    <a href="https://plugins.jetbrains.com/plugin/37327-glut">JetBrains Marketplace</a></li>
+  <li><strong>Neovim:</strong> <a href="https://github.com/axiomata-labs/glut.nvim">glut.nvim</a></li>
+</ul>
+<p><a href="{{root}}docs/getting-started.html#8-your-editor">So richtest du sie ein</a> (englisch)</p>
