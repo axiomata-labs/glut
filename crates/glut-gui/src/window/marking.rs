@@ -102,6 +102,10 @@ impl GlutWindow {
     /// The owner is done: the picture with `markup` in it waits over the field.
     pub(super) fn marked(&mut self, markup: Markup, cx: &mut Context<Self>) {
         self.close_marking(cx);
+        // The picture goes with a message: it is written next.
+        self.in_window(cx, |view, window, cx| {
+            view.input.focus_handle(cx).focus(window, cx);
+        });
         let Some(on) = &self.marking.on else {
             return;
         };
@@ -148,11 +152,8 @@ impl GlutWindow {
 
     fn close_marking(&mut self, cx: &mut Context<Self>) {
         self.marking.open = false;
-        // The room began in the picture shown large, which is gone: it would hand the keys back to nobody.
-        self.in_window(cx, |view, window, cx| match &view.reader {
-            Some(_) => view.keys_to_reader(window, cx),
-            None => view.input.focus_handle(cx).focus(window, cx),
-        });
+        // Before the page is drawn again without its keys: the reading would end.
+        self.in_window(cx, |view, window, cx| view.keys_to_reader(window, cx));
         cx.notify();
     }
 

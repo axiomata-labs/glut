@@ -24,11 +24,13 @@ use glut_app::plugins::Plugins;
 use glut_app::text;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
+use schimmer::parts::CodePicture;
 use schimmer::shell::Palette;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use self::painter::{Painter, Pixels, Room};
 use crate::steps::READING_WIDTH;
+use crate::texts::{fill, t};
 
 /// The pixels a point has on the screens of today: a picture is as sharp as the words beside it.
 const SHARP: f32 = 2.;
@@ -142,13 +144,6 @@ pub enum Stage {
     Waits,
     Drawn(Drawn),
     /// Why it is not: its source stands there.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Schimmer's place for a drawing in an answer reads it"
-        )
-    )]
     Not(SharedString),
 }
 
@@ -157,14 +152,21 @@ pub enum Stage {
 pub struct Drawn {
     pub image: Arc<RenderImage>,
     /// How large it stands at 100 %, in points.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Schimmer's place for a drawing in an answer reads it"
-        )
-    )]
     pub size: Size<f32>,
+}
+
+/// What stands in an answer for the code block `source` in `language`: `None` where nobody draws that language.
+pub fn in_answer(language: &str, source: &str, cx: &mut App) -> Option<CodePicture> {
+    let dress = Dress::of(&Palette::of(cx));
+    let stage = Diagrams::of(cx)?.stage(language, source, dress, Wanted::Beside)?;
+    Some(match stage {
+        Stage::Waits => CodePicture::Drawing,
+        Stage::Drawn(Drawn { image, size }) => {
+            let name = fill(t().drawing, &[("language", &text::clean(language))]);
+            CodePicture::drawn(image, size.width, size.height, name)
+        }
+        Stage::Not(why) => CodePicture::Failed(why),
+    })
 }
 
 /// The drawings of every window, and who draws them.
@@ -234,8 +236,23 @@ impl Diagrams {
         paints: impl FnMut(&str, Room) -> Result<Pixels, String> + Send + 'static,
         cx: &mut App,
     ) {
+        let (diagrams, mut news) = Self::begun(plugins, paints);
+        cx.set_global(diagrams.clone());
+        cx.spawn(async move |cx| {
+            while let Some(news) = news.recv().await {
+                cx.update(|cx| diagrams.told(news, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The drawings and what the thread that draws tells of them; it was asked for the plugins.
+    fn begun(
+        plugins: impl Fn() -> Option<Arc<Plugins>> + Send + 'static,
+        paints: impl FnMut(&str, Room) -> Result<Pixels, String> + Send + 'static,
+    ) -> (Self, UnboundedReceiver<News>) {
         let (asks, asked) = channel();
-        let (tells, mut news) = unbounded_channel();
+        let (tells, news) = unbounded_channel();
         let thread = std::thread::Builder::new().name("glut-diagrams".into());
         let started = thread.spawn(move || Hand::new(plugins, paints, tells).work(&asked));
         let diagrams = Self(Rc::new(RefCell::new(Book {
@@ -248,13 +265,31 @@ impl Diagrams {
             asks: started.is_ok().then_some(asks),
         })));
         diagrams.plugins_changed();
-        cx.set_global(diagrams.clone());
-        cx.spawn(async move |cx| {
-            while let Some(news) = news.recv().await {
-                cx.update(|cx| diagrams.told(news, cx));
+        (diagrams, news)
+    }
+
+    /// For a picture of a page: `plugins` draw `source` in `language`, in the window's colours now, before the first
+    /// frame. A picture is taken by a clock of its own, which waits for no other thread, and by a program out of a
+    /// build folder, which starts no painter: it paints here.
+    #[cfg(feature = "shots")]
+    pub fn pose(plugins: Arc<Plugins>, language: &str, source: &str, cx: &mut App) {
+        let (diagrams, mut news) = Self::begun(move || Some(Arc::clone(&plugins)), svg::pixels);
+        let dress = Dress::of(&Palette::of(cx));
+        for wanted in [Wanted::Beside, Wanted::Large] {
+            let mut stage = diagrams.stage(language, source, dress, wanted);
+            // The first news is who draws what; then nobody does, or there is a picture to wait for.
+            while !matches!(stage, Some(Stage::Drawn(_) | Stage::Not(_))) {
+                let Some(news) = news.blocking_recv() else {
+                    return;
+                };
+                diagrams.told(news, cx);
+                stage = diagrams.stage(language, source, dress, wanted);
+                if stage.is_none() {
+                    return;
+                }
             }
-        })
-        .detach();
+        }
+        cx.set_global(diagrams);
     }
 
     /// The app's drawings; none before [`Self::start`].

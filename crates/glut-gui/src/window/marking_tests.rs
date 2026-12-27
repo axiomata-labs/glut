@@ -198,6 +198,55 @@ fn what_is_drawn_is_lost_only_by_the_owners_word(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn who_reads_by_the_keys_reads_on_where_nothing_was_drawn(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    let said = opened.paper(1);
+    opened.live(|live| live.talk.mine("Look", std::slice::from_ref(&said)));
+    let reads = |opened: &mut Opened| {
+        opened
+            .view
+            .read_with(opened.visual, |view, _| view.reader.is_some())
+    };
+    opened.view.update(opened.visual, |_, cx| cx.notify());
+    opened.visual.run_until_parked();
+    opened.plays(if cfg!(target_os = "macos") {
+        "cmd-r"
+    } else {
+        "alt-r"
+    });
+    assert!(reads(&mut opened));
+    for thrown_away in [false, true] {
+        opened.plays("enter");
+        opened.takes_the_pen();
+        settle();
+        opened.view.update(opened.visual, |_, cx| cx.notify());
+        opened.visual.run_until_parked();
+        assert!(opened.draws() && reads(&mut opened));
+        if thrown_away {
+            opened.draws_a_rectangle();
+            opened.plays("escape");
+            settle();
+            opened.plays("enter");
+        } else {
+            opened.plays("escape");
+        }
+        assert!(
+            !opened.draws() && reads(&mut opened),
+            "thrown away: {thrown_away}"
+        );
+        settle();
+        opened.view.update(opened.visual, |_, cx| cx.notify());
+        opened.visual.run_until_parked();
+        assert!(reads(&mut opened), "and stays so: {thrown_away}");
+    }
+    // The keys are the reading's: Escape ends it, and the field has them.
+    opened.plays("x escape");
+    assert!(!reads(&mut opened) && opened.typed().is_empty());
+    opened.plays("h i");
+    assert_eq!(opened.typed(), "hi");
+}
+
+#[gpui_kit::test]
 fn glut_does_not_quit_over_a_drawing_unasked(cx: &mut TestAppContext) {
     let mut opened = Opened::talking(cx);
     let paper = opened.paper(1);
