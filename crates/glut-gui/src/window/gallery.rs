@@ -188,20 +188,9 @@ impl GlutWindow {
     }
 
     /// Shows the code block `source` in `language`, which a plugin draws, large by itself.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Schimmer's place for a drawing in an answer opens it"
-        )
-    )]
-    pub(crate) fn show_drawing(
-        &mut self,
-        language: &SharedString,
-        source: &SharedString,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(drawing) = Large::drawing(language.clone(), source.clone(), cx) {
+    pub(crate) fn show_drawing(&mut self, language: &str, source: &str, cx: &mut Context<Self>) {
+        let (language, source) = (language.to_owned(), source.to_owned());
+        if let Some(drawing) = Large::drawing(language.into(), source.into(), cx) {
             self.open_gallery(vec![drawing], 0, false, cx);
         }
     }

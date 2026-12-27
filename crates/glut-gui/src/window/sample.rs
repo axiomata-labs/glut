@@ -67,6 +67,10 @@ const SAID: [(&str, &str); 2] = [
         "The chart of the uploads per hour keeps its light grid; the other two are done.",
     ),
 ];
+/// What the answer of the page `diagram` draws.
+const DIAGRAM: &str = "flowchart LR\n  send[Send the file] --> ok{Did it arrive?}\n  ok -->|yes| done[Done]\n  \
+     ok -->|refused| up[Say why]\n  ok -->|dropped| tries{Third try?}\n  tries -->|no| wait[Wait, twice as long]\n  \
+     wait --> send\n  tries -->|yes| up";
 /// The project the samples are about.
 const PROJECT: &str = "nordlicht";
 
@@ -79,6 +83,8 @@ struct Sight {
     scale: f32,
     /// The look, as `gui.json` has it.
     look: serde_json::Map<String, serde_json::Value>,
+    /// A plugin's folder, as `glut plugin install` takes one: it draws the page `diagram`.
+    plugin: Option<PathBuf>,
 }
 
 /// Draws the page the command line names.
@@ -105,13 +111,15 @@ pub fn look() -> ExitCode {
 impl Sight {
     fn read(args: impl Iterator<Item = String>) -> std::result::Result<Self, String> {
         let usage = "usage: glut-gui look --page <page> --shot <file.png> [--dark] [--glass] [--window WxH] \
-                     [--scale <times>] [--lang <code>] [--font|--reading-font|--code-font <name>] [--size|--reading-size <percent>]";
+                     [--scale <times>] [--lang <code>] [--font|--reading-font|--code-font <name>] \
+                     [--size|--reading-size <percent>] [--plugin <folder>]";
         let mut sight = Self {
             page: "conversation".into(),
             shot: PathBuf::new(),
             size: SIZE,
             scale: 1.,
             look: serde_json::Map::new(),
+            plugin: None,
         };
         let percent = |size: &str| size.parse::<u16>().map_err(|_| usage);
         let mut lang = "en".to_owned();
@@ -128,6 +136,7 @@ impl Sight {
                     let side = |side: &str| side.parse::<f32>().map_err(|_| usage);
                     sight.size = (side(width)?, side(height)?);
                 }
+                "--plugin" => sight.plugin = Some(value()?.into()),
                 "--scale" => sight.scale = value()?.parse().map_err(|_| usage)?,
                 "--dark" => sight.wears("theme", "graphit"),
                 "--glass" => sight.wears("glass", true),
@@ -178,11 +187,16 @@ fn draw(sight: &Sight, home: &Path) -> std::result::Result<(), String> {
         .build()
         .map_err(|err| err.to_string())?;
     let handle = runtime.handle().clone();
+    let draws = sight.plugin.as_deref().map(|plugin| install(home, plugin));
+    let draws = draws.transpose()?;
     let (home, page, size) = (home.to_owned(), sight.page.clone(), sight.size);
     schimmer::look::render_scaled(
         crate::GlutAssets,
         move |cx| {
             crate::dress(home.clone(), cx);
+            if let Some(plugins) = draws {
+                crate::diagram::Diagrams::pose(plugins, "mermaid", DIAGRAM, cx);
+            }
             let opened = open_with(home, handle, size, cx, move |view, window, cx| {
                 pose(view, &page, &project, window, cx);
             });
@@ -192,6 +206,33 @@ fn draw(sight: &Sight, home: &Path) -> std::result::Result<(), String> {
         sight.scale,
     )
     .map_err(|err| err.to_string())
+}
+
+/// The plugins of a home, the one from the folder `plugin` alone.
+fn install(
+    home: &Path,
+    plugin: &Path,
+) -> std::result::Result<Arc<glut_app::plugins::Plugins>, String> {
+    let plugins = glut_app::plugins::open(home.join("plugins"))?;
+    let offer = plugins.fetch(&plugin.display().to_string());
+    let installed = offer.and_then(|offer| plugins.install(offer));
+    installed.map_err(|err| err.to_string())?;
+    Ok(plugins)
+}
+
+/// An answer that draws what it explains.
+fn diagram(live: &mut Live) {
+    live.kept.title = "How the upload tells errors apart".into();
+    live.begin(
+        "When does the upload try again, and when does it give up?",
+        Vec::new(),
+    );
+    let mut turn = Turn { live, calls: 0 };
+    turn.says(&format!(
+        "It tries again only where the connection dropped. A refusal ends it at once, and after three tries the \
+         last error goes up:\n\n```mermaid\n{DIAGRAM}\n```\n\nThe pause doubles each time: 200, 400 and 800 ms."
+    ));
+    live.ended(None, Vec::new());
 }
 
 /// Commands of the owner's own, a picture sent and answered, and two over the field.
@@ -332,6 +373,7 @@ fn pose(
             let reply = "Yes, use the pause the server suggests, and cap it at 30 seconds.";
             live.offer.stands_for_tests(reply);
         }
+        "diagram" | "diagram-large" => diagram(&mut live),
         "pictures" | "picture" | "picture-drawn" | "picture-drawing" => pictures(&mut live, view),
         page if page.starts_with("subagents") => {
             *live = subagents::live(project, page, &view.runtime);
@@ -444,6 +486,7 @@ fn pose(
                 view.show_waiting(picture.id, cx);
             }
         }
+        "diagram-large" => view.show_drawing("mermaid", DIAGRAM, cx),
         "picture-drawn" => view.pose_drawn(false, cx),
         "picture-drawing" => view.pose_drawn(true, cx),
         "settings-keys" => {

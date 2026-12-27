@@ -229,7 +229,7 @@ fn a_drawn_code_block_stands_large_by_itself_and_is_copied_as_a_picture(cx: &mut
     let mut opened = Opened::talking(cx);
     let shows = |opened: &mut Opened| {
         opened.view.update(opened.visual, |view, cx| {
-            view.show_drawing(&"boxes".into(), &"a box".into(), cx);
+            view.show_drawing("boxes", "a box", cx);
         });
         opened.visual.run_until_parked();
     };
@@ -260,4 +260,39 @@ fn a_drawn_code_block_stands_large_by_itself_and_is_copied_as_a_picture(cx: &mut
     assert!(read.width() > 160 && read.height() > 80);
     opened.strike("escape");
     assert_eq!(opened.large(), None);
+}
+
+#[gpui_kit::test]
+fn a_code_block_a_plugin_draws_stands_in_the_answer_as_its_picture(cx: &mut TestAppContext) {
+    let owners = plugins("answer");
+    let diagrams = started(&owners, cx);
+    let mut opened = Opened::talking(cx);
+    let answers = |opened: &mut Opened, fence: &str| {
+        let text = format!("So it goes:\n\n```{fence}\na box\n```\n\nThat is all.");
+        opened.live(|live| {
+            live.talk.begin();
+            live.talk.event(&Event::AssistantText { turn: 1, text });
+            live.talk.ended();
+        });
+        opened.view.update(opened.visual, |_, cx| cx.notify());
+        opened.visual.run_until_parked();
+    };
+    answers(&mut opened, "rust");
+    assert_eq!(opened.visual.debug_bounds("code-picture"), None);
+    answers(&mut opened, "boxes");
+    let dress = opened
+        .visual
+        .update(|_, cx| Dress::of(&schimmer::shell::Palette::of(cx)));
+    until(opened.visual, || {
+        let stage = diagrams.stage("boxes", "a box", dress, Wanted::Beside);
+        matches!(stage, Some(Stage::Drawn(_)))
+    });
+    opened.visual.run_until_parked();
+    let picture = opened.visual.debug_bounds("code-picture");
+    let picture = picture.expect("the answer shows it by itself, once it is drawn");
+    opened
+        .visual
+        .simulate_click(picture.center(), Modifiers::default());
+    opened.visual.run_until_parked();
+    assert_eq!(opened.large().as_deref(), Some("boxes"));
 }

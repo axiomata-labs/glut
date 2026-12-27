@@ -25,6 +25,7 @@ use schimmer::parts::{
 use schimmer::shell::Palette;
 
 use crate::blocks::{Block, Holds};
+use crate::diagram;
 use crate::file::Named;
 use crate::find::{Left, Marked};
 use crate::live::Work;
@@ -696,6 +697,7 @@ impl Drawing<'_> {
             .when_some(self.leads(), |answer, leads| {
                 answer.on_code(leads, self.opens_link())
             })
+            .code_pictures(diagram::in_answer, self.opens_drawing())
             .when_some(sought, ChatMessage::found)
             .when(!named, ChatMessage::unnamed)
             .when(last && !self.busy, |answer| {
@@ -734,7 +736,17 @@ impl Drawing<'_> {
             .when_some(self.leads(), |text, leads| {
                 text.on_code(leads, self.opens_link())
             })
+            .code_pictures(diagram::in_answer, self.opens_drawing())
             .when_some(sought, Markdown::found)
+    }
+
+    /// A code block a plugin drew opens large.
+    fn opens_drawing(&self) -> impl Fn(&str, &str, &mut Window, &mut App) + 'static {
+        let view = self.view.clone();
+        move |language, source, _, cx| {
+            view.update(cx, |view, cx| view.show_drawing(language, source, cx))
+                .ok();
+        }
     }
 
     /// A link's address is shown before it is opened; a file of the session's opens beside its conversation.
