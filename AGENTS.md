@@ -18,7 +18,7 @@ subagents and journals that let a lost run resume.
   (`session.rs`, `host.rs`), the store, the text commands (`said.rs`), messages between agents and windows, the
   catalog of words (`texts/`). Nothing of the terminal goes in here: what a screen draws stays in its own crate.
 - `crates/glut-gui` — the program `glut-gui`, Glut's window on Schimmer (GPUI): the same sessions through `glut-app`,
-  drawn instead of printed (glut-notes/plans/glut-gui.md; not on crates.io until it is released). `live.rs` is one
+  drawn instead of printed (glut-notes/plans/glut-gui.md; in each release, not on crates.io). `live.rs` is one
   session, `window.rs` and `window/` what is shown of them, one file per page or part; its commands are named in
   `window/commands.rs` (`HERE`, `SAID_FOR_THE_TERMINAL`), its keys go through `window/keys.rs`, its pictures without a
   screen come from `window/sample.rs` (feature `shots`).
@@ -445,12 +445,25 @@ scripts/build-app.sh --install   # the window as /Applications/Glut.app (macOS; 
   on a thread of its own (the shared host's client blocks). The TUI looks for updates once a day beside Glut's own
   (`version::plugins_auto`, the same `/update` word) on an engine and a thread of its own, the manifest alone until one
   is newer; one from a folder never updates itself (anything may write there). `glut clean` counts `plugins` and never
-  removes one. A right of Glut's (`tool`, `command`, `files`) is read again from disk at every tool call
+  removes one. A right of Glut's (`tool`, `command`, `files`, `draw`) is read again from disk at every tool call
   (`Call.granted`), so one another Glut took back holds from the next call; a grant and `storage` count from the next
   start. The Plugins tab (`crates/glut-tui/src/plugin_tab.rs`, ⌃X P, `/plugins`) manages them through the same
   functions as `glut plugin` (`cli::plugin`), on plugins of its own (never `plugins::owners`, which opens them anew
   after a change for the next session alone: a running session's plugin never changes) and on threads of its own; a plugin's page runs with no session (`plugins::page`/`handle`:
   it reaches nothing through Glut) and is drawn only through `text::clean`/`cut` (`glut-app`) — keep both.
+- **A plugin's drawing is a stranger's file** (right `draw`, `crates/glut/src/plugins/drawing.rs`,
+  `crates/glut-gui/src/diagram.rs`, `diagram/{painter,bounds,svg}.rs`): the plugin gets a code block's text and the
+  window's colours, always with `Session::nobody()`, and its right is read again before each drawing. usvg and resvg
+  were not made for a file that means harm (security audit 2026-12-27: a few hundred bytes hang them, fill the memory
+  or abort the process, and no reckoning beforehand finds every way), so never call them in the window's process: the
+  painter — this program once more, `diagram::serve_painter` right after `serve_helper` in `main` — reads and paints,
+  within its time, its memory (`Bounded`, the program's allocator, a bound for the painter alone) and its stack, and
+  shut in before the first drawing (`glut::sandbox::alone`: Seatbelt or a seccomp filter for the process itself; a
+  library that needs another call there gets it by name, never a wider rule). What it answers is measured as a
+  stranger's (`painted`), the window has a clock of its own (`stand_by`), and the program is started only where
+  `programs::is_out_of_reach` says so. Only the elements in `DRAWN` are painted: no picture, no entity, no file or
+  address. The model is told of the languages only in the window and only while a plugin draws them
+  (`say_what_is_drawn`).
 - **A suggested answer is never the owner's word** (`crates/glut-app/src/suggest.rs`, `/suggest`): it stands as a hint in
   the empty field and gets into it by `⇥` alone; no key sends it from there. It is asked for only after a turn that ended
   with a question to the owner, never for a card (a question of the gate, a plan, a form), and only one plain line is

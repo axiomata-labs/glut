@@ -17,6 +17,7 @@ mod blocks;
 mod card;
 mod changes;
 mod commands;
+mod diagram;
 mod diffs;
 mod editors;
 mod file;
@@ -121,6 +122,10 @@ impl AssetSource for GlutAssets {
 const EMBER_DARK: u32 = 0xff7a1a;
 const EMBER_LIGHT: u32 = 0xcc5e0b;
 
+/// It counts for the painter alone ([`diagram`]).
+#[global_allocator]
+static ALLOCATOR: diagram::Bounded = diagram::Bounded;
+
 fn main() -> ExitCode {
     #[cfg(feature = "shots")]
     if std::env::args().nth(1).as_deref() == Some("look") {
@@ -129,6 +134,10 @@ fn main() -> ExitCode {
     // The Linux sandbox starts this program again inside it as its helper (T59): before anything else, no thread yet.
     if let Some(code) = glut::sandbox::serve_helper() {
         // Whole: Windows says with a large number why a program did not start.
+        std::process::exit(code);
+    }
+    // What a plugin drew is painted by this program once more, with nothing of the window in it.
+    if let Some(code) = diagram::serve_painter() {
         std::process::exit(code);
     }
     #[cfg(windows)]
@@ -175,6 +184,7 @@ fn main() -> ExitCode {
     };
     application().with_assets(GlutAssets).run(move |cx| {
         dress(home.clone(), cx);
+        diagram::Diagrams::start(cx);
         window::open(home, runtime.handle().clone(), folder, cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);

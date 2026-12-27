@@ -134,7 +134,7 @@ fn namespace_help() -> &'static str {
 }
 
 /// The `AUDIT_ARCH_*` of this machine: its ELF machine, 64-bit, little-endian — `None` where the filter is not built.
-fn audit_arch() -> Option<u32> {
+pub(super) fn audit_arch() -> Option<u32> {
     const BITS_64_LITTLE_ENDIAN: u32 = 0x8000_0000 | 0x4000_0000;
     let machine = match std::env::consts::ARCH {
         "x86_64" => 62,

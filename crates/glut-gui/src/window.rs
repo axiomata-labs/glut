@@ -148,6 +148,7 @@ use crate::asks::Open;
 use crate::blank;
 use crate::card;
 use crate::changes::Changes;
+use crate::diagram::Diagrams;
 use crate::diffs::Unfolded;
 use crate::form::Draft;
 use crate::history::History;
@@ -1035,6 +1036,10 @@ impl GlutWindow {
         };
         self.carry = Some(Self::carries(live.kept.id.clone(), inbox, cx));
         self.stage = Stage::Talking(Box::new(live));
+        // A plugin installed in a terminal meanwhile draws from now on, too.
+        if let Some(diagrams) = Diagrams::of(cx) {
+            diagrams.plugins_changed();
+        }
         self.sync_team(cx);
         self.meet_others(cx);
         self.meet_editor(cx);

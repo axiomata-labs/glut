@@ -100,6 +100,12 @@ pub fn here() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| "/".into())
 }
 
+/// Whether no command can have put `program` where it lies, nor a link that leads there: what Glut starts anew of its
+/// own accord, itself among it, has to be such a one.
+pub fn is_out_of_reach(program: &Path) -> bool {
+    program.is_absolute() && !Written::by_commands(&here()).leads_there(program)
+}
+
 /// Where the program `name` lies outside every place a command writes, by itself and by what it is a link to; `None`
 /// where there is none, or for a path.
 pub fn find(name: &str, folder: &Path) -> Option<PathBuf> {

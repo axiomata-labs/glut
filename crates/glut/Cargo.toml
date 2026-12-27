@@ -59,9 +59,10 @@ ring.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 
-# The Linux sandbox (T59): its system call numbers, `prctl` and the seccomp filter's layout.
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
+# The Linux sandbox (T59): its system call numbers, `prctl` and the seccomp filter's layout. A process that shuts itself
+# in (`sandbox/alone.rs`) closes what it has open first.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 # Windows' own calls: whose a file is, programs ended with all they started, the console.
 [target.'cfg(windows)'.dependencies]

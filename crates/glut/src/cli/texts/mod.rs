@@ -380,6 +380,8 @@ crate::catalog! {
         right_command: &'static str,
         /// The right `files`.
         right_files: &'static str,
+        /// The right `draw`.
+        right_draw: &'static str,
         /// The right `storage`.
         right_storage: &'static str,
         /// No terminal to ask on.

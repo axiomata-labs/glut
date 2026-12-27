@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use glut::cli::plugin;
-use glut::plugins::{COMMAND, FILES, TOOL};
+use glut::plugins::{COMMAND, DRAW, FILES, TOOL};
 use glut_app::plugins::{self, Shown, one_line, ui};
 use glut_app::{text, tr};
 use gpui_kit::assets::IconName;
@@ -644,6 +644,7 @@ pub fn right_said(right: &str) -> (String, String) {
         TOOL => texts.plugin_right_tool,
         COMMAND => texts.plugin_right_command,
         FILES => texts.plugin_right_files,
+        DRAW => texts.plugin_right_draw,
         STORAGE => texts.plugin_right_storage,
         // One Glut knows no words for.
         _ => return (line.clone(), String::new()),
@@ -653,13 +654,13 @@ pub fn right_said(right: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMMAND, FILES, STORAGE, TOOL, right_said};
+    use super::{COMMAND, DRAW, FILES, STORAGE, TOOL, right_said};
 
     #[test]
     fn a_right_has_a_name_and_a_meaning_in_every_language() {
         for lang in glut::lang::Lang::ALL {
             glut::lang::set_for_thread(Some(lang));
-            for right in [TOOL, COMMAND, FILES, STORAGE] {
+            for right in [TOOL, COMMAND, FILES, DRAW, STORAGE] {
                 let (name, means) = right_said(right);
                 assert!(!name.is_empty() && !means.is_empty(), "{lang:?} {right}");
                 assert!(!means.starts_with(right), "{lang:?}: {means}");

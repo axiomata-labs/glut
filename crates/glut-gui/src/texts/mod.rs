@@ -483,6 +483,9 @@ glut::catalog! {
         picture: &'static str,
         /// A picture from the clipboard, which has no name.
         picture_pasted: &'static str,
+        /// A code block a plugin draws, large over the window.
+        drawing: &'static str,
+        drawing_gone: &'static str,
         own_still_runs: &'static str,
         queue_held_own: &'static str,
         pictures_more: &'static str,
@@ -1260,6 +1263,8 @@ glut::catalog! {
         plugin_right_command: &'static str,
         /// The right to read files.
         plugin_right_files: &'static str,
+        /// The right to draw code blocks.
+        plugin_right_draw: &'static str,
         /// The right to keep something of its own.
         plugin_right_storage: &'static str,
         /// The key that takes an allowance back.

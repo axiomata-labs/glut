@@ -599,7 +599,12 @@ pub async fn build(
     let plugins = glut::plugins::stand(&home);
     if launch.plugins {
         // What was left out is kept in the plugins' log (`/plugins` shows it), never printed over the screen.
-        setup::add_plugins(&mut tools, setup::owner_plugins().await).await;
+        let owners = setup::owner_plugins().await;
+        if launch.screen == crate::host::Screen::Window {
+            let drawn = setup::drawn_languages(owners.clone()).await;
+            say_what_is_drawn(&mut config, note, &drawn);
+        }
+        setup::add_plugins(&mut tools, owners).await;
         if launch.plugin_allowances {
             setup::weigh_plugin_allowances(&tools);
         }
@@ -1459,6 +1464,22 @@ const WINDOW_NOTE: &str = "You run in Glut's desktop window: the owner reads you
     Glut's own folder, which is not yours to read: if the owner asks about a handoff and none is in this conversation, \
     do not search for it — tell them it has to be loaded into the conversation first.";
 
+/// Puts behind the window's `note` which `languages` its plugins draw, where they draw any: the model is told nothing
+/// of what the owner could not see.
+fn say_what_is_drawn(config: &mut RunConfig, note: &str, languages: &[String]) {
+    if let Some(instructions) = &mut config.instructions
+        && instructions.starts_with(note)
+        && !languages.is_empty()
+    {
+        let drawn = format!(
+            " A code block in one of these languages stands in your answer as the picture it describes: {}. Use one \
+             where a picture says more than words, such as a flow, a sequence or a data model.",
+            languages.join(", ")
+        );
+        instructions.insert_str(note.len(), &drawn);
+    }
+}
+
 /// What the model is asked for a handoff (T33).
 const HANDOFF_PROMPT: &str = "Write a handoff for the next session that works in this folder, from this conversation \
     alone. Markdown, short and concrete: `## Done` — what was done, with the files; `## State` — what works, what does \
@@ -2007,6 +2028,24 @@ pub fn reason(reason: FinishReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_is_told_what_the_window_draws_where_a_plugin_draws() {
+        let told = |languages: &[&str]| {
+            let mut config = RunConfig::new("/w");
+            config.instructions = Some(format!("{WINDOW_NOTE}\n\nThe guides."));
+            let languages: Vec<String> = languages.iter().map(|&name| name.into()).collect();
+            say_what_is_drawn(&mut config, WINDOW_NOTE, &languages);
+            config.instructions.expect("instructions")
+        };
+        assert_eq!(told(&[]), format!("{WINDOW_NOTE}\n\nThe guides."));
+        let two = told(&["dot", "mermaid"]);
+        assert!(
+            two.contains("the picture it describes: dot, mermaid. Use one"),
+            "{two}"
+        );
+        assert!(two.starts_with(WINDOW_NOTE) && two.ends_with("\n\nThe guides."));
+    }
 
     #[test]
     fn a_turn_glut_ended_at_a_limit_goes_on_and_one_the_owner_or_a_refusal_ended_does_not() {

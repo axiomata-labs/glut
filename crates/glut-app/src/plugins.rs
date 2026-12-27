@@ -172,6 +172,25 @@ pub mod testing {
         std::fs::write(release.join("plugin.wasm"), wasm).expect("written");
         release
     }
+
+    /// The plugin of the tests that draws, in `dir`: the language `boxes`, as a box of the ground's colour. `fail` it
+    /// cannot draw.
+    pub fn drawer(dir: &Path) -> PathBuf {
+        use sha2::Digest as _;
+        let wasm: &[u8] = include_bytes!("../../glut/tests/drawer.wasm");
+        let release = dir.join("release-drawer");
+        std::fs::create_dir_all(&release).expect("a folder");
+        let manifest = serde_json::json!({
+            "id": "drawer", "name": "Drawer", "version": "0.1.0", "app": "glut", "interface": "0.1.1",
+            "description": "Draws for Glut's tests", "author": "Axiomata",
+            "rights": [glut::plugins::DRAW, glut::plugins::FILES],
+            "provides": [glut::plugins::DRAWS_HOOK, glut::plugins::DRAW_HOOK],
+            "sha256": format!("{:x}", sha2::Sha256::digest(wasm)),
+        });
+        std::fs::write(release.join("plugin.json"), manifest.to_string()).expect("written");
+        std::fs::write(release.join("plugin.wasm"), wasm).expect("written");
+        release
+    }
 }
 
 #[cfg(test)]

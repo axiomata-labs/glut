@@ -22,6 +22,7 @@ use schimmer::parts::{
 use schimmer::shell::Palette;
 
 use super::{GlutWindow, PageKind, came};
+use crate::diagram::Diagrams;
 use crate::settings::{Around, AskedPlugin, Said, right_said};
 use crate::supply::{Handling, Sourcing, Supplying};
 use crate::texts::{fill, t};
@@ -96,6 +97,9 @@ impl GlutWindow {
     }
 
     fn know_plugins(&mut self, list: Result<Vec<plugins::Shown>, String>, cx: &mut Context<Self>) {
+        if let Some(diagrams) = Diagrams::of(cx) {
+            diagrams.plugins_changed();
+        }
         let root = plugins::root(&self.home);
         let broken = list.iter().flat_map(|list| plugins::unread(list, &root));
         let broken = broken.map(|id| (root.join(&id), id)).collect();
