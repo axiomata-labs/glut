@@ -41,9 +41,9 @@ Ollama or LM Studio, and two dozen more. It reads and edits your project, runs y
 every step in a terminal UI made for long sessions: several agents side by side, an arena that pits models against
 each other, plans that run while you sleep, and your editor at hand.
 
-> **Status: 0.5.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
-> containers. Windows 11 is a preview, tested on GitHub's machines alone. Expect rough edges, and please
-> [report them](https://github.com/axiomata-labs/glut/issues).
+> **Status: 0.6.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
+> containers. The window is new, and Windows 11 is a preview, tested on GitHub's machines alone. Expect rough edges,
+> and please [report them](https://github.com/axiomata-labs/glut/issues).
 
 ## Why Glut
 
@@ -79,8 +79,8 @@ each other, plans that run while you sleep, and your editor at hand.
   [JetBrains IDEs](https://plugins.jetbrains.com/plugin/37327-glut) and
   [Neovim](https://github.com/axiomata-labs/glut.nvim), and the Agent Client Protocol for Zed and others: diffs open
   in your editor, your answer there is Glut's answer.
-- **One program, nothing else.** Written in Rust, a single binary under 65 MB with everything above inside — no
-  Node, no Python, no runtime to install.
+- **One program, nothing else.** Written in Rust, a single binary under 65 MB with everything the terminal does — no
+  Node, no Python, no runtime to install. The window is a second one, there only if you want it.
 - **Eight languages.** English, German, French, Italian, Spanish, Chinese, Japanese and Portuguese — the whole
   interface and the manual.
 

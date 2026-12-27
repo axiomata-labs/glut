@@ -18,6 +18,119 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.6.0",
+        en: &[
+            "Glut has a window: a program of its own for macOS, Linux and Windows 11 (there as a preview), beside the \
+             terminal. It works on the same sessions, providers and settings, and holds commands in the same sandbox.",
+            "All your projects and sessions stand in one panel. Up to seven sessions work side by side, a sign says \
+             which one waits for you, and what Glut asks stands on a card with the change it is about.",
+            "What Glut changed has a page of its own: go through it file by file, send a part back, or write a \
+             comment under it. A path in an answer opens the file beside the conversation. Draw an arrow or a frame \
+             on a picture to show what you mean.",
+            "Several models work together in it, too: agents that write to each other, helpers in copies of your \
+             repository, the arena, loops and schedules.",
+            "A plugin can draw: with one for Mermaid, a diagram in an answer stands there as a picture, in the \
+             window's colours.",
+        ],
+        de: &[
+            "Glut hat ein Fenster: ein eigenes Programm für macOS, Linux und Windows 11 (dort als Vorschau), neben \
+             dem Terminal. Es arbeitet mit denselben Sessions, Providern und Einstellungen und hält Befehle in \
+             derselben Sandbox.",
+            "Alle deine Projekte und Sessions stehen in einer Leiste. Bis zu sieben Sessions arbeiten nebeneinander, \
+             ein Zeichen sagt, welche auf dich wartet, und was Glut fragt, steht auf einer Karte mit der Änderung, um \
+             die es geht.",
+            "Was Glut geändert hat, hat eine eigene Seite: Geh es Datei für Datei durch, schick ein Stück zurück oder \
+             schreib einen Kommentar darunter. Ein Pfad in einer Antwort öffnet die Datei neben dem Gespräch. Auf ein \
+             Bild kannst du einen Pfeil oder Rahmen zeichnen und so zeigen, was du meinst.",
+            "Auch dort arbeiten mehrere Modelle zusammen: Agenten, die sich schreiben, Helfer in Kopien deines \
+             Repositorys, die Arena, Schleifen und Zeitpläne.",
+            "Ein Plugin kann zeichnen: Mit dem für Mermaid steht ein Diagramm in einer Antwort als Bild da, in den \
+             Farben des Fensters.",
+        ],
+        fr: &[
+            "Glut a une fenêtre : un programme à part entière pour macOS, Linux et Windows 11 (là en aperçu), à côté \
+             du terminal. Il utilise les mêmes sessions, fournisseurs et réglages, et garde les commandes dans le \
+             même bac à sable.",
+            "Tous vos projets et toutes vos sessions tiennent dans un panneau. Jusqu'à sept sessions travaillent côte \
+             à côte, un signe indique celle qui vous attend, et ce que Glut demande figure sur une carte avec la \
+             modification concernée.",
+            "Ce que Glut a modifié a sa propre page : parcourez-la fichier par fichier, renvoyez un passage ou \
+             écrivez un commentaire dessous. Un chemin dans une réponse ouvre le fichier à côté de la conversation. \
+             Dessinez une flèche ou un cadre sur une image pour montrer ce que vous voulez dire.",
+            "Plusieurs modèles y travaillent aussi ensemble : des agents qui s'écrivent, des assistants dans des \
+             copies de votre dépôt, l'arène, les boucles et les planifications.",
+            "Un plugin peut dessiner : avec celui pour Mermaid, un diagramme dans une réponse apparaît comme une \
+             image, aux couleurs de la fenêtre.",
+        ],
+        it: &[
+            "Glut ha una finestra: un programma a sé per macOS, Linux e Windows 11 (lì in anteprima), accanto al \
+             terminale. Usa le stesse sessioni, gli stessi provider e le stesse impostazioni, e tiene i comandi nella \
+             stessa sandbox.",
+            "Tutti i tuoi progetti e le tue sessioni stanno in un pannello. Fino a sette sessioni lavorano fianco a \
+             fianco, un segno dice quale ti aspetta, e ciò che Glut chiede sta su una scheda con la modifica di cui \
+             si tratta.",
+            "Ciò che Glut ha modificato ha una pagina propria: scorrila file per file, rimanda indietro una parte o \
+             scrivi un commento sotto. Un percorso in una risposta apre il file accanto alla conversazione. Disegna \
+             una freccia o un riquadro su un'immagine per mostrare che cosa intendi.",
+            "Anche lì più modelli lavorano insieme: agenti che si scrivono, aiutanti in copie del tuo repository, \
+             l'arena, i cicli e le pianificazioni.",
+            "Un plugin può disegnare: con quello per Mermaid un diagramma in una risposta appare come immagine, nei \
+             colori della finestra.",
+        ],
+        es: &[
+            "Glut tiene una ventana: un programa propio para macOS, Linux y Windows 11 (allí como vista previa), \
+             junto al terminal. Usa las mismas sesiones, los mismos proveedores y ajustes, y mantiene los comandos en \
+             el mismo sandbox.",
+            "Todos tus proyectos y sesiones están en un panel. Hasta siete sesiones trabajan una junto a otra, una \
+             señal dice cuál te espera, y lo que Glut pregunta aparece en una tarjeta con el cambio del que se trata.",
+            "Lo que Glut cambió tiene su propia página: recórrelo archivo por archivo, devuelve una parte o escribe \
+             un comentario debajo. Una ruta en una respuesta abre el archivo junto a la conversación. Dibuja una \
+             flecha o un marco sobre una imagen para mostrar a qué te refieres.",
+            "También ahí varios modelos trabajan juntos: agentes que se escriben, ayudantes en copias de tu \
+             repositorio, la arena, los bucles y las programaciones.",
+            "Un plugin puede dibujar: con el de Mermaid, un diagrama en una respuesta aparece como imagen, en los \
+             colores de la ventana.",
+        ],
+        zh: &[
+            "Glut 有了窗口：一个独立的程序，适用于 macOS、Linux 和 Windows 11（后者为预览版），与终端并存。它使用相同\
+             的会话、提供商和设置，命令也在同一个沙箱中运行。",
+            "所有项目和会话都在一个面板里。最多七个会话并排工作，标记会告诉你哪一个在等你；Glut 的提问显示在卡片上，\
+             并附上相关的改动。",
+            "Glut 的改动有单独的页面：逐个文件查看，退回其中一部分，或在下面写评论。回答中的路径会在对话旁边打开文件\
+             。还可以在图片上画箭头或方框，指出你的意思。",
+            "多个模型也能在窗口里协作：互相写信的代理、在仓库副本中工作的助手、竞技场、循环和定时计划。",
+            "插件可以画图：装上 Mermaid 插件后，回答中的图表会以图片显示，并使用窗口的配色。",
+        ],
+        ja: &[
+            "Glut にウィンドウができました。macOS、Linux、Windows 11（プレビュー版）向けの独立したプログラムで、ター\
+             ミナルと並んで使えます。同じセッション、プロバイダー、設定を使い、コマンドも同じサンドボックスの中で動き\
+             ます。",
+            "すべてのプロジェクトとセッションが一つのパネルに並びます。最大七つのセッションが並んで動き、どれがあなた\
+             を待っているかは印で分かります。Glut の質問は、対象の変更と一緒にカードに表示されます。",
+            "Glut が変更した内容には専用のページがあります。ファイルごとに確認し、一部を戻したり、下にコメントを書い\
+             たりできます。回答の中のパスは、会話の横にそのファイルを開きます。画像に矢印や枠を描いて、伝えたい場所を\
+             示すこともできます。",
+            "複数のモデルもウィンドウで協力します。互いに書き合うエージェント、リポジトリのコピーで働くヘルパー、アリ\
+             ーナ、ループ、スケジュールです。",
+            "プラグインが図を描けます。Mermaid 用のプラグインを入れると、回答の中の図がウィンドウの色で画像として表示\
+             されます。",
+        ],
+        pt: &[
+            "O Glut tem uma janela: um programa próprio para macOS, Linux e Windows 11 (lá como prévia), ao lado do \
+             terminal. Usa as mesmas sessões, os mesmos provedores e configurações, e mantém os comandos na mesma \
+             sandbox.",
+            "Todos os seus projetos e sessões ficam em um painel. Até sete sessões trabalham lado a lado, um sinal \
+             diz qual espera por você, e o que o Glut pergunta aparece em um cartão com a alteração em questão.",
+            "O que o Glut alterou tem uma página própria: percorra arquivo por arquivo, devolva um trecho ou escreva \
+             um comentário embaixo. Um caminho em uma resposta abre o arquivo ao lado da conversa. Desenhe uma seta \
+             ou uma moldura em uma imagem para mostrar o que você quer dizer.",
+            "Ali também vários modelos trabalham juntos: agentes que escrevem uns aos outros, ajudantes em cópias do \
+             seu repositório, a arena, os loops e os agendamentos.",
+            "Um plugin pode desenhar: com o do Mermaid, um diagrama em uma resposta aparece como imagem, nas cores da \
+             janela.",
+        ],
+    },
+    Entry {
         version: "0.5.0",
         en: &[
             "Glut runs on Windows 11, as a preview: the terminal and `glut run`, on Intel, AMD and ARM. Every command \

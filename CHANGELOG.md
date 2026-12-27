@@ -5,6 +5,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-27
+
 Glut has a window: `glut-gui`, for macOS, Linux and Windows 11, with everything the terminal does.
 
 ### Added
@@ -60,7 +62,8 @@ Glut has a window: `glut-gui`, for macOS, Linux and Windows 11, with everything 
 - **`curl` on Windows reaches every server from the sandbox**: with those that do not hand along whether their
   certificate was called back, github.com among them, it ended with `CRYPT_E_REVOCATION_OFFLINE`, since Windows asks for
   that past every proxy and the sandbox lets nobody. curl now does what Git for Windows does there: it refuses a
-  certificate Windows knows as called back, and goes on where nobody can tell.
+  certificate Windows knows as called back, and goes on where nobody can tell. Settings of your own go first, and a
+  `CURL_HOME` you set reaches a command now, on every system.
 
 ## [0.5.0] — 2026-12-27
 
@@ -741,6 +744,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.6.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.0
 [0.5.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.5.0
 [0.4.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.1
 [0.4.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.0
