@@ -18,6 +18,7 @@ use super::{PageKind, Stage};
 use crate::changes::{Of, State};
 use crate::live::Work;
 use crate::talk::Talk;
+use crate::texts::t;
 
 /// The run whose snapshot is the folder as it was before.
 const RUN: &str = "run-one";
@@ -319,6 +320,20 @@ fn the_enter_that_opened_the_field_puts_nothing_back_while_held(cx: &mut TestApp
     });
     opened.enter();
     assert_eq!(folder.read(), lines("line 2", "twenty-five"));
+}
+
+/// The owner may change the language while they write there, and come back to it.
+#[gpui_kit::test]
+fn the_field_about_a_part_is_among_those_that_change_their_language(cx: &mut TestAppContext) {
+    let (mut opened, _folder) = changed(cx);
+    opened.sends("/diff");
+    for (back, wanted) in [(true, t().changes_why), (false, t().changes_what)] {
+        opened.writes_about(Some(0), back, "");
+        let stand = opened
+            .view
+            .update(opened.visual, |view, cx| view.lines_that_stand(cx));
+        assert!(stand.iter().any(|(_, words)| *words == wanted), "{wanted}");
+    }
 }
 
 #[gpui_kit::test]

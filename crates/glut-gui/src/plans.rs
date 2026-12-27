@@ -232,6 +232,11 @@ impl Plans {
         self.said.take_if(|(about, _)| about != name);
     }
 
+    /// Every form that was begun, whatever the page shows.
+    pub fn forms(&self) -> &[PlanForm] {
+        &self.forms
+    }
+
     /// The form of what the page shows, if one was begun.
     pub fn form(&self) -> Option<&PlanForm> {
         let about = self.about()?;

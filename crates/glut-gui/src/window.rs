@@ -44,6 +44,7 @@ mod find_tests;
 mod gallery;
 #[cfg(test)]
 mod gallery_tests;
+mod hints;
 mod house;
 #[cfg(test)]
 mod house_tests;

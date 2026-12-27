@@ -148,6 +148,11 @@ pub struct SessionsPanel {
 }
 
 impl SessionsPanel {
+    /// The field over the sessions.
+    pub fn search(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
     pub fn new(home: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t().sessions_search));
         let name = cx.new(|cx| InputState::new(window, cx));
