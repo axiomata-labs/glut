@@ -527,9 +527,9 @@ and `go run <module>@<version>`, an MCP server started that way among them. The 
 in the temporary folder, where every session's commands write. If that is too much, let the work run in a container
 (`glut run --container`), or empty the cache afterwards.
 
-**.NET does not get all it asks for.** Before .NET 11 a build of several projects shares its work among processes that
-talk to each other in ways the sandbox shuts on every system: it runs with `-m:1`, and Glut says so where one hangs or
-fails without an error. (.NET 11 is told to use threads instead.) On macOS .NET makes no connection without the Keychain, so a command that fetches packages (`dotnet restore`,
+**.NET does not get all it asks for.** A build of several projects shares its work among processes that talk to each
+other in ways the sandbox shuts on every system: it runs with `-m:1`, and Glut says so where one hangs or fails without
+an error. On macOS .NET makes no connection without the Keychain, so a command that fetches packages (`dotnet restore`,
 `dotnet add package`) fails there until you open it (`/keychain open`, for every command of the session) — or run it
 yourself, with a `!` before it; what builds and runs from fetched packages needs neither. `dotnet test` with VSTest
 listens on localhost, which on macOS takes `sandbox.allowLocalBinding`.

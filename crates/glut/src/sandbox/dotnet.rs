@@ -29,17 +29,16 @@ pub(crate) const RUNTIME: &str = "XDG_RUNTIME_DIR";
 
 /// What a `dotnet` that is new somewhere does unasked and no command may do for the owner — greet them, change their
 /// `PATH`, make a certificate, tell its maker of its use before they read that it does —, and the servers a build would
-/// leave behind for the next one: they end with the command, and the next would wait for them. A build shares itself
-/// out among threads, which .NET 11 can and its next versions do unasked: the sandbox lets no two processes of it talk.
-/// An older .NET does not know the word ([`alone_note`]).
-const FLAGS: [(&str, &str); 7] = [
+/// leave behind for the next one: they end with the command, and the next would wait for them. (Not
+/// `MSBUILDENABLEMULTITHREADED`, a build's threads in place of its processes: 11.0.101 then hands NuGet's tasks to
+/// another process, and no package is added. Tried on 2026-12-27.)
+const FLAGS: [(&str, &str); 6] = [
     ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
     ("DOTNET_NOLOGO", "1"),
     ("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0"),
     ("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0"),
     ("DOTNET_CLI_USE_MSBUILD_SERVER", "0"),
     ("MSBUILDDISABLENODEREUSE", "1"),
-    ("MSBUILDENABLEMULTITHREADED", "1"),
 ];
 
 /// NuGet's first settings, as it writes them itself.
@@ -156,9 +155,9 @@ pub(crate) fn environment(
     told
 }
 
-/// Glut's note under a failed `command` that said `output`, where a build shared itself out among several processes, as
-/// before .NET 11: the sandbox lets none of them talk to another, for which most wait without a word, and on Windows
-/// the build only fails.
+/// Glut's note under a failed `command` that said `output`, where a build shared itself out among several processes:
+/// the sandbox lets none of them talk to another. On macOS and Linux the build waits for them without a word, on
+/// Windows it only fails.
 pub(crate) fn alone_note(command: &str, output: &str) -> Option<&'static str> {
     const BUILDS: [&str; 7] = [
         "build", "clean", "msbuild", "pack", "publish", "run", "test",
@@ -177,7 +176,7 @@ pub(crate) fn alone_note(command: &str, output: &str) -> Option<&'static str> {
                 && is_build
                 && !words.iter().any(is_alone)
         });
-    let is_lost = ["MSB4166", "MSB4216", "MSB4218"]
+    let is_lost = ["MSB4166", "MSB4218"]
         .iter()
         .any(|code| output.contains(code));
     // The two lines a build ends with, in any language: so many warnings, no error.
@@ -279,6 +278,8 @@ mod tests {
         }
         assert!(alone_note("dotnet build", "error CS1002: ; expected").is_none());
         assert!(alone_note("./build.sh", "error MSB4218: no node").is_some());
+        // A task that wants a process of its own gets none alone either.
+        assert!(alone_note("dotnet build", "error MSB4216: no task host").is_none());
         // What `dotnet` says on Windows, in English and in German.
         for (counted, is_told) in [
             (

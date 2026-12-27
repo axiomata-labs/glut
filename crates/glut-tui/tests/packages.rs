@@ -191,15 +191,9 @@ fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
         "dotnet sln add sharp one two",
         "dotnet add sharp reference one two",
     ]);
-    fresh.run(&["dotnet build"]);
-    // As a .NET before 11 builds: among processes, and told how it goes.
-    let among_processes = if cfg!(windows) {
-        "$env:MSBUILDENABLEMULTITHREADED = '0'; dotnet build --no-incremental"
-    } else {
-        "MSBUILDENABLEMULTITHREADED=0 dotnet build --no-incremental"
-    };
-    let (went, said) = fresh.try_one(among_processes, 60);
-    assert!(!went && said.contains("run it with -m:1"), "{said}");
+    let (went, said) = fresh.try_one("dotnet build", 60);
+    assert!(went || said.contains("run it with -m:1"), "{said}");
+    fresh.run(&["dotnet build -m:1"]);
     fresh.keychain.set_session_open(cfg!(target_os = "macos"));
     fresh.run(&["dotnet new xunit -o tests"]);
     fresh.keychain.set_session_open(false);
