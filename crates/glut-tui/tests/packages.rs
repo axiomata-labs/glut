@@ -160,7 +160,12 @@ fn go_fetches_its_modules_on_a_machine_that_never_did() {
 fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
     let fresh = Fresh::new("dotnet");
     fresh.run(&["dotnet --version", "dotnet new console -o sharp"]);
-    // .NET on macOS makes no connection without the Keychain, which is the owner's to open.
+    // .NET on macOS makes no connection without the Keychain, which is the owner's to open. To be read: its newer way
+    // over Apple's Network framework may do without.
+    if cfg!(target_os = "macos") {
+        let newer = "DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1 dotnet add sharp package Newtonsoft.Json";
+        fresh.try_one(newer, 120);
+    }
     fresh.keychain.set_session_open(cfg!(target_os = "macos"));
     fresh.run(&["dotnet add sharp package Newtonsoft.Json"]);
     fresh.keychain.set_session_open(false);
