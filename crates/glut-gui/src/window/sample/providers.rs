@@ -64,7 +64,10 @@ pub(super) fn pose(
             };
             view.settings.update(cx, |settings, cx| {
                 settings.know(Ok(list), cx);
-                let answers = "claude-opus-5-6 answers, after 0.9 s.".to_owned();
+                let took = glut::lang::decimal(0.9, 1);
+                let values: [(&str, &dyn std::fmt::Display); 2] =
+                    [("model", &"claude-opus-5-6"), ("seconds", &took)];
+                let answers = crate::texts::fill(texts.provider_answers, &values);
                 settings.say("anthropic", Some(Said::Well(answers)), cx);
                 settings.say("office", Some(Said::Wrong(refused.into())), cx);
             });

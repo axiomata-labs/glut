@@ -220,6 +220,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **"Yesterday" is the day before today** in the lists of projects, sessions and plans: it was said of anything up to 48
+  hours old, also of what lay two days back in the calendar.
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
 
 ## [0.5.0] — 2026-12-27

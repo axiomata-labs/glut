@@ -12,7 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use axiomata_projects::project_of;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::branch;
@@ -347,16 +347,26 @@ pub fn shown_path(folder: &Path, home: &Path) -> String {
     glut::paths::short(folder, Some(home))
 }
 
-/// How long ago `then` was, in a few words.
+/// How long ago `then` was, in a few words: the last day in hours, before that by the days of the owner's calendar.
 pub fn ago(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    ago_in(then, now, &Local)
+}
+
+/// [`ago`] by the days of `zone`.
+fn ago_in(then: DateTime<Utc>, now: DateTime<Utc>, zone: &impl TimeZone) -> String {
     let minutes = (now - then).num_minutes().max(0);
-    let texts = crate::texts::t();
     match minutes {
-        0 => tr!(just_now).into(),
-        1..=59 => tr!(minutes_ago, n = minutes),
-        60..=1439 => tr!(hours_ago, n = minutes / 60),
-        1440..=2879 => tr!(yesterday).into(),
-        _ => texts.days_ago.of((minutes / 1440) as u64),
+        0 => return tr!(just_now).into(),
+        1..=59 => return tr!(minutes_ago, n = minutes),
+        60..=1439 => return tr!(hours_ago, n = minutes / 60),
+        _ => {}
+    }
+    // The lists put a session under the day it was: what lies under this week was not "yesterday", also where fewer
+    // than two days went by since.
+    let day = |at: DateTime<Utc>| at.with_timezone(zone).date_naive();
+    match (day(now) - day(then)).num_days() {
+        ..=1 => tr!(yesterday).into(),
+        days => crate::texts::t().days_ago.of(days.unsigned_abs()),
     }
 }
 
@@ -579,7 +589,20 @@ mod tests {
         assert_eq!(ago(now, now), "just now");
         assert_eq!(ago(now - chrono::Duration::minutes(5), now), "5 min ago");
         assert_eq!(ago(now - chrono::Duration::hours(3), now), "3 h ago");
-        assert_eq!(ago(now - chrono::Duration::hours(30), now), "yesterday");
         assert_eq!(ago(now - chrono::Duration::days(4), now), "4 days ago");
+        // By the calendar of the one who reads it: 30 hours reach back over one midnight or over two.
+        let zone = chrono::FixedOffset::east_opt(2 * 60 * 60).expect("a zone");
+        let at = |hour| {
+            let local = zone.with_ymd_and_hms(2026, 12, 27, hour, 0, 0).unwrap();
+            local.with_timezone(&Utc)
+        };
+        let hours_before = |hour, hours| {
+            let now = at(hour);
+            ago_in(now - chrono::Duration::hours(hours), now, &zone)
+        };
+        assert_eq!(hours_before(20, 30), "yesterday");
+        assert_eq!(hours_before(3, 30), "2 days ago");
+        assert_eq!(hours_before(1, 24), "yesterday");
+        assert_eq!(hours_before(3, 23), "23 h ago");
     }
 }
