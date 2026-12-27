@@ -354,6 +354,11 @@ impl Sides {
         self.drafts.values().flat_map(|draft| &draft.pictures)
     }
 
+    /// Those still being read.
+    pub(super) fn coming(&self) -> impl Iterator<Item = &Coming> {
+        self.drafts.values().flat_map(|draft| &draft.reading)
+    }
+
     /// `cells` as a new column.
     fn column(&mut self, cells: Vec<Cell>) -> Column {
         self.named += 1;

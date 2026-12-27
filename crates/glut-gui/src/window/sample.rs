@@ -4,8 +4,8 @@
 //!
 //! ```sh
 //! cargo run -p glut-gui --features shots -- look --page conversation --shot page.png [--dark] [--glass]
-//!     [--window 1280x860] [--scale 2] [--lang de] [--font Avenir] [--size 125] [--reading-font Charter] [--reading-size 125]
-//!     [--code-font Menlo]
+//!     [--window 1280x860] [--scale 2] [--lang de] [--font Avenir] [--size 125] [--reading-font Charter]
+//!     [--reading-size 125] [--code-font Menlo]
 //! ```
 
 use std::collections::BTreeMap;
@@ -20,9 +20,11 @@ use glut::{Event, Message};
 use glut_app::marks::Marks;
 use glut_app::session::Report;
 use glut_app::store::{Mark, Session};
+use schimmer::parts::{Mark as Stroke, MarkColour, MarkShape};
 use serde_json::json;
 
 use super::*;
+use crate::pictures::Drawn;
 
 mod arena;
 mod aside;
@@ -206,6 +208,7 @@ fn pictures(live: &mut Live, view: &mut GlutWindow) {
             id: crate::asks::number(),
             name: Some(name.to_owned()),
             image,
+            drawn: None,
         })
     };
     let sent = drawn("retries.png", (1280, 800), 210);
@@ -231,8 +234,50 @@ fn pictures(live: &mut Live, view: &mut GlutWindow) {
     view.reading_pictures.push(super::attach::Coming {
         id: 0,
         name: Some("after.png".to_owned()),
+        drawn: None,
         _task: Task::ready(()),
     });
+}
+
+impl GlutWindow {
+    /// An arrow, a frame and a few words on the first picture over the field: painted into it, or — `open` — in the
+    /// room they are drawn in.
+    fn pose_drawn(&mut self, open: bool, cx: &mut Context<Self>) {
+        let Some(picture) = self.pictures.first_mut() else {
+            return;
+        };
+        let words = "This bar".to_owned();
+        let shapes = [
+            MarkShape::Rectangle {
+                from: point(290., 420.),
+                to: point(410., 1180.),
+            },
+            MarkShape::Arrow {
+                from: point(560., 300.),
+                to: point(430., 410.),
+            },
+            MarkShape::Words {
+                at: point(570., 250.),
+                words,
+            },
+        ];
+        let drawn = Drawn {
+            under: picture.image.clone(),
+            name: picture.name.clone(),
+            markup: shapes
+                .map(|shape| Stroke::new(shape, MarkColour::Red))
+                .into_iter()
+                .collect(),
+        };
+        if let Ok(image) = drawn.keep(&self.home) {
+            (picture.image, picture.name) = (image, Some(drawn.called()));
+        }
+        picture.drawn = Some(drawn);
+        let id = picture.id;
+        if open {
+            self.draw_on_waiting(id, cx);
+        }
+    }
 }
 
 /// Puts the window where `page` wants it.
@@ -287,7 +332,7 @@ fn pose(
             let reply = "Yes, use the pause the server suggests, and cap it at 30 seconds.";
             live.offer.stands_for_tests(reply);
         }
-        "pictures" | "picture" => pictures(&mut live, view),
+        "pictures" | "picture" | "picture-drawn" | "picture-drawing" => pictures(&mut live, view),
         page if page.starts_with("subagents") => {
             *live = subagents::live(project, page, &view.runtime);
             view.quitting = page == "subagents-quit";
@@ -399,6 +444,8 @@ fn pose(
                 view.show_waiting(picture.id, cx);
             }
         }
+        "picture-drawn" => view.pose_drawn(false, cx),
+        "picture-drawing" => view.pose_drawn(true, cx),
         "settings-keys" => {
             view.page = PageKind::Settings;
             view.settings.update(cx, |settings, cx| {

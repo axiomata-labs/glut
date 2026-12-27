@@ -34,8 +34,9 @@ Glut has a window: `glut-gui`, for macOS, Linux and Windows 11, with everything 
   what it does now, the permissions with each host reached or refused, and the use of tokens, cost and context.
 - **Files and pictures**: a path in a step or an answer opens the file beside the conversation, with its colours, at the
   lines that are meant, and follows what changes in it. Pictures come in by the plus, ⌘V or a drop; a click shows one
-  large, ← and → go through all of the session. `/ide` connects VS Code, Cursor, a JetBrains IDE or Neovim, ⇧⌘E writes
-  the message in your own editor.
+  large, ← and → go through all of the session. The pencil there draws on it — an arrow, a frame, a few words — to show
+  the model what you mean: a picture that waits takes it along, one of the conversation goes with your next message.
+  `/ide` connects VS Code, Cursor, a JetBrains IDE or Neovim, ⇧⌘E writes the message in your own editor.
 - **Agents together**: sessions write to each other, ask and answer, begin helpers in copies of the repository, play
   roles — within the window and with other Glut windows. The arena (⌘4) lets two to four models do one task, each in a
   copy only it can write, and takes the winner over checked. Loops (`/loop`) and schedules (⌘3) have their own places.

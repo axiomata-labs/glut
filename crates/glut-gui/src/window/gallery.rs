@@ -9,7 +9,7 @@ use gpui_kit::*;
 use schimmer::parts::LightBox;
 use schimmer::shell::Palette;
 
-use super::{GlutWindow, talk_of};
+use super::{GlutWindow, PageKind, Stage, talk_of};
 use crate::diagram::{self, Diagrams, Dress};
 use crate::pictures;
 use crate::talk::Talk;
@@ -33,6 +33,10 @@ struct Large {
     says: SharedString,
     /// What stands under it: its name, where it has one, its size, and how large its file is.
     caption: SharedString,
+    /// Its file's name; one from the clipboard has none.
+    name: Option<String>,
+    /// The picture over the field that it is.
+    waits: Option<u64>,
 }
 
 impl Large {
@@ -43,7 +47,10 @@ impl Large {
             Some(name) => format!("{number}, {name}"),
             None => number.clone(),
         };
-        Self::new(image, says, name.unwrap_or(&number))
+        Self {
+            name: name.map(str::to_owned),
+            ..Self::new(image, says, name.unwrap_or(&number))
+        }
     }
 
     fn new(image: &Image, says: impl Into<SharedString>, name: &str) -> Self {
@@ -51,6 +58,8 @@ impl Large {
             shows: Shows::Kept(image.clone()),
             says: says.into(),
             caption: format!("{name} · {}", pictures::detail(image)).into(),
+            name: None,
+            waits: None,
         }
     }
 
@@ -60,6 +69,8 @@ impl Large {
         Some(Self {
             says: fill(t().drawing, &[("language", &language)]).into(),
             caption: language.clone(),
+            name: None,
+            waits: None,
             shows: Shows::Drawn {
                 language,
                 source,
@@ -117,6 +128,8 @@ pub(super) struct Gallery {
     pictures: Vec<Large>,
     at: usize,
     open: bool,
+    /// Whether what is drawn on one of them can go with the next message.
+    draws: bool,
     /// The session in the window as it opened: it closes as another one comes there.
     over: Option<String>,
     /// The picture shown went to the clipboard.
@@ -153,7 +166,9 @@ impl GlutWindow {
             all = vec![Large::of_talk(image, None)];
             0
         });
-        self.open_gallery(all, at, cx);
+        // Another session's stands beside the field, or on a page without one.
+        let draws = self.page == PageKind::Conversation && self.own_id().as_deref() == Some(of);
+        self.open_gallery(all, at, draws, cx);
     }
 
     /// Shows the picture `id`, which waits over the field, large among those that wait with it.
@@ -161,11 +176,14 @@ impl GlutWindow {
         let names = pictures::names(&self.pictures).into_iter();
         let all = self.pictures.iter().zip(names).map(|(picture, name)| {
             let name = name.unwrap_or_else(|| t().picture_pasted.to_owned());
-            Large::new(&picture.image, name.clone(), &name)
+            Large {
+                waits: Some(picture.id),
+                ..Large::new(&picture.image, name.clone(), &name)
+            }
         });
         let all = all.collect();
         if let Some(at) = self.pictures.iter().position(|picture| picture.id == id) {
-            self.open_gallery(all, at, cx);
+            self.open_gallery(all, at, true, cx);
         }
     }
 
@@ -184,11 +202,17 @@ impl GlutWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(drawing) = Large::drawing(language.clone(), source.clone(), cx) {
-            self.open_gallery(vec![drawing], 0, cx);
+            self.open_gallery(vec![drawing], 0, false, cx);
         }
     }
 
-    fn open_gallery(&mut self, pictures: Vec<Large>, at: usize, cx: &mut Context<Self>) {
+    fn open_gallery(
+        &mut self,
+        pictures: Vec<Large>,
+        at: usize,
+        draws: bool,
+        cx: &mut Context<Self>,
+    ) {
         // A session's file names them: nothing but what Glut keeps is ever read.
         let mut files = pictures.iter().filter_map(Large::kept);
         if self.behind_dialog(cx) || files.any(|image| !pictures::kept(image)) {
@@ -198,6 +222,7 @@ impl GlutWindow {
             pictures,
             at,
             open: true,
+            draws: draws && matches!(self.stage, Stage::Talking(_)),
             over: self.shown_session().map(|kept| kept.id.clone()),
             copied: false,
         };
@@ -265,6 +290,15 @@ impl GlutWindow {
             .open(gallery.open)
             .at(gallery.at)
             .tool(sign, copy, on(Self::copy_picture));
+        let light_box = if gallery.draws {
+            light_box.tool(
+                IconName::Pencil,
+                texts.picture_draw,
+                on(Self::draw_on_large),
+            )
+        } else {
+            light_box
+        };
         // A drawing is no file: there is nothing for another program to open.
         let light_box = if gallery.pictures.iter().any(|large| large.kept().is_some()) {
             light_box.tool(IconName::ExternalLink, texts.picture_elsewhere, elsewhere)
@@ -284,6 +318,18 @@ impl GlutWindow {
                 })
                 .ok();
             })
+    }
+
+    /// The picture shown gives way to the room to draw on it.
+    pub(super) fn draw_on_large(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(large) = self.gallery.pictures.get(at) else {
+            return;
+        };
+        match (large.waits, large.kept().cloned()) {
+            (Some(id), _) => self.draw_on_waiting(id, cx),
+            (None, Some(image)) => self.draw_on(&image, large.name.clone(), cx),
+            (None, None) => {}
+        }
     }
 
     pub(super) fn copy_picture(&mut self, at: usize, cx: &mut Context<Self>) {

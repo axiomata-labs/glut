@@ -153,6 +153,7 @@ fn what_waits_over_the_field_is_looked_at_by_itself(cx: &mut TestAppContext) {
         id,
         name: name.map(str::to_owned),
         image: opened.picture(0),
+        drawn: None,
     });
     opened.view.update(opened.visual, |view, cx| {
         view.pictures = waiting.into();

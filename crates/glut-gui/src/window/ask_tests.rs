@@ -557,6 +557,7 @@ fn a_question_has_its_room_whatever_waits_in_the_field(cx: &mut TestAppContext) 
                 id,
                 name: None,
                 image: crate::pictures::tests::image(1),
+                drawn: None,
             })
             .collect();
     });

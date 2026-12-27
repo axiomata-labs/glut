@@ -137,8 +137,8 @@ impl GlutWindow {
         if self.quitting || self.asking.is_some() {
             return self.key_of_dialog(key, anew, window, cx);
         }
-        // The light box hears its keys itself.
-        if self.gallery.is_open() {
+        // The light box hears its keys itself, and so does the room to draw in.
+        if self.behind_picture() {
             return false;
         }
         if let Some(taken) = self.key_of_supply(key, anew, window, cx) {
@@ -379,6 +379,7 @@ impl GlutWindow {
             Some(Question::Rewind(_)) => self.rewind_answer(true, cx),
             Some(Question::BranchFiles(_)) => self.branch_answer(Some(false), cx),
             Some(Question::DropTodos) => self.drop_todos_answer(true, cx),
+            Some(Question::DropMarks) => self.drop_marks_answer(true, cx),
             Some(Question::Close(_)) => self.close_answer(true, cx),
             Some(Question::More(_)) => self.more_answer(true, cx),
             Some(Question::Tree(_)) => self.tree_answer(true, cx),

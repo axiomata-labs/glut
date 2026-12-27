@@ -91,7 +91,7 @@ pub enum Work {
 }
 
 /// What the owner wrote while Glut worked, to go once it is done: a message, or a command that has to wait.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Waiting {
     /// Its own among all of the window's.
     pub number: u64,
@@ -116,7 +116,7 @@ pub enum Hold {
 }
 
 /// What a report leaves to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum After {
     Nothing,
     /// What waited for it may go on.

@@ -106,13 +106,13 @@ impl GlutWindow {
     /// The pictures of what is not sent yet: no session's file names them, so nothing else keeps them from a pass.
     fn renew_pictures(&self) {
         let waits = self.each_live().flat_map(|live| &live.waiting);
-        let over = self.pictures.iter();
         let begins = self.begins.iter().flat_map(|begin| &begin.pictures);
-        for picture in over
-            .chain(waits.flat_map(|next| &next.pictures))
-            .chain(begins)
+        let waits = waits.flat_map(|next| &next.pictures).chain(begins);
+        for image in self
+            .images_over_fields()
+            .chain(waits.flat_map(crate::pictures::Picture::images))
         {
-            glut::images::renew(&picture.image.path);
+            glut::images::renew(&image.path);
         }
     }
 

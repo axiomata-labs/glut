@@ -78,6 +78,8 @@ pub(super) enum Question {
     BranchFiles(String),
     /// Whether the ticked to-dos go from their file.
     DropTodos,
+    /// Whether what was drawn on a picture is lost.
+    DropMarks,
     /// Whether this running session ends, though it would take something with it.
     Close(String),
     /// Whether one more session begins on these words behind the window, where many work already.
@@ -1546,7 +1548,10 @@ impl GlutWindow {
             field.insert(format!("{words}{joint}"), window, cx);
             field.set_selected_range(words.len()..words.len(), cx);
         });
-        self.input.focus_handle(cx).focus(window, cx);
+        // A picture over the page keeps the keys: the field is out of sight.
+        if !self.behind_picture() {
+            self.input.focus_handle(cx).focus(window, cx);
+        }
     }
 
     /// A word that begins with `/` or `@` is being written in the field, or none any more.
@@ -1804,6 +1809,7 @@ impl GlutWindow {
             Some(Question::Rewind(_)) => self.rewind_answer(false, cx),
             Some(Question::BranchFiles(_)) => self.branch_answer(None, cx),
             Some(Question::DropTodos) => self.drop_todos_answer(false, cx),
+            Some(Question::DropMarks) => self.drop_marks_answer(false, cx),
             Some(Question::Close(_)) => self.close_answer(false, cx),
             Some(Question::More(_)) => self.more_answer(false, cx),
             Some(Question::Tree(_)) => self.tree_answer(false, cx),
@@ -1917,6 +1923,11 @@ impl GlutWindow {
                     view.update(cx, |view, cx| view.wave_away(cx)).ok();
                 })
             }
+            Question::DropMarks => Self::drop_marks_dialog(cx)
+                .open(true)
+                .on_close(move |_, cx| {
+                    view.update(cx, |view, cx| view.wave_away(cx)).ok();
+                }),
             Question::DropTodos => self
                 .drop_todos_dialog(cx)
                 .open(true)
