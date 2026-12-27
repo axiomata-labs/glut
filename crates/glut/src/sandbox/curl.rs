@@ -1,10 +1,11 @@
 //! What Windows' own curl needs in the sandbox.
 //!
 //! It asks Windows whether a server's certificate was called back, and ends (`CRYPT_E_REVOCATION_OFFLINE`) where nobody
-//! can tell. Some servers hand the answer along (crates.io, mostly), others never do (github.com, registry.npmjs.org):
-//! for those Windows asks past every proxy, and past the run's there is no network in the sandbox. So curl is told what
-//! Git for Windows does by itself: a certificate known as called back is refused, one nobody can tell of is not. curl
-//! has no variable for it, only its settings file.
+//! can tell. Some servers hand the answer along (crates.io, mostly), others never do (registry.npmjs.org,
+//! proxy.golang.org: none of five tries went on 2026-12-27): for those Windows asks past every proxy, unless it knows
+//! from before, and past the run's there is no network in the sandbox. So curl is told what Git for Windows does by
+//! itself: a certificate known as called back is refused, one nobody can tell of is not. curl has no variable for it,
+//! only its settings file.
 
 use std::ffi::OsString;
 use std::io;

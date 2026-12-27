@@ -60,9 +60,9 @@ Glut has a window: `glut-gui`, for macOS, Linux and Windows 11, with everything 
 - **"Yesterday" is the day before today** in the lists of projects, sessions and plans: it was said of anything up to 48
   hours old, also of what lay two days back in the calendar.
 - **`curl` on Windows reaches every server from the sandbox**: with those that do not hand along whether their
-  certificate was called back, github.com among them, it ended with `CRYPT_E_REVOCATION_OFFLINE`, since Windows asks for
-  that past every proxy and the sandbox lets nobody. curl now does what Git for Windows does there: it refuses a
-  certificate Windows knows as called back, and goes on where nobody can tell. Settings of your own go first, and a
+  certificate was called back, registry.npmjs.org among them, it ended with `CRYPT_E_REVOCATION_OFFLINE`, since Windows
+  asks for that past every proxy and the sandbox lets nobody. curl now does what Git for Windows does there: it refuses
+  a certificate Windows knows as called back, and goes on where nobody can tell. Settings of your own go first, and a
   `CURL_HOME` you set reaches a command now, on every system.
 
 ## [0.5.0] — 2026-12-27
