@@ -5,7 +5,7 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
-## [0.6.0] — 2026-12-27
+## [0.6.0] — 2026-12-28
 
 Glut has a window: `glut-gui`, for macOS, Linux and Windows 11, with everything the terminal does.
 
