@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::paths::Real as _;
+use crate::permissions::command::{analyze, strip_wrappers};
 use crate::{ambient, own};
 
 /// Where .NET is told to keep its own files.
@@ -129,6 +130,11 @@ pub(crate) fn environment(
         // It asks for the proxy at `::ffff:127.0.0.1`, which Seatbelt does not take for this machine.
         told.push(("DOTNET_SYSTEM_NET_DISABLEIPV6".into(), "1".into()));
     }
+    if cfg!(unix) {
+        // The processes of a build find each other by sockets no command may open ([`alone_note`]): it gives up on
+        // each after ten times this long, not after five minutes.
+        told.push(("MSBUILDNODECREATIONTIMEOUT".into(), "500".into()));
+    }
     let Some(DotnetHome(own)) = own else {
         return told;
     };
@@ -149,6 +155,37 @@ pub(crate) fn environment(
         told.push((PACKAGES.into(), packages.into()));
     }
     told
+}
+
+/// Glut's note under a failed `command` that said `output`, where a build shared itself out among several processes:
+/// on Unix they talk over sockets the sandbox keeps shut, and an older .NET waits for them without a word.
+pub(crate) fn alone_note(command: &str, output: &str) -> Option<&'static str> {
+    const BUILDS: [&str; 7] = [
+        "build", "clean", "msbuild", "pack", "publish", "run", "test",
+    ];
+    if cfg!(windows) {
+        return None;
+    }
+    let parts = analyze(command).parts;
+    let builds = parts
+        .iter()
+        .map(|part| strip_wrappers(&part.words))
+        .any(|words| {
+            let is_build = words
+                .get(1)
+                .is_some_and(|verb| BUILDS.contains(&verb.as_str()));
+            let is_alone =
+                |word: &String| ["-m:1", "/m:1", "-maxcpucount:1"].contains(&word.as_str());
+            words.first().is_some_and(|name| name == "dotnet")
+                && is_build
+                && !words.iter().any(is_alone)
+        });
+    let is_lost = ["MSB4166", "MSB4216", "MSB4218"]
+        .iter()
+        .any(|code| output.contains(code));
+    (is_lost || (builds && output.contains("[timed out after "))).then_some(
+        "[glut: in the sandbox a .NET build cannot share its work among several processes: run it with -m:1]",
+    )
 }
 
 #[cfg(test)]
@@ -211,6 +248,30 @@ mod tests {
         drop(own);
         assert!(!place.exists());
         std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_that_waited_for_its_other_processes_is_told_to_go_alone() {
+        let waited =
+            "Determining projects to restore...\n[timed out after 120 s; the command was stopped]";
+        for command in [
+            "dotnet build",
+            "cd app && dotnet test --no-restore",
+            "env A=1 dotnet publish",
+        ] {
+            assert!(alone_note(command, waited).is_some(), "{command}");
+        }
+        for command in [
+            "dotnet build -m:1",
+            "dotnet --info",
+            "cargo build",
+            "echo dotnet build",
+        ] {
+            assert!(alone_note(command, waited).is_none(), "{command}");
+        }
+        assert!(alone_note("dotnet build", "error CS1002: ; expected").is_none());
+        assert!(alone_note("./build.sh", "error MSB4218: no node").is_some());
     }
 
     #[test]

@@ -432,6 +432,8 @@ pub fn blocked_program(command: &str, output: &str) -> Option<String> {
         "user interaction is not allowed",
         "unable to access keychain",
         "keychain cannot be found",
+        // .NET's, before each of its connections and signatures.
+        "cssm_moduleload",
     ];
     if !signs.iter().any(|sign| lower.contains(sign)) {
         return None;
@@ -463,10 +465,10 @@ pub fn blocked_program(command: &str, output: &str) -> Option<String> {
 
 /// Programs Glut never suggests putting on the list: a shell, an interpreter, a wrapper or a build or package runner
 /// runs whatever it is given — on the list, the Keychain would go to any code the model writes for it.
-const NEVER_SUGGESTED: [&str; 26] = [
+const NEVER_SUGGESTED: [&str; 27] = [
     "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "sudo", "doas", "nohup", "python",
     "python3", "node", "deno", "bun", "ruby", "perl", "php", "make", "cargo", "npm", "npx", "pnpm",
-    "yarn", "go", "swift",
+    "yarn", "go", "swift", "dotnet",
 ];
 
 /// Glut's note under the output of a command the Keychain was shut to, for the model and the owner: the program to

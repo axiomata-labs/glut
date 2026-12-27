@@ -2037,6 +2037,11 @@ impl Tool for Bash {
             };
             // T74: a failure that reads like the shut Keychain gets Glut's note of how the owner opens it.
             match ran {
+                Err(text)
+                    if sandboxed && let Some(note) = dotnet::alone_note(&args.command, &text) =>
+                {
+                    Err(format!("{text}\n{note}"))
+                }
                 Err(text) if sandboxed && shut_keychain => {
                     match crate::keychain::blocked_program(&args.command, &text) {
                         Some(program) => {

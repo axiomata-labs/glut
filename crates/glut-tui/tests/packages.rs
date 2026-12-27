@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use glut::keychain::Keychain;
 use glut::paths::Real as _;
 use glut::permissions::{Gate, Mode, Nobody, RuleSet};
 use glut::tools::Toolbox;
@@ -17,6 +18,7 @@ struct Fresh {
     root: PathBuf,
     home: PathBuf,
     tools: Toolbox,
+    keychain: Keychain,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -50,6 +52,7 @@ impl Fresh {
         let mut options = ShellOptions::from_environment();
         options.profile = false;
         options.ambient = as_in(options.ambient, &home);
+        let keychain = options.keychain.clone();
         let mut tools = Toolbox::new();
         tools.extend(shell_tools(&root, options).unwrap());
         tools.set_gate(Arc::new(Gate::new(
@@ -63,6 +66,7 @@ impl Fresh {
             root,
             home,
             tools,
+            keychain,
             runtime,
         }
     }
@@ -70,14 +74,20 @@ impl Fresh {
     /// Runs each of `commands`, in the folder the one before ended in; each has to go.
     fn run(&self, commands: &[&str]) {
         for command in commands {
-            let began = Instant::now();
-            let arguments = serde_json::json!({ "command": command, "timeout_secs": 600 });
-            let arguments = arguments.to_string();
-            let called = self.tools.call("bash", &arguments);
-            let (went, said) = self.runtime.block_on(called);
-            println!("=== {command}\n{went} in {:?}\n{said}", began.elapsed());
+            let (went, said) = self.try_one(command, 300);
             assert!(went && !said.contains("[exit code"), "{command}: {said}");
         }
+    }
+
+    /// Whether `command` went, and what it said.
+    fn try_one(&self, command: &str, seconds: u32) -> (bool, String) {
+        let began = Instant::now();
+        let arguments = serde_json::json!({ "command": command, "timeout_secs": seconds });
+        let arguments = arguments.to_string();
+        let called = self.tools.call("bash", &arguments);
+        let (went, said) = self.runtime.block_on(called);
+        println!("=== {command}\n{went} in {:?}\n{said}", began.elapsed());
+        (went, said)
     }
 
     /// The names in the folder `rel` of the home folder.
@@ -149,10 +159,12 @@ fn go_fetches_its_modules_on_a_machine_that_never_did() {
 #[ignore = "needs the network and .NET"]
 fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
     let fresh = Fresh::new("dotnet");
+    fresh.run(&["dotnet --version", "dotnet new console -o sharp"]);
+    // .NET on macOS makes no connection without the Keychain, which is the owner's to open.
+    fresh.keychain.set_session_open(cfg!(target_os = "macos"));
+    fresh.run(&["dotnet add sharp package Newtonsoft.Json"]);
+    fresh.keychain.set_session_open(false);
     fresh.run(&[
-        "dotnet --version",
-        "dotnet new console -o sharp",
-        "dotnet add sharp package Newtonsoft.Json",
         "dotnet run --project sharp",
         "dotnet new list console",
         // Several projects, which a build shares out among its processes.
@@ -161,8 +173,15 @@ fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
         "dotnet new sln -n all",
         "dotnet sln add sharp one two",
         "dotnet add sharp reference one two",
-        "dotnet build",
     ]);
+    let (went, said) = fresh.try_one("dotnet build", 120);
+    assert!(went || said.contains("run it with -m:1"), "{said}");
+    fresh.run(&["dotnet build -m:1"]);
+    // To be read: a test's own processes talk to each other too.
+    fresh.keychain.set_session_open(cfg!(target_os = "macos"));
+    fresh.try_one("dotnet new xunit -o tests", 120);
+    fresh.keychain.set_session_open(false);
+    fresh.try_one("dotnet test tests -m:1", 60);
     let packages = fresh.names(".nuget/packages");
     assert!(packages.contains(&"newtonsoft.json".into()), "{packages:?}");
     assert_eq!(fresh.names(".nuget"), ["packages"]);
