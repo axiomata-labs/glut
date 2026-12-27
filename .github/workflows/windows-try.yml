@@ -110,7 +110,10 @@ jobs:
         working-directory: glut
         env:
           GLUT_EXPECT_SANDBOX: "1"
-        run: cargo test --locked -p glut-tui --test windows_sandbox --no-fail-fast -- --nocapture --test-threads 1 --include-ignored
+        run: |
+          # As on a machine that never asked whether a certificate was called back: what curl says hangs on it.
+          certutil -urlcache * delete | Select-Object -Last 2
+          cargo test --locked -p glut-tui --test windows_sandbox --no-fail-fast -- --nocapture --test-threads 1 --include-ignored
       - if: ${{ !cancelled() }}
         name: what hangs on it
         working-directory: glut
