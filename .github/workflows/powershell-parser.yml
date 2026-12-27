@@ -4,7 +4,7 @@ name: PowerShell's parser
 
 on:
   push:
-    branches: [windows]
+    branches: [main]
     paths: ["crates/glut/src/permissions/powershell/fixtures/**", ".github/workflows/powershell-parser.yml"]
 
 permissions:

@@ -1,12 +1,15 @@
-# Glut on Windows, in the terminal and in its window, while it is built on the branch `windows`: clippy and the tests
-# on the kind of Windows most people have (11, on ARM the only one GitHub offers), whose sandbox is required to be
-# there, and on x86-64, where Glut has none (Windows Server).
+# Glut on Windows, in the terminal and in its window: clippy and the tests on the kind of Windows most people have (11,
+# on ARM the only one GitHub offers), whose sandbox is required to be there, and on x86-64, where Glut has none (Windows
+# Server). Beside ci.yml, whose gate is done in half the time.
 name: Windows
 
 on:
   push:
-    branches: [windows]
+    branches: [main]
     paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/install.ps1", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/install.ps1", ".github/workflows/windows.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use glut::images::Image;
 use glut_app::text::{self, Tone};
 use glut_app::tr;
 use gpui_kit::assets::IconName;
@@ -14,7 +15,7 @@ use schimmer::shell::Palette;
 
 use super::overview::Stands;
 use super::{GlutWindow, PageKind, Stage};
-use crate::pictures::{self, Given, Picture, Source};
+use crate::pictures::{self, Drawn, Given, Picture, Source};
 use crate::steps::READING_WIDTH;
 use crate::texts::{fill, t};
 use crate::{asks, look, panel};
@@ -32,10 +33,11 @@ const PICTURE_WIDE: f32 = 230.;
 /// The most cells of what is written that a resting field shows.
 const RESTING_CELLS: usize = 60;
 
-/// A picture being read; dropped, it is not waited for any more.
+/// A picture being read, or painted with what the owner drew on it; dropped, it is not waited for any more.
 pub(super) struct Coming {
     pub id: u64,
     pub name: Option<String>,
+    pub drawn: Option<Drawn>,
     pub _task: Task<()>,
 }
 
@@ -137,40 +139,60 @@ impl GlutWindow {
     fn read_pictures(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
         for source in sources {
             let (id, name, home) = (asks::number(), source.name(), self.home.clone());
-            let executor = cx.background_executor().clone();
-            let read = cx
-                .background_spawn(async move { source.keep(&home) })
-                .with_timeout(READING_MOST, &executor);
-            let task = cx.spawn(async move |this, cx| {
-                // A disk that is not there answers nobody: no message waits for it for ever.
-                let kept = read.await.unwrap_or_else(|_| Err(t().picture_slow.into()));
-                this.update(cx, |view, cx| view.picture_read(id, kept, cx))
-                    .ok();
-            });
+            let task = self.read_as(id, move || source.keep(&home), cx);
             self.reading_pictures.push(Coming {
                 id,
                 name: name.map(|name| text::clean(&name)),
+                drawn: None,
                 _task: task,
             });
         }
     }
 
-    /// Picture `id` was read, or why not.
-    fn picture_read(
-        &mut self,
+    /// Paints what the owner drew off the window's thread; the picture stands over the field as number `id` then.
+    pub(super) fn read_marked(&mut self, id: u64, drawn: Drawn, cx: &mut Context<Self>) {
+        let (paints, home) = (drawn.clone(), self.home.clone());
+        let task = self.read_as(id, move || paints.keep(&home), cx);
+        self.reading_pictures.push(Coming {
+            id,
+            name: Some(drawn.called()),
+            drawn: Some(drawn),
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    /// Has `keep` make picture `id` in the background.
+    fn read_as(
+        &self,
         id: u64,
-        kept: Result<glut::images::Image, String>,
+        keep: impl FnOnce() -> Result<Image, String> + Send + 'static,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<()> {
+        let executor = cx.background_executor().clone();
+        let read = cx
+            .background_spawn(async move { keep() })
+            .with_timeout(READING_MOST, &executor);
+        cx.spawn(async move |this, cx| {
+            // A disk that is not there answers nobody: no message waits for it for ever.
+            let kept = read.await.unwrap_or_else(|_| Err(t().picture_slow.into()));
+            this.update(cx, |view, cx| view.picture_read(id, kept, cx))
+                .ok();
+        })
+    }
+
+    /// Picture `id` was read, or why not.
+    fn picture_read(&mut self, id: u64, kept: Result<Image, String>, cx: &mut Context<Self>) {
         // Given to a session the window left meanwhile, it stays that one's.
         let at = self.reading_pictures.iter().position(|one| one.id == id);
-        let (of, name) = match at {
-            Some(at) => (None, self.reading_pictures.remove(at).name),
+        let (of, coming) = match at {
+            Some(at) => (None, self.reading_pictures.remove(at)),
             None => match self.sides.read_for(id) {
-                Some((of, coming)) => (Some(of), coming.name),
+                Some((of, coming)) => (Some(of), coming),
                 None => return,
             },
         };
+        let Coming { name, drawn, .. } = coming;
         cx.notify();
         let live = match &of {
             Some(of) => self.live_of(of),
@@ -181,7 +203,14 @@ impl GlutWindow {
             Ok(image) => Some(image),
             Err(reason) => {
                 if let Some(live) = live {
-                    let says = format!("{called}: {}", text::clean(&reason));
+                    let reason = text::clean(&reason);
+                    let says = match &drawn {
+                        Some(_) => fill(
+                            t().marks_unpainted,
+                            &[("name", &called), ("reason", &reason)],
+                        ),
+                        None => format!("{called}: {reason}"),
+                    };
                     live.talk.say(says, Tone::Fault);
                 }
                 None
@@ -198,7 +227,17 @@ impl GlutWindow {
             let says = tr!(image_unseen, image = called, model = model);
             live.talk.say(says, Tone::Heed);
         }
-        let picture = image.map(|image| Picture { id, name, image });
+        let (name, image) = match (&drawn, image) {
+            // What was drawn is not lost with it: it waits on the picture as it was.
+            (Some(drawn), None) => (drawn.name.clone(), Some(drawn.under.clone())),
+            (_, image) => (name, image),
+        };
+        let picture = image.map(|image| Picture {
+            id,
+            name,
+            image,
+            drawn,
+        });
         match (of, picture) {
             (Some(of), picture) => self.sides.picture_for(&of, picture),
             (None, Some(picture)) => {

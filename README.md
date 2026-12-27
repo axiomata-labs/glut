@@ -41,7 +41,7 @@ Ollama or LM Studio, and two dozen more. It reads and edits your project, runs y
 every step in a terminal UI made for long sessions: several agents side by side, an arena that pits models against
 each other, plans that run while you sleep, and your editor at hand.
 
-> **Status: 0.4.1, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
+> **Status: 0.5.0, early.** Glut is used every day by its author and is solid on macOS; Linux is tested in
 > containers. Windows 11 is a preview, tested on GitHub's machines alone. Expect rough edges, and please
 > [report them](https://github.com/axiomata-labs/glut/issues).
 
@@ -71,6 +71,8 @@ each other, plans that run while you sleep, and your editor at hand.
   through the gate and the OS sandbox, with the rights you grant them: `glut plugin add owner/repo` shows what a
   plugin asks for first. The first one, [test-summary](https://github.com/axiomata-labs/glut-test-summary), runs your
   tests and hands the model only what failed.
+- **A window too, when you want one.** `glut-gui` shows the same sessions in a native window on macOS, Linux and
+  Windows 11: several at once, every step to unfold, a file beside the conversation. Same settings, rules and sandbox.
 - **Your editor, not instead of it.** Plugins for
   [VS Code](https://marketplace.visualstudio.com/items?itemName=axiomata-labs.glut) (and
   [Open VSX](https://open-vsx.org/extension/axiomata-labs/glut) for its forks),
@@ -83,6 +85,11 @@ each other, plans that run while you sleep, and your editor at hand.
   interface and the manual.
 
 ## A look
+
+**The window: several sessions at work, one of them waiting for you.** What the terminal does, it does too; a session
+begun in one goes on in the other.
+
+![Glut's window in its dark theme: three columns with five sessions side by side, one waiting for an answer, the one in the middle with its steps, its task list and the field to write in](docs/images/window.png)
 
 **Glut asks before a change.** The model wants to commit; you pick how far the yes reaches: this once, `git add *`
 and `git commit *` for the session, or all of `git`. The `cat .env` above it was refused by the sandbox, and the side
@@ -99,7 +106,8 @@ one you want.
 
 ![Glut's edit as a Neovim diff, the owner's own line on its right side, Glut's question beside it](docs/images/scene-8.png)
 
-Every scene is a real run; [the website](https://glut-ai.com) replays ten of them as text.
+Every scene of the terminal is a real run; [the website](https://glut-ai.com) replays ten of them as text. The window's
+picture shows an invented project.
 
 ## At a glance
 
@@ -131,11 +139,15 @@ irm https://glut-ai.com/install.ps1 | iex
 scoop bucket add axiomata-labs https://github.com/axiomata-labs/scoop-bucket
 scoop install axiomata-labs/glut
 
+# With the window, on macOS and Linux:
+curl -fsSL https://glut-ai.com/install.sh | sh -s -- --window
+
 # From source (a current stable Rust):
 cargo install glut-tui
 ```
 
-More, including what macOS asks the first time, what Windows needs and how to build from a checkout: [docs/install.md](docs/install.md).
+More, including the window by Homebrew, Scoop and on Windows, what macOS asks the first time and what Windows needs:
+[docs/install.md](docs/install.md).
 
 ## Start
 

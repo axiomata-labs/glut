@@ -16,6 +16,7 @@
 //! The profile is built per run from real (resolved) paths: Seatbelt matches what a path resolves to, so `/tmp` must
 //! be written `/private/tmp`.
 
+pub mod alone;
 #[cfg(any(windows, test))]
 mod app_keys;
 pub mod built;

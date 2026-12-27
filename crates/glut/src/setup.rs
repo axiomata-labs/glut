@@ -147,6 +147,20 @@ pub async fn add_plugins(
     left_out
 }
 
+/// The languages of code blocks `plugins` draw as pictures, for a surface that shows them
+/// ([`crate::plugins::drawers`]). What was left out is kept in the plugins' log.
+pub async fn drawn_languages(plugins: Option<Arc<axiomata_plugin::Plugins>>) -> Vec<String> {
+    let Some(plugins) = plugins else {
+        return Vec::new();
+    };
+    let listed = tokio::task::spawn_blocking(move || crate::plugins::drawers(&plugins)).await;
+    let (drawers, left_out) = listed.unwrap_or_default();
+    for line in left_out {
+        crate::plugins::note(&format!("left out: {line}"));
+    }
+    drawers.into_iter().map(|drawer| drawer.language).collect()
+}
+
 /// The owner's kept sign-ins (T56), opened only where a server is reached over HTTP; none where the home or the
 /// store cannot be found — such a server then asks for its sign-in like one that never had one.
 fn signed_in(servers: &[ServerEntry]) -> mcp::Keys {

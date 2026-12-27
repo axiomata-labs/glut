@@ -3,7 +3,7 @@
 //! switched, given or refused a right, removed. Only the owner changes them: a command Glut runs is refused every
 //! change (and the sandbox keeps `~/.glut/plugins` from its writes besides). A session already running keeps the
 //! plugins it began with, every later one sees the change, in windows already open, too; a right of Glut's taken back
-//! (`tool`, `command`, `files`) holds from the plugin's next tool call.
+//! (`tool`, `command`, `files`, `draw`) holds from the plugin's next call.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -557,6 +557,7 @@ pub fn right_line(right: &str) -> String {
         plugins::TOOL => say!(right_tool).to_owned(),
         plugins::COMMAND => say!(right_command).to_owned(),
         plugins::FILES => say!(right_files).to_owned(),
+        plugins::DRAW => say!(right_draw).to_owned(),
         axiomata_plugin::manifest::STORAGE => say!(right_storage).to_owned(),
         other => printable(other),
     }

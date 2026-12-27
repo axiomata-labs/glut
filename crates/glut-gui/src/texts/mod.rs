@@ -483,6 +483,9 @@ glut::catalog! {
         picture: &'static str,
         /// A picture from the clipboard, which has no name.
         picture_pasted: &'static str,
+        /// A code block a plugin draws, large over the window.
+        drawing: &'static str,
+        drawing_gone: &'static str,
         own_still_runs: &'static str,
         queue_held_own: &'static str,
         pictures_more: &'static str,
@@ -496,6 +499,32 @@ glut::catalog! {
         picture_gone: &'static str,
         /// The key that opens a picture shown large in the system's own viewer.
         picture_elsewhere: &'static str,
+        /// The key that opens the room to draw on a picture shown large.
+        picture_draw: &'static str,
+        /// What a picture is called with what the owner drew on it: {name}. In the owner's words, for the model reads it.
+        picture_marked: &'static str,
+        picture_unkept: &'static str,
+        /// The room to draw on a picture: its tools and colours, and how it ends.
+        marks_tools: &'static str,
+        marks_pen: &'static str,
+        marks_arrow: &'static str,
+        marks_rectangle: &'static str,
+        marks_text: &'static str,
+        marks_write: &'static str,
+        marks_colours: &'static str,
+        marks_red: &'static str,
+        marks_yellow: &'static str,
+        marks_green: &'static str,
+        marks_blue: &'static str,
+        marks_clear: &'static str,
+        marks_done: &'static str,
+        /// The picture with what was drawn could not be made: {name}, {reason}.
+        marks_unpainted: &'static str,
+        /// Before what was drawn is lost.
+        marks_drop_title: &'static str,
+        marks_drop_about: &'static str,
+        marks_drop: &'static str,
+        marks_drop_no: &'static str,
         /// How many pictures go with a waiting message: {n}.
         queue_pictures: &'static str,
         /// What a command the owner ran themselves is called among the steps.
@@ -1260,6 +1289,8 @@ glut::catalog! {
         plugin_right_command: &'static str,
         /// The right to read files.
         plugin_right_files: &'static str,
+        /// The right to draw code blocks.
+        plugin_right_draw: &'static str,
         /// The right to keep something of its own.
         plugin_right_storage: &'static str,
         /// The key that takes an allowance back.

@@ -27,10 +27,11 @@ const JSET_K: u16 = 0x45;
 const RET_K: u16 = 0x06;
 
 /// Where `seccomp_data` keeps the call's number, its architecture and the low half of its first argument (on a
-/// little-endian machine, the only kind the filter is built for).
+/// little-endian machine, the only kind the filter is built for), and how far the next argument lies behind it.
 const NUMBER_AT: u32 = 0;
 const ARCH_AT: u32 = 4;
 const FIRST_ARGUMENT_AT: u32 = 16;
+const ARGUMENT: u32 = 8;
 
 /// The x32 ABI's mark in a call's number.
 const X32_BIT: u32 = 0x4000_0000;
@@ -116,12 +117,64 @@ pub fn program(calls: &Calls) -> Vec<Instruction> {
     out
 }
 
+/// The calls left to a process that gives up all others ([`super::alone`]).
+#[derive(Debug, Clone)]
+pub struct Left {
+    /// `AUDIT_ARCH_*` of the machine.
+    pub arch: u32,
+    /// Whether the kernel may know the x32 ABI (x86_64).
+    pub x32: bool,
+    /// Allowed whatever they are asked.
+    pub allowed: Vec<u32>,
+    /// The calls that open a file, each with which of its arguments (from 0) holds the flags.
+    pub opens: Vec<(u32, u32)>,
+    /// The flags no file is opened with.
+    pub writes: u32,
+    /// `EPERM`, the answer to everything else.
+    pub eperm: u32,
+}
+
+/// The program that allows what is `left` and refuses the rest.
+pub fn only(left: &Left) -> Vec<Instruction> {
+    let step = |code, jt, jf, k| Instruction { code, jt, jf, k };
+    let ret = |k| step(RET_K, 0, 0, k);
+    let refuse = RET_ERRNO | left.eperm;
+    let mut out = vec![
+        step(LD_W_ABS, 0, 0, ARCH_AT),
+        step(JEQ_K, 1, 0, left.arch),
+        ret(RET_KILL_PROCESS),
+        step(LD_W_ABS, 0, 0, NUMBER_AT),
+    ];
+    if left.x32 {
+        out.extend([step(JSET_K, 0, 1, X32_BIT), ret(refuse)]);
+    }
+    for number in &left.allowed {
+        out.extend([step(JEQ_K, 0, 1, *number), ret(RET_ALLOW)]);
+    }
+    for (number, flags) in &left.opens {
+        out.extend([
+            step(JEQ_K, 0, 4, *number),
+            step(LD_W_ABS, 0, 0, FIRST_ARGUMENT_AT + ARGUMENT * flags),
+            step(JSET_K, 0, 1, left.writes),
+            ret(refuse),
+            ret(RET_ALLOW),
+        ]);
+    }
+    out.push(ret(refuse));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Runs `program` on one call as the kernel would: what it answers.
     fn run(program: &[Instruction], arch: u32, number: u32, first: u32) -> u32 {
+        run_with(program, arch, number, &[first])
+    }
+
+    /// The same for a call with more than one argument.
+    fn run_with(program: &[Instruction], arch: u32, number: u32, arguments: &[u32]) -> u32 {
         let mut accumulator = 0u32;
         let mut at = 0usize;
         loop {
@@ -132,7 +185,9 @@ mod tests {
                     accumulator = match step.k {
                         NUMBER_AT => number,
                         ARCH_AT => arch,
-                        FIRST_ARGUMENT_AT => first,
+                        at if at >= FIRST_ARGUMENT_AT && at % ARGUMENT == 0 => {
+                            arguments[((at - FIRST_ARGUMENT_AT) / ARGUMENT) as usize]
+                        }
                         other => panic!("load at {other}"),
                     }
                 }
@@ -220,6 +275,38 @@ mod tests {
             RET_ALLOW,
             "another call with those bits"
         );
+    }
+
+    #[test]
+    fn one_that_gave_up_the_rest_has_the_calls_left_to_it() {
+        let left = Left {
+            arch: 0xC000_003E,
+            x32: true,
+            allowed: vec![0, 1],
+            opens: vec![(257, 2), (2, 1)],
+            writes: 0o3 | 0o100 | 0o1000,
+            eperm: 1,
+        };
+        let program = only(&left);
+        let refused = RET_ERRNO | 1;
+        let run = |number, arguments: &[u32]| run_with(&program, left.arch, number, arguments);
+        assert_eq!(run(0, &[]), RET_ALLOW);
+        assert_eq!(run(1, &[]), RET_ALLOW);
+        assert_eq!(run(41, &[1]), refused, "a socket");
+        assert_eq!(run(59, &[]), refused, "a program");
+        assert_eq!(run(X32_BIT, &[]), refused, "by an x32 number");
+        assert_eq!(run_with(&program, 0x4000_0003, 0, &[]), RET_KILL_PROCESS);
+        for (flags, answer) in [
+            (0, RET_ALLOW),
+            (0o200_0000, RET_ALLOW),
+            (0o1, refused),
+            (0o2, refused),
+            (0o100, refused),
+            (0o1000, refused),
+        ] {
+            assert_eq!(run(257, &[3, 0o7, flags]), answer, "openat {flags:o}");
+            assert_eq!(run(2, &[0o7, flags]), answer, "open {flags:o}");
+        }
     }
 
     #[test]

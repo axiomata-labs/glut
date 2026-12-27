@@ -1,11 +1,9 @@
 # Asks PowerShell's own parsers (5.1 and 7) what texts made at random run, for Glut's reader to be held against
-# (fuzz/powershell). A new number in fuzz/powershell/round makes a new round; the answers hang on the run.
+# (fuzz/powershell). Another number in fuzz/powershell/round makes other texts; the answers hang on the run.
 name: PowerShell's parser, texts made at random
 
 on:
-  push:
-    branches: [windows]
-    paths: ["fuzz/powershell/**", ".github/workflows/powershell-fuzz.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: read

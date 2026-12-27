@@ -36,7 +36,7 @@ pub(super) fn pose(
                 }
             }
             "plugins" => {
-                let said = "diagrams 0.4.0 is up to date.".to_owned();
+                let said = glut::cli::plugin::up_to_date("diagrams", &"0.4.0");
                 settings.say_of_plugin("diagrams", Some(Said::Well(said)), cx);
             }
             _ => {}

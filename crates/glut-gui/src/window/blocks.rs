@@ -94,7 +94,7 @@ impl GlutWindow {
         let ends = self.reader.as_ref().is_some_and(|reader| {
             self.page != PageKind::Conversation
                 // A picture shown large gives them back.
-                || !reader.focus.is_focused(window) && !self.gallery.is_open()
+                || !reader.focus.is_focused(window) && !self.behind_picture()
                 || !self.blocks().iter().any(|block| block.id == reader.at)
         });
         if ends {

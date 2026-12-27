@@ -154,6 +154,7 @@ fn a_picture_that_waits_over_the_field_is_not_cleaned_away(cx: &mut TestAppConte
             id: 1,
             name: None,
             image: over,
+            drawn: None,
         }]);
     });
     opened.asks_storage(&AskedStorage::Clean);

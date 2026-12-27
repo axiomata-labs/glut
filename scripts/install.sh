@@ -3,7 +3,6 @@
 # ~/.local/bin (no password asked). glut-ai.com serves this file, and every release carries it beside its binaries:
 #
 #   curl -fsSL https://glut-ai.com/install.sh | sh
-#   curl -fsSL https://glut-ai.com/install.sh | sh -s -- --window
 #   curl -fsSL https://glut-ai.com/install.sh | sh -s -- --version 0.1.0 --to ~/bin
 #   curl -fsSL https://github.com/axiomata-labs/glut/releases/latest/download/install.sh | sh
 #
@@ -16,7 +15,6 @@ usage() {
   cat <<'EOF'
 install.sh — installs glut from a GitHub release
 
-  --window          Glut's window too: Glut.app on macOS, an entry among your programs on Linux
   --version X.Y.Z   that release instead of the newest
   --to DIR          the folder for the program (default: ~/.local/bin)
   -h, --help        this text

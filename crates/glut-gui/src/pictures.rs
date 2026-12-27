@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use glut::images::{self, Image};
 use glut_app::text;
 use gpui_kit::{App, ClipboardEntry, ClipboardItem, ImageFormat};
+use schimmer::parts::Markup;
 
 use crate::texts::{fill, t};
 
@@ -18,15 +19,81 @@ const LEAST_SIDE: f32 = 44.;
 
 /// The most cells of a picture's name the model reads.
 const NAME_CELLS: usize = 80;
+/// The most of them where the owner drew on it: that they did is said behind the name, and never cut off.
+const MARKED_CELLS: usize = 48;
 
 /// A picture over the field, waiting to go with the next message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
     /// Its own among all of the window's.
     pub id: u64,
     /// The file it came from; the clipboard's has none.
     pub name: Option<String>,
     pub image: Image,
+    /// What the owner drew on it: it is in `image` already.
+    pub drawn: Option<Drawn>,
+}
+
+impl Picture {
+    /// The pictures it needs kept: itself, and the one under what is drawn on it.
+    pub fn images(&self) -> impl Iterator<Item = &Image> {
+        let under = self.drawn.iter().map(|drawn| &drawn.under);
+        std::iter::once(&self.image).chain(under)
+    }
+
+    /// Whether what is drawn on it is not in it: painting it came to nothing.
+    pub fn lacks_marks(&self) -> bool {
+        self.drawn
+            .as_ref()
+            .is_some_and(|drawn| drawn.under == self.image)
+    }
+}
+
+/// What the owner drew on a picture, apart from it: while it waits they can go on with it, or take it away again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawn {
+    /// The picture under it, as it was.
+    pub under: Image,
+    /// What that one is called; one from the clipboard has no name.
+    pub name: Option<String>,
+    pub markup: Markup,
+}
+
+impl Drawn {
+    /// What the picture is called with it. The model reads that too: an arrow in it is the owner's, no part of what
+    /// the picture shows.
+    pub fn called(&self) -> String {
+        let name = self.name.as_deref().unwrap_or(t().picture_pasted);
+        fill(
+            t().picture_marked,
+            &[("name", &text::cut(name, MARKED_CELLS))],
+        )
+    }
+
+    /// Paints it into a copy of the picture, kept in the owner's `home`, its number still to be given. Slow: off the
+    /// window's thread.
+    ///
+    /// # Errors
+    ///
+    /// Why there is no such picture.
+    pub fn keep(&self, home: &Path) -> Result<Image, String> {
+        let gone = || t().picture_unkept.to_owned();
+        images::kept_media(&self.under.path).ok_or_else(gone)?;
+        let bytes = images::read_file(&self.under.path)?;
+        // Glut encoded it itself, within its own bounds.
+        let mut pixels = image::load_from_memory(&bytes)
+            .map_err(|err| err.to_string())?
+            .into_rgba8();
+        let (width, height) = pixels.dimensions();
+        self.markup
+            .draw_on(width, height, &mut pixels)
+            .map_err(|err| err.to_string())?;
+        let mut png = Vec::new();
+        pixels
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|err| err.to_string())?;
+        images::keep(home, &png, 0)
+    }
 }
 
 /// Where a picture comes from.

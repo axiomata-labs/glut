@@ -55,6 +55,8 @@ const NOTE_CHARS: usize = 240;
 /// many cells of code a line holds — a longer one is broken. Where that was too low, it grows by so much at a time.
 const CHANGE_ROW: f32 = 20.;
 const CHANGE_NOTE: f32 = 32.;
+/// A file's name over its rows, with the room before it.
+const CHANGE_FILE: f32 = 52.;
 const CHANGE_CELLS: usize = 64;
 const CHANGE_GROWS: f32 = 2.;
 /// What stands over a field and belongs to it, its label: as much more comes into view with it, px.
@@ -1052,7 +1054,8 @@ fn about_high(rows: &[DiffRow]) -> f32 {
             let lines = text::text_width(&line.text).div_ceil(CHANGE_CELLS).max(1);
             lines as f32 * CHANGE_ROW
         }
-        _ => CHANGE_NOTE,
+        DiffRow::File(_) => CHANGE_FILE,
+        DiffRow::Note(_) | DiffRow::Fold(_) => CHANGE_NOTE,
     });
     high.sum()
 }

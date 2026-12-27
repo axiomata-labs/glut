@@ -4,7 +4,6 @@ checksums, into %LOCALAPPDATA%\Programs\Glut (no administrator needed). glut-ai.
 carries it beside its binaries:
 
   irm https://glut-ai.com/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Window
   & ([scriptblock]::Create((irm https://glut-ai.com/install.ps1))) -Version 0.5.0 -To "$HOME\Tools"
 
 It runs in Windows PowerShell 5.1, which every Windows has, and in PowerShell 7. All of it stands in one block that is

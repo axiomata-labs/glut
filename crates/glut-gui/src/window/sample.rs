@@ -4,8 +4,8 @@
 //!
 //! ```sh
 //! cargo run -p glut-gui --features shots -- look --page conversation --shot page.png [--dark] [--glass]
-//!     [--window 1280x860] [--lang de] [--font Avenir] [--size 125] [--reading-font Charter] [--reading-size 125]
-//!     [--code-font Menlo]
+//!     [--window 1280x860] [--scale 2] [--lang de] [--font Avenir] [--size 125] [--reading-font Charter]
+//!     [--reading-size 125] [--code-font Menlo]
 //! ```
 
 use std::collections::BTreeMap;
@@ -20,9 +20,11 @@ use glut::{Event, Message};
 use glut_app::marks::Marks;
 use glut_app::session::Report;
 use glut_app::store::{Mark, Session};
+use schimmer::parts::{Mark as Stroke, MarkColour, MarkShape};
 use serde_json::json;
 
 use super::*;
+use crate::pictures::Drawn;
 
 mod arena;
 mod aside;
@@ -73,6 +75,8 @@ struct Sight {
     page: String,
     shot: PathBuf,
     size: (f32, f32),
+    /// The picture's pixels to one of the window.
+    scale: f32,
     /// The look, as `gui.json` has it.
     look: serde_json::Map<String, serde_json::Value>,
 }
@@ -101,11 +105,12 @@ pub fn look() -> ExitCode {
 impl Sight {
     fn read(args: impl Iterator<Item = String>) -> std::result::Result<Self, String> {
         let usage = "usage: glut-gui look --page <page> --shot <file.png> [--dark] [--glass] [--window WxH] \
-                     [--lang <code>] [--font|--reading-font|--code-font <name>] [--size|--reading-size <percent>]";
+                     [--scale <times>] [--lang <code>] [--font|--reading-font|--code-font <name>] [--size|--reading-size <percent>]";
         let mut sight = Self {
             page: "conversation".into(),
             shot: PathBuf::new(),
             size: SIZE,
+            scale: 1.,
             look: serde_json::Map::new(),
         };
         let percent = |size: &str| size.parse::<u16>().map_err(|_| usage);
@@ -123,6 +128,7 @@ impl Sight {
                     let side = |side: &str| side.parse::<f32>().map_err(|_| usage);
                     sight.size = (side(width)?, side(height)?);
                 }
+                "--scale" => sight.scale = value()?.parse().map_err(|_| usage)?,
                 "--dark" => sight.wears("theme", "graphit"),
                 "--glass" => sight.wears("glass", true),
                 "--font" => sight.wears("font", value()?),
@@ -173,7 +179,7 @@ fn draw(sight: &Sight, home: &Path) -> std::result::Result<(), String> {
         .map_err(|err| err.to_string())?;
     let handle = runtime.handle().clone();
     let (home, page, size) = (home.to_owned(), sight.page.clone(), sight.size);
-    schimmer::look::render(
+    schimmer::look::render_scaled(
         crate::GlutAssets,
         move |cx| {
             crate::dress(home.clone(), cx);
@@ -183,6 +189,7 @@ fn draw(sight: &Sight, home: &Path) -> std::result::Result<(), String> {
             cx.spawn(async move |_| opened.await.map(|(window, _)| window))
         },
         &sight.shot,
+        sight.scale,
     )
     .map_err(|err| err.to_string())
 }
@@ -201,6 +208,7 @@ fn pictures(live: &mut Live, view: &mut GlutWindow) {
             id: crate::asks::number(),
             name: Some(name.to_owned()),
             image,
+            drawn: None,
         })
     };
     let sent = drawn("retries.png", (1280, 800), 210);
@@ -226,8 +234,50 @@ fn pictures(live: &mut Live, view: &mut GlutWindow) {
     view.reading_pictures.push(super::attach::Coming {
         id: 0,
         name: Some("after.png".to_owned()),
+        drawn: None,
         _task: Task::ready(()),
     });
+}
+
+impl GlutWindow {
+    /// An arrow, a frame and a few words on the first picture over the field: painted into it, or — `open` — in the
+    /// room they are drawn in.
+    fn pose_drawn(&mut self, open: bool, cx: &mut Context<Self>) {
+        let Some(picture) = self.pictures.first_mut() else {
+            return;
+        };
+        let words = "This bar".to_owned();
+        let shapes = [
+            MarkShape::Rectangle {
+                from: point(290., 420.),
+                to: point(410., 1180.),
+            },
+            MarkShape::Arrow {
+                from: point(560., 300.),
+                to: point(430., 410.),
+            },
+            MarkShape::Words {
+                at: point(570., 250.),
+                words,
+            },
+        ];
+        let drawn = Drawn {
+            under: picture.image.clone(),
+            name: picture.name.clone(),
+            markup: shapes
+                .map(|shape| Stroke::new(shape, MarkColour::Red))
+                .into_iter()
+                .collect(),
+        };
+        if let Ok(image) = drawn.keep(&self.home) {
+            (picture.image, picture.name) = (image, Some(drawn.called()));
+        }
+        picture.drawn = Some(drawn);
+        let id = picture.id;
+        if open {
+            self.draw_on_waiting(id, cx);
+        }
+    }
 }
 
 /// Puts the window where `page` wants it.
@@ -282,7 +332,7 @@ fn pose(
             let reply = "Yes, use the pause the server suggests, and cap it at 30 seconds.";
             live.offer.stands_for_tests(reply);
         }
-        "pictures" | "picture" => pictures(&mut live, view),
+        "pictures" | "picture" | "picture-drawn" | "picture-drawing" => pictures(&mut live, view),
         page if page.starts_with("subagents") => {
             *live = subagents::live(project, page, &view.runtime);
             view.quitting = page == "subagents-quit";
@@ -394,6 +444,8 @@ fn pose(
                 view.show_waiting(picture.id, cx);
             }
         }
+        "picture-drawn" => view.pose_drawn(false, cx),
+        "picture-drawing" => view.pose_drawn(true, cx),
         "settings-keys" => {
             view.page = PageKind::Settings;
             view.settings.update(cx, |settings, cx| {

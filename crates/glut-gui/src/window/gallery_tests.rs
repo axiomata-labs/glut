@@ -3,9 +3,11 @@
 
 use glut::images::Image;
 use glut::{Event, FinishReason};
-use gpui_kit::{Modifiers, TestAppContext};
+use gpui_kit::{ClipboardEntry, Modifiers, TestAppContext};
 
 use super::card_tests::{Opened, scratch, settle};
+use crate::diagram::tests::{plugins, started, until};
+use crate::diagram::{Dress, Stage, Wanted};
 use crate::look;
 use crate::pictures::Picture;
 use crate::pictures::tests::drawn;
@@ -151,6 +153,7 @@ fn what_waits_over_the_field_is_looked_at_by_itself(cx: &mut TestAppContext) {
         id,
         name: name.map(str::to_owned),
         image: opened.picture(0),
+        drawn: None,
     });
     opened.view.update(opened.visual, |view, cx| {
         view.pictures = waiting.into();
@@ -217,4 +220,44 @@ fn what_is_read_keeps_its_size_behind_a_picture(cx: &mut TestAppContext) {
     assert_eq!(sized(&mut opened).to_bits(), before.to_bits());
     opened.strike("escape");
     assert!(sized(&mut opened) > before);
+}
+
+#[gpui_kit::test]
+fn a_drawn_code_block_stands_large_by_itself_and_is_copied_as_a_picture(cx: &mut TestAppContext) {
+    let owners = plugins("large");
+    let diagrams = started(&owners, cx);
+    let mut opened = Opened::talking(cx);
+    let shows = |opened: &mut Opened| {
+        opened.view.update(opened.visual, |view, cx| {
+            view.show_drawing(&"boxes".into(), &"a box".into(), cx);
+        });
+        opened.visual.run_until_parked();
+    };
+    shows(&mut opened);
+    assert_eq!(opened.large(), None, "nothing is drawn yet: no empty box");
+    let dress = opened
+        .visual
+        .update(|_, cx| Dress::of(&schimmer::shell::Palette::of(cx)));
+    let is_drawn = |wanted| {
+        let stage = diagrams.stage("boxes", "a box", dress, wanted);
+        matches!(stage, Some(Stage::Drawn(_)))
+    };
+    until(opened.visual, || is_drawn(Wanted::Beside));
+    shows(&mut opened);
+    assert_eq!(opened.large().as_deref(), Some("boxes"));
+    // The small one stands in for the large one until that is drawn.
+    until(opened.visual, || is_drawn(Wanted::Large));
+    opened.view.update(opened.visual, |_, cx| cx.notify());
+    opened.visual.run_until_parked();
+    opened
+        .view
+        .update(opened.visual, |view, cx| view.copy_picture(0, cx));
+    let copied = opened.visual.read_from_clipboard().expect("a picture");
+    let [ClipboardEntry::Image(picture)] = copied.entries() else {
+        panic!("a picture alone");
+    };
+    let read = image::load_from_memory(&picture.bytes).expect("a PNG file");
+    assert!(read.width() > 160 && read.height() > 80);
+    opened.strike("escape");
+    assert_eq!(opened.large(), None);
 }

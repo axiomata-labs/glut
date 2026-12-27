@@ -53,6 +53,9 @@ mod limit_tests;
 #[cfg(test)]
 mod loop_tests;
 mod loops;
+mod marking;
+#[cfg(test)]
+mod marking_tests;
 mod overview;
 #[cfg(test)]
 mod overview_tests;
@@ -148,6 +151,7 @@ use crate::asks::Open;
 use crate::blank;
 use crate::card;
 use crate::changes::Changes;
+use crate::diagram::Diagrams;
 use crate::diffs::Unfolded;
 use crate::form::Draft;
 use crate::history::History;
@@ -471,6 +475,7 @@ pub struct GlutWindow {
     loading: Option<String>,
     /// The conversation's pictures large over the window.
     gallery: gallery::Gallery,
+    marking: marking::Marking,
     /// What the answers name is looked up once this frame is drawn.
     names_due: bool,
     /// What lay before a card as it last looked for the keys, and when it got them back from a field beside it.
@@ -657,6 +662,7 @@ impl GlutWindow {
             loads: 0,
             loading: None,
             gallery: gallery::Gallery::default(),
+            marking: marking::Marking::default(),
             names_due: false,
             covered: asks::Covered::default(),
             uncovered: false,
@@ -1035,6 +1041,10 @@ impl GlutWindow {
         };
         self.carry = Some(Self::carries(live.kept.id.clone(), inbox, cx));
         self.stage = Stage::Talking(Box::new(live));
+        // A plugin installed in a terminal meanwhile draws from now on, too.
+        if let Some(diagrams) = Diagrams::of(cx) {
+            diagrams.plugins_changed();
+        }
         self.sync_team(cx);
         self.meet_others(cx);
         self.meet_editor(cx);
@@ -1256,7 +1266,12 @@ impl GlutWindow {
 
     /// Whether a dialog, or a picture shown large, stands over the page: no shortcut acts behind it.
     fn behind_dialog(&self, cx: &App) -> bool {
-        self.gallery.is_open() || self.has_dialog(cx)
+        self.behind_picture() || self.has_dialog(cx)
+    }
+
+    /// Whether a picture stands over the page, to be looked at or drawn on.
+    fn behind_picture(&self) -> bool {
+        self.gallery.is_open() || self.marking.is_open()
     }
 
     fn has_dialog(&self, cx: &App) -> bool {
@@ -1342,6 +1357,7 @@ impl GlutWindow {
             || matches!(self.asking, Some(commands::Question::Secrets { .. }))
             || !self.pictures.is_empty()
             || !self.reading_pictures.is_empty()
+            || self.marking.is_open()
             || !self.input.read(cx).value().trim().is_empty()
             || self.sides.holds_words()
             || self.out.holds_words()
@@ -1895,6 +1911,7 @@ impl GlutWindow {
             }))
             .child(shell)
             .child(self.light_box(cx))
+            .children(self.marking_room(cx))
             .children(SessionsPanel::dialog(&self.panel, cx))
             .children(
                 self.quit_dialog(cx)
@@ -1940,7 +1957,7 @@ impl GlutWindow {
     /// Sizes what is read a step, or as the interface again (⌘+, ⌘−, ⌘0). Not behind a picture shown large: nobody
     /// would see what they did.
     pub(crate) fn size_text(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
-        if self.gallery.is_open() {
+        if self.behind_picture() {
             return;
         }
         self.in_window(cx, move |view, window, cx| {
@@ -2616,11 +2633,17 @@ impl GlutWindow {
             .update(cx, |panel, cx| panel.show(runs, held, cx));
     }
 
+    /// The pictures over the field, and over those of the sessions beside it, with what is under a drawing.
+    fn images_over_fields(&self) -> impl Iterator<Item = &glut::images::Image> {
+        let over = self.pictures.iter().chain(self.sides.pictures());
+        let coming = self.reading_pictures.iter().chain(self.sides.coming());
+        let under = coming.filter_map(|coming| Some(&coming.drawn.as_ref()?.under));
+        over.flat_map(Picture::images).chain(under)
+    }
+
     /// The files of the pictures the window still needs, whatever session is deleted meanwhile.
     fn held_pictures(&self) -> Vec<PathBuf> {
-        let begun = self.sides.pictures();
-        let over = self.pictures.iter().chain(begun);
-        let over = over.map(|picture| &picture.image);
+        let over = self.images_over_fields();
         let shown = match &self.stage {
             Stage::Talking(live) => Some(live),
             _ => None,
@@ -2628,7 +2651,7 @@ impl GlutWindow {
         let behind = self.behind.iter().map(|one| &one.live);
         let live = shown.into_iter().chain(behind).flat_map(|live| {
             let waits = live.waiting.iter().flat_map(|next| &next.pictures);
-            let sent = live.sent().iter().chain(waits).map(|one| &one.image);
+            let sent = live.sent().iter().chain(waits).flat_map(Picture::images);
             live.kept.images().chain(sent)
         });
         over.chain(live).map(|image| image.path.clone()).collect()
@@ -2916,6 +2939,7 @@ impl Render for GlutWindow {
         self.watch_subagents(cx);
         self.tell_panel(cx);
         self.stand_gallery(cx);
+        self.stand_marking(cx);
         self.stand_dialog(window, cx);
         self.supply_takes_keys(window, cx);
         self.rest_field(window, cx);

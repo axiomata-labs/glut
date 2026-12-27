@@ -39,6 +39,8 @@ rquickjs = { version = "0.15", default-features = false, features = ["std", "fut
 htmd = "0.5.6"
 # Process groups and files opened without following a link; `glut` adds the features it needs.
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+# System calls `rustix` has no word for: the Linux sandbox's, and a signal's handler in the window's painter.
+libc = "0.2"
 # The fingerprint of an MCP server's config, which a project's server is approved by (HS5, M2).
 sha2 = "0.10"
 # RSA signatures of a sign-in's ID token (PV4): the crate rustls already builds for TLS, nothing new compiled in.

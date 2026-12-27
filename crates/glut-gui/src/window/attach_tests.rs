@@ -231,6 +231,7 @@ fn a_picture_that_is_never_read_holds_no_message_for_ever(cx: &mut TestAppContex
     let coming = |id| super::attach::Coming {
         id,
         name: Some("shot.png".into()),
+        drawn: None,
         _task: gpui_kit::Task::ready(()),
     };
     opened.view.update(opened.visual, |view, cx| {

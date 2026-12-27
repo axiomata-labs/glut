@@ -631,6 +631,8 @@ impl GlutWindow {
             let done = self.overview.todos.clean(&folder).map(|_| ());
             self.todos_done(done, cx);
         }
+        // A message that waited for the question goes.
+        self.go_on(cx);
         cx.notify();
     }
 

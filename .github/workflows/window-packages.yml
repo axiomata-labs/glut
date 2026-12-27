@@ -1,6 +1,6 @@
 # Glut's window as a release holds it, for macOS, Linux and Windows: built optimised, packed by scripts/pack-window.sh,
-# and started once out of its archive. `release.yml` calls it once the window is released; until then it runs on the
-# branch that builds it.
+# and started once out of its archive. `release.yml` calls it with the release's tag; on the branch `windows` a change of
+# the packing runs it too.
 name: Window packages
 
 on:

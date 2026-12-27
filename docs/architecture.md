@@ -17,8 +17,8 @@ library in another program, read [`library.md`](library.md). The security model 
   `host.rs`), the store, the text commands (`said.rs`), the messages between agents and windows, vi's keys over any text
   (`vi.rs`: a surface gives it its field as a `Buffer`), the catalog of words (`texts/`). The terminal UI, `glut acp`
   and the window build on it; nothing of the terminal is in it.
-- **`crates/glut-gui`** (binary `glut-gui`, not published yet): Glut's window on Schimmer and GPUI — the projects and
-  their sessions in one panel (`panel.rs`, `panel/tree.rs`), a session through `glut_app::session` on a tokio runtime of
+- **`crates/glut-gui`** (binary `glut-gui`, in each release, not on crates.io): Glut's window on Schimmer and GPUI —
+  the projects and their sessions in one panel (`panel.rs`, `panel/tree.rs`), a session through `glut_app::session` on a tokio runtime of
   its own, the reports carried into the window's thread; what the window keeps (look, place, the panel's folds and the
   project open last) is `~/.glut/gui.json`.
 - **`crates/xtask`** (binary `xtask`, never published): the website (`site build|check|serve`) and its recordings
@@ -153,13 +153,14 @@ Below are the parts of the diagram in the order they act.
   `~/.glut/settings.json`. Hooks can only block.
 - **Plugins.** `plugins.rs` links Glut's world (`wit/glut.wit`) into the shared host and turns each enabled plugin's
   tools into `Tool`s named `plugin__<id>__<tool>` (`Access::Plugin`). `setup::add_plugins` adds them to a toolbox
-  after the rest, from `plugins::owners`, one engine per process; arenas and helpers in a copy of their own get none. `execute` hands a
-  plugin's call to `run_plugin`, which calls the toolbox inside `plugins::serving`. The plugin runs on a thread of its
-  own, and each of its calls into Glut (`plugins::Host`) comes back to the loop as a request. `plugin_request` runs it
-  as a `bash`, `read_file` or `list_dir` call through `perform_judged` — hooks, gate, events under `<call>.<n>`,
-  refusals, snapshot, masks — inside `permissions::as_plugin`, so the card names the plugin and only that plugin's
-  lasting allowances (`<id>/glut-allowed.json`) are weighed. `cli::plugin` holds the functions `glut plugin` and the
-  Plugins tab share.
+  after the rest, from `plugins::owners`, one engine per process; arenas and helpers in a copy of their own get none.
+  `execute` hands a plugin's call to `run_plugin`, which calls the toolbox inside `plugins::serving`. The plugin runs
+  on a thread of its own, and each of its calls into Glut (`plugins::Host`) comes back to the loop as a request.
+  `plugin_request` runs it as a `bash`, `read_file` or `list_dir` call through `perform_judged` — hooks, gate, events
+  under `<call>.<n>`, refusals, snapshot, masks — inside `permissions::as_plugin`, so the card names the plugin and
+  only that plugin's lasting allowances (`<id>/glut-allowed.json`) are weighed. `plugins/drawing.rs` asks a plugin
+  with the right `draw` for a code block as SVG; the window makes the picture of it (`glut-gui`'s `diagram.rs`).
+  `cli::plugin` holds the functions `glut plugin` and the Plugins tab share.
 
 ## The terminal UI
 

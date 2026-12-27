@@ -204,6 +204,7 @@ pub const TEXTS: Texts = Texts {
     right_tool: "tool — offre al modello strumenti che può chiamare in ogni modalità",
     right_command: "command — esegue comandi attraverso il cancello di Glut, nella sua sandbox; ti può essere chiesto, come per il modello",
     right_files: "files — legge le cartelle della sessione attraverso la guardia e le regole di lettura di Glut, non scrive mai",
+    right_draw: "draw — disegna blocchi di codice di una risposta come immagine, per esempio un diagramma; ne vede solo il testo",
     right_storage: "storage — una cartella sua, nient'altro",
     plugin_needs_yes: "nulla è cambiato: nessun terminale per chiedere — aggiungi --yes per dirlo nel comando",
     plugin_fetching: "recupero di {source} …",

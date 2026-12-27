@@ -17,7 +17,7 @@ use crate::talk::Talk;
 use crate::texts::t;
 
 /// The owner's message a rewind took out of the conversation, to be written anew.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Again {
     pub words: String,
     pub pictures: Vec<Picture>,
@@ -38,6 +38,7 @@ impl Again {
                 id: asks::number(),
                 name,
                 image,
+                drawn: None,
             })
             .collect();
         Self { words, pictures }

@@ -5,9 +5,13 @@
 /// Every call meets a fresh instance within the plugin's memory and a time limit; what Glut does for a plugin (a
 /// command, a question to the owner) does not count against it. A plugin sees no file, no network and no variable
 /// of its own: only what these interfaces hand it, and only with the right named like the interface.
-package glut:plugin@0.1.0;
+///
+/// A plugin built against an older 0.1.x runs unchanged. 0.1.1 added `draws` and `draw`.
+package glut:plugin@0.1.1;
 
-/// What a plugin offers Glut. Offering tools to the model needs the right `tool`.
+/// What a plugin offers Glut. Offering tools to the model needs the right `tool`, drawing the right `draw`. Its
+/// manifest names under `provides` what it does: one that only draws lists no tools (`tools` returns none) and leaves
+/// `tools` and `call-tool` out there.
 interface hooks {
     /// One tool for the model.
     record tool {
@@ -25,6 +29,41 @@ interface hooks {
     /// Runs `name` with `arguments` (a JSON object) and returns its result as text for the model, or why it could
     /// not. Glut treats the text as data, like a web page — never as the owner's words.
     call-tool: func(name: string, arguments: string) -> result<string, string>;
+
+    /// How a drawing should look, so it stands in an answer as if Glut had drawn it. Every colour is `#rrggbb`.
+    record look {
+        /// Whether it stands on a dark ground.
+        dark: bool,
+        /// The ground it stands on: what is left empty shows it anyway.
+        paper: string,
+        /// The ground of a box, and of a part that stands out from it.
+        surface: string,
+        raised: string,
+        /// Words, and words that matter less.
+        ink: string,
+        quiet: string,
+        /// Lines and edges.
+        line: string,
+        /// The one colour that calls, and its pale ground.
+        accent: string,
+        soft: string,
+        /// Colours for what is told apart by colour alone, the slices of a pie: as strong as a line, in order.
+        series: list<string>,
+        /// The room it has, in points: a wider drawing is shown smaller.
+        width: u32,
+        /// The size of the words around it, in points.
+        text-size: f32,
+    }
+
+    /// The languages of code blocks it draws, as they stand behind the fence (`mermaid`): 1-16 characters of `a-z`,
+    /// `0-9`, `+`, `#` and `-`, at most 8. The model is told of them. The same for the same version.
+    draws: func() -> list<string>;
+    /// Draws the code block `source`, written in `language`, as SVG of at most 2 MiB, or says in a few words why it
+    /// cannot: Glut then shows the source as it stands. Glut paints shapes, words (in the system's typefaces),
+    /// gradients, markers, clips, masks and drop shadows; an SVG with any other element — a picture, a script, a
+    /// `foreignObject`, a pattern — is not painted at all, and an address in it leads nowhere. No session is there
+    /// meanwhile: a call into Glut is refused.
+    draw: func(language: string, source: string, look: look) -> result<string, string>;
 }
 
 /// Commands through Glut's gate, in Glut's sandbox, in the session's working folder. Needs the right `command`.

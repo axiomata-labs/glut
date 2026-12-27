@@ -27,13 +27,16 @@ use crate::model::ToolSpec;
 use crate::permissions::Access;
 use crate::tools::{CallContext, StopFlag, Tool, ToolFuture};
 
+mod drawing;
+pub use drawing::{DRAW, DRAW_HOOK, DRAWS_HOOK, Drawer, Look, draw, drawers};
+
 /// Glut's WIT package, whose interfaces a plugin imports and exports.
 pub const PACKAGE: &str = "glut:plugin";
 /// Glut's world, for the plugins' templates.
 pub const WIT: &str = include_str!("../wit/glut.wit");
 /// The version of Glut's world this build links; `wit/glut.wit` names the same. A second version is a second
 /// linking, once there is one.
-const INTERFACE: (u64, u64, u64) = (0, 1, 0);
+const INTERFACE: (u64, u64, u64) = (0, 1, 1);
 
 /// The right to offer tools to the model.
 pub const TOOL: &str = "tool";
@@ -80,8 +83,10 @@ pub fn app() -> App {
         name: "glut".into(),
         package: PACKAGE.into(),
         interfaces: vec![Version::new(major, minor, patch)],
-        hooks: vec![TOOLS_HOOK.into(), CALL_HOOK.into()],
-        rights: vec![TOOL.into(), COMMAND.into(), FILES.into()],
+        hooks: [TOOLS_HOOK, CALL_HOOK, DRAWS_HOOK, DRAW_HOOK]
+            .map(Into::into)
+            .into(),
+        rights: [TOOL, COMMAND, FILES, DRAW].map(Into::into).into(),
         // Glut's places (`right-tab`, `left-panel`) come with its window (plans step c).
         places: Vec::new(),
         icons: Vec::new(),
@@ -563,12 +568,23 @@ fn offers_tools(plugins: &Plugins, id: &str) -> Result<bool, String> {
 
 /// The rights `id` holds now, read from its state on disk, where [`offers_tools`] says yes.
 fn granted_if_offering(plugins: &Plugins, id: &str) -> Result<Option<Vec<String>>, String> {
+    granted_if(plugins, id, TOOL, [TOOLS_HOOK, CALL_HOOK])
+}
+
+/// The rights `id` holds now, read from its state on disk, where it is enabled, holds `right` and provides `hooks`.
+fn granted_if(
+    plugins: &Plugins,
+    id: &str,
+    right: &str,
+    hooks: [&str; 2],
+) -> Result<Option<Vec<String>>, String> {
     let installed = plugins.installed(id).map_err(|err| err.to_string())?;
-    let provides = |hook: &str| installed.manifest.provides.iter().any(|had| had == hook);
+    let provided = &installed.manifest.provides;
     let offering = installed.state.enabled
-        && installed.state.granted.iter().any(|right| right == TOOL)
-        && provides(TOOLS_HOOK)
-        && provides(CALL_HOOK);
+        && installed.state.granted.iter().any(|held| held == right)
+        && hooks
+            .iter()
+            .all(|hook| provided.iter().any(|had| had == hook));
     Ok(offering.then_some(installed.state.granted))
 }
 
@@ -740,13 +756,16 @@ pub fn offered(plugins: &Arc<Plugins>) -> (Vec<Box<dyn Tool>>, Vec<String>) {
             }
             Err(err) => left_out.push(format!(
                 "{id}: its tools could not be listed: {}",
-                crate::permissions::printable(
-                    &err.chars().take(MAX_ERROR_CHARS).collect::<String>()
-                )
+                short(&err)
             )),
         }
     }
     (offered, left_out)
+}
+
+/// A plugin's error as one line of bounded length, nothing in it the owner cannot see.
+fn short(err: &str) -> String {
+    crate::permissions::printable(&err.chars().take(MAX_ERROR_CHARS).collect::<String>())
 }
 
 /// The most characters of a plugin's error in the line that says its tools were left out.

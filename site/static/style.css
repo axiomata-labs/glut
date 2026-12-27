@@ -322,6 +322,18 @@ html:not(.js) button.copy { display: none; }
 .card .answer { margin-top: auto; padding-top: 1.4em; color: var(--ink); }
 .card .answer::before { content: "→ "; color: var(--ember); font-family: var(--mono); }
 
+/* The window's pictures: the second over the first one's corner, on a small screen under it. */
+.windows { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); margin-bottom: clamp(3em, 8vh, 6em); }
+.windows img {
+  grid-row: 1;
+  width: 100%;
+  height: auto;
+  border-radius: 1.2%;
+  box-shadow: 0 3em 8em -3em color-mix(in srgb, var(--deep) 45%, transparent);
+}
+.windows img:first-child { grid-column: 1 / span 9; }
+.windows img:last-child { grid-column: 4 / span 9; margin-top: 24%; }
+
 /* The manifesto, lit word by word. */
 .manifesto {
   font: 600 clamp(1.6rem, 3.4vw, 2.9rem)/1.2 var(--sans);
@@ -551,6 +563,8 @@ html:not(.js) .scene-tabs, html:not(.js) .scene-about { display: none; }
   .hero .stage { width: min(20em, 70vw); margin: 0 auto; }
   .part-head { grid-template-columns: 1fr; }
   .wall { grid-template-columns: minmax(0, 1fr); gap: 1.2em; }
+  .windows { display: block; }
+  .windows img:last-child { margin-top: 1.2em; }
   .top .links a.wide { display: none; }
   .reel li { grid-template-columns: 2.6em minmax(0, 1fr); }
   .reel li span { grid-column: 2; margin-bottom: 0.5em; }
