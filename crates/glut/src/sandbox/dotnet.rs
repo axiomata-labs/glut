@@ -131,11 +131,6 @@ pub(crate) fn environment(
         // It asks for the proxy at `::ffff:127.0.0.1`, which Seatbelt does not take for this machine.
         told.push(("DOTNET_SYSTEM_NET_DISABLEIPV6".into(), "1".into()));
     }
-    if cfg!(unix) {
-        // The processes of a build find each other by sockets no command may open ([`alone_note`]): it gives up on
-        // each after ten times this long, not after five minutes.
-        told.push(("MSBUILDNODECREATIONTIMEOUT".into(), "500".into()));
-    }
     let Some(DotnetHome(own)) = own else {
         return told;
     };

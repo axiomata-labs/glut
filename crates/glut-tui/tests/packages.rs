@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use glut::keychain::Keychain;
 use glut::paths::Real as _;
+use glut::permissions::settings::SandboxSettings;
 use glut::permissions::{Gate, Mode, Nobody, RuleSet};
 use glut::tools::Toolbox;
 use glut::tools::shell::{ShellOptions, shell_tools};
@@ -49,17 +50,8 @@ impl Fresh {
             std::fs::create_dir_all(made).unwrap();
         }
         let (root, home) = (root.real().unwrap(), home.real().unwrap());
-        let mut options = ShellOptions::from_environment();
-        options.profile = false;
-        options.ambient = as_in(options.ambient, &home);
-        let keychain = options.keychain.clone();
-        let mut tools = Toolbox::new();
-        tools.extend(shell_tools(&root, options).unwrap());
-        tools.set_gate(Arc::new(Gate::new(
-            RuleSet::default(),
-            Mode::Auto,
-            Arc::new(Nobody),
-        )));
+        let keychain = Keychain::default();
+        let tools = tools(&root, &home, &keychain, false);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         Fresh {
             top,
@@ -100,6 +92,26 @@ impl Fresh {
         names.sort();
         names
     }
+}
+
+/// Glut's tools for commands in `root`, for an owner who lives in `home` — and opened localhost to them, if so.
+fn tools(root: &Path, home: &Path, keychain: &Keychain, local_binding: bool) -> Toolbox {
+    let mut options = ShellOptions::from_environment();
+    options.profile = false;
+    options.ambient = as_in(options.ambient, home);
+    options.keychain = keychain.clone();
+    options.sandbox = Some(SandboxSettings {
+        allow_local_binding: local_binding,
+        ..Default::default()
+    });
+    let mut tools = Toolbox::new();
+    tools.extend(shell_tools(root, options).unwrap());
+    tools.set_gate(Arc::new(Gate::new(
+        RuleSet::default(),
+        Mode::Auto,
+        Arc::new(Nobody),
+    )));
+    tools
 }
 
 impl Drop for Fresh {
@@ -158,13 +170,13 @@ fn go_fetches_its_modules_on_a_machine_that_never_did() {
 #[test]
 #[ignore = "needs the network and .NET"]
 fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
-    let fresh = Fresh::new("dotnet");
+    let mut fresh = Fresh::new("dotnet");
     fresh.run(&["dotnet --version", "dotnet new console -o sharp"]);
-    // .NET on macOS makes no connection without the Keychain, which is the owner's to open. To be read: its newer way
-    // over Apple's Network framework may do without.
+    // .NET on macOS makes no connection without the Keychain, which is the owner's to open. (Nor over Apple's Network
+    // framework, tried on 2026-12-27 with 11.0.101.)
     if cfg!(target_os = "macos") {
-        let newer = "DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1 dotnet add sharp package Newtonsoft.Json";
-        fresh.try_one(newer, 120);
+        let (went, said) = fresh.try_one("dotnet add sharp package Newtonsoft.Json", 120);
+        assert!(!went && said.contains("(/keychain)"), "{said}");
     }
     fresh.keychain.set_session_open(cfg!(target_os = "macos"));
     fresh.run(&["dotnet add sharp package Newtonsoft.Json"]);
@@ -191,11 +203,16 @@ fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
         120,
     );
     fresh.run(&["dotnet build -m:1 --no-incremental"]);
-    // To be read: a test's own processes talk to each other too.
     fresh.keychain.set_session_open(cfg!(target_os = "macos"));
-    fresh.try_one("dotnet new xunit -o tests", 120);
+    fresh.run(&["dotnet new xunit -o tests"]);
     fresh.keychain.set_session_open(false);
-    fresh.try_one("dotnet test tests -m:1", 60);
+    if cfg!(target_os = "macos") {
+        // Two processes of a test talk over localhost, which is this machine's there: the owner's to open.
+        let (went, said) = fresh.try_one("dotnet test tests -m:1", 120);
+        assert!(!went && !said.contains("(/keychain)"), "{said}");
+        fresh.tools = tools(&fresh.root, &fresh.home, &fresh.keychain, true);
+    }
+    fresh.run(&["dotnet test tests -m:1"]);
     let packages = fresh.names(".nuget/packages");
     assert!(packages.contains(&"newtonsoft.json".into()), "{packages:?}");
     assert_eq!(fresh.names(".nuget"), ["packages"]);

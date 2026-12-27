@@ -432,10 +432,12 @@ pub fn blocked_program(command: &str, output: &str) -> Option<String> {
         "user interaction is not allowed",
         "unable to access keychain",
         "keychain cannot be found",
-        // .NET's, before each of its connections and signatures.
-        "cssm_moduleload",
     ];
-    if !signs.iter().any(|sign| lower.contains(sign)) {
+    // .NET says the first before whatever it does with a certificate, and only a connection fails on it.
+    let is_dotnets = ["cssm_moduleload", "ssl connection could not be established"]
+        .iter()
+        .all(|sign| lower.contains(sign));
+    if !is_dotnets && !signs.iter().any(|sign| lower.contains(sign)) {
         return None;
     }
     // The part that reached for it: not one that only reads or moves (`printf … | git credential-osxkeychain get`,
@@ -646,6 +648,17 @@ mod tests {
             "named as the list names it, without its folder"
         );
         assert_eq!(blocked_program("cargo test", "test failed: 3 of 9"), None);
+        // .NET 11's words: the first alone stands under what went well, too.
+        let begins =
+            "CSSM_ModuleLoad(): One or more parameters passed to a function were not valid.";
+        let failed = format!(
+            "{begins}\nerror:   The SSL connection could not be established, see inner exception."
+        );
+        assert_eq!(
+            blocked_program("dotnet restore", &failed).as_deref(),
+            Some("dotnet")
+        );
+        assert_eq!(blocked_program("dotnet test", begins), None);
         assert!(blocked_note("codesign").contains("/keychain add codesign"));
         let never = blocked_note("cargo");
         assert!(

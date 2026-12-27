@@ -187,7 +187,7 @@ manager you have before the first command, on macOS those of Go and .NET. If you
 session instead (`DOTNET_CLI_HOME`, where you have not set it), so templates you added with `dotnet new install` are not
 found there, nor on Windows NuGet's plugins in `~/.nuget/plugins`. On Linux the same folder stands in for your
 `XDG_RUNTIME_DIR`; on Windows Glut writes NuGet's own first settings (`%APPDATA%\NuGet\NuGet.Config`, with nuget.org
-alone) where you have none. Within those:
+alone) where you have none. What else .NET needs is among [the limits](#known-limits-and-remaining-risks). Within those:
 
 - **A link opens nothing.** Where one of those places, or one you named in `sandbox.allowWrite`, is a link or has one on
   its way, commands do not write there, and Glut says so as the session begins: a command could have put it in the
@@ -526,6 +526,13 @@ same goes for what such a tool runs straight from its cache: a Go toolchain a pr
 and `go run <module>@<version>`, an MCP server started that way among them. The folder a session gets for `dotnet` lies
 in the temporary folder, where every session's commands write. If that is too much, let the work run in a container
 (`glut run --container`), or empty the cache afterwards.
+
+**.NET does not get all it asks for.** A build of several projects shares its work among processes that talk to each
+other in ways the sandbox shuts on every system: it runs with `-m:1`, and Glut says so where one hangs or fails without
+an error. On macOS .NET makes no connection without the Keychain, so a command that fetches packages (`dotnet restore`,
+`dotnet add package`) fails there until you open it (`/keychain open`, for every command of the session) — or run it
+yourself, with a `!` before it; what builds and runs from fetched packages needs neither. `dotnet test` with VSTest
+listens on localhost, which on macOS takes `sandbox.allowLocalBinding`.
 
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 
