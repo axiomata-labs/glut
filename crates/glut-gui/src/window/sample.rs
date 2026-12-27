@@ -615,7 +615,7 @@ fn talk(live: &mut Live, page: &str) {
     }
     turn.says(
         "The upload now retries **three times** when the connection drops, waiting 200, 400 and 800 ms. A refusal \
-         still ends at once.\n\n| Case | Before | Now |\n|---|---|---|\n| Connection drops | fails | retries |\n| \
+         still ends at once.\n\n| Case | Before | Now |\n|---|---|---|\n| Dropped | fails | retries |\n| \
          Server refuses | fails | fails at once |\n\nThe new test in `tests/upload.rs` drops the first two \
          connections and passes.",
     );
