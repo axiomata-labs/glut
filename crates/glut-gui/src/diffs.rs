@@ -114,7 +114,7 @@ pub fn rows(files: &[Changed], unfolded: &Unfolded) -> Arc<[DiffRow]> {
     let mut gap = 0;
     for file in files {
         if files.len() > 1 {
-            out.push(DiffRow::Note(file.path.clone().into()));
+            out.push(DiffRow::File(file.path.clone().into()));
         }
         for (at, piece) in file.pieces.iter().enumerate() {
             match piece {
@@ -170,7 +170,7 @@ pub fn whole(files: &[FileDiff]) -> Arc<[DiffRow]> {
     let mut before = 0;
     for file in files {
         let path = text::clean(&file.path).replace('\n', " ");
-        out.push(DiffRow::Note(path.into()));
+        out.push(DiffRow::File(path.into()));
         if let Some(why) = file.note.as_deref().filter(|_| file.hunks.is_empty()) {
             out.push(DiffRow::Note(text::clean(why).into()));
         }
@@ -211,7 +211,7 @@ pub fn shortened(rows: Arc<[DiffRow]>, unfolded: &Unfolded) -> Arc<[DiffRow]> {
                 went += u32::from(line.change == Change::Removed && line.old.is_some());
             }
             DiffRow::Fold(fold) => lines += fold.hidden,
-            DiffRow::Note(_) => {}
+            DiffRow::Note(_) | DiffRow::File(_) => {}
         }
     }
     let mut fold = DiffFold::new(CUT, lines);
@@ -463,7 +463,7 @@ mod tests {
             })
             .collect();
         assert_eq!(gaps, [0, 1, 2, 3]);
-        let names = rows.iter().filter(|row| matches!(row, DiffRow::Note(_)));
+        let names = rows.iter().filter(|row| matches!(row, DiffRow::File(_)));
         assert_eq!(names.count(), 2);
     }
 }

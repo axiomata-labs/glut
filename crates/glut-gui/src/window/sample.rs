@@ -4,7 +4,7 @@
 //!
 //! ```sh
 //! cargo run -p glut-gui --features shots -- look --page conversation --shot page.png [--dark] [--glass]
-//!     [--window 1280x860] [--lang de] [--font Avenir] [--size 125] [--reading-font Charter] [--reading-size 125]
+//!     [--window 1280x860] [--scale 2] [--lang de] [--font Avenir] [--size 125] [--reading-font Charter] [--reading-size 125]
 //!     [--code-font Menlo]
 //! ```
 
@@ -73,6 +73,8 @@ struct Sight {
     page: String,
     shot: PathBuf,
     size: (f32, f32),
+    /// The picture's pixels to one of the window.
+    scale: f32,
     /// The look, as `gui.json` has it.
     look: serde_json::Map<String, serde_json::Value>,
 }
@@ -101,11 +103,12 @@ pub fn look() -> ExitCode {
 impl Sight {
     fn read(args: impl Iterator<Item = String>) -> std::result::Result<Self, String> {
         let usage = "usage: glut-gui look --page <page> --shot <file.png> [--dark] [--glass] [--window WxH] \
-                     [--lang <code>] [--font|--reading-font|--code-font <name>] [--size|--reading-size <percent>]";
+                     [--scale <times>] [--lang <code>] [--font|--reading-font|--code-font <name>] [--size|--reading-size <percent>]";
         let mut sight = Self {
             page: "conversation".into(),
             shot: PathBuf::new(),
             size: SIZE,
+            scale: 1.,
             look: serde_json::Map::new(),
         };
         let percent = |size: &str| size.parse::<u16>().map_err(|_| usage);
@@ -123,6 +126,7 @@ impl Sight {
                     let side = |side: &str| side.parse::<f32>().map_err(|_| usage);
                     sight.size = (side(width)?, side(height)?);
                 }
+                "--scale" => sight.scale = value()?.parse().map_err(|_| usage)?,
                 "--dark" => sight.wears("theme", "graphit"),
                 "--glass" => sight.wears("glass", true),
                 "--font" => sight.wears("font", value()?),
@@ -173,7 +177,7 @@ fn draw(sight: &Sight, home: &Path) -> std::result::Result<(), String> {
         .map_err(|err| err.to_string())?;
     let handle = runtime.handle().clone();
     let (home, page, size) = (home.to_owned(), sight.page.clone(), sight.size);
-    schimmer::look::render(
+    schimmer::look::render_scaled(
         crate::GlutAssets,
         move |cx| {
             crate::dress(home.clone(), cx);
@@ -183,6 +187,7 @@ fn draw(sight: &Sight, home: &Path) -> std::result::Result<(), String> {
             cx.spawn(async move |_| opened.await.map(|(window, _)| window))
         },
         &sight.shot,
+        sight.scale,
     )
     .map_err(|err| err.to_string())
 }

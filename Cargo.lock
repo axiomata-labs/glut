@@ -7647,9 +7647,9 @@ dependencies = [
 
 [[package]]
 name = "schimmer"
-version = "0.5.2"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c7682fef5159c731978a745efedd8738bb6988e741827c7979b0bc04b779b46"
+checksum = "a91e91b5a75d15c902a74fcd05ba3f9d96c6e75186224b194a904c5a7c772a80"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7661,6 +7661,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
+ "resvg",
  "serde",
  "serde_json",
  "sys-locale",
