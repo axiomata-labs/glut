@@ -15,41 +15,45 @@ use crate::{ambient, own};
 
 /// Where curl is told to look for its settings first.
 const HOME: &str = "CURL_HOME";
-/// What the file is called; an older curl knows the second name alone.
-const NAMES: [&str; 2] = [".curlrc", "_curlrc"];
-/// Where else curl looks for them.
-const PLACES: [&str; 4] = ["XDG_CONFIG_HOME", "HOME", "USERPROFILE", "APPDATA"];
+/// Where else it looks for them in a home folder. An older one knows the second name alone.
+const NAMES: [&str; 3] = [".curlrc", "_curlrc", ".config/curlrc"];
+const HOMES: [&str; 3] = ["HOME", "USERPROFILE", "APPDATA"];
 const SETTINGS: &str = "# Glut's, for commands in its sandbox.\nssl-revoke-best-effort\n";
 
-/// What a sandboxed command is told of curl, the settings written below `scratch`, which no command writes. Nothing
-/// where the owner's `env` leads curl to settings of their own: it reads one file alone.
-pub(crate) fn environment(
-    scratch: &Path,
-    env: &[(OsString, OsString)],
-) -> Option<(OsString, OsString)> {
-    let said = |name: &str| env.iter().find(|(key, _)| ambient::is(key, name));
-    let is_there = |folder: &Path| {
-        let is_file = |name| folder.join(name).look().is_some_and(|meta| meta.is_file());
-        NAMES.into_iter().any(is_file) || folder.join("curlrc").look().is_some()
-    };
-    let mut places = PLACES.into_iter().filter_map(said);
-    if said(HOME).is_some() || places.any(|(_, folder)| is_there(Path::new(folder))) {
-        return None;
-    }
-    // Without it curl says itself what it could not find out.
-    let folder = make(scratch).ok()?;
-    Some((HOME.into(), folder.into()))
+/// Writes the settings below `scratch`, a session's folder no command writes; the folder curl finds them in.
+///
+/// # Errors
+///
+/// What the system says.
+pub(crate) fn make(scratch: &Path) -> io::Result<PathBuf> {
+    let folder = scratch.join("curl");
+    own::make_dir_all(&folder)?;
+    std::fs::write(folder.join(NAMES[1]), SETTINGS)?;
+    Ok(folder)
 }
 
-/// The folder with the settings, made once.
-fn make(scratch: &Path) -> io::Result<PathBuf> {
-    let folder = scratch.join("curl");
-    let file = folder.join(NAMES[1]);
-    if file.look().is_none() {
-        own::make_dir_all(&folder)?;
-        std::fs::write(file, SETTINGS)?;
-    }
-    Ok(folder)
+/// Whether the owner's `env` leads curl to settings of their own: it reads one file alone, and that one is theirs.
+pub(crate) fn has_own(env: &[(OsString, OsString)]) -> bool {
+    let said = |name: &str| {
+        let mut named = env.iter().filter(|(key, _)| ambient::is(key, name));
+        named.next().map(|(_, folder)| PathBuf::from(folder))
+    };
+    let lies = |file: PathBuf| file.look().is_some_and(|meta| meta.is_file());
+    said(HOME).is_some()
+        || said("XDG_CONFIG_HOME").is_some_and(|folder| {
+            ["curlrc", NAMES[0], NAMES[1]]
+                .iter()
+                .any(|name| lies(folder.join(name)))
+        })
+        || HOMES
+            .into_iter()
+            .filter_map(said)
+            .any(|home| NAMES.iter().any(|name| lies(home.join(name))))
+}
+
+/// What a sandboxed command is told of curl, its settings lying in `folder`.
+pub(crate) fn told(folder: &Path) -> (OsString, OsString) {
+    (HOME.into(), folder.into())
 }
 
 #[cfg(test)]
@@ -60,25 +64,26 @@ mod tests {
     fn curl_gets_settings_of_the_sandboxes_only_where_the_owner_has_none() {
         let dir = std::env::temp_dir().join(format!("glut-curl-{}", std::process::id()));
         own::goes_with_the_test(&dir);
-        let (scratch, home) = (dir.join("scratch"), dir.join("home"));
-        for folder in [&scratch, &home] {
-            std::fs::create_dir_all(folder).unwrap();
-        }
-        let env = [(OsString::from("USERPROFILE"), home.clone().into_os_string())];
-        for _ in 0..2 {
-            let (name, folder) = environment(&scratch, &env).expect("the owner has none");
-            assert_eq!(name, "CURL_HOME");
-            let said = std::fs::read_to_string(Path::new(&folder).join("_curlrc")).unwrap();
-            assert!(said.ends_with("\nssl-revoke-best-effort\n"));
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".config")).unwrap();
+        // As a command gets it, not as the owner has it: what is left out there nobody finds.
+        let env = |name: &str| ambient::for_tools(vec![(name.into(), home.clone().into())]);
+        assert!(has_own(&env("CURL_HOME")));
+        for (name, files) in [
+            ("XDG_CONFIG_HOME", &["curlrc", ".curlrc", "_curlrc"][..]),
+            ("HOME", &NAMES[..]),
+        ] {
+            assert!(!has_own(&env(name)), "{name}");
+            for file in files {
+                std::fs::write(home.join(file), "silent\n").unwrap();
+                assert!(has_own(&env(name)), "{name}: {file}");
+                std::fs::remove_file(home.join(file)).unwrap();
+            }
         }
 
-        let theirs = [env[0].clone(), ("CURL_HOME".into(), home.clone().into())];
-        assert_eq!(environment(&scratch, &theirs), None);
-        for name in NAMES {
-            std::fs::write(home.join(name), "silent\n").unwrap();
-            assert_eq!(environment(&scratch, &env), None, "{name}");
-            std::fs::remove_file(home.join(name)).unwrap();
-        }
-        assert!(environment(&scratch, &env).is_some());
+        let (name, folder) = told(&make(&dir).unwrap());
+        assert_eq!(name, "CURL_HOME");
+        let said = std::fs::read_to_string(Path::new(&folder).join("_curlrc")).unwrap();
+        assert!(said.ends_with("\nssl-revoke-best-effort\n"));
     }
 }

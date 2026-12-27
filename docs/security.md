@@ -549,9 +549,9 @@ listens on localhost, which on macOS takes `sandbox.allowLocalBinding`.
 
 **`curl` on Windows may not learn that a certificate was called back.** Where the server does not hand that along,
 Windows asks for it past every proxy, and the sandbox lets nothing past its own. A certificate Windows knows as called
-back is refused; where nobody can tell, curl goes on, as Git for Windows does (`ssl-revoke-best-effort`, in a settings
-file Glut points `CURL_HOME` to). Everything else about the certificate is checked as before. With a `.curlrc` or a
-`CURL_HOME` of your own, curl reads yours alone.
+back is refused; where nobody can tell, curl goes on in commands and hooks, as Git for Windows does
+(`ssl-revoke-best-effort`, in a settings file Glut points `CURL_HOME` to). Everything else about the certificate is
+checked as before. With a `.curlrc` in your home folder or a `CURL_HOME` of your own, curl reads yours alone.
 
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 
