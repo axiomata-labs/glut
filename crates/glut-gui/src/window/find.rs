@@ -121,6 +121,11 @@ pub(super) struct Finding {
 }
 
 impl Finding {
+    /// Where the owner writes what they look for.
+    pub(super) fn field(&self) -> &Entity<InputState> {
+        &self.field
+    }
+
     pub(super) fn place(&self) -> Option<&Place> {
         self.found.places.get(self.at)
     }

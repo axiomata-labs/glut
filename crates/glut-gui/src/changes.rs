@@ -118,6 +118,16 @@ impl Writing {
         (self.path.clone(), part, self.among.at, self.back)
     }
 
+    /// What its field asks for: why a part goes `back`, or what there is to say about it.
+    pub fn hint(back: bool) -> &'static str {
+        let texts = t();
+        if back {
+            texts.changes_why
+        } else {
+            texts.changes_what
+        }
+    }
+
     /// Whether the part was changed since the owner began.
     pub fn overtaken(&self) -> bool {
         self.part.is_some() && self.hunk.is_none()
@@ -198,6 +208,12 @@ impl Changes {
             .map(|file| (self.chosen, file))
     }
 
+    /// The field the owner writes in, and what it asks for.
+    pub fn hinted(&self) -> Option<(&Entity<InputState>, &'static str)> {
+        let writing = self.writing.as_ref()?;
+        Some((&writing.field, Writing::hint(writing.back)))
+    }
+
     /// What is written about the chosen file, where the page shows it.
     pub fn writing_here(&self) -> Option<&Writing> {
         let (_, file) = self.chosen()?;
@@ -273,8 +289,11 @@ impl Changes {
             writing.hunk = part.and_then(|part| writing.among.find(&file?.diff, part));
             self.writing = Some(writing);
         }
+        let files = self.files();
         self.chosen = at
-            .and_then(|path| self.files().iter().position(|file| file.diff.path == path))
+            .and_then(|path| files.iter().position(|file| file.diff.path == path))
+            // A binary file or a mere mode shows nothing: the page opens on what there is to read.
+            .or_else(|| files.iter().position(|file| !file.diff.hunks.is_empty()))
             .unwrap_or(0);
         self.rows = None;
     }
@@ -542,6 +561,22 @@ mod tests {
         );
         changes.take(State::Nothing("gone".into()), Vec::new());
         assert!(changes.chosen().is_none() && changes.beside(true).is_none());
+    }
+
+    #[test]
+    fn the_page_opens_on_the_first_file_there_is_something_to_read_in() {
+        let binary = "diff --git a/a.pyc b/a.pyc\nindex 1111111..2222222 100644\n\
+                      Binary files a/a.pyc and b/a.pyc differ\n";
+        let mut changes = Changes::of("s".into());
+        changes.take(found(&[binary, &change("b", "two")].concat()), Vec::new());
+        assert_eq!(changes.chosen().map(|(at, _)| at), Some(1));
+        // Picked by the owner, it stays.
+        changes.choose(0);
+        changes.take(found(&[binary, &change("b", "three")].concat()), Vec::new());
+        assert_eq!(changes.chosen().map(|(at, _)| at), Some(0));
+        changes.take(State::Reading, Vec::new());
+        changes.take(found(binary), Vec::new());
+        assert_eq!(changes.chosen().map(|(at, _)| at), Some(0));
     }
 
     #[test]

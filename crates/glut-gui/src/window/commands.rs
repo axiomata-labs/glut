@@ -1175,13 +1175,8 @@ impl GlutWindow {
         self.shelf.speak(lang);
         menus::install(cx);
         self.in_window(cx, |view, window, cx| {
-            view.input.update(cx, |field, cx| {
-                field.set_placeholder(t().placeholder, window, cx);
-            });
             view.offered = None;
-            view.overview.item.update(cx, |field, cx| {
-                field.set_placeholder(t().todo_new, window, cx);
-            });
+            view.name_fields(window, cx);
             cx.refresh_windows();
         });
         prefs::set_language(&self.home, lang).map_err(|err| err.to_string())

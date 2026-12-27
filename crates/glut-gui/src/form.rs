@@ -125,6 +125,15 @@ impl Draft {
         }
     }
 
+    /// The field that asks for something in Glut's own words, and those.
+    pub fn hinted(&self) -> Option<(&Entity<InputState>, &'static str)> {
+        match &self.what {
+            Filled::Note(note) => Some((note, t().plan_note)),
+            Filled::Model { search, .. } => Some((search, t().model_search)),
+            Filled::Form { .. } => None,
+        }
+    }
+
     /// The field of the plan's note.
     pub fn note(&self) -> Option<&Entity<InputState>> {
         match &self.what {

@@ -6,7 +6,7 @@ use std::time::Duration;
 use glut::Event;
 use glut::permissions::Answer;
 use glut_app::prefs;
-use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, TestAppContext, point, px, size};
+use gpui_kit::{App, KeyDownEvent, Keystroke, Modifiers, TestAppContext, point, px, size};
 
 use super::PageKind;
 use super::card_tests::{LOOKS, Opened, settle};
@@ -15,6 +15,7 @@ use super::overview::{Stands, TODOS_EVERY};
 use super::overview_tests::{Work, opened};
 use crate::editors::tests::runnable;
 use crate::overview::Tab;
+use crate::texts::t;
 
 const CODE: &str = "fn one() {}\nfn two() {}\nfn three() {}\n";
 
@@ -313,4 +314,67 @@ fn a_question_takes_the_keys_from_a_search_that_is_out_of_sight(cx: &mut TestApp
     settle();
     opened.strikes_keys("y");
     assert!(answer.try_recv().is_ok());
+}
+
+/// Each is made once and stands on: after `/language` it would else ask in the one before.
+#[gpui_kit::test]
+fn every_field_that_stands_takes_the_words_of_the_language_read_now(cx: &mut TestAppContext) {
+    let (mut opened, _work) = with_code("file-named", cx);
+    // The conversation's search first: once a file is open, the file has the keys.
+    opened.view.update(opened.visual, |view, cx| {
+        view.stand_arena(cx);
+        view.new_plan(None, cx);
+        view.find(cx);
+    });
+    opened.visual.run_until_parked();
+    opened.follows("src/a.rs");
+    opened.view.update(opened.visual, |view, cx| view.seek(cx));
+    opened.visual.run_until_parked();
+    let view = opened.view.clone();
+    let hints = |cx: &mut App| {
+        view.update(cx, |view, cx| {
+            (view.lines_that_stand(cx), view.areas_that_stand())
+        })
+    };
+    let (lines, areas) = opened.visual.update(|window, cx| {
+        let (lines, areas) = hints(cx);
+        // The language is every test's: the fields are given other words instead.
+        for (field, _) in &lines {
+            field.update(cx, |field, cx| field.set_placeholder("alt", window, cx));
+        }
+        for (field, _) in &areas {
+            field.update(cx, |field, cx| field.set_placeholder("alt", window, cx));
+        }
+        (lines, areas)
+    });
+    view.update(opened.visual, |view, cx| {
+        view.speak(glut::lang::current(), cx).expect("kept");
+    });
+    opened.visual.run_until_parked();
+    let asked: Vec<_> = opened.visual.update(|_, cx| {
+        let lines = lines.iter().map(|(field, words)| {
+            let asks = field.read(cx).presentation().placeholder().to_string();
+            (asks, *words)
+        });
+        let areas = areas.iter().map(|(field, words)| {
+            let asks = field.read(cx).presentation().placeholder().to_string();
+            (asks, *words)
+        });
+        lines.chain(areas).collect()
+    });
+    for (asks, words) in &asked {
+        assert_eq!(asks, words);
+    }
+    let texts = t();
+    let stand = [
+        texts.todo_new,
+        texts.sessions_search,
+        texts.find_title,
+        texts.file_find,
+        texts.placeholder,
+        texts.arena_task_hint,
+        texts.plan_task_hint,
+    ];
+    let words: Vec<_> = asked.iter().map(|(_, words)| *words).collect();
+    assert_eq!(words, stand);
 }

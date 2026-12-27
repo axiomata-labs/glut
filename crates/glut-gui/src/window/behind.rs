@@ -16,6 +16,7 @@ use glut_app::team::{BACKGROUND_ASKED, Team, Told, told};
 use glut_app::tell;
 use glut_app::text::{self, Tone};
 use glut_app::{projects, roles, said, tr, worktree};
+use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use schimmer::parts::{Dialog, Key, Toast, show_toast};
 use tokio::sync::mpsc;
@@ -65,6 +66,15 @@ pub(super) struct Behind {
     choose: Option<String>,
     /// How often the window saw it with nothing to do since it last had something.
     rested: u32,
+}
+
+impl Behind {
+    /// The fields the owner began to write in there, and what each asks for.
+    pub(super) fn hinted(&self) -> impl Iterator<Item = (&Entity<InputState>, &'static str)> {
+        let card = self.draft.as_ref().and_then(Draft::hinted);
+        let changes = self.changes.as_ref().and_then(Changes::hinted);
+        card.into_iter().chain(changes)
+    }
 }
 
 /// What goes on in the running sessions.

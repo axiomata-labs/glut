@@ -864,17 +864,11 @@ impl GlutWindow {
         }) else {
             return;
         };
-        let texts = t();
         self.changes.set_aside(cx);
         let draft = self.changes.draft(&path, part.as_ref(), among, back);
-        let asks = if back {
-            texts.changes_why
-        } else {
-            texts.changes_what
-        };
         let field = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(asks)
+                .placeholder(Writing::hint(back))
                 .default_value(draft.unwrap_or_default())
         });
         let typed = cx.subscribe(&field, |view, _, event: &InputEvent, cx| {
