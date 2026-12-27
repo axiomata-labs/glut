@@ -947,6 +947,9 @@ fn a_days_work_goes_online() {
         "git diff --stat; git commit -aqm two --allow-empty; git show --stat --format=%s; \
          if (-not (git ls-files .env.example)) { throw 'gone' }",
         "curl.exe -sS -o NUL -w '%{http_code}' https://crates.io/api/v1/crates/serde",
+        // Neither hands along that its certificate was not called back.
+        "curl.exe -sS -o NUL -w '%{http_code}' https://github.com/robots.txt",
+        "curl.exe -sS -o NUL -w '%{http_code}' https://registry.npmjs.org/is-odd",
         "(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode",
         "npm init -y; npm install is-odd; node -e \"console.log(require('is-odd')(3))\"",
         "npm pkg set scripts.hello='node -p 1+1'; npm run hello",
@@ -967,9 +970,12 @@ fn a_days_work_goes_online() {
         }
     }
     println!("=== and after: {}", made());
-    // Without Glut's word to it curl hangs on whether Windows fetched a list of certificates before.
-    let alone = "curl.exe -q -sS -o NUL -w '%{http_code}' https://crates.io/api/v1/crates/serde";
-    println!("=== {alone}\n{:?}", glut.run(alone));
+    // Without Glut's word to it curl hangs on what the server hands along: how often it goes, of five times.
+    let alone = "foreach ($name in 'github.com', 'registry.npmjs.org', 'proxy.golang.org', 'crates.io', \
+                 'index.crates.io', 'static.crates.io', 'pypi.org', 'api.nuget.org') { $went = 0; \
+                 foreach ($time in 1..5) { curl.exe -q -sS -o NUL \"https://$name/\"; \
+                 if ($LASTEXITCODE -eq 0) { $went++ } }; \"$name ${went}\" }";
+    println!("=== {alone}\n{}", glut.run(alone).1);
     // The PowerShell every Windows has looks for a proxy elsewhere.
     let mut options = ShellOptions::from_environment();
     options.shell = glut::ambient::system_program("WindowsPowerShell\\v1.0\\powershell.exe");
