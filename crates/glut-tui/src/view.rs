@@ -1,5 +1,6 @@
 //! Draws a frame: the header, the stream (or Glimm's welcome), an open question, the input and a line of keys.
 
+use glut::paths::Real as _;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -938,13 +939,15 @@ fn draw_picture(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.width < 12 || area.height < 6 {
         return;
     }
+    let title = tr!(picture_title, label = image.label());
+    let title = match app.pictures_around(&image) {
+        (at, all) if all.len() > 1 => format!(" ← {}/{} → {title} ", at + 1, all.len()),
+        _ => format!(" {title} "),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::glow())
-        .title(Span::styled(
-            format!(" {} ", tr!(picture_title, label = image.label())),
-            theme::glow(),
-        ));
+        .title(Span::styled(title, theme::glow()));
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -1226,7 +1229,7 @@ fn draw_welcome(frame: &mut Frame, app: &mut App, area: Rect) {
     // The very first start (TUI9c): the keys to begin with, and `/init` where the folder has no guide yet.
     if app.first_start {
         let mut first = vec![tr!(welcome_keys), tr!(welcome_modes)];
-        if !app.parts.config.cwd.join("AGENTS.md").exists() {
+        if app.parts.config.cwd.join("AGENTS.md").look().is_none() {
             first.push(tr!(welcome_init));
         }
         let rows = first

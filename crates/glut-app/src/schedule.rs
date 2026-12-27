@@ -1,11 +1,14 @@
 //! Timed runs while Glut is closed (T60b): the owner's plans in `~/.glut/schedules.json`,
-//! each one a LaunchAgent of its own that starts `glut schedule run --scheduled <name>` at its times. What a plan may
+//! each one a LaunchAgent (on Linux a systemd timer, on Windows a task, [`tasks`]) of its own that starts `glut schedule run --scheduled <name>` at its times. What a plan may
 //! do is fixed when it is made — its folder, provider, model, mode and rules — and only the owner's `~/.glut/` counts
 //! beside it, never the project's. Every run is kept in `~/.glut/schedules/<name>.jsonl`.
 //!
 //! launchd starts a job only while the owner is logged in (the Keychain is reached then alone), never twice at once,
 //! and a time missed asleep once on waking, never more.
 
+pub mod tasks;
+
+use std::fs::TryLockError;
 use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 
@@ -769,15 +772,15 @@ impl Lock {
         let mut file = Lock::file(home, name)?;
         let mut tries = 0;
         loop {
-            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            match glut::lock::take(&file) {
                 Ok(()) => break,
                 // A Glut that looks whether the plan runs ([`running`]) holds it for that moment alone.
-                Err(rustix::io::Errno::WOULDBLOCK) if tries < LOCK_TRIES => {
+                Err(TryLockError::WouldBlock) if tries < LOCK_TRIES => {
                     tries += 1;
                     std::thread::sleep(LOCK_PAUSE);
                 }
-                Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
-                Err(err) => return Err(err.to_string()),
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(err)) => return Err(err.to_string()),
             }
         }
         // Whose run it is, for [`stop`]; what it says without the lock is of a run that is over.
@@ -790,31 +793,24 @@ impl Lock {
     /// The lock of `name`, waited for: held only as long as a file is changed.
     fn hold(home: &Path, name: &str) -> Result<Lock, String> {
         let file = Lock::file(home, name)?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|err| err.to_string())?;
+        glut::lock::wait_for(&file).map_err(|err| err.to_string())?;
         Ok(Lock(file))
     }
 
     fn file(home: &Path, name: &str) -> Result<std::fs::File, String> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         let dir = dir(home);
         glut::providers::make_private_dir(&dir).map_err(|err| err.to_string())?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(dir.join(format!("{name}.lock")))
-            .map_err(|err| err.to_string())
+        let mut options = glut::own::options();
+        options.create(true).truncate(false).write(true);
+        glut::own::open(&dir.join(format!("{name}.lock")), &options).map_err(|err| err.to_string())
     }
 }
 
 /// Since when a run of plan `name` goes on now, whoever started it; `None` while none does.
 pub fn running(home: &Path, name: &str) -> Option<DateTime<Utc>> {
     let file = std::fs::File::open(dir(home).join(format!("{name}.lock"))).ok()?;
-    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared) {
-        Err(rustix::io::Errno::WOULDBLOCK) => {
+    match glut::lock::share(&file) {
+        Err(TryLockError::WouldBlock) => {
             let since = file.metadata().and_then(|meta| meta.modified()).ok();
             Some(since.map_or_else(Utc::now, DateTime::from))
         }
@@ -838,15 +834,14 @@ pub fn stop(home: &Path, name: &str) -> Result<bool, String> {
     let written = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
     let process = written
         .trim()
-        .parse::<i32>()
+        .parse::<u32>()
         .ok()
-        .filter(|process| *process > 1 && *process != std::process::id() as i32)
-        .and_then(rustix::process::Pid::from_raw);
+        .filter(|process| *process > 1 && *process != std::process::id());
     // Over meanwhile: the number may be another program's by now.
     let Some(process) = process.filter(|_| running(home, name).is_some()) else {
         return Ok(false);
     };
-    rustix::process::kill_process(process, rustix::process::Signal::TERM)
+    glut::processes::ask_to_end(process)
         .map(|()| true)
         .map_err(|err| err.to_string())
 }
@@ -904,7 +899,8 @@ pub fn news(seen: &mut Option<Seen>, home: &Path, now: DateTime<Utc>) -> Option<
     Some(News::Ended(ended))
 }
 
-/// What starts and ends a plan on this system: launchd's LaunchAgent, systemd's timer (T94), or a test's stand-in.
+/// What starts and ends a plan on this system: launchd's LaunchAgent, systemd's timer (T94), Windows' task, or a
+/// test's stand-in.
 pub trait Agents {
     /// The files that hold `plan` here, each with its text, the one handed to [`Agents::start`] first: a LaunchAgent
     /// unless the system says otherwise.
@@ -946,13 +942,23 @@ pub trait Agents {
 const BOOTSTRAP_TRIES: u32 = 5;
 const BOOTSTRAP_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The system's own way to start plans: launchd on macOS, systemd's timers on Linux.
+/// The system's own way to start plans: launchd on macOS, systemd's timers on Linux, the Task Scheduler on Windows.
 pub fn system() -> &'static (dyn Agents + Sync) {
-    if cfg!(target_os = "linux") {
+    if cfg!(windows) {
+        &tasks::Tasks
+    } else if cfg!(target_os = "linux") {
         &Systemd
     } else {
         &Launchd
     }
+}
+
+/// The owner's number, by which launchd and systemd know them.
+fn user_number() -> u32 {
+    #[cfg(unix)]
+    return rustix::process::getuid().as_raw();
+    #[cfg(not(unix))]
+    0
 }
 
 /// launchd, in the owner's own login session.
@@ -961,7 +967,7 @@ pub struct Launchd;
 impl Launchd {
     /// `gui/<uid>`: the domain of the owner's login, where the Keychain is open.
     fn domain() -> String {
-        format!("gui/{}", rustix::process::getuid().as_raw())
+        format!("gui/{}", user_number())
     }
 
     fn launchctl(args: &[&str]) -> Result<(), String> {
@@ -1202,7 +1208,7 @@ impl Systemd {
 
 /// Whether the owner's plans run while they are logged out (`loginctl enable-linger`); `None` where it cannot be told.
 fn lingering() -> Option<bool> {
-    let uid = rustix::process::getuid().as_raw().to_string();
+    let uid = user_number().to_string();
     let program = LOGINCTL.iter().find(|path| Path::new(path).is_file())?;
     let out = std::process::Command::new(program)
         .args(["show-user", &uid, "--property=Linger", "--value"])
@@ -1277,8 +1283,7 @@ impl Agents for Systemd {
     }
 
     fn note(&self) -> Option<String> {
-        let user = std::env::var("USER")
-            .unwrap_or_else(|_| rustix::process::getuid().as_raw().to_string());
+        let user = std::env::var("USER").unwrap_or_else(|_| user_number().to_string());
         (lingering() == Some(false)).then(|| tr!(schedule_linger_off, user = user).to_string())
     }
 
@@ -1426,12 +1431,17 @@ pub fn notify(title: &str, text: &str) {
         .status();
 }
 
-/// A plan for the tests of the tab and the screen: every hour in `/projects/app`, asking.
+/// A plan for the tests of the tab and the screen: every hour in `/projects/app` (on Windows of its first drive),
+/// asking.
 #[cfg(any(test, feature = "testing"))]
 pub fn sample(name: &str) -> Plan {
     Plan {
         name: name.to_owned(),
-        folder: PathBuf::from("/projects/app"),
+        folder: if cfg!(windows) {
+            "C:/projects/app".into()
+        } else {
+            "/projects/app".into()
+        },
         task: "run the tests".to_owned(),
         when: When::Every { minutes: 60 },
         provider: "p".to_owned(),
@@ -1503,6 +1513,7 @@ mod tests {
         assert_eq!(files[1].0, units.join("glut-schedule-tests.service"));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_users_units_lie_in_the_xdg_config_folder_or_beside_the_home() {
         let home = Path::new("/home/o");
@@ -1523,8 +1534,8 @@ mod tests {
 
     fn plan(name: &str, when: When) -> Plan {
         Plan {
+            folder: sample(name).folder,
             name: name.to_owned(),
-            folder: PathBuf::from("/projects/app"),
             task: "run the tests".to_owned(),
             when,
             provider: "openrouter".to_owned(),
@@ -1550,6 +1561,7 @@ mod tests {
             std::process::id(),
             MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         home
@@ -1659,11 +1671,7 @@ mod tests {
         schedules.put(plan("sync", When::Every { minutes: 120 }));
         schedules.save(&home).unwrap();
         let path = file(&home);
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(glut::own::is_closed(&path));
         let read = Schedules::load(&home).unwrap();
         assert_eq!(read, schedules);
         // Changed under its name, kept in its place.
@@ -1745,6 +1753,7 @@ mod tests {
         assert_eq!(every_shown(1500), "1d1h");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_plans_agent_runs_it_at_its_times_with_nothing_read_as_markup() {
         let home = PathBuf::from("/Users/o");
@@ -1817,11 +1826,9 @@ mod tests {
         let mut tests = plan("tests", When::Every { minutes: 60 });
         install(&home, &tests, Path::new("/g"), &seen).unwrap();
         let file = agent_file(&home, &tests);
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
+        if cfg!(unix) {
+            assert_eq!(glut::own::mode_of(&file.metadata().unwrap()), 0o644);
+        }
         tests.paused = true;
         install(&home, &tests, Path::new("/g"), &seen).unwrap();
         assert!(!file.exists(), "a paused plan has no agent");
@@ -1908,14 +1915,25 @@ mod tests {
         assert!(running(&home, "tests").is_some_and(|since| since <= Utc::now()));
         assert_eq!(stop(&home, "tests"), Ok(false), "never this Glut itself");
         // Another process has it, as a run launchd started.
-        let mut other = std::process::Command::new("/bin/sleep")
-            .arg("30")
+        let mut other = if cfg!(windows) {
+            std::process::Command::new("ping")
+        } else {
+            std::process::Command::new("/bin/sleep")
+        };
+        let mut other = other
+            .args(if cfg!(windows) {
+                &["-n", "30", "127.0.0.1"][..]
+            } else {
+                &["30"]
+            })
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let file = dir(&home).join("tests.lock");
         std::fs::write(&file, other.id().to_string()).unwrap();
         assert_eq!(stop(&home, "tests"), Ok(true));
-        assert_eq!(other.wait().unwrap().code(), None, "ended by the signal");
+        let ended = other.wait().unwrap();
+        assert!(!ended.success(), "ended by the signal: {ended}");
         // Over: the number that still stands there may be anyone's.
         drop(lock);
         // A process another test starts right now may hold a copy of the lock's file for a moment.

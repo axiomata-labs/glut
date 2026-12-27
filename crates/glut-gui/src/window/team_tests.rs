@@ -18,9 +18,10 @@ use glut_app::worktree::testing;
 use gpui_kit::{Modifiers, TestAppContext};
 use tokio::sync::{mpsc, oneshot};
 
-use super::card_tests::{Opened, settle};
+use super::card_tests::{LOOKS, Opened, settle};
 use super::{PageKind, Stage};
 use crate::asks::What;
+use crate::live::tests::full;
 use crate::live::{Inbox, Live, Wanted};
 use crate::overview::At;
 use crate::panel::Asked;
@@ -44,7 +45,7 @@ pub(super) fn live_in(mode: Mode) -> Live {
     parts.config.agents = Arc::new(Catalog::default().with_glut_own());
     let (reports, inbox) = mpsc::unbounded_channel();
     let inbox: Inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-    Live::new(Wanted::new("/tmp".into()), parts, engine, reports, inbox)
+    Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox)
 }
 
 /// A helper the session with `lead`'s mark asked for.
@@ -633,7 +634,7 @@ fn a_helper_no_role_can_narrow_does_not_start_and_its_lead_hears_so(cx: &mut Tes
         letters[0].2.contains("helper docs could not start"),
         "{letters:?}"
     );
-    for _ in 0..500 {
+    for _ in 0..LOOKS {
         if !place.exists() {
             return;
         }
@@ -668,7 +669,7 @@ fn a_helper_that_holds_the_owners_words_is_not_closed_by_its_lead(cx: &mut TestA
             reply,
         };
         opened.hears(&lead.id, take);
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if let Ok(said) = said.try_recv() {
                 opened.visual.run_until_parked();
                 return said;

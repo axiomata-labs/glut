@@ -16,40 +16,71 @@
 //! The profile is built per run from real (resolved) paths: Seatbelt matches what a path resolves to, so `/tmp` must
 //! be written `/private/tmp`.
 
+#[cfg(any(windows, test))]
+mod app_keys;
 pub mod built;
+#[cfg(unix)]
 pub mod bwrap;
 pub mod choices;
 pub(crate) mod container;
+pub(crate) mod dotnet;
 pub(crate) mod held;
 pub mod links;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/lists.rs"]
+mod lists;
 pub mod places;
 pub mod proxy;
+mod rules;
 pub mod scan;
+#[cfg(unix)]
 pub mod seccomp;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod watcher;
+#[cfg(windows)]
+pub mod windows;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/line.rs"]
+mod windows_line;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/spec.rs"]
+mod windows_spec;
 
 use std::path::{Path, PathBuf};
+
+use crate::paths::Real as _;
 
 /// Where `sandbox-exec` lives on macOS.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Folders below the home folder a command may write: package caches a build fills.
-const HOME_WRITABLE: [&str; 6] = [
+const HOME_WRITABLE: [&str; 16] = [
     ".cargo/registry",
     ".cargo/git",
     ".npm",
     ".cache",
+    // Go's modules, and what its checksum database said last (signed, so a command cannot make it up).
+    "go/pkg/mod",
+    "go/pkg/sumdb",
+    dotnet::PACKAGES_PLACE,
     "Library/Caches",
     ".rustup/tmp",
+    // Windows', where each program has a folder of its own beside others'.
+    "AppData/Local/npm-cache",
+    "AppData/Local/pip/Cache",
+    "AppData/Local/uv/cache",
+    "AppData/Local/Yarn/Cache",
+    "AppData/Local/pnpm-cache",
+    "AppData/Local/pnpm/store",
+    "AppData/Local/go-build",
 ];
 
 /// Whether `path` (resolved) lies in one of the package caches below the home folder: what is gone from there is
 /// fetched again.
 pub(crate) fn in_caches(path: &Path) -> bool {
-    let home = std::env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok());
+    let home = crate::ambient::home().and_then(|home| home.opened().ok());
     home.is_some_and(|home| {
         HOME_WRITABLE
             .iter()
@@ -64,7 +95,7 @@ const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 /// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
 /// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
 /// secrets of its agent sessions), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 106] = [
+const HOME_SECRETS: [&str; 162] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -95,6 +126,11 @@ const HOME_SECRETS: [&str; 106] = [
     ".local/share/opencode",
     ".config/opencode",
     ".claude",
+    "Library/Application Support/Claude",
+    ".config/Claude",
+    // What a .NET project keeps out of its folder for the same reason another has a `.env`.
+    ".microsoft/usersecrets",
+    ".config/filezilla",
     "Library/Application Support/Google",
     "Library/Application Support/Firefox",
     "Library/Application Support/BraveSoftware",
@@ -177,6 +213,61 @@ const HOME_SECRETS: [&str; 106] = [
     ".node_repl_history",
     ".sqlite_history",
     ".rediscli_history",
+    // Windows': what the system itself keeps for the account (the Credential Manager's files and the keys to them),
+    // then the same programs as above where they keep it there.
+    "AppData/Roaming/Microsoft/Credentials",
+    "AppData/Local/Microsoft/Credentials",
+    "AppData/Roaming/Microsoft/Protect",
+    "AppData/Roaming/Microsoft/Crypto",
+    "AppData/Local/Microsoft/Vault",
+    "AppData/Roaming/Microsoft/Vault",
+    "AppData/Local/Microsoft/TokenBroker",
+    "AppData/Local/Microsoft/OneAuth",
+    "AppData/Local/Microsoft/IdentityCache",
+    "AppData/Local/.IdentityService",
+    "AppData/Roaming/GitHub CLI",
+    "AppData/Roaming/glab-cli",
+    "AppData/Local/glab-cli",
+    "AppData/Local/github-copilot",
+    "AppData/Roaming/gcloud",
+    "AppData/Roaming/doctl",
+    "AppData/Roaming/terraform.d",
+    "AppData/Roaming/terraform.rc",
+    "AppData/Roaming/gnupg",
+    "AppData/Roaming/rclone",
+    "AppData/Roaming/sops",
+    "AppData/Local/ngrok",
+    "AppData/Roaming/com.vercel.cli",
+    "AppData/Roaming/netlify",
+    "AppData/Roaming/postgresql/pgpass.conf",
+    "AppData/Roaming/MySQL/.mylogin.cnf",
+    "AppData/Local/1Password",
+    "AppData/Roaming/1Password",
+    "AppData/Roaming/Bitwarden",
+    "AppData/Local/Google",
+    "AppData/Local/Chromium",
+    "AppData/Local/BraveSoftware",
+    "AppData/Local/Microsoft/Edge",
+    "AppData/Local/Vivaldi",
+    "AppData/Roaming/Opera Software",
+    "AppData/Roaming/Mozilla",
+    "AppData/Local/Mozilla",
+    "AppData/Roaming/Thunderbird",
+    "AppData/Local/Microsoft/Outlook",
+    "AppData/Roaming/Microsoft/Teams",
+    "AppData/Local/Packages/MSTeams_8wekyb3d8bbwe",
+    "AppData/Roaming/Slack",
+    "AppData/Roaming/discord",
+    "AppData/Roaming/Signal",
+    "AppData/Roaming/Claude",
+    "AppData/Roaming/Microsoft/UserSecrets",
+    "AppData/Roaming/FileZilla",
+    "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
+    "AppData/Local/nvim-data/shada",
+    "_netrc",
+    "_viminfo",
+    // The disks of WSL's distributions, a home folder in each.
+    "AppData/Local/wsl",
 ];
 
 /// Names in the working folder no command writes (the same configuration the file tools protect; the git folder is
@@ -282,12 +373,12 @@ impl Confined {
     /// A command runs only while it is.
     pub fn intact(&self) -> bool {
         std::fs::symlink_metadata(&self.home).is_ok_and(|meta| meta.is_dir())
-            && self.home.canonicalize().is_ok_and(|real| real == self.home)
+            && self.home.real().is_ok_and(|real| real == self.home)
     }
 }
 
 /// The variables that send a command's temporary files and the package managers' caches below a confined home.
-const CONFINED_PLACES: [(&str, &str); 17] = [
+const CONFINED_PLACES: [(&str, &str); 21] = [
     ("TMPDIR", "tmp"),
     ("TMP", "tmp"),
     ("TEMP", "tmp"),
@@ -304,6 +395,10 @@ const CONFINED_PLACES: [(&str, &str); 17] = [
     ("GOCACHE", "go-build"),
     ("GOMODCACHE", "go-mod"),
     ("GOPATH", "go"),
+    ("DOTNET_CLI_HOME", "dotnet"),
+    ("XDG_RUNTIME_DIR", "runtime"),
+    ("NUGET_PACKAGES", "nuget"),
+    ("NUGET_HTTP_CACHE_PATH", "nuget-http"),
     ("SCCACHE_DIR", "sccache"),
 ];
 
@@ -317,10 +412,10 @@ impl Confinement {
         for (_, part) in CONFINED_PLACES {
             let _ = std::fs::create_dir_all(home.join(part));
         }
-        let home = home.canonicalize().unwrap_or(home);
+        let home = home.opened().unwrap_or(home);
         let hidden = hidden
             .into_iter()
-            .map(|path| path.canonicalize().unwrap_or(path))
+            .map(|path| path.opened().unwrap_or(path))
             .collect();
         *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) =
             Some(Confined { home, hidden });
@@ -329,9 +424,7 @@ impl Confinement {
     /// Keeps `hidden` from every later command, which neither reads nor changes it, the folder unconfined otherwise
     /// (#142). Added to, never taken back.
     pub fn hide(&self, hidden: Vec<PathBuf>) {
-        let hidden = hidden
-            .into_iter()
-            .map(|path| path.canonicalize().unwrap_or(path));
+        let hidden = hidden.into_iter().map(|path| path.opened().unwrap_or(path));
         self.1
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -421,7 +514,11 @@ pub fn unavailable() -> Option<String> {
     {
         linux::ready().err().map(str::to_owned)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        windows::ready().err().map(str::to_owned)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         Some(format!("Glut has no sandbox for {}", std::env::consts::OS))
     }
@@ -431,20 +528,28 @@ pub fn unavailable() -> Option<String> {
 pub fn mechanism() -> &'static str {
     if cfg!(target_os = "linux") {
         "bubblewrap, seccomp"
+    } else if cfg!(windows) {
+        "process security environment"
     } else {
         "Seatbelt"
     }
 }
 
-/// Runs the Linux sandbox's helper when this process was started as one and returns its exit code; otherwise
-/// remembers that this program serves it (the Linux sandbox needs that) and returns `None`. A program offering
-/// Glut's sandbox calls it first thing in `main`, before any thread starts; elsewhere than on Linux it does nothing.
+/// Runs the sandbox's helper when this process was started as one and returns its exit code; otherwise remembers that
+/// this program serves it (the sandboxes of Linux and Windows need that) and returns `None`. A program offering Glut's
+/// sandbox calls it first thing in `main`, before any thread starts; on macOS it does nothing.
 pub fn serve_helper() -> Option<i32> {
     #[cfg(target_os = "linux")]
     {
         linux::serve_helper()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        // The first thing any of its programs does: nothing was loaded by its name yet.
+        crate::win::load_from_known_places();
+        windows::serve_helper()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }
@@ -463,7 +568,7 @@ pub(crate) fn moved_glut_home(home: &Path) -> Option<PathBuf> {
         .ok()
         .filter(|glut| glut.as_path() != home)
         // By its real path: a home reached through a link would otherwise hold its `.glut` unseen until it exists.
-        .map(|glut| glut.canonicalize().unwrap_or(glut))
+        .map(|glut| glut.real().unwrap_or(glut))
 }
 
 /// What of a moved home's `.glut` no command writes: the whole folder, or — where the working folder lies inside it
@@ -505,14 +610,22 @@ const GLUT_STATE: [&str; 22] = [
 
 /// [`secrets`] with the second home handed in.
 fn secrets_in(home: &Path, other: Option<&Path>, extra: &[PathBuf]) -> Vec<PathBuf> {
-    let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+    let real = |path: PathBuf| path.opened().unwrap_or(path);
     let mut homes = vec![home];
     if let Some(other) = other.filter(|other| *other != home) {
         homes.push(other);
     }
+    #[cfg(windows)]
+    let app_keys: Vec<PathBuf> = homes
+        .iter()
+        .flat_map(|home| app_keys::in_home(home))
+        .collect();
+    #[cfg(not(windows))]
+    let app_keys = Vec::new();
     let mut found: Vec<PathBuf> = homes
         .into_iter()
         .flat_map(|home| HOME_SECRETS.iter().map(move |rel| home.join(rel)))
+        .chain(app_keys)
         .map(real)
         .chain(extra.iter().cloned().map(real))
         .collect();
@@ -573,13 +686,15 @@ impl Policy {
         extra_writable: &[PathBuf],
         extra_secrets: &[PathBuf],
     ) -> Self {
-        let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+        let real = |path: PathBuf| path.opened().unwrap_or(path);
         // Never what a link leads to that a command may have put in the place of one of them ([`places`]).
         let opened = |path: &Path| places::opened(path, home).ok();
         let temporary = opened(&std::env::temp_dir());
         let user_folder = temporary.as_deref().and_then(places::user_folder);
         let mut writable: Vec<PathBuf> = temporary.into_iter().collect();
-        writable.push(PathBuf::from("/private/tmp"));
+        if cfg!(unix) {
+            writable.push(PathBuf::from("/private/tmp"));
+        }
         writable.extend(user_folder);
         writable.extend(
             HOME_WRITABLE
@@ -707,14 +822,15 @@ impl Policy {
         std::iter::once(&self.root).chain(&self.beside)
     }
 
-    /// The process running `program` (its arguments the caller adds) in this sandbox, starting in `cwd`. On Linux
-    /// `found` is what [`scan::search`] found right before, and `relay` the socket of the bridge to the run's proxy.
+    /// The process running `program` (its arguments the caller adds) in this sandbox, starting in `cwd`. On Linux and
+    /// Windows `found` is what [`scan::search`] found right before; on Linux `relay` is the socket of the bridge to the
+    /// run's proxy.
     ///
     /// # Errors
     ///
-    /// No sandbox here, or (Linux) the helper is a program a command may write — it runs inside the sandbox but
-    /// outside its seccomp filter, so a command that changed it would reach what the filter keeps closed — or the
-    /// search before the command did not see everything.
+    /// No sandbox here, or (Linux, Windows) the helper is a program a command may write — on Linux it runs inside the
+    /// sandbox but outside its seccomp filter, on Windows a part of it even outside the sandbox, so a command that
+    /// changed it would reach what is kept closed — or the search before the command did not see everything.
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub fn command(
         &self,
@@ -740,27 +856,8 @@ impl Policy {
         #[cfg(target_os = "linux")]
         {
             let bwrap = linux::ready()?;
-            // What the search did not reach is not covered: no command, rather than one that reads a `.env`.
-            if !found.complete {
-                return Err(format!(
-                    "the folders hold more than {} entries: Glut cannot cover every .env file in them, so no command \
-                     runs — work in a smaller folder, or take a folder beside this one away",
-                    scan::MAX_ENTRIES
-                ));
-            }
             let helper = linux::helper_program().ok_or("no helper for the sandbox")?;
-            let writable = self
-                .roots()
-                .chain(&self.writable)
-                .chain(&self.git_dirs)
-                .chain(&found.git_dirs);
-            if let Some(place) = writable.into_iter().find(|place| helper.starts_with(place)) {
-                return Err(format!(
-                    "{} lies in {}, where commands write: install glut elsewhere and start that one",
-                    helper.display(),
-                    place.display()
-                ));
-            }
+            self.can_run(found, helper)?;
             bwrap::make_covers(self);
             let mut command = std::process::Command::new(bwrap);
             let args = bwrap::arguments(self, found, helper, relay, cwd, program);
@@ -774,10 +871,41 @@ impl Policy {
             command.args(args);
             Ok(command)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        {
+            windows::ready()?;
+            windows::command(self, program, found)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             Err(unavailable().unwrap_or_default())
         }
+    }
+
+    /// Why no command runs over what the search `found`, through the program `helper` of Glut's own.
+    #[cfg(any(target_os = "linux", windows))]
+    fn can_run(&self, found: &scan::Found, helper: &Path) -> Result<(), String> {
+        // What the search did not reach is not covered: no command, rather than one that reads a `.env`.
+        if !found.complete {
+            return Err(format!(
+                "the folders hold more than {} entries: Glut cannot cover every .env file in them, so no command \
+                 runs — work in a smaller folder, or take a folder beside this one away",
+                scan::MAX_ENTRIES
+            ));
+        }
+        let writable = self
+            .roots()
+            .chain(&self.writable)
+            .chain(&self.git_dirs)
+            .chain(&found.git_dirs);
+        if let Some(place) = writable.into_iter().find(|place| helper.starts_with(place)) {
+            return Err(format!(
+                "{} lies in {}, where commands write: install glut elsewhere and start that one",
+                helper.display(),
+                place.display()
+            ));
+        }
+        Ok(())
     }
 
     /// The Seatbelt profile, for folders nothing is known of yet ([`Policy::command`] searches them first).
@@ -788,8 +916,10 @@ impl Policy {
     /// The files secret `.env` links lead to that no command reads: the project's and the owner's, not the system's —
     /// nor what lies in a hidden folder, which Linux could not cover once more.
     fn linked_secrets<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
-        let home = self.home.canonicalize().unwrap_or(self.home.clone());
-        let links = found.held_links().filter(|link| link.secret);
+        let home = self.home.opened().unwrap_or(self.home.clone());
+        let links = found
+            .held_links()
+            .filter(|link| link.secret && !link.leads_elsewhere());
         links.map(|link| &link.real).filter(move |real| {
             let own = self.roots().any(|root| real.starts_with(root));
             let hidden = self.read_denied.iter().any(|place| {
@@ -803,7 +933,9 @@ impl Policy {
     /// Where the links among the protected names lead: written as little as the names themselves. Not where that holds
     /// a place a command may write (a `.vscode` linked to `.` would take the working folder along).
     fn linked_names<'a>(&'a self, found: &'a scan::Found) -> impl Iterator<Item = &'a PathBuf> {
-        let names = found.held_links().filter(|link| !link.secret);
+        let names = found
+            .held_links()
+            .filter(|link| !link.secret && !link.leads_elsewhere());
         names.map(|link| &link.real).filter(|real| {
             let mut written = self.roots().chain(&self.writable);
             !written.any(|place| place.starts_with(real))
@@ -860,7 +992,9 @@ impl Policy {
             .chain(self.linked_secrets(found))
             .chain(self.linked_names(found))
             .chain(hops)
-            .chain(built);
+            .chain(built)
+            // A mount on Linux; macOS' profile names it itself.
+            .chain(self.confined_home.as_ref().filter(|_| cfg!(windows)));
         // Of these only the way there: each has rules of its own.
         let ways = found.guarded.keys().filter_map(|path| path.parent());
         let mut stays = std::collections::BTreeSet::new();
@@ -1114,7 +1248,7 @@ impl Policy {
         // Reading: everything but the secrets and every `.env` file — of the owner's other projects too, first, so
         // that the packages in the caches a build fills (one may ship its `.env`) are read whole.
         if self.home.is_absolute() {
-            let home = self.home.canonicalize().unwrap_or(self.home.clone());
+            let home = self.home.opened().unwrap_or(self.home.clone());
             out.push_str(&format!(
                 "(deny file-read*\n  (regex #\"^{}/(.*/)?{ENV_FILES_PATTERN}$\"))\n(allow file-read*\n",
                 regex_escape(&home)
@@ -1229,6 +1363,11 @@ impl Policy {
 /// The repository's git folders for `root`: its own (`git rev-parse --absolute-git-dir`, for a worktree inside the main
 /// repository's `.git/worktrees/`) and the common one (the main repository's `.git`). None outside a repository.
 pub(crate) fn git_dirs(root: &Path) -> Vec<PathBuf> {
+    // Git reads the repository's `config` for this, and what that includes may lie on another machine: on Windows it
+    // would sign the user in there, for a folder nobody trusted yet.
+    if cfg!(windows) {
+        return crate::repository::folders(root);
+    }
     let ask = |flag: &str| {
         crate::programs::own("git", root)
             .arg("-C")
@@ -1250,7 +1389,7 @@ pub(crate) fn git_dirs(root: &Path) -> Vec<PathBuf> {
             } else {
                 root.join(path)
             };
-            let path = path.canonicalize().unwrap_or(path);
+            let path = path.real().unwrap_or(path);
             if !dirs.contains(&path) {
                 dirs.push(path);
             }
@@ -1267,8 +1406,11 @@ const ENV_TEMPLATES: [&str; 5] = ["example", "sample", "template", "dist", "defa
 
 /// Whether the sandbox keeps a command from making `path`, read from the top of the working folder: for what else may
 /// bring one in, a branch merged there. By its names alone — a git folder of another name shows only in what lies
-/// beside it.
+/// beside it. On Windows no path either that the system reads as another: the name it says is not the one it opens.
 pub fn keeps_out(path: &str) -> bool {
+    if crate::paths::is_read_otherwise(path) {
+        return true;
+    }
     let parts: Vec<String> = path.split('/').map(folded).collect();
     let mut packages = false;
     for part in &parts {
@@ -1295,8 +1437,14 @@ fn is_secret_env(file: &Path) -> bool {
 /// `name` as protected names are compared: folded as APFS folds a name, whole — the long s, the Kelvin sign and the
 /// ligatures too (`.vſcode` opens `.vscode`, `conﬁg` opens `config`; measured over every character on macOS 27:
 /// [`FOLDS`] is all that opens a name in ASCII). The same on Linux, so a name refused on one system is refused on the
-/// other (a casefolded ext4 folder, or a copy onto APFS).
+/// other (a casefolded ext4 folder, or a copy onto APFS). Windows cuts dots and spaces off a name's end (`.git.` opens
+/// `.git`), so there they are cut off here too.
 pub fn folded(name: &str) -> String {
+    let name = if cfg!(windows) {
+        name.trim_end_matches(['.', ' '])
+    } else {
+        name
+    };
     if name.is_ascii() {
         return name.to_ascii_lowercase();
     }
@@ -1417,7 +1565,7 @@ pub(crate) mod tests {
         assert!(confinement.hidden().is_empty() && confinement.get().is_none());
         let place = std::env::temp_dir();
         confinement.hide(vec![place.clone()]);
-        let real = place.canonicalize().unwrap();
+        let real = place.real().unwrap();
         assert_eq!(confinement.hidden(), vec![real]);
         assert!(confinement.get().is_none(), "hiding confines nothing");
         assert_eq!(
@@ -1474,8 +1622,15 @@ pub(crate) mod tests {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
+    }
+
+    /// Whether the scripts here run in a sandbox: `sh` runs them. What they try, PowerShell tries on Windows
+    /// (`crates/glut-tui/tests/windows_sandbox.rs`).
+    fn tried() -> bool {
+        cfg!(unix) && available()
     }
 
     /// Runs `script` with `sh` in the sandbox of `policy`, in its working folder, as Glut runs a command there — on
@@ -1616,7 +1771,7 @@ pub(crate) mod tests {
     /// editor there obeys it —, but not inside what a package manager fills; a `.git` or an `.envrc` there still is.
     #[test]
     fn a_protected_name_is_refused_at_any_depth_but_in_a_dependency_folder() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -1658,10 +1813,11 @@ pub(crate) mod tests {
 
     /// A folder made outside the working one and moved in whole passes Seatbelt's path rules (a rename is judged by
     /// where it lands): the check after the command moves what it brought that the sandbox refuses (review 2026-11-04).
+    #[cfg(unix)]
     #[test]
     fn a_protected_name_moved_in_inside_a_folder_is_moved_away_after_the_command() {
         // Root lists a folder whatever its rights are: nothing hides from it.
-        if !available() || rustix::process::geteuid().is_root() {
+        if !tried() || rustix::process::geteuid().is_root() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -1698,7 +1854,7 @@ pub(crate) mod tests {
     /// many others (Alpine).
     #[test]
     fn what_a_link_leads_to_is_held_as_its_name_is() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("links-home"), temp("links-root"));
@@ -1711,7 +1867,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("shared/template"), "KEY=").unwrap();
         let link = |to: &Path, name: &str| {
             std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+            crate::own::link(to, root.join(name)).unwrap();
         };
         link(Path::new("shared/claude"), ".claude");
         link(Path::new("."), ".vscode");
@@ -1759,7 +1915,7 @@ pub(crate) mod tests {
     /// out, a chain of links, a link that led nowhere yet.
     #[test]
     fn no_command_gets_round_what_a_link_holds() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("chain-home"), temp("chain-root"));
@@ -1775,7 +1931,7 @@ pub(crate) mod tests {
             (".cargo", "cfg2/cargo"),
             ("cfg2", "shared"),
         ] {
-            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+            crate::own::link(to, root.join(name)).unwrap();
         }
         std::fs::create_dir_all(root.join("shared/cargo")).unwrap();
         for keys in ["keys-a", "keys-b", "shared/keys"] {
@@ -1835,7 +1991,7 @@ pub(crate) mod tests {
     /// link is written as one.
     #[test]
     fn a_link_closes_nothing_a_command_named_and_no_git_folder() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("own-links-home"), temp("own-links-root"));
@@ -1847,7 +2003,7 @@ pub(crate) mod tests {
             .status();
         assert!(git.unwrap().success());
         std::fs::rename(root.join(".git"), root.join("gitreal")).unwrap();
-        std::os::unix::fs::symlink("gitreal", root.join(".git")).unwrap();
+        crate::own::link("gitreal", root.join(".git")).unwrap();
         let policy = Policy::new(&root, &home, &[], &[]);
         let out = sandboxed(&policy, "git add main.rs && echo ADDED");
         assert!(out.contains("ADDED"), "{out}");
@@ -1872,7 +2028,7 @@ pub(crate) mod tests {
     /// where nothing holds a link itself). And jj's own settings behind a linked `.jj` stay as they are.
     #[test]
     fn what_a_link_held_when_a_command_started_holds_for_one_beside_it() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("beside-links-home"), temp("beside-links-root"));
@@ -1880,7 +2036,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("jjstore/repo/config.toml"), "").unwrap();
         std::fs::write(root.join("keys"), "KEY=geheim").unwrap();
         for (name, to) in [(".env", "keys"), (".jj", "jjstore")] {
-            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+            crate::own::link(to, root.join(name)).unwrap();
         }
         let policy = Policy::new(&root, &home, &[], &[]);
         let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
@@ -1895,7 +2051,7 @@ pub(crate) mod tests {
         let leads = |name: &str| std::fs::read_link(root.join(name)).unwrap_or_default();
         if cfg!(target_os = "linux") {
             // The first leads it elsewhere: the one beside it takes what it found for no word of the owner's.
-            std::os::unix::fs::symlink("dummy", root.join(".env")).unwrap();
+            crate::own::link("dummy", root.join(".env")).unwrap();
             let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
             let beside = scan::Watch::new(&policy, found);
             let out = sandboxed(&policy, "cat keys");
@@ -1908,7 +2064,7 @@ pub(crate) mod tests {
             assert_eq!(beside.settle(), None, "the owner's again");
             assert_eq!(leads(".env"), Path::new("keys"));
         } else {
-            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
+            crate::own::link("keys", root.join(".env")).unwrap();
             assert_eq!(first.settle(), None);
         }
         // What the first took away and Glut put back is no new thing of the second's.
@@ -1918,8 +2074,8 @@ pub(crate) mod tests {
             std::fs::remove_file(root.join(".env")).unwrap();
             std::fs::remove_file(root.join(".jj")).unwrap();
             let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
-            std::os::unix::fs::symlink("keys", root.join(".env")).unwrap();
-            std::os::unix::fs::symlink("jjstore", root.join(".jj")).unwrap();
+            crate::own::link("keys", root.join(".env")).unwrap();
+            crate::own::link("jjstore", root.join(".jj")).unwrap();
             drop(first);
             found
         });
@@ -1930,8 +2086,8 @@ pub(crate) mod tests {
         let own = std::env::current_exe().unwrap().with_file_name("glut-own");
         let own = own.with_extension(std::process::id().to_string());
         std::fs::create_dir_all(&own).unwrap();
-        let own = own.canonicalize().unwrap();
-        std::os::unix::fs::symlink(own.join("code"), root.join(".vscode")).unwrap();
+        let own = own.real().unwrap();
+        crate::own::link(own.join("code"), root.join(".vscode")).unwrap();
         let theirs = Policy::new(&root, &own, &[], &[]);
         let found = scan::search(&theirs.root, &theirs.beside, &theirs.git_dirs);
         let watch = scan::Watch::new(&theirs, found);
@@ -1939,7 +2095,7 @@ pub(crate) mod tests {
         std::fs::write(own.join(".env"), "KEY=geheim").unwrap();
         std::fs::write(own.join("config"), "OPEN").unwrap();
         for (name, to) in [("b.env", ".env"), ("c.env", "config")] {
-            std::os::unix::fs::symlink(own.join(to), root.join(name)).unwrap();
+            crate::own::link(own.join(to), root.join(name)).unwrap();
         }
         let said = watch.settle().unwrap_or_default();
         assert!(said.contains("b.env is a new link"), "{said}");
@@ -1965,7 +2121,7 @@ pub(crate) mod tests {
         assert!(sandboxed(&policy, "echo x > jjstore/op && echo WROTE").contains("WROTE"));
         // A command under way in another project has no say here.
         let other = temp("beside-links-other");
-        std::os::unix::fs::symlink("keys", other.join(".env")).unwrap();
+        crate::own::link("keys", other.join(".env")).unwrap();
         let there = Policy::new(&other, &home, &[], &[]);
         let found = scan::search(&there.root, &there.beside, &there.git_dirs);
         let _under_way = scan::Watch::new(&there, found);
@@ -1990,7 +2146,7 @@ pub(crate) mod tests {
             let found = scan::search(&policy.root, &policy.beside, &policy.git_dirs);
             scan::Watch::new(&policy, found)
         };
-        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        let link = |to: &Path, name: &str| crate::own::link(to, root.join(name)).unwrap();
         let leads = |name: &str| std::fs::read_link(root.join(name)).unwrap_or_default();
         std::fs::write(home.join("config"), "OPEN").unwrap();
         // It makes a link that would close the owner's file, seen by one that begins meanwhile.
@@ -2039,7 +2195,7 @@ pub(crate) mod tests {
     /// Where the file system tells no case apart, `cat .env` opens an `.ENV`.
     #[test]
     fn a_secret_is_one_in_any_case() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("case-home"), temp("case-root"));
@@ -2059,7 +2215,7 @@ pub(crate) mod tests {
     /// command would write the owner's `.zshrc`, or any folder of theirs (security audit 2026-12-26).
     #[test]
     fn a_link_in_place_of_a_cache_opens_nothing() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("cache-link-home"), temp("cache-link-root"));
@@ -2086,7 +2242,7 @@ pub(crate) mod tests {
         // On Linux the folder that is there is a mount, and what is not there cannot be made.
         assert!(!planted.contains("LINKED"), "{planted}");
         // As one made where this rule was not there yet: it opens nothing all the same.
-        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, home.join(at)).unwrap();
+        let link = |to: &Path, at: &str| crate::own::link(to, home.join(at)).unwrap();
         let _ = std::fs::remove_dir_all(home.join(".npm"));
         link(&home, ".npm");
         link(&home.join("Documents"), ".cargo/git");
@@ -2113,7 +2269,7 @@ pub(crate) mod tests {
     /// A single file the owner opened is written as a program does it: another renamed over it, or made anew.
     #[test]
     fn a_file_the_owner_opened_may_be_replaced() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("one-file-home"), temp("one-file-root"));
@@ -2144,7 +2300,7 @@ pub(crate) mod tests {
     /// session, whose places are long known, writes nothing where that leads.
     #[test]
     fn a_link_on_the_way_made_meanwhile_opens_nothing() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("way-home"), temp("way-root"));
@@ -2163,7 +2319,7 @@ pub(crate) mod tests {
         // As where the rules let it through.
         if !home.join(".cache/tool").is_symlink() {
             let _ = std::fs::rename(home.join(".cache/tool"), home.join(".cache/old"));
-            std::os::unix::fs::symlink(home.join("Documents"), home.join(".cache/tool")).unwrap();
+            crate::own::link(home.join("Documents"), home.join(".cache/tool")).unwrap();
         }
         let write = format!(
             "echo x > {at}/.cache/tool/deep/new && echo WROTE; echo x > {at}/.cache/new && echo KEPT"
@@ -2191,7 +2347,7 @@ pub(crate) mod tests {
         let search = || scan::search(&policy.root, &policy.beside, &policy.git_dirs);
         let begins = || scan::Watch::new(&policy, search());
         let at = |name: &str| root.join(name);
-        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, at(name)).unwrap();
+        let link = |to: &Path, name: &str| crate::own::link(to, at(name)).unwrap();
         let open = home.join("config");
         std::fs::write(&open, "OPEN").unwrap();
         std::fs::create_dir_all(home.join("other")).unwrap();
@@ -2267,7 +2423,7 @@ pub(crate) mod tests {
     fn the_owners_link_stays_when_the_file_it_leads_to_goes() {
         let (home, root) = (temp("gone-link-home"), temp("gone-link-root"));
         let policy = Policy::new(&root, &home, &[], &[]);
-        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        let link = |to: &Path, name: &str| crate::own::link(to, root.join(name)).unwrap();
         std::fs::write(home.join("config"), "OPEN").unwrap();
         for file in [".env.local", ".env.example"] {
             std::fs::write(root.join(file), "KEY=geheim").unwrap();
@@ -2304,7 +2460,7 @@ pub(crate) mod tests {
             makes();
             watch.settle().unwrap_or_default()
         };
-        let link = |to: &Path, at: PathBuf| std::os::unix::fs::symlink(to, at).unwrap();
+        let link = |to: &Path, at: PathBuf| crate::own::link(to, at).unwrap();
         std::fs::write(home.join("config"), "OPEN").unwrap();
         std::fs::write(place.join(".env"), "KEY=geheim").unwrap();
         for to in [place.join("p/.env"), place.join(".env")] {
@@ -2361,7 +2517,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_command_that_only_reads_writes_in_a_builds_folders_alone() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root, policy) = project_read("reads");
@@ -2497,7 +2653,7 @@ pub(crate) mod tests {
         let there = std::process::Command::new("cargo")
             .arg("--version")
             .output();
-        if !available() || there.is_err() {
+        if !tried() || there.is_err() {
             return;
         }
         let (home, root, policy) = project_read("reads-cargo");
@@ -2530,7 +2686,7 @@ pub(crate) mod tests {
     /// The agent beside it, or the owner, makes a protected name while the command runs: theirs, and it stays.
     #[test]
     fn what_another_makes_beside_a_command_that_only_reads_stays() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root, policy) = project_read("beside-reads");
@@ -2552,7 +2708,7 @@ pub(crate) mod tests {
     /// runnable parts and its `.env` files kept as there —, and only once the run has it.
     #[test]
     fn a_folder_beside_is_written_as_the_working_one() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -2563,7 +2719,7 @@ pub(crate) mod tests {
         ));
         std::fs::create_dir_all(vault.join(".git/hooks")).unwrap();
         std::fs::create_dir_all(vault.join(".glut")).unwrap();
-        let vault = vault.canonicalize().unwrap();
+        let vault = vault.real().unwrap();
         std::fs::write(vault.join(".env"), "SECRET=1").unwrap();
         let policy = Policy::new(&root, &home, &[], &[]);
         let write = format!(
@@ -2639,7 +2795,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sandboxed_command_writes_and_reads_only_what_it_may() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("home"), temp("root"));
@@ -2647,7 +2803,7 @@ pub(crate) mod tests {
         let outside =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/glut-sandbox-outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let outside = outside.canonicalize().unwrap();
+        let outside = outside.real().unwrap();
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/id"), "key").unwrap();
         std::fs::write(outside.join("note"), "n").unwrap();
@@ -2683,11 +2839,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_working_folder_inside_a_hidden_one_is_read_but_the_rest_of_it_stays_hidden() {
-        if !available() {
+        if !tried() {
             return;
         }
         // A Studio session's worktree: `~/.axiomata/worktrees/<project>/<session>`, below the hidden `~/.axiomata`.
-        let home = temp("hidden-home").canonicalize().unwrap();
+        let home = temp("hidden-home").real().unwrap();
         let root = home.join(".axiomata/worktrees/p/s");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("README.md"), "hello").unwrap();
@@ -2738,7 +2894,7 @@ pub(crate) mod tests {
     /// as open as anything (security audit 2026-12-24).
     #[test]
     fn nothing_held_is_reached_by_moving_its_folder() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("moved-home"), temp("moved"));
@@ -2847,7 +3003,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_folder_full_of_env_files_frees_nothing_held() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("full-home"), temp("full"));
@@ -2882,6 +3038,8 @@ pub(crate) mod tests {
         }
     }
 
+    /// Seatbelt's, which Windows has none of.
+    #[cfg(not(windows))]
     #[test]
     fn a_profile_names_what_stays_and_past_its_most_holds_every_folder() {
         let (root, home) = (PathBuf::from("/w/project"), PathBuf::from("/h"));
@@ -2928,7 +3086,7 @@ pub(crate) mod tests {
     /// made, whichever way its parts come together, and one that was there keeps its `config`.
     #[test]
     fn no_command_leaves_a_folder_that_git_takes_for_a_repository() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("disguised-home"), temp("disguised"));
@@ -2981,7 +3139,7 @@ pub(crate) mod tests {
     /// next `git status` would run what its `config` names (security audit 2026-12-25).
     #[test]
     fn no_repository_hides_behind_an_entry_of_the_index() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root, made) = (temp("hides-home"), temp("hides"), temp("hides-made"));
@@ -3041,7 +3199,7 @@ pub(crate) mod tests {
 
     #[test]
     fn git_may_commit_but_not_touch_its_config_or_hooks() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("git-home"), temp("git-root"));
@@ -3093,7 +3251,7 @@ pub(crate) mod tests {
 
     #[test]
     fn with_git_read_only_no_git_folder_is_written() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("git-ro-home"), temp("git-ro-root"));
@@ -3123,7 +3281,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_keychain_is_shut_to_a_command_unless_it_was_given_it() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("kc-home"), temp("kc-root"));
@@ -3145,7 +3303,7 @@ pub(crate) mod tests {
 
     #[test]
     fn other_processes_are_not_signalled_but_its_own_are() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("ps-home"), temp("ps-root"));
@@ -3169,7 +3327,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_network_reaches_only_the_proxy_unless_the_owner_opened_localhost() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("net-home"), temp("net-root"));
@@ -3221,7 +3379,7 @@ pub(crate) mod tests {
 
     #[test]
     fn no_git_folder_in_the_working_folder_takes_new_config_and_no_app_is_driven() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("git-home"), temp("git-root"));
@@ -3287,7 +3445,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn no_folder_is_cloned_with_the_secrets_in_it() {
-        if !available() {
+        if !tried() {
             return;
         }
         let (home, root) = (temp("clone-home"), temp("clone-root"));
@@ -3327,7 +3485,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_env_files_of_other_projects_are_closed_but_not_a_packages_in_the_caches() {
-        if !available() {
+        if !tried() {
             return;
         }
         let home = temp("home-env");
@@ -3408,7 +3566,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn no_command_reads_another_programs_environment() {
-        if !available() {
+        if !tried() {
             return;
         }
         let root = temp("procargs");

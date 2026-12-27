@@ -350,6 +350,7 @@ mod link_tests {
     use super::super::tests;
     use super::*;
     use crate::session;
+    use glut::paths::Real as _;
 
     fn link(question: u64, ids: &[&str], proposed: Option<&str>) -> Link {
         let mut link = Link::default();
@@ -412,7 +413,7 @@ mod link_tests {
         let folder = parts.home.join("work");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("a.rs"), "a").unwrap();
-        parts.config.cwd = folder.canonicalize().unwrap();
+        parts.config.cwd = folder.real().unwrap();
         let port = tests::editor(TOKEN).await;
         let (reports, mut inbox) = mpsc::unbounded_channel();
         let mut link = Link::default();

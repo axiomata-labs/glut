@@ -23,6 +23,7 @@ use crate::team::{
 };
 use crate::text;
 use crate::transcript::Tone;
+use glut::paths::Real as _;
 
 /// How long a first `/quit` or `/close` stays armed while a pane works: the second within it goes on.
 const ARMED: Duration = Duration::from_secs(10);
@@ -3307,7 +3308,7 @@ impl Panes {
 
     /// [`Request::LeaveTree`]: what it holds is kept, and said.
     fn leave_tree(&mut self, folder: &std::path::Path, project: &std::path::Path) {
-        let real = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        let real = |path: &std::path::Path| path.real().unwrap_or_else(|_| path.into());
         let place = real(folder);
         let here = |pane: &Pane| real(&pane.app.parts.config.cwd).starts_with(&place);
         // Another window's session there may have nothing kept yet.
@@ -4574,6 +4575,7 @@ mod tests {
         let (first, reports) = app();
         let (mut panes, _inlets) = Panes::new(first, reports, true, Servers::Owner);
         let home = std::env::temp_dir().join(format!("glut-send-window-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let (link, _inlet) = crate::sessions::Link::start(&home, std::path::Path::new("/x/alpha"))
             .await
@@ -5207,23 +5209,24 @@ mod tests {
     /// An editor opened after Glut is found as the owner comes back to the terminal; among several they pick.
     #[tokio::test]
     async fn an_editor_opened_since_is_met_as_the_terminal_comes_to_the_front() {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
         glut::lang::set_for_thread(Some(glut::lang::Lang::En));
         let (mut panes, _inlets) = split();
         let home = std::env::temp_dir().join(format!("glut-ide-front-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         for pane in &mut panes.list {
             pane.app.parts_alone().home = home.clone();
         }
         let folder = panes.list[0].app.parts.config.cwd.clone();
         let dir = crate::ide::dir(&home);
-        let mut private = std::fs::DirBuilder::new();
-        private.recursive(true).mode(0o700).create(&dir).unwrap();
+        glut::own::make_dir_closed(&dir).unwrap();
         let open = |port: u16| {
             let file = dir.join(format!("{port}.json"));
             let text = serde_json::json!({"version": 1, "pid": std::process::id(), "port": port, "ideName": "Editor",
                 "workspaceFolders": [folder], "authToken": "0123456789abcdef"});
-            std::fs::write(&file, text.to_string()).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let mut options = glut::own::options();
+            let options = options.write(true).create_new(true);
+            let mut file = glut::own::open(&file, options).unwrap();
+            std::io::Write::write_all(&mut file, text.to_string().as_bytes()).unwrap();
         };
         let told = |panes: &Panes, at: usize| {
             let said = notes(&panes.list[at].app);
@@ -6545,7 +6548,7 @@ mod tests {
         let status = crate::worktree::testing::plain(&top, &["status", "--porcelain"]).unwrap();
         assert!(status.contains("?? b.txt"), "uncommitted: {status}");
         // A link the helper made is never taken.
-        std::os::unix::fs::symlink("/etc/passwd", tree.place.join("link")).unwrap();
+        glut::own::link("/etc/passwd", tree.place.join("link")).unwrap();
         assert!(panes.take_preview(lead, "tests").is_err());
         std::fs::remove_file(tree.place.join("link")).unwrap();
         // A base moved since the copy was made takes nothing.
@@ -7570,6 +7573,7 @@ mod tests {
     #[tokio::test]
     async fn a_window_keeps_its_layout_and_gets_it_back_pane_by_pane() {
         let dir = std::env::temp_dir().join(format!("glut-kept-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // The main pane, two beside it, and an agent behind them.
         let (mut panes, _inlets) = split();

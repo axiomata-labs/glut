@@ -14,6 +14,7 @@ use axiomata_files::{EntryKind, LinkPolicy, Root, list_dir, read_text};
 
 use crate::config::Effort;
 use crate::error::HarnessError;
+use crate::paths::{self, stays_here};
 use crate::permissions::settings::{self, SandboxSettings};
 use crate::permissions::{Gate, Rule};
 
@@ -196,8 +197,9 @@ impl Registry {
             None => (line, ""),
         };
         let Some(command) = self.commands.iter().find(|command| command.name == name) else {
-            let path =
-                name.contains('/') || (!name.is_empty() && Path::new("/").join(name).exists());
+            // A `\` begins no command either, and with one more it names another machine on Windows.
+            let path = name.contains(['/', '\\'])
+                || (!name.is_empty() && Path::new("/").join(name).exists());
             return (!path).then(|| Err(format!("unknown command /{name}; /help lists them")));
         };
         if command.source == Source::Builtin {
@@ -235,7 +237,7 @@ impl Registry {
         source: Source,
         files: &mut usize,
     ) -> Result<(), HarnessError> {
-        match std::fs::symlink_metadata(&dir) {
+        match stays_here(&dir).and_then(|()| std::fs::symlink_metadata(&dir)) {
             // No command folder is the ordinary case: the built-ins are there all the same.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(refuse(&dir, err.to_string())),
@@ -263,14 +265,14 @@ impl Registry {
         files: &mut usize,
     ) -> Result<(), HarnessError> {
         let listing = list_dir(root, folder)
-            .map_err(|err| refuse(&root.path().join(folder), err.to_string()))?;
+            .map_err(|err| refuse(&paths::folder(root).join(folder), err.to_string()))?;
         for entry in listing.entries {
             let path = if folder.is_empty() {
                 entry.name.clone()
             } else {
                 format!("{folder}/{}", entry.name)
             };
-            let full = root.path().join(&path);
+            let full = paths::folder(root).join(&path);
             if entry.kind == EntryKind::Dir {
                 if segments.len() + 1 > MAX_DEPTH {
                     return Err(refuse(
@@ -516,6 +518,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -731,7 +734,14 @@ mod tests {
             registry.expand("hello").is_none() && registry.expand("").is_none(),
             "text without a slash is no command at all"
         );
-        for path in ["/usr is full", "/app/data/in.csv holds the rows"] {
+        // A folder at the top of the drive this runs on, whatever the system calls its own.
+        let here = std::env::current_dir().unwrap();
+        let top = here.components().find_map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        });
+        let there = format!("/{} is full", top.unwrap());
+        for path in [there.as_str(), "/app/data/in.csv holds the rows"] {
             assert!(registry.expand(path).is_none(), "{path}");
         }
         let unknown = problem(&registry, "/nope everything");
@@ -768,7 +778,7 @@ mod tests {
 
         let (home, project) = setup("link", &[("keep.md", "x")]);
         let outside = temp("link-target");
-        std::os::unix::fs::symlink(
+        crate::own::link(
             outside.join("secret.md"),
             home.join(".glut/commands/escape.md"),
         )

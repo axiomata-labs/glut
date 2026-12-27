@@ -268,12 +268,21 @@ fn pose(
                 Vec::new(),
             );
         }
+        "stopped" | "spent" => {
+            talk(&mut live, "working");
+            let spent = page == "spent";
+            // The sample's model has no price: its budget counts tokens.
+            let most = if spent { 100_000 } else { 1_000_000 };
+            live.kept.budget = Some(glut_app::budget::Budget::Tokens(most));
+            live.kept.used_tokens = Some(100_000);
+            live.pose_stopped(spent);
+        }
         "suggested" => {
             talk(&mut live, "conversation");
             let reply = "Yes, use the pause the server suggests, and cap it at 30 seconds.";
             live.offer.stands_for_tests(reply);
         }
-        "pictures" => pictures(&mut live, view),
+        "pictures" | "picture" => pictures(&mut live, view),
         page if page.starts_with("subagents") => {
             *live = subagents::live(project, page, &view.runtime);
             view.quitting = page == "subagents-quit";
@@ -380,6 +389,11 @@ fn pose(
         "vim" | "vim-visual" | "vim-insert" => view.pose_vim(page, window, cx),
         "written-out" => view.pose_out(),
         "blocks" => view.read_blocks(cx),
+        "picture" => {
+            if let Some(picture) = view.pictures.first() {
+                view.show_waiting(picture.id, cx);
+            }
+        }
         "settings-keys" => {
             view.page = PageKind::Settings;
             view.settings.update(cx, |settings, cx| {

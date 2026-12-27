@@ -8,7 +8,7 @@ use std::time::Duration;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker};
 use glut::{Access, Event, Gate, Mode, RuleSet};
 use glut_app::session::Report;
-use gpui_kit::{Focusable as _, Modifiers, TestAppContext, px, size};
+use gpui_kit::{Focusable as _, KeyUpEvent, Keystroke, Modifiers, TestAppContext, px, size};
 use tokio::sync::oneshot::Receiver;
 
 use super::PageKind;
@@ -26,7 +26,11 @@ const TOGGLE: &str = if cfg!(target_os = "macos") {
 };
 
 /// A window with room for both, whose session works in a folder of its own with `todos` in its `TODO.md`.
-fn opened<'a>(name: &str, todos: Option<&str>, cx: &'a mut TestAppContext) -> (Opened<'a>, Work) {
+pub(super) fn opened<'a>(
+    name: &str,
+    todos: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (Opened<'a>, Work) {
     let folder = scratch(&format!("overview-{name}"));
     let project = folder.join("project");
     std::fs::create_dir_all(&project).expect("a project");
@@ -47,12 +51,18 @@ fn opened<'a>(name: &str, todos: Option<&str>, cx: &'a mut TestAppContext) -> (O
 }
 
 /// The folder of a test, gone with it.
-struct Work {
+pub(super) struct Work {
     folder: PathBuf,
-    project: PathBuf,
+    pub(super) project: PathBuf,
 }
 
 impl Work {
+    pub(super) fn writes(&self, name: &str, text: &str) {
+        let at = self.project.join(name);
+        std::fs::create_dir_all(at.parent().expect("a folder")).expect("made");
+        written(&at, text);
+    }
+
     fn todos(&self) -> String {
         std::fs::read_to_string(self.project.join("TODO.md")).expect("a TODO.md")
     }
@@ -71,8 +81,14 @@ impl Opened<'_> {
         })
     }
 
-    fn strikes_keys(&mut self, keys: &str) {
-        self.visual.simulate_keystrokes(keys);
+    /// One after the other, each let go again.
+    pub(super) fn strikes_keys(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            self.visual.simulate_keystrokes(key);
+            self.visual.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).expect("a key"),
+            });
+        }
         self.visual.run_until_parked();
     }
 
@@ -602,12 +618,12 @@ fn a_todo_begun_for_one_project_waits_there(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn what_failed_is_told_until_it_is_closed_or_left(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt as _;
     let (mut opened, work) = opened("fault", Some("- [ ] one\n"), cx);
     opened.sends("/todo");
     let file = work.project.join("TODO.md");
-    let read_only = std::fs::Permissions::from_mode(0o444);
-    std::fs::set_permissions(&file, read_only).expect("read-only");
+    let mut rights = file.metadata().expect("the list").permissions();
+    rights.set_readonly(true);
+    std::fs::set_permissions(&file, rights).expect("read-only");
     opened.clicks("todo");
     assert_eq!(work.todos(), "- [ ] one\n", "the owner's own word");
     assert!(opened.fault().is_some());

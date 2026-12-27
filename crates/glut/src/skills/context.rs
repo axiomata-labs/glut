@@ -12,6 +12,8 @@ use std::path::{Component, Path};
 
 use axiomata_files::{FilesError, Root, read_text};
 
+use crate::paths::{Real as _, folder};
+
 /// The largest context file inlined, in bytes: every byte is paid for on every turn of the run.
 pub const MAX_CONTEXT_FILE_BYTES: u64 = 256 * 1024;
 
@@ -110,13 +112,13 @@ fn names_private(path: &Path) -> bool {
 /// the guarded read keeps a link inside the root, not out of the store. A folder that does not exist leads
 /// nowhere.
 fn leads_into_private(root: &Root, path: &Path) -> bool {
-    let Some(parent) = root.path().join(path).parent().map(Path::to_path_buf) else {
+    let Some(parent) = folder(root).join(path).parent().map(Path::to_path_buf) else {
         return false;
     };
     parent
-        .canonicalize()
+        .real()
         .ok()
-        .and_then(|real| real.strip_prefix(root.path()).ok().map(names_private))
+        .and_then(|real| real.strip_prefix(folder(root)).ok().map(names_private))
         .unwrap_or(false)
 }
 
@@ -138,9 +140,10 @@ mod tests {
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
+            crate::own::goes_with_the_test(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             // Canonical, as `Root` keeps it: the temp folder is a link on macOS.
-            Folder(dir.canonicalize().unwrap())
+            Folder(dir.real().unwrap())
         }
 
         fn write(&self, rel: &str, text: &str) {
@@ -196,7 +199,7 @@ mod tests {
     fn a_path_out_of_the_folder_or_into_a_store_is_refused() {
         let folder = Folder::new("refused");
         folder.write(".git/config", "url = https://token@host/x");
-        std::os::unix::fs::symlink(folder.0.join(".git"), folder.0.join("vcs")).unwrap();
+        crate::own::link(folder.0.join(".git"), folder.0.join("vcs")).unwrap();
         let root = folder.root(LinkPolicy::Contained);
         for rel in ["../x.md", "/etc/hosts", "a/../../x.md", ""] {
             let err = context_blocks(&root, &files(&[rel])).unwrap_err();
@@ -213,18 +216,26 @@ mod tests {
         let folder = Folder::new("guarded");
         let outside = Folder::new("guarded-outside");
         outside.write("secret.md", "secret");
-        std::os::unix::fs::symlink(outside.0.join("secret.md"), folder.0.join("link.md")).unwrap();
+        crate::own::link(outside.0.join("secret.md"), folder.0.join("link.md")).unwrap();
         folder.write("big.md", &"x".repeat(MAX_CONTEXT_FILE_BYTES as usize + 1));
         folder.write("exact.md", &"x".repeat(MAX_CONTEXT_FILE_BYTES as usize));
-        let made = std::process::Command::new("mkfifo")
-            .arg(folder.0.join("fifo"))
-            .status()
-            .unwrap();
-        assert!(made.success(), "mkfifo");
+        #[cfg(unix)]
+        {
+            let made = std::process::Command::new("mkfifo")
+                .arg(folder.0.join("fifo"))
+                .status()
+                .unwrap();
+            assert!(made.success(), "mkfifo");
+        }
         let root = folder.root(LinkPolicy::Contained);
         // A FIFO is refused at once rather than waited on.
-        for rel in ["link.md", "big.md", "fifo"] {
-            let err = context_blocks(&root, &files(&[rel])).unwrap_err();
+        let refused: &[&str] = if cfg!(unix) {
+            &["link.md", "big.md", "fifo"]
+        } else {
+            &["link.md", "big.md"]
+        };
+        for rel in refused {
+            let err = context_blocks(&root, &files(&[*rel])).unwrap_err();
             assert!(
                 matches!(err, ContextError::Unreadable { .. }),
                 "{rel}: {err}"
@@ -240,8 +251,7 @@ mod tests {
     fn a_link_inside_the_folder_is_followed_where_the_policy_allows_it() {
         let folder = Folder::new("inside-link");
         folder.write("notes/real.md", "real");
-        std::os::unix::fs::symlink(folder.0.join("notes/real.md"), folder.0.join("alias.md"))
-            .unwrap();
+        crate::own::link(folder.0.join("notes/real.md"), folder.0.join("alias.md")).unwrap();
         let blocks =
             context_blocks(&folder.root(LinkPolicy::Contained), &files(&["alias.md"])).unwrap();
         assert!(blocks.contains("\nreal\n"), "{blocks}");

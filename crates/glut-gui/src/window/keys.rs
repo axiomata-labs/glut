@@ -137,6 +137,10 @@ impl GlutWindow {
         if self.quitting || self.asking.is_some() {
             return self.key_of_dialog(key, anew, window, cx);
         }
+        // The light box hears its keys itself.
+        if self.gallery.is_open() {
+            return false;
+        }
         if let Some(taken) = self.key_of_supply(key, anew, window, cx) {
             return taken;
         }
@@ -145,11 +149,13 @@ impl GlutWindow {
             || self.key_of_arena(key, anew, window, cx)
             || self.key_of_reader(key, anew, window, cx)
             || self.key_of_sessions(key, window, cx)
+            || self.key_of_seek(key, window, cx)
             || self.key_of_overview(key, window, cx)
             // Out of what is being written first: then the search and the side question go.
             || escape && self.key_of_vim(key, window, cx)
             || self.key_of_find(key, window, cx)
             || self.key_of_aside(key, window, cx)
+            || self.key_of_file(key, window, cx)
         {
             return true;
         }
@@ -183,12 +189,16 @@ impl GlutWindow {
                 }
                 let waits =
                     |live: &Live| !live.busy() && !live.waiting.is_empty() && live.asks.is_empty();
-                if !matches!(&self.stage, Stage::Talking(live) if waits(live)) {
+                let Stage::Talking(live) = &self.stage else {
                     return false;
-                }
+                };
+                let (waits, stopped) = (waits(live), live.stopped().is_some());
                 // The second of a double press sent something else already.
-                if anew {
-                    self.let_go(cx);
+                match (waits, stopped) {
+                    (false, false) => return false,
+                    (true, _) if anew => self.let_go(cx),
+                    (false, true) if anew => self.go_on_stopped(cx),
+                    _ => {}
                 }
                 return true;
             }

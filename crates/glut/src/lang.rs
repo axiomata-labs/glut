@@ -229,7 +229,7 @@ fn system() -> Option<Lang> {
 /// The language of the locale's variables, as the C library reads them: the first of `LC_ALL`, `LC_MESSAGES` and
 /// `LANG` that is set decides (`de_DE.UTF-8`; `C` or `POSIX` names none), and `LANGUAGE`'s list (`de:en`) is asked
 /// before it only where that locale is not `C`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn system() -> Option<Lang> {
     let tidy = |value: &str| value.replace(':', ",").replace('_', "-");
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
@@ -247,6 +247,12 @@ fn system() -> Option<Lang> {
         .ok()
         .and_then(|list| preferred(&tidy(&list)))
         .or_else(|| preferred(&tidy(&locale)))
+}
+
+/// The system's language on Windows: the first one Glut speaks of those the owner reads it in.
+#[cfg(windows)]
+fn system() -> Option<Lang> {
+    preferred(&crate::desktop::languages().join(","))
 }
 
 /// The first language Glut speaks in `defaults`' list (`(\n    "de-DE",\n    "en-US"\n)`) or a locale's

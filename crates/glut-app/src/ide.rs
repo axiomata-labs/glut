@@ -15,6 +15,7 @@ use std::time::Duration;
 use glut::editor::{Context, Diagnostic, OpenFile, Selection};
 use glut::mcp::Client;
 use glut::mcp::config::ServerConfig;
+use glut::paths::Real as _;
 use serde_json::{Value, json};
 
 pub use link::{Link, Look, Word, told_apart};
@@ -51,12 +52,12 @@ pub fn dir(home: &Path) -> PathBuf {
 /// Every editor whose file is there, readable as the protocol says: the folder this user's alone, each file theirs
 /// and `0600`, of version 1, its process alive.
 pub fn found(home: &Path) -> Vec<Found> {
-    use std::os::unix::fs::MetadataExt;
     let dir = dir(home);
-    let uid = rustix::process::getuid().as_raw();
-    let private = std::fs::symlink_metadata(&dir)
-        .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0);
-    if !private {
+    let private = |path: &Path, meta: std::io::Result<std::fs::Metadata>| {
+        glut::own::is_ours(path)
+            && meta.is_ok_and(|meta| !meta.is_symlink() && !glut::own::is_open_to_others(&meta))
+    };
+    if !dir.is_dir() || !private(&dir, std::fs::symlink_metadata(&dir)) {
         return Vec::new();
     }
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -66,9 +67,8 @@ pub fn found(home: &Path) -> Vec<Found> {
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter(|entry| {
-            entry
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.uid() == uid && meta.mode() & 0o077 == 0)
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && private(&entry.path(), entry.metadata())
         })
         .filter_map(|entry| {
             let file = glut::providers::open_no_follow(&entry.path()).ok()?;
@@ -77,8 +77,7 @@ pub fn found(home: &Path) -> Vec<Found> {
             (value.get("version")?.as_u64()? == VERSION).then_some(())?;
             let pid = i32::try_from(value.get("pid")?.as_u64()?).ok()?;
             // Alive and this user's: a process of another user answers EPERM, and is no editor of theirs.
-            let alive = rustix::process::Pid::from_raw(pid)
-                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+            let alive = u32::try_from(pid).is_ok_and(glut::processes::is_ours);
             alive.then_some(())?;
             let token = value.get("authToken")?.as_str()?.to_owned();
             // A token that could carry a second header line is no token.
@@ -120,7 +119,11 @@ pub fn fitting(home: &Path, cwd: &Path) -> Vec<Found> {
         return vec![found.clone()];
     }
     all.into_iter()
-        .filter(|found| found.folders.iter().any(|folder| cwd.starts_with(folder)))
+        .filter(|found| {
+            // The editor writes a drive its own way (`c:`), and Windows takes both for one.
+            let mut folders = found.folders.iter();
+            folders.any(|folder| glut::paths::is_within(cwd, folder))
+        })
         .collect()
 }
 
@@ -180,7 +183,7 @@ fn holders_of(port: u16) -> Option<Vec<i32>> {
 }
 
 /// The processes that listen on `port` on loopback, by `lsof`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn holders_of(port: u16) -> Option<Vec<i32>> {
     // Its own place on macOS, not whatever a PATH names first.
     let program = if Path::new("/usr/sbin/lsof").exists() {
@@ -204,6 +207,16 @@ fn holders_of(port: u16) -> Option<Vec<i32>> {
         .lines()
         .filter_map(|line| line.strip_prefix('p')?.parse::<i32>().ok());
     Some(pids.collect())
+}
+
+/// The processes that listen on `port` on loopback, by the system's own table.
+#[cfg(windows)]
+fn holders_of(port: u16) -> Option<Vec<i32>> {
+    let holders = glut::processes::listening_on(port)?;
+    holders
+        .into_iter()
+        .map(|id| i32::try_from(id).ok())
+        .collect()
 }
 
 /// The connection to one editor.
@@ -373,7 +386,7 @@ fn answered_for(answer: &Value, asked: &Path) -> bool {
     let Some(named) = answer.get("path").and_then(Value::as_str) else {
         return false;
     };
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let real = |path: &Path| path.real().unwrap_or_else(|_| path.to_owned());
     real(Path::new(named)) == real(asked)
 }
 
@@ -639,21 +652,27 @@ pub(crate) mod tests {
 
     #[test]
     fn only_a_private_file_of_a_live_editor_counts() {
-        use std::os::unix::fs::PermissionsExt;
         let home = std::env::temp_dir().join(format!("glut-ide-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let dir = dir(&home);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        glut::own::make_dir_closed(&dir).unwrap();
+        let project = if cfg!(windows) { "C:/w" } else { "/w" };
         let write = |name: &str, pid: u32, mode: u32, token: &str| {
             let path = dir.join(name);
             std::fs::write(
                 &path,
                 json!({"version": 1, "port": 4000, "pid": pid, "ideName": "Neovim",
-                "workspaceFolders": ["/w"], "authToken": token})
+                "workspaceFolders": [project], "authToken": token})
                 .to_string(),
             )
             .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            #[cfg(windows)]
+            let _ = mode;
         };
         write(
             "live.json",
@@ -661,6 +680,8 @@ pub(crate) mod tests {
             0o600,
             "0123456789abcdef0123",
         );
+        // On Windows the folder says who may read it.
+        #[cfg(unix)]
         write(
             "open.json",
             std::process::id(),
@@ -671,7 +692,7 @@ pub(crate) mod tests {
         write("odd.json", std::process::id(), 0o600, "0123\r\nX-Evil: 1");
         let found = found_in(&home);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(fitting_in(&home, Path::new("/w/src")).len(), 1);
+        assert_eq!(fitting_in(&home, &Path::new(project).join("src")).len(), 1);
         assert!(fitting_in(&home, Path::new("/elsewhere")).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }

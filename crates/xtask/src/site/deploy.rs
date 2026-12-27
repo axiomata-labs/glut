@@ -96,13 +96,16 @@ pub fn deploy(repo: &Path, out: &Path, key: Option<PathBuf>) -> Result<(), Strin
 
 /// The repository whose releases the binaries come from.
 const RELEASES: &str = "axiomata-labs/glut";
-/// What a release must hold before Glut may name it: every binary `install.sh` fetches, the script and the sums.
-const RELEASE_ASSETS: [&str; 6] = [
+/// What a release must hold before Glut may name it: every binary the install scripts fetch, the scripts and the sums.
+const RELEASE_ASSETS: [&str; 9] = [
     "glut-aarch64-apple-darwin.tar.gz",
     "glut-x86_64-apple-darwin.tar.gz",
     "glut-aarch64-unknown-linux-musl.tar.gz",
     "glut-x86_64-unknown-linux-musl.tar.gz",
+    "glut-aarch64-pc-windows-msvc.zip",
+    "glut-x86_64-pc-windows-msvc.zip",
     "install.sh",
+    "install.ps1",
     "SHA256SUMS",
 ];
 
@@ -198,7 +201,7 @@ mod tests {
     #[test]
     fn only_a_release_holding_every_binary_is_named() {
         assert_eq!(released("v0.1.1", &RELEASE_ASSETS).unwrap(), "0.1.1");
-        let err = released("v0.1.1", &RELEASE_ASSETS[..4]).unwrap_err();
+        let err = released("v0.1.1", &RELEASE_ASSETS[..6]).unwrap_err();
         assert!(
             err.contains("install.sh") && err.contains("SHA256SUMS"),
             "{err}"

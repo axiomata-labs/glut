@@ -3,6 +3,7 @@
 //! window is by then, and what was written into the field meanwhile stays.
 
 use std::fmt::Display;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use glut_app::prefs::{self, Prefs};
@@ -17,7 +18,7 @@ use schimmer::parts::{Key, Notice, NoticeTone};
 
 use super::commands::of_one;
 use super::{GlutWindow, PageKind, Stage};
-use crate::editors::{Terminal, Writing, terminals};
+use crate::editors::{Opened, Terminal, Writing, terminals};
 use crate::live::Live;
 use crate::panel;
 use crate::settings::{AskedWriting, Writes};
@@ -41,6 +42,8 @@ pub(super) struct Out {
     let_go: Vec<Writing>,
     /// Those that came back as they went out, and until when they are looked after.
     lingers: Vec<(One, Instant)>,
+    /// The files that are open in the owner's editor, until each ended.
+    opened: Vec<Opened>,
     /// Somebody looks after them.
     looked_after: bool,
 }
@@ -71,6 +74,11 @@ impl One {
 }
 
 impl Out {
+    #[cfg(test)]
+    pub(super) fn holds_a_file(&self) -> bool {
+        !self.opened.is_empty()
+    }
+
     #[cfg(test)]
     pub(super) fn says_with(&mut self, unbegun: Option<&'static str>) -> String {
         let one = self.now.as_mut().expect("a message that is out");
@@ -160,6 +168,31 @@ impl GlutWindow {
         }
     }
 
+    /// Opens `file` at `line` in the owner's editor, to go on with there; the list of editors where they chose none.
+    pub(super) fn open_in_editor(&mut self, file: &Path, line: u32, cx: &mut Context<Self>) {
+        let Stage::Talking(live) = &self.stage else {
+            return;
+        };
+        let folder = live.parts.config.cwd.clone();
+        let prefs = Prefs::load(&self.home);
+        let Some(template) = prefs.editor() else {
+            // It stands in the conversation.
+            self.overview_gives_way(cx);
+            self.offer_own_editors();
+            return cx.notify();
+        };
+        let all = terminals();
+        let terminal = chosen(&all, prefs.terminal.as_deref());
+        let at = (file, usize::try_from(line).unwrap_or(1));
+        match Opened::start(&self.home, at, &template, terminal, &folder) {
+            Ok(opened) => {
+                self.out.opened.push(opened);
+                self.look_after_editors(cx);
+            }
+            Err(reason) => panel::grave(glut_app::text::clean(&reason), cx),
+        }
+    }
+
     fn look_after_editors(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.out.looked_after, true) {
             return;
@@ -171,8 +204,10 @@ impl GlutWindow {
                 let more = this.update(cx, |view, cx| {
                     view.look_at_editors(cx);
                     view.look_at_lingering(cx);
+                    view.out.opened.retain_mut(|one| !one.is_over());
                     let looks = view.out.looks();
-                    view.out.looked_after = looks || !view.out.lingers.is_empty();
+                    let waits = !view.out.lingers.is_empty() || !view.out.opened.is_empty();
+                    view.out.looked_after = looks || waits;
                     (view.out.looked_after, if looks { LOOK } else { SELDOM })
                 });
                 let Ok((true, next)) = more else { break };

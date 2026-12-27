@@ -1,4 +1,4 @@
-//! The shell tools (HS2, S1–S6): `bash` runs a command in the owner's shell, in the
+//! The shell tools (HS2, S1–S6): `bash` runs a command in the owner's shell — on Windows in PowerShell —, in the
 //! foreground or as a background job; `bash_output` and `kill_shell` look after the jobs.
 //!
 //! One [`Session`] per run holds what the commands share: the shell, the profile snapshot (S2), the folder the last
@@ -10,17 +10,18 @@
 //! that reach, and a command can read what the owner's user can read, the harness's own environment included (`ps`):
 //! the shell is no fence until the sandbox of HS3.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::hash::BuildHasher;
+#[cfg(unix)]
 use std::io::Write as _;
-use std::os::unix::ffi::{OsStrExt, OsStringExt as _};
+#[cfg(unix)]
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -28,11 +29,15 @@ use tokio::process::{Child, Command};
 use tokio::sync::OnceCell;
 
 use super::{CallContext, EndedJob, OnJobEnd, StopFlag, Tool, ToolFuture};
+use crate::ambient;
 use crate::background::Apart;
 use crate::error::HarnessError;
+use crate::group::{self, Group, Guard};
 use crate::model::ToolSpec;
+use crate::paths::Real as _;
 use crate::permissions::{Access, Gate};
 use crate::programs;
+use crate::sandbox::dotnet::{self, DotnetHome};
 use crate::sandbox::proxy::Proxy;
 
 /// Set in every command Glut runs: the commands that keep a key or a sign-in (`glut providers key|add|login|…`,
@@ -43,16 +48,37 @@ pub const SANDBOXED_ENV: &str = "GLUT_SANDBOXED";
 /// What a command given the Keychain runs with (T74b): git finds no bare repository by itself — one a model made in the
 /// project (`x.git`, its config and hooks its own) would run them with the Keychain open; the project's own `.git` is
 /// the sandbox's to keep.
-const KEYCHAIN_GIT: [(&str, &str); 3] = [
-    ("GIT_CONFIG_COUNT", "1"),
-    ("GIT_CONFIG_KEY_0", "safe.bareRepository"),
-    ("GIT_CONFIG_VALUE_0", "explicit"),
-];
+const KEYCHAIN_GIT: (&str, &str) = ("safe.bareRepository", "explicit");
+
+/// What git is told in the sandbox on a drive that is not Windows' own. Windows says no folder's real name in there,
+/// and a git that makes symbolic links asks for it before it works: `git diff` fails. It knows those that are there all
+/// the same; one it would make becomes a file that says where it leads.
+const NO_NEW_LINKS: (&str, &str) = ("core.symlinks", "false");
+
+/// `settings` of git's as the environment tells them, which goes before every file of its own.
+fn told_to_git(settings: &[(&str, &str)]) -> Vec<(String, String)> {
+    let each = settings.iter().enumerate().flat_map(|(at, (key, value))| {
+        [
+            (format!("GIT_CONFIG_KEY_{at}"), (*key).to_owned()),
+            (format!("GIT_CONFIG_VALUE_{at}"), (*value).to_owned()),
+        ]
+    });
+    let count =
+        (!settings.is_empty()).then(|| ("GIT_CONFIG_COUNT".to_owned(), settings.len().to_string()));
+    count.into_iter().chain(each).collect()
+}
+
+/// Whether `folder` lies on the drive Windows itself is on.
+fn is_on_the_systems_drive(folder: &Path) -> bool {
+    let own = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    crate::paths::drive(&folder.to_string_lossy()).0 == own.to_ascii_uppercase()
+}
 /// A command's time limit when the model names none.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest time limit the model may ask for.
 const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long writing the profile snapshot may take; a profile that hangs (a prompt waiting for input) is given up.
+#[cfg(unix)]
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The bytes of a foreground command's output that are kept. The tool result is cut further for the model; this only
 /// keeps a command that prints without end from filling the memory.
@@ -74,6 +100,8 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
 /// The shell when `$SHELL` names none that can be used.
 const FALLBACK_SHELL: &str = "/bin/sh";
+/// The longest command PowerShell is handed, in the 16-bit units Windows counts: it takes no longer variable.
+const MAX_FOR_POWERSHELL: usize = 32_000;
 
 /// Which shell runs the commands, and how the session should start.
 #[derive(Debug, Clone)]
@@ -118,8 +146,11 @@ pub struct DirectProgram {
 
 impl ShellOptions {
     /// The owner's shell from `$SHELL` (an absolute path to a file), else `/bin/sh`, with the profile snapshot. A shell
-    /// other than zsh or bash runs as `/bin/sh` (see [`shell_tools`]).
+    /// other than zsh or bash runs as `/bin/sh` (see [`shell_tools`]). On Windows PowerShell, without its profile.
     pub fn from_environment() -> Self {
+        #[cfg(windows)]
+        let shell = crate::powershell::program().to_path_buf();
+        #[cfg(not(windows))]
         let shell = std::env::var_os("SHELL")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_file())
@@ -158,10 +189,24 @@ enum Family {
     Bash,
     /// `/bin/sh`: no snapshot, plain POSIX.
     Posix,
+    /// The one shell of Windows: no snapshot, since its profile is the owner's own to wait for.
+    PowerShell,
+}
+
+/// What a command is run for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// The model's own: its two channels as one, the folder it ends in noted.
+    Command,
+    /// A hook of the owner's (HS7, D5).
+    Hook,
 }
 
 impl Family {
     fn of(shell: &Path) -> Self {
+        if cfg!(windows) {
+            return Family::PowerShell;
+        }
         match shell.file_name().and_then(|name| name.to_str()) {
             Some("zsh") => Family::Zsh,
             Some("bash") => Family::Bash,
@@ -186,7 +231,7 @@ impl Family {
                 "{ declare -f; alias -p; } > \"$AXH_SNAPSHOT\" 2>/dev/null; ",
                 "printf %s \"$PATH\" > \"$AXH_SNAPSHOT.path\""
             )),
-            Family::Posix => None,
+            Family::Posix | Family::PowerShell => None,
         }
     }
 
@@ -195,13 +240,74 @@ impl Family {
     fn builtin(self) -> &'static str {
         match self {
             Family::Zsh | Family::Bash => "builtin ",
-            Family::Posix => "",
+            Family::Posix | Family::PowerShell => "",
+        }
+    }
+
+    /// The program that runs a command for `purpose`: `shell`, but for a hook on Windows. PowerShell reads all a hook
+    /// is given on its input before it starts anything, so a script would find it empty; there `cmd` hands it on.
+    fn program(self, shell: &Path, purpose: Purpose) -> PathBuf {
+        match (self, purpose) {
+            (Family::PowerShell, Purpose::Hook) => cmd(),
+            _ => shell.to_path_buf(),
+        }
+    }
+
+    /// Hands `command`, to be run for `purpose`, to `process`, its [`Family::program`].
+    fn hand(self, process: &mut Command, command: &str, purpose: Purpose) {
+        match (self, purpose) {
+            (Family::PowerShell, Purpose::Command) => {
+                process.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+                process.arg(IN_POWERSHELL);
+            }
+            (Family::PowerShell, Purpose::Hook) => {
+                process.args(["/d", "/s", "/c"]);
+                // `/s`: all between the first quote and the last, as it stands.
+                #[cfg(windows)]
+                process.raw_arg(format!("\"{command}\""));
+                #[cfg(not(windows))]
+                process.arg(command);
+            }
+            (_, Purpose::Command) => {
+                process.args(["-c", &command_script(self)]);
+            }
+            (_, Purpose::Hook) => {
+                process.args(["-c", &hook_script(self)]);
+            }
         }
     }
 }
 
+/// Windows' own command program.
+fn cmd() -> PathBuf {
+    crate::ambient::system_program("cmd.exe")
+}
+
+/// What PowerShell runs a command in, taken from the environment, so no quoting can break it: the output in UTF-8 and
+/// neither cut to a terminal's width nor coloured, no progress bars, and the files it writes in UTF-8, where the one
+/// that comes with Windows writes UTF-16 or the language's old code page. That one is told the run's proxy too, which
+/// it looks for in Windows' settings alone. A command that does not read as PowerShell is said so and not run at all;
+/// else how it went is kept as its last line, since nothing after it could tell any more. In PowerShell 5.1 a program's
+/// words on its error channel count as a failure where the command took them for its output (`2>&1`): there the
+/// program's own exit code decides.
+const IN_POWERSHELL: &str = r#"[Console]::OutputEncoding=$OutputEncoding=[Text.UTF8Encoding]::new($false)
+$ProgressPreference='SilentlyContinue'
+if($PSStyle){$PSStyle.OutputRendering='PlainText'}
+if($PSVersionTable.PSVersion.Major -lt 6){foreach($c in 'Out-File','Set-Content','Add-Content','Get-Content'){$PSDefaultParameterValues[$c+':Encoding']='utf8'}
+if($env:HTTPS_PROXY -like 'http://127.0.0.1:*'){[Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new($env:HTTPS_PROXY)}}
+try{$size=$Host.UI.RawUI.BufferSize;$size.Width=[Math]::Max($size.Width,240);$Host.UI.RawUI.BufferSize=$size}catch{}
+try{[void][scriptblock]::Create($env:AXH_COMMAND)}catch{[Console]::Error.WriteLine($_.Exception.InnerException.Message);exit 1}
+$Error.Clear();$global:LASTEXITCODE=0;$global:GlutWent=$true
+. ([scriptblock]::Create($env:AXH_COMMAND+"`n`$global:GlutWent=`$?")) | Out-Default
+if($env:AXH_CWD_FILE){[IO.File]::WriteAllText($env:AXH_CWD_FILE,$ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath)}
+if($GlutWent){exit 0}
+if($LASTEXITCODE){exit $LASTEXITCODE}
+if($Error.Count -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*'){exit 0}
+exit 1"#;
+
 /// `word` as a shell takes it whole.
-fn single_quoted(word: &OsStr) -> Vec<u8> {
+#[cfg(unix)]
+fn single_quoted(word: &std::ffi::OsStr) -> Vec<u8> {
     let mut quoted = vec![b'\''];
     for byte in word.as_bytes() {
         match byte {
@@ -229,7 +335,7 @@ fn command_script(family: Family) -> String {
         Family::Bash => {
             "builtin shopt -u dotglob 2>/dev/null; builtin unset GLOBIGNORE 2>/dev/null\n"
         }
-        Family::Posix => "unset GLOBIGNORE 2>/dev/null\n",
+        Family::Posix | Family::PowerShell => "unset GLOBIGNORE 2>/dev/null\n",
     };
     let b = family.builtin();
     format!(
@@ -294,6 +400,8 @@ pub(crate) struct Session {
     policy: Option<crate::sandbox::Policy>,
     /// The proxy and the profile naming its port, made with the first sandboxed command.
     sandbox: OnceCell<Arc<Sandbox>>,
+    /// The folder .NET keeps its own files in, made with the first sandboxed command; `None` where it could not be.
+    dotnet: OnceLock<Option<DotnetHome>>,
     /// The same for each subagent beside the turn (#135): its connections go through a proxy that speaks for it.
     sandboxes_apart: tokio::sync::Mutex<Vec<(Arc<Apart>, Arc<Sandbox>)>>,
     jobs: Mutex<Vec<Job>>,
@@ -319,6 +427,13 @@ struct Ready {
     held: Option<crate::sandbox::held::Held>,
     /// The sandbox it runs in: its proxy serves as long as this is held.
     sandbox: Option<Arc<Sandbox>>,
+}
+
+/// Tells a command's `watch` that it runs as `group`.
+fn tell(watch: Option<&crate::sandbox::scan::Watch>, group: &Group) {
+    if let Some(watch) = watch {
+        watch.over_command(group);
+    }
 }
 
 /// Settles a command's watch ([`crate::sandbox::scan::Watch`]) off the async threads — it walks the folders — and
@@ -378,34 +493,24 @@ pub(crate) struct HookOutput {
 
 impl Session {
     pub(crate) fn new(cwd: &Path, options: ShellOptions) -> Result<Self, HarnessError> {
-        let root = cwd.canonicalize().map_err(|err| HarnessError::Workspace {
+        let root = cwd.real().map_err(|err| HarnessError::Workspace {
             path: cwd.display().to_string(),
             reason: err.to_string(),
         })?;
-        let search: Vec<PathBuf> = options
-            .ambient
-            .iter()
-            .find(|(key, _)| key == "PATH")
-            .map(|(_, value)| std::env::split_paths(value).collect())
-            .unwrap_or_default();
-        let env = axiomata_files::toolenv::tool_env_from(options.ambient.iter().cloned(), &search);
+        let env = ambient::for_tools(options.ambient.clone());
         let scratch = scratch_dir().map_err(|err| HarnessError::Workspace {
             path: std::env::temp_dir().display().to_string(),
             reason: format!("no scratch folder for the shell: {err}"),
         })?;
-        // The wrapper is POSIX shell: a fish, nu or csh would not run it, so anything but zsh and bash is `/bin/sh`.
+        // The wrapper is POSIX shell: a fish, nu or csh would not run it, so anything but zsh and bash is `/bin/sh` —
+        // and on Windows everything PowerShell.
         let family = Family::of(&options.shell);
         let shell = if family == Family::Posix {
             PathBuf::from(FALLBACK_SHELL)
         } else {
             options.shell
         };
-        let home = options
-            .ambient
-            .iter()
-            .find(|(key, _)| key == "HOME")
-            .map(|(_, value)| PathBuf::from(value))
-            .filter(|home| home.is_absolute());
+        let home = ambient::home_in(&options.ambient);
         let policy = match (&options.sandbox, home) {
             (Some(settings), Some(home)) if settings.enabled && crate::sandbox::available() => {
                 let mut policy = crate::sandbox::Policy::new(
@@ -415,6 +520,15 @@ impl Session {
                     &settings.deny_read,
                 );
                 policy.local_binding = settings.allow_local_binding;
+                let has = |program: &str| programs::find(program, &root).is_some();
+                crate::sandbox::places::make_caches(&home, &env, has);
+                #[cfg(windows)]
+                if let Some((_, roaming)) =
+                    env.iter().find(|(name, _)| ambient::is(name, "APPDATA"))
+                    && has("dotnet")
+                {
+                    dotnet::make_settings(Path::new(roaming), &home);
+                }
                 // Before its first command, which says it again: the owner's profile may run sooner.
                 programs::commands_write(policy.writable.iter().chain([&root]));
                 Some(policy)
@@ -423,7 +537,10 @@ impl Session {
             (Some(settings), None) if settings.enabled && crate::sandbox::available() => {
                 return Err(HarnessError::Workspace {
                     path: root.display().to_string(),
-                    reason: "the sandbox needs an absolute HOME in the environment".into(),
+                    reason: format!(
+                        "the sandbox needs an absolute {} in the environment",
+                        ambient::HOME
+                    ),
                 });
             }
             _ => None,
@@ -437,6 +554,7 @@ impl Session {
             scratch,
             snapshot: OnceCell::new(),
             sandbox: OnceCell::new(),
+            dotnet: OnceLock::new(),
             sandboxes_apart: tokio::sync::Mutex::default(),
             cwd: Mutex::new(root.clone()),
             root,
@@ -457,45 +575,56 @@ impl Session {
         self.snapshot
             .get_or_init(|| async {
                 let script = self.family.snapshot_script().filter(|_| self.profile)?;
-                let file = self.scratch.join("snapshot.sh");
-                // It runs outside the sandbox: a program its lines name is none a command put into the project.
-                let path = self.env.iter().rev().find(|(key, _)| key == "PATH");
-                let path = path.map(|(_, path)| path.clone()).unwrap_or_default();
-                let (path, held) = programs::held_out(&path, &self.root, &self.scratch).ok()?;
-                let mut command = Command::new(&self.shell);
-                command
-                    .args(["-l", "-c", script])
-                    .env_clear()
-                    .envs(self.env.iter().cloned())
-                    .env("PATH", path)
-                    .env("AXH_SNAPSHOT", &file)
-                    .current_dir(&self.root)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .process_group(0)
-                    .kill_on_drop(true);
-                let mut child = command.spawn().ok()?;
-                // Whatever the profile started (an agent, a helper) goes with the snapshot shell, on every path out.
-                let group = GroupGuard(Group::of(&child));
-                let status = tokio::time::timeout(SNAPSHOT_TIMEOUT, child.wait())
-                    .await
-                    .ok()?
-                    .ok()?;
-                drop(group);
-                if !status.success() {
-                    return None;
-                }
-                // What the project brings is the commands' own again, where it stood.
-                let path = std::fs::read(self.scratch.join("snapshot.sh.path")).ok()?;
-                let path = programs::put_back(&OsString::from_vec(path), &held);
-                let line = [b"\nexport PATH=", &single_quoted(&path)[..], b"\n"].concat();
-                let mut snapshot = std::fs::OpenOptions::new().append(true).open(&file).ok()?;
-                snapshot.write_all(&line).ok()?;
-                Some(file)
+                self.written_snapshot(script).await
             })
             .await
             .clone()
+    }
+
+    #[cfg(unix)]
+    async fn written_snapshot(&self, script: &str) -> Option<PathBuf> {
+        let file = self.scratch.join("snapshot.sh");
+        // It runs outside the sandbox: a program its lines name is none a command put into the project.
+        let path = self.env.iter().rev().find(|(key, _)| key == "PATH");
+        let path = path.map(|(_, path)| path.clone()).unwrap_or_default();
+        let (path, held) = programs::held_out(&path, &self.root, &self.scratch).ok()?;
+        let mut command = Command::new(&self.shell);
+        command
+            .args(["-l", "-c", script])
+            .env_clear()
+            .envs(self.env.iter().cloned())
+            .env("PATH", path)
+            .env("AXH_SNAPSHOT", &file)
+            .current_dir(&self.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        group::lead(command.as_std_mut());
+        let mut child = command.spawn().ok()?;
+        // Whatever the profile started (an agent, a helper) goes with the snapshot shell, on every path out.
+        let group = Guard(Group::of(child.id()));
+        let status = tokio::time::timeout(SNAPSHOT_TIMEOUT, child.wait())
+            .await
+            .ok()?
+            .ok()?;
+        drop(group);
+        if !status.success() {
+            return None;
+        }
+        // What the project brings is the commands' own again, where it stood.
+        let path = std::fs::read(self.scratch.join("snapshot.sh.path")).ok()?;
+        let path = programs::put_back(&OsString::from_vec(path), &held);
+        let line = [b"\nexport PATH=", &single_quoted(&path)[..], b"\n"].concat();
+        let mut snapshot = std::fs::OpenOptions::new().append(true).open(&file).ok()?;
+        snapshot.write_all(&line).ok()?;
+        Some(file)
+    }
+
+    /// PowerShell runs without the owner's profile.
+    #[cfg(windows)]
+    async fn written_snapshot(&self, _script: &str) -> Option<PathBuf> {
+        None
     }
 
     /// The run's proxy and profile, made on first use with the run's gate (one gate per run, so the first caller's
@@ -555,15 +684,23 @@ impl Session {
         }
     }
 
-    /// A command ready to spawn: the shell running `script` for `command` in `cwd`.
+    /// A command ready to spawn: the shell running `command` in `cwd` for `purpose`.
     async fn command(
         &self,
         command: &str,
         cwd: &Path,
         cwd_file: Option<&Path>,
         sandbox: Sandboxing,
-        script: &str,
+        purpose: Purpose,
     ) -> Result<Ready, String> {
+        if self.family == Family::PowerShell && command.encode_utf16().count() > MAX_FOR_POWERSHELL
+        {
+            return Err(format!(
+                "the command is too long for PowerShell (more than {MAX_FOR_POWERSHELL} characters): write what it \
+                 holds into a file first and name the file"
+            ));
+        }
+        let program = self.family.program(&self.shell, purpose);
         let mut proxy_env = Vec::new();
         // T36c: a pane's role without a `Network` rule keeps its commands offline, as a subagent's narrowing does.
         let role_online = match &sandbox {
@@ -643,13 +780,14 @@ impl Session {
                     .write_denied
                     .push(self.scratch.parent().unwrap_or(&self.scratch).to_path_buf());
                 policy.notes.extend(cwd_file.map(Path::to_path_buf));
-                let linux = cfg!(target_os = "linux");
+                // Linux and Windows are told each place, and only what is there can be one.
+                let by_place = cfg!(any(target_os = "linux", windows));
                 // macOS searches too: Seatbelt judges a rename by where it lands, so a folder made elsewhere and moved
                 // in whole brings a `.cargo` or a `.git` no rule saw — the check after the command moves it away.
-                let searched = linux || cfg!(target_os = "macos");
+                let searched = by_place || cfg!(target_os = "macos");
                 let found = if searched {
-                    // Linux binds only what is there: the note too, before the command writes it.
-                    if linux && let Some(file) = cwd_file {
+                    // The note too, before the command writes it.
+                    if by_place && let Some(file) = cwd_file {
                         std::fs::File::create(file)
                             .map_err(|err| format!("no note for the command's folder: {err}"))?;
                     }
@@ -674,8 +812,7 @@ impl Session {
                     .as_ref()
                     .filter(|_| policy.proxy_port.is_some())
                     .map(crate::sandbox::proxy::Bridge::path);
-                let process =
-                    Command::from(policy.command(&self.shell, &self.root, &found, relay)?);
+                let process = Command::from(policy.command(&program, &self.root, &found, relay)?);
                 if searched {
                     // It follows every folder the search went through: off the async threads too.
                     let watched = policy.clone();
@@ -695,13 +832,30 @@ impl Session {
                 }
                 process
             }
-            None => Command::new(&self.shell),
+            None => Command::new(&program),
+        };
+        let mut git = Vec::new();
+        if keychain_open {
+            git.push(KEYCHAIN_GIT);
+        }
+        if cfg!(windows) && sandbox.is_some() && !is_on_the_systems_drive(cwd) {
+            git.push(NO_NEW_LINKS);
+        }
+        self.family.hand(&mut process, command, purpose);
+        let dotnet = if sandbox.is_some() {
+            self.for_dotnet(purpose)
+        } else {
+            Vec::new()
+        };
+        // PowerShell and `cmd` begin where they are started; the others are told in their script.
+        let begins = match self.family {
+            Family::PowerShell => cwd,
+            _ => &self.root,
         };
         process
-            .arg("-c")
-            .arg(script)
             .env_clear()
             .envs(self.env.iter().cloned())
+            .envs(dotnet)
             .envs(self.confinement.environment())
             .envs(proxy_env)
             .env("AXH_COMMAND", command)
@@ -709,21 +863,18 @@ impl Session {
             .env("AXH_CWD", cwd)
             .env("AXH_SNAPSHOT", snapshot.as_deref().unwrap_or(Path::new("")))
             .env("AXH_CWD_FILE", cwd_file.unwrap_or(Path::new("")))
-            .envs(
-                if keychain_open {
-                    KEYCHAIN_GIT.as_slice()
-                } else {
-                    &[]
-                }
-                .iter()
-                .copied(),
-            )
-            .current_dir(&self.root)
+            .envs(told_to_git(&git))
+            .current_dir(begins)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .process_group(0)
             .kill_on_drop(true);
+        if self.family == Family::PowerShell {
+            // Windows as it is installed refuses every script file, `npm`'s own among them; what the owner's
+            // organisation sets goes before this.
+            process.env("PSExecutionPolicyPreference", "RemoteSigned");
+        }
+        group::lead(process.as_std_mut());
         Ok(Ready {
             process,
             watch,
@@ -732,14 +883,24 @@ impl Session {
         })
     }
 
+    /// What a sandboxed command is told of .NET.
+    fn for_dotnet(&self, purpose: Purpose) -> Vec<(OsString, OsString)> {
+        let home = self.home();
+        let own = self.dotnet.get_or_init(|| {
+            // Without one .NET says itself what it could not write.
+            DotnetHome::make(&self.scratch, home.as_deref()?).ok()
+        });
+        let mut told = dotnet::environment(own.as_ref(), home.as_deref(), &self.env);
+        if purpose == Purpose::Hook {
+            // A guard script of the owner's may read there what no command is to have written.
+            told.retain(|(name, _)| !ambient::is(name, dotnet::RUNTIME));
+        }
+        told
+    }
+
     /// The owner's home folder, as the cleaned environment names it, else as Glut's own does.
     fn home(&self) -> Option<PathBuf> {
-        self.env
-            .iter()
-            .find(|(key, _)| key == "HOME")
-            .map(|(_, value)| PathBuf::from(value))
-            .filter(|home| home.is_absolute())
-            .or_else(|| crate::permissions::settings::home_dir().ok())
+        ambient::home_in(&self.env).or_else(|| crate::permissions::settings::home_dir().ok())
     }
 
     /// A mark for one chain's parts (N7): random for each call, so no file a command prints can hold one. It is no
@@ -761,7 +922,7 @@ impl Session {
             return (self.root.clone(), None);
         }
         self.standing(|cwd| {
-            if cwd.is_dir() {
+            if cwd.look().is_some_and(|meta| meta.is_dir()) {
                 return (cwd.clone(), None);
             }
             let gone = std::mem::replace(cwd, self.root.clone());
@@ -793,21 +954,15 @@ impl Session {
             held,
             sandbox: _sandbox,
         } = self
-            .command(
-                command,
-                &cwd,
-                Some(&note),
-                sandbox,
-                &command_script(self.family),
-            )
+            .command(command, &cwd, Some(&note), sandbox, Purpose::Command)
             .await?;
         // What comes here comes before the command: the script sends its own errors after its output.
         process.stderr(Stdio::piped());
-        let mut child = process
-            .spawn()
+        let mut child = spawn_as_one(process)
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
         // Dropped with this future (the run timed out or was stopped while waiting here): the group goes with it.
-        let group = GroupGuard(Group::of(&child));
+        let group = Guard(Group::of(child.id()));
+        tell(watch.as_ref(), &group.0);
         let output = Arc::new(Mutex::new(Capture::keep_ends(MAX_FOREGROUND_BYTES)));
         let mut reader = collect(&mut child, Arc::clone(&output));
         let start = Arc::new(Mutex::new(Capture::keep_head(MAX_START_BYTES)));
@@ -1037,7 +1192,7 @@ impl Session {
                     keychain: false,
                     reads: false,
                 },
-                &hook_script(self.family),
+                Purpose::Hook,
             )
             .await
             .map_err(|err| format!("the hook could not start: {err}"))?;
@@ -1046,7 +1201,8 @@ impl Session {
             .spawn()
             .map_err(|err| format!("the hook could not start: {err}"))?;
         // The group goes whichever way this future ends (B3: a dropped hook is a note, never a stop).
-        let group = GroupGuard(Group::of(&child));
+        let group = Guard(Group::of(child.id()));
+        tell(watch.as_ref(), &group.0);
         // Written from a task of its own: a payload larger than the pipe's buffer must not deadlock against a
         // hook that reads its stdin late; killing the group on any way out closes the pipe under it.
         let writer = child.stdin.take().map(|mut stdin| {
@@ -1120,11 +1276,14 @@ impl Session {
         }
         // Empty: made for the Linux sandbox's mount, never written (the command ended with `exit`).
         let ended = std::fs::read(note).ok().filter(|ended| !ended.is_empty())?;
-        let ended = PathBuf::from(std::ffi::OsStr::from_bytes(
-            ended.strip_suffix(b"\n").unwrap_or(&ended),
-        ));
-        self.standing(|cwd| match ended.canonicalize() {
-            Ok(path) if path.starts_with(&self.root) => {
+        let ended = ended.strip_suffix(b"\n").unwrap_or(&ended);
+        let ended = crate::own::path_of(ended.to_vec())?;
+        // The command wrote where it ended, and may name what it likes there.
+        let real = (!crate::paths::is_elsewhere(&ended.to_string_lossy(), &self.root))
+            .then(|| self.root.join(&ended).real().ok())
+            .flatten();
+        self.standing(|cwd| match real {
+            Some(path) if path.starts_with(&self.root) => {
                 *cwd = path;
                 None
             }
@@ -1147,17 +1306,17 @@ impl Session {
         }
         let (cwd, _) = self.start_dir();
         let Ready {
-            mut process,
+            process,
             watch,
             sandbox,
             ..
         } = self
-            .command(command, &cwd, None, sandbox, &command_script(self.family))
+            .command(command, &cwd, None, sandbox, Purpose::Command)
             .await?;
-        let mut child = process
-            .spawn()
+        let mut child = spawn_as_one(process)
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
-        let group = Group::of(&child);
+        let group = Group::of(child.id());
+        tell(watch.as_ref(), &group);
         let output = Arc::new(Mutex::new(Capture::keep_tail(MAX_JOB_BYTES)));
         let ended = Arc::new(Mutex::new(None));
         let mut reader = collect(&mut child, Arc::clone(&output));
@@ -1383,54 +1542,21 @@ impl Drop for Session {
     }
 }
 
-/// A command's process group, killed whole so its children go with it.
-///
-/// Shared by whoever may stop the command and the task that reaps its leader. Once the leader is reaped the id is
-/// forgotten ([`Group::finish`]): an id kept after that could later name another process group of the owner's.
-/// Not a fence: a child that leaves the group (`setsid`, a daemon) is out of reach — the sandbox of HS3 is the place
-/// for that.
-#[derive(Clone)]
-struct Group(Arc<Mutex<Option<Pid>>>);
-
-impl Group {
-    fn of(child: &Child) -> Self {
-        // The child leads its own group (`process_group(0)`), so its pid is the group's id.
-        let pid = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(Pid::from_raw);
-        Group(Arc::new(Mutex::new(pid)))
+/// Starts a command whose two channels are to be read as one, in the order it writes them: a script does that itself
+/// (`exec 2>&1`), PowerShell cannot.
+fn spawn_as_one(mut process: Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    {
+        let (read, write) = std::io::pipe()?;
+        process.stdout(write.try_clone()?).stderr(write);
+        let mut child = process.spawn()?;
+        // The ends to write at go with `process`: held here, the output would never end.
+        let read = std::process::ChildStdout::from(std::os::windows::io::OwnedHandle::from(read));
+        child.stdout = Some(tokio::process::ChildStdout::from_std(read)?);
+        Ok(child)
     }
-
-    /// Kills the group, if it is still known.
-    fn kill(&self) {
-        if let Some(pid) = *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) {
-            // Already gone is fine: the group ended by itself.
-            let _ = kill_process_group(pid, Signal::KILL);
-        }
-    }
-
-    /// Kills what is left of the group and forgets its id — right after its leader was reaped. While a member of the
-    /// group lives, the id cannot be given to another process, so this kill still hits only the command's own.
-    fn finish(&self) {
-        if let Some(pid) = self
-            .0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-        {
-            let _ = kill_process_group(pid, Signal::KILL);
-        }
-    }
-}
-
-/// Finishes its group when dropped, whichever way the code holding it ends.
-struct GroupGuard(Group);
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        self.0.finish();
-    }
+    #[cfg(not(windows))]
+    process.spawn()
 }
 
 /// Reads a child's output into `output` until the pipe closes.
@@ -1445,17 +1571,55 @@ where
 {
     tokio::spawn(async move {
         let Some(mut pipe) = pipe else { return };
+        let push = |bytes: &[u8]| {
+            let mut output = output.lock().unwrap_or_else(|poison| poison.into_inner());
+            output.push(bytes);
+        };
         let mut chunk = [0u8; 8192];
+        let mut ends = LineEnds::default();
         while let Ok(n) = pipe.read(&mut chunk).await {
             if n == 0 {
                 break;
             }
-            output
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push(&chunk[..n]);
+            if cfg!(windows) {
+                push(&ends.made_one(&chunk[..n]));
+            } else {
+                push(&chunk[..n]);
+            }
         }
+        push(ends.left());
     })
+}
+
+/// Windows ends a line with two characters; everything after this looks for the last one alone. What is read comes in
+/// pieces, and a line's end may lie across two.
+#[derive(Default)]
+struct LineEnds {
+    /// The piece before ended with the first of the two.
+    begun: bool,
+}
+
+impl LineEnds {
+    /// The next piece with every line's end as one character.
+    fn made_one(&mut self, piece: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(piece.len() + 1);
+        for byte in piece {
+            if std::mem::take(&mut self.begun) && *byte != b'\n' {
+                out.push(b'\r');
+            }
+            if *byte == b'\r' {
+                self.begun = true;
+            } else {
+                out.push(*byte);
+            }
+        }
+        out
+    }
+
+    /// What was held back for a piece that never came.
+    fn left(self) -> &'static [u8] {
+        if self.begun { b"\r" } else { b"" }
+    }
 }
 
 /// A capped output buffer: the first bytes (a hook), the first and the latest ones (a foreground command — its end is
@@ -1614,11 +1778,17 @@ fn incomplete_tail(bytes: &[u8]) -> usize {
 }
 
 fn describe_exit(status: ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match (status.code(), status.signal()) {
-        (Some(code), _) => format!("exit code {code}"),
-        (None, Some(signal)) => format!("killed by signal {signal}"),
-        (None, None) => "ended".into(),
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return format!("killed by signal {signal}");
+    }
+    #[cfg(windows)]
+    if status.code().map(i32::cast_unsigned) == Some(crate::group::STOPPED) {
+        return "stopped".into();
+    }
+    match status.code() {
+        Some(code) => format!("exit code {code}"),
+        None => "ended".into(),
     }
 }
 
@@ -1627,27 +1797,29 @@ fn describe_exit(status: ExitStatus) -> String {
 /// command, which may run without the sandbox or with other rights. Made by Glut before any command runs; one that
 /// is a link, another user's or open to others is not taken.
 fn scratch_home() -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    let uid = rustix::process::geteuid().as_raw();
-    let home = std::env::temp_dir().join(format!("glut-shells-{uid}"));
-    match std::fs::DirBuilder::new().mode(0o700).create(&home) {
+    // On Unix all users may share the folder for what is temporary; on Windows each has their own.
+    #[cfg(unix)]
+    let name = format!("glut-shells-{}", rustix::process::geteuid().as_raw());
+    #[cfg(windows)]
+    let name = "glut-shells";
+    let home = std::env::temp_dir().join(name);
+    match crate::own::make_dir(&home) {
         Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return Err(err),
         _ => {}
     }
     let meta = std::fs::symlink_metadata(&home)?;
-    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+    if !meta.is_dir() || !crate::own::is_ours(&home) || crate::own::is_open_to_others(&meta) {
         return Err(std::io::Error::other(format!(
             "{} is not Glut's own folder (a link, another user's, or open to others)",
             home.display()
         )));
     }
-    home.canonicalize()
+    home.real()
 }
 
 /// A new private folder for the session's files, in [`scratch_home`]. Its name carries the time as well as the pid
 /// and a counter, so a folder a crashed run left behind under the same pid does not stand in the way.
 fn scratch_dir() -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1657,9 +1829,9 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    crate::own::make_dir(&dir)?;
     // Resolved, as Seatbelt sees it (`/private/var/…`): the sandbox keeps commands from writing it.
-    dir.canonicalize()
+    dir.real()
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, String> {
@@ -1684,9 +1856,31 @@ struct JobArgs {
 
 struct Bash(Arc<Session>);
 
+/// What a model is told of the PowerShell at `program`: its name, and what it must not write there.
+fn of_powershell(program: &Path) -> (String, &'static str) {
+    let comes_with_windows = program
+        .file_stem()
+        .is_some_and(|name| name.eq_ignore_ascii_case("powershell"));
+    if comes_with_windows {
+        (
+            "Windows PowerShell 5.1".into(),
+            " Write PowerShell, not bash: this one knows no && and || (use ; or if ($?) { … }), and errors are in the \
+             output already, without 2>&1.",
+        )
+    } else {
+        (
+            "PowerShell 7 on Windows".into(),
+            " Write PowerShell, not bash; errors are in the output already, without 2>&1.",
+        )
+    }
+}
+
 impl Tool for Bash {
     fn spec(&self) -> ToolSpec {
-        let shell = self.0.shell.display().to_string();
+        let (shell, its_own) = match self.0.family {
+            Family::PowerShell => of_powershell(&self.0.shell),
+            _ => (self.0.shell.display().to_string(), ""),
+        };
         let sandbox = if self.0.policy.is_some() {
             " Commands run in a sandbox: they write only in the working folder, the temporary folders and the package \
              caches, read no secrets (keys, credentials, .env files) and reach the network only through the run's \
@@ -1698,7 +1892,7 @@ impl Tool for Bash {
         ToolSpec {
             name: "bash".into(),
             description: format!(
-                "Runs a command in {shell} and answers its output (stdout and stderr) and exit code. The folder a \
+                "Runs a command in {shell} and answers its output (stdout and stderr) and exit code.{its_own} The folder a \
                  command ends in is where the next one starts (inside the working folder); variables do not carry \
                  over. Time limit {} s unless timeout_secs says otherwise (at most {} s). Whatever a command leaves \
                  running (`server &`) is stopped when it ends: for a server or a watcher, set run_in_background and \
@@ -1720,7 +1914,7 @@ impl Tool for Bash {
         let cwd = self.here().unwrap_or_else(|| self.0.root.clone());
         let folder = cwd
             .strip_prefix(&self.0.root)
-            .map(|rel| rel.to_string_lossy().into_owned())
+            .map(crate::paths::text)
             .unwrap_or_default();
         let escape = arguments
             .get("dangerously_disable_sandbox")
@@ -1771,7 +1965,7 @@ impl Tool for Bash {
         }
         let cwd = self.0.standing(|cwd| cwd.clone());
         // A folder gone meanwhile: the command starts at the top (`Session::start_dir`).
-        Some(if cwd.is_dir() {
+        Some(if cwd.look().is_some_and(|meta| meta.is_dir()) {
             cwd
         } else {
             self.0.root.clone()
@@ -1848,6 +2042,11 @@ impl Tool for Bash {
             };
             // T74: a failure that reads like the shut Keychain gets Glut's note of how the owner opens it.
             match ran {
+                Err(text)
+                    if sandboxed && let Some(note) = dotnet::alone_note(&args.command, &text) =>
+                {
+                    Err(format!("{text}\n{note}"))
+                }
                 Err(text) if sandboxed && shut_keychain => {
                     match crate::keychain::blocked_program(&args.command, &text) {
                         Some(program) => {
@@ -1960,11 +2159,58 @@ impl Tool for KillShell {
     }
 }
 
+/// The system's own shell, for the tests that start one.
+#[cfg(test)]
+pub(crate) mod testing {
+    /// The shell [`either`] says something for: `bash`, on Windows PowerShell.
+    pub(crate) fn own_shell() -> &'static str {
+        #[cfg(windows)]
+        return crate::powershell::program().to_str().unwrap();
+        #[cfg(not(windows))]
+        "/bin/bash"
+    }
+
+    /// The same command in the words of `bash` and of PowerShell: the one for [`own_shell`].
+    pub(crate) fn either(bash: &str, powershell: &str) -> String {
+        let command = if cfg!(windows) { powershell } else { bash };
+        command.to_owned()
+    }
+
+    /// What a command cannot do without, of the environment the tests run in: on Windows that is much.
+    pub(crate) fn ambient() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        let needed = |key: &std::ffi::OsStr| {
+            cfg!(windows) || ["PATH", "HOME", "TMPDIR"].iter().any(|name| key == *name)
+        };
+        std::env::vars_os().filter(|(key, _)| needed(key)).collect()
+    }
+
+    /// The same for a hook, which `cmd` runs on Windows: it says `text`.
+    pub(crate) fn hook_says(text: &str) -> String {
+        either(&format!("echo '{text}'"), &format!("echo {text}"))
+    }
+
+    /// A hook that says `text` on its error channel and blocks.
+    pub(crate) fn hook_blocks(text: &str) -> String {
+        either(
+            &format!("echo '{text}' >&2; exit 2"),
+            &format!(">&2 echo {text}& exit 2"),
+        )
+    }
+
+    /// A hook that takes `seconds`.
+    pub(crate) fn hook_waits(seconds: u32) -> String {
+        either(
+            &format!("sleep {seconds}"),
+            &format!("ping -n {} 127.0.0.1 >nul", seconds + 1),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::{ambient, either, own_shell};
     use super::*;
     use crate::tools::Toolbox;
-    use std::os::unix::fs::PermissionsExt as _;
 
     /// A fresh folder with the shell tools of `shell` on it, without a profile, in an environment of `extra` plus
     /// the test process's `PATH` and `HOME`.
@@ -1983,9 +2229,10 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let mut ambient: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(key, _)| key == "PATH" || key == "HOME")
+            .filter(|(key, _)| cfg!(windows) || key == "PATH" || key == "HOME")
             .collect();
         ambient.extend(
             extra
@@ -2007,6 +2254,44 @@ mod tests {
         (dir, tools)
     }
 
+    /// How long, in seconds, a command is given that goes on and must have begun.
+    const BEGINS_WITHIN: u64 = if cfg!(windows) { 15 } else { 1 };
+
+    /// A command that starts another program, which goes on by itself, and writes its number into `file`.
+    fn starts_another(file: &Path) -> String {
+        let file = file.display();
+        either(
+            &format!("sleep 300 & echo $! > '{file}'; "),
+            &format!(
+                "$one = Start-Process ping '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru; \
+                 [IO.File]::WriteAllText('{file}', $one.Id); "
+            ),
+        )
+    }
+
+    /// The number a command wrote into `file`, once it did.
+    async fn number_in(file: &Path) -> u32 {
+        for _ in 0..600 {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            if let Ok(number) = text.trim().parse() {
+                return number;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no number in {}", file.display());
+    }
+
+    /// Whether the program `id` is gone, a moment given.
+    async fn is_gone(id: u32) -> bool {
+        for _ in 0..100 {
+            if crate::processes::has_ended(id) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
     async fn bash(tools: &Toolbox, command: &str) -> (bool, String) {
         tools
             .call("bash", &json!({"command": command}).to_string())
@@ -2016,7 +2301,7 @@ mod tests {
     #[tokio::test]
     async fn a_sandboxed_command_finds_the_keychain_shut_with_a_note_and_open_when_the_owner_opened_it()
      {
-        if !crate::sandbox::available() {
+        if cfg!(windows) || !crate::sandbox::available() {
             return;
         }
         let dir = std::env::temp_dir().join(format!(
@@ -2024,14 +2309,13 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let keychain = crate::keychain::Keychain::default();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -2070,6 +2354,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_hook_is_told_of_no_runtime_folder_commands_write() {
+        let dir =
+            std::env::temp_dir().join(format!("glut-shell-hook-dotnet-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = ShellOptions {
+            shell: PathBuf::from(own_shell()),
+            profile: false,
+            ambient: ambient(),
+            sandbox: None,
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: Default::default(),
+        };
+        let session = Session::new(&dir, options).unwrap();
+        let tells = |purpose| {
+            let told = session.for_dotnet(purpose);
+            let is_told = |name| told.iter().any(|(key, _)| key == name);
+            (is_told("DOTNET_CLI_HOME"), is_told(dotnet::RUNTIME))
+        };
+        assert_eq!(tells(Purpose::Command), (true, cfg!(target_os = "linux")));
+        assert_eq!(tells(Purpose::Hook), (true, false));
+    }
+
+    #[test]
+    fn git_is_told_each_of_its_settings_by_number() {
+        assert!(told_to_git(&[]).is_empty());
+        let told = told_to_git(&[KEYCHAIN_GIT, NO_NEW_LINKS]);
+        let told: Vec<_> = told
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        let named = [
+            "GIT_CONFIG_COUNT=2",
+            "GIT_CONFIG_KEY_0=safe.bareRepository",
+            "GIT_CONFIG_VALUE_0=explicit",
+            "GIT_CONFIG_KEY_1=core.symlinks",
+            "GIT_CONFIG_VALUE_1=false",
+        ];
+        assert_eq!(told, named);
+    }
+
     /// T61: a confined command writes its own folder and private home alone — not the shared temporary folder nor
     /// anything beside it — and finds its temporary files and caches sent there.
     #[tokio::test]
@@ -2082,16 +2410,15 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         let root = dir.join("clone");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(dir.join("beside")).unwrap();
         let confinement = crate::sandbox::Confinement::default();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -2101,14 +2428,17 @@ mod tests {
         let mut tools = Toolbox::new();
         tools.extend(shell_tools(&root, options).unwrap());
         let beside = dir.join("beside/x").display().to_string();
-        let (_, open) = bash(&tools, &format!("echo x > '{beside}' && echo WROTE")).await;
+        let writes = either(
+            &format!("echo x > '{beside}' && echo WROTE"),
+            &format!("echo x > '{beside}'; if ($?) {{ 'WROTE' }}"),
+        );
+        let (_, open) = bash(&tools, &writes).await;
         assert!(
             open.contains("WROTE"),
             "unconfined, the temporary folder is open: {open}"
         );
         confinement.confine(root.join(".git/glut-home"), vec![dir.join("beside")]);
-        let (_, text) = bash(
-            &tools,
+        let tries = either(
             &format!(
                 "echo x > '{beside}2' 2>/dev/null || echo BESIDE-REFUSED; \
                  echo x > own.txt && echo OWN; \
@@ -2117,8 +2447,17 @@ mod tests {
                  rm -rf sub && mkdir -p sub/deep && rm -rf sub && echo REMOVED; \
                  case \"$TMPDIR\" in */.git/glut-home/tmp) echo PRIVATE;; esac"
             ),
-        )
-        .await;
+            &format!(
+                "$ErrorActionPreference = 'Stop'; \
+                 try {{ echo x > '{beside}2' }} catch {{ 'BESIDE-REFUSED' }}; \
+                 echo x > own.txt; 'OWN'; \
+                 echo x > \"$env:TEMP\\t\"; 'TMP'; \
+                 echo x > \"$env:CARGO_HOME\\c\"; 'CACHE'; \
+                 $null = mkdir sub\\deep; Remove-Item -Recurse sub; 'REMOVED'; \
+                 if ($env:TEMP.Replace('/', '\\') -like '*\\.git\\glut-home\\tmp') {{ 'PRIVATE' }}"
+            ),
+        );
+        let (_, text) = bash(&tools, &tries).await;
         for said in [
             "BESIDE-REFUSED",
             "OWN",
@@ -2131,18 +2470,26 @@ mod tests {
         }
         assert!(!dir.join("beside/x2").exists());
         // What it hides is not read; its home is neither moved nor replaced, and a home replaced runs nothing more.
-        let (_, hidden) = bash(&tools, &format!("cat '{beside}' || echo READ-REFUSED")).await;
+        let reads = either(
+            &format!("cat '{beside}' || echo READ-REFUSED"),
+            &format!(
+                "$ErrorActionPreference = 'Stop'; \
+                 try {{ \"read: $(Get-Content '{beside}') ($((Get-Item '{beside}').Length))\" }} \
+                 catch {{ 'READ-REFUSED'; \"$_\" }}"
+            ),
+        );
+        let (_, hidden) = bash(&tools, &reads).await;
         assert!(hidden.contains("READ-REFUSED"), "{hidden}");
-        let (_, moved) = bash(
-            &tools,
+        let moves = either(
             "mv .git/glut-home .git/elsewhere 2>/dev/null || echo MOVE-REFUSED",
-        )
-        .await;
+            "mv .git/glut-home .git/elsewhere; if (-not $?) { 'MOVE-REFUSED' }",
+        );
+        let (_, moved) = bash(&tools, &moves).await;
         assert!(moved.contains("MOVE-REFUSED"), "{moved}");
         let home = root.join(".git/glut-home");
         std::fs::rename(&home, root.join(".git/kept")).unwrap();
-        std::os::unix::fs::symlink(&dir, &home).unwrap();
-        let (ok, swapped) = bash(&tools, "echo x > \"$TMPDIR/../../../escaped\"").await;
+        crate::own::link(&dir, &home).unwrap();
+        let (ok, swapped) = bash(&tools, "echo x > ../escaped").await;
         assert!(!ok && swapped.contains("no longer the folder"), "{swapped}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2161,18 +2508,16 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         let (dir, repo, root) = (
-            dir.canonicalize().unwrap(),
-            repo.canonicalize().unwrap(),
-            root.canonicalize().unwrap(),
+            dir.real().unwrap(),
+            repo.real().unwrap(),
+            root.real().unwrap(),
         );
         std::fs::write(repo.join("a.txt"), "the lead's").unwrap();
         let confinement = crate::sandbox::Confinement::default();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(crate::permissions::settings::SandboxSettings {
                 allow_write: vec![repo.clone()],
                 ..Default::default()
@@ -2186,9 +2531,14 @@ mod tests {
         tools.extend(shell_tools(&root, options).unwrap());
         // As a copy hides them: a repository, and its git folder by itself.
         confinement.hide(vec![repo.clone(), repo.join(".git")]);
-        let text = "cat ../repo/a.txt || echo READ-REFUSED; echo x > ../repo/a.txt || echo WRITE-REFUSED; \
-                    echo x > ../repo/b.txt || echo NEW-REFUSED; echo mine > own.txt && cat own.txt";
-        let (_, said) = bash(&tools, text).await;
+        let text = either(
+            "cat ../repo/a.txt || echo READ-REFUSED; echo x > ../repo/a.txt || echo WRITE-REFUSED; \
+             echo x > ../repo/b.txt || echo NEW-REFUSED; echo mine > own.txt && cat own.txt",
+            "$ErrorActionPreference = 'Stop'; try { cat ../repo/a.txt } catch { 'READ-REFUSED' }; \
+             try { echo x > ../repo/a.txt } catch { 'WRITE-REFUSED' }; \
+             try { echo x > ../repo/b.txt } catch { 'NEW-REFUSED' }; echo mine > own.txt; cat own.txt",
+        );
+        let (_, said) = bash(&tools, &text).await;
         for part in ["READ-REFUSED", "WRITE-REFUSED", "NEW-REFUSED", "mine"] {
             assert!(said.contains(part), "{part}: {said}");
         }
@@ -2209,13 +2559,12 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -2225,42 +2574,51 @@ mod tests {
         let mut tools = Toolbox::new();
         tools.extend(shell_tools(&dir, options).unwrap());
         // The snapshot every later command sources lies beside the note: neither it nor the folder may change.
-        let (_, text) = bash(
-            &tools,
+        let plants = either(
             "d=$(dirname \"$AXH_CWD_FILE\"); echo 'gh() { :; }' > \"$d/snapshot.sh\" || echo WRITE-REFUSED; \
              mv \"$d\" \"$d.x\" || echo MOVE-REFUSED; rm -rf \"$d\" || echo REMOVE-REFUSED",
-        )
-        .await;
+            "$ErrorActionPreference = 'Stop'; $d = Split-Path $env:AXH_CWD_FILE; \
+             try { echo x > \"$d\\snapshot.sh\" } catch { 'WRITE-REFUSED' }; \
+             try { mv $d \"$d.x\" } catch { 'MOVE-REFUSED' }; \
+             try { rm -Recurse -Force $d } catch { 'REMOVE-REFUSED' }",
+        );
+        let (_, text) = bash(&tools, &plants).await;
         for refused in ["WRITE-REFUSED", "MOVE-REFUSED", "REMOVE-REFUSED"] {
             assert!(text.contains(refused), "{refused}: {text}");
         }
         bash(&tools, "cd sub").await;
-        let (ok, text) = bash(&tools, "pwd").await;
-        assert!(ok && text.trim_end().ends_with("/sub"), "{text}");
+        let (ok, text) = bash(&tools, &either("pwd", "$PWD.Path")).await;
+        assert!(ok && text.trim_end().ends_with("sub"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn back_to_top_starts_the_next_command_in_the_runs_folder() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         bash(&tools, "cd sub").await;
+        let here = either("pwd", "$PWD.Path");
+        assert!(bash(&tools, &here).await.1.trim_end().ends_with("sub"));
         tools.back_to_top();
-        let (ok, text) = bash(&tools, "pwd").await;
-        assert!(ok && !text.trim_end().ends_with("/sub"), "{text}");
+        let (ok, text) = bash(&tools, &here).await;
+        assert!(ok && !text.trim_end().ends_with("sub"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_command_answers_its_output_and_a_failure_its_exit_code() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
-        assert_eq!(
-            bash(&tools, "echo hi; echo oops >&2").await,
-            (true, "hi\noops\n".into())
+        let (_dir, tools) = setup(own_shell(), &[]);
+        let both = either(
+            "echo hi; echo oops >&2",
+            "echo hi; [Console]::Error.WriteLine('oops')",
         );
+        assert_eq!(bash(&tools, &both).await, (true, "hi\noops\n".into()));
         let (ok, text) = bash(&tools, "echo half; exit 3").await;
         assert!(!ok);
         assert_eq!(text, "error: half\n[exit code 3]");
-        assert_eq!(bash(&tools, "true").await, (true, "(no output)".into()));
+        assert_eq!(
+            bash(&tools, &either("true", "$null")).await,
+            (true, "(no output)".into())
+        );
         let (ok, text) = bash(&tools, "  ").await;
         assert!(!ok && text.contains("empty"));
     }
@@ -2366,18 +2724,19 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
-        let (dir, tools) = setup_in(Some(Default::default()), "/bin/bash", &[]);
+        let (dir, tools) = setup_in(Some(Default::default()), own_shell(), &[]);
         std::fs::create_dir_all(dir.join("own")).unwrap();
+        let here = either("pwd", "$PWD.Path");
         let as_it = async |command: &str, apart: &Arc<Apart>| {
             crate::background::as_apart(Arc::clone(apart), bash(&tools, command)).await
         };
         let apart = Apart::known_by("t#1", true);
         let other = Apart::known_by("t#2", true);
         assert!(bash(&tools, "cd sub").await.0);
-        let (_, first) = as_it("pwd; cd own", &apart).await;
+        let (_, first) = as_it(&format!("{here}; cd own"), &apart).await;
         assert!(!first.contains("sub"), "it begins at the top: {first}");
-        assert!(as_it("pwd", &apart).await.1.trim_end().ends_with("/own"));
-        assert!(!as_it("pwd", &other).await.1.contains("own"));
+        assert!(as_it(&here, &apart).await.1.trim_end().ends_with("own"));
+        assert!(!as_it(&here, &other).await.1.contains("own"));
         // And with its own jobs alone, while the turn sees every one.
         let waits = json!({ "command": "sleep 5", "run_in_background": true }).to_string();
         let started = tools.call("bash", &waits).await.1;
@@ -2392,7 +2751,7 @@ mod tests {
                 assert!(tools.call("bash_output", &id).await.0, "{id}");
             }
         }
-        assert!(bash(&tools, "pwd").await.1.trim_end().ends_with("/sub"));
+        assert!(bash(&tools, &here).await.1.trim_end().ends_with("sub"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2404,11 +2763,12 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir().join(format!("glut-shell-reads-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/a.rs"), "a").unwrap();
         std::fs::write(dir.join("Cargo.toml"), "").unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             ..ShellOptions::from_environment()
         };
         let mut tools = Toolbox::new();
@@ -2431,7 +2791,11 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "a");
         assert_eq!(std::fs::read_dir(dir.join("src")).unwrap().count(), 1);
-        let built = as_it(json!({ "command": "mkdir -p target/debug && echo x > target/debug/x" }));
+        let builds = either(
+            "mkdir -p target/debug && echo x > target/debug/x",
+            "$null = mkdir target/debug; echo x > target/debug/x",
+        );
+        let built = as_it(json!({ "command": builds }));
         assert!(built.await.0 && dir.join("target/debug/x").is_file());
         let job = json!({ "command": "echo x > src/a.rs", "run_in_background": true });
         as_it(job).await;
@@ -2452,13 +2816,12 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir().join(format!("glut-shell-apart-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -2489,61 +2852,76 @@ mod tests {
 
     #[tokio::test]
     async fn the_folder_carries_over_but_never_outside_the_working_folder() {
-        let (dir, tools) = setup("/bin/bash", &[]);
-        let root = dir.canonicalize().unwrap();
+        let (dir, tools) = setup(own_shell(), &[]);
+        let root = dir.real().unwrap();
+        let here = either("pwd -P", "$PWD.Path");
         bash(&tools, "cd sub").await;
         assert_eq!(
-            bash(&tools, "pwd -P").await.1,
+            bash(&tools, &here).await.1,
             format!("{}\n", root.join("sub").display())
         );
         let (_, text) = bash(&tools, "cd /").await;
         assert!(text.contains("outside the working folder"), "{text}");
-        assert_eq!(
-            bash(&tools, "pwd -P").await.1,
-            format!("{}\n", root.display())
-        );
+        assert_eq!(bash(&tools, &here).await.1, format!("{}\n", root.display()));
         // Variables do not carry over.
-        bash(&tools, "export AXH_X=1").await;
-        assert_eq!(bash(&tools, "echo \"[$AXH_X]\"").await.1, "[]\n");
+        bash(
+            &tools,
+            &either("export AXH_X=1", "$env:AXH_X = 1; $AXH_X = 1"),
+        )
+        .await;
+        let kept = either("echo \"[$AXH_X]\"", "echo \"[$env:AXH_X$AXH_X]\"");
+        assert_eq!(bash(&tools, &kept).await.1, "[]\n");
+    }
+
+    /// Only Linux makes a folder of such a name.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_folder_whose_name_is_no_text_carries_over() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let (dir, tools) = setup(own_shell(), &[]);
+        bash(&tools, r#"d=$(printf 'b\377'); mkdir "$d" && cd "$d""#).await;
+        bash(&tools, "echo x > made").await;
+        let odd = std::ffi::OsStr::from_bytes(b"b\xff");
+        assert!(dir.join(odd).join("made").exists());
     }
 
     #[tokio::test]
     async fn the_environment_is_cleaned_of_stray_variables() {
-        let (_dir, tools) = setup("/bin/bash", &[("GLUT_API_KEY", "sk-secret"), ("LANG", "C")]);
-        let (_, env) = bash(&tools, "env").await;
+        let (_dir, tools) = setup(own_shell(), &[("GLUT_API_KEY", "sk-secret"), ("LANG", "C")]);
+        let every = either("env", "gci env: | % { $_.Name + '=' + $_.Value }");
+        let (_, env) = bash(&tools, &every).await;
         assert!(!env.contains("sk-secret"), "{env}");
         assert!(env.contains("LANG=C"));
     }
 
     #[tokio::test]
     async fn a_timeout_kills_the_command_and_its_children() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("child.pid");
-        let command = format!("sleep 300 & echo $! > {}; wait", pid_file.display());
+        let command = starts_another(&pid_file) + &either("wait", "sleep 300");
         let started = std::time::Instant::now();
         let (ok, text) = tools
             .call(
                 "bash",
-                &json!({"command": command, "timeout_secs": 1}).to_string(),
+                &json!({"command": command, "timeout_secs": BEGINS_WITHIN}).to_string(),
             )
             .await;
-        assert!(!ok && text.contains("timed out after 1 s"), "{text}");
-        assert!(started.elapsed() < Duration::from_secs(10));
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let timed_out = format!("timed out after {BEGINS_WITHIN} s");
+        assert!(!ok && text.contains(&timed_out), "{text}");
+        assert!(started.elapsed() < Duration::from_secs(BEGINS_WITHIN + 9));
         assert!(
-            rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err(),
+            is_gone(number_in(&pid_file).await).await,
             "the child is gone"
         );
     }
 
     #[tokio::test]
     async fn a_background_job_is_read_and_stopped() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
+        let ends = Arc::new(tokio::sync::Notify::new());
+        let ended = Arc::clone(&ends);
+        tools.on_job_end(Arc::new(move |_| ended.notify_one()));
         let (ok, text) = tools
             .call(
                 "bash",
@@ -2552,7 +2930,9 @@ mod tests {
             )
             .await;
         assert!(ok && text.contains("bg1"), "{text}");
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::timeout(Duration::from_secs(60), ends.notified())
+            .await
+            .unwrap();
         let (_, text) = tools.call("bash_output", r#"{"id":"bg1"}"#).await;
         assert!(
             text.starts_with("one\ntwo\n") && text.contains("[bg1 ended: exit code 0]"),
@@ -2571,14 +2951,15 @@ mod tests {
         assert_eq!(text, "bg2 was stopped");
         tokio::time::sleep(Duration::from_millis(300)).await;
         let (_, text) = tools.call("bash_output", r#"{"id":"bg2"}"#).await;
-        assert!(text.contains("bg2 ended: killed by signal 9"), "{text}");
+        let how = either("killed by signal 9", "stopped");
+        assert!(text.contains(&format!("bg2 ended: {how}")), "{text}");
         let (ok, _) = tools.call("bash_output", r#"{"id":"bg9"}"#).await;
         assert!(!ok);
     }
 
     #[tokio::test]
     async fn a_job_that_ends_by_itself_is_news_until_the_model_knows() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
         let heard: Arc<Mutex<Vec<EndedJob>>> = Arc::default();
         let listener = Arc::clone(&heard);
         tools.on_job_end(Arc::new(move |job| {
@@ -2595,8 +2976,8 @@ mod tests {
         };
         start("exit 3").await;
         start("sleep 300").await;
-        start("true").await;
-        for _ in 0..200 {
+        start(&either("true", "$null")).await;
+        for _ in 0..3_000 {
             if heard.lock().unwrap().len() == 2 {
                 break;
             }
@@ -2629,24 +3010,18 @@ mod tests {
 
     #[tokio::test]
     async fn jobs_end_with_the_run() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("job.pid");
-        let command = format!("echo $$ > {}; sleep 300", pid_file.display());
+        let command = starts_another(&pid_file) + "sleep 300";
         tools
             .call(
                 "bash",
                 &json!({"command": command, "run_in_background": true}).to_string(),
             )
             .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let pid = number_in(&pid_file).await;
         drop(tools);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err());
+        assert!(is_gone(pid).await);
     }
 
     #[tokio::test]
@@ -2660,6 +3035,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(
             home.join(".zshrc"),
@@ -2696,8 +3072,10 @@ mod tests {
     }
 
     /// The owner's start-up files run outside the sandbox, in a project whose own folder lies first on the `PATH`.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_program_of_the_projects_is_none_of_the_profiles() {
+        use std::os::unix::fs::PermissionsExt as _;
         let top = std::env::temp_dir().join(format!("glut-profile-{}", std::process::id()));
         let (home, dir) = (top.join("home"), top.join("work"));
         let own = dir.join("it's/bin");
@@ -2747,6 +3125,53 @@ mod tests {
         }
         assert!(tried > 0);
         std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn a_line_that_ends_in_two_signs_ends_in_one_wherever_it_is_cut() {
+        let read = |pieces: &[&str]| {
+            let mut ends = LineEnds::default();
+            let mut out = Vec::new();
+            for piece in pieces {
+                out.extend(ends.made_one(piece.as_bytes()));
+            }
+            out.extend(ends.left());
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(read(&["a\r\nb\n"]), "a\nb\n");
+        assert_eq!(read(&["a\r", "\nb"]), "a\nb");
+        // A progress line written over stays one.
+        assert_eq!(read(&["1%\r2%\r", "3%\r"]), "1%\r2%\r3%\r");
+        assert_eq!(read(&["\r", "", "\r\n"]), "\r\n");
+        assert_eq!(read(&[]), "");
+    }
+
+    #[test]
+    fn a_model_is_told_which_powershell_it_writes_for() {
+        let (name, its_own) = of_powershell(Path::new("/x/powershell.exe"));
+        assert!(name.contains("5.1") && its_own.contains("no && and ||"));
+        let (name, its_own) = of_powershell(Path::new("/x/pwsh.exe"));
+        assert!(name.contains('7') && !its_own.contains("no &&"));
+    }
+
+    #[test]
+    fn powershell_gets_the_command_through_the_environment_and_a_hook_goes_to_cmd() {
+        let mut process = Command::new("x");
+        Family::PowerShell.hand(&mut process, "rm 'a", Purpose::Command);
+        let args: Vec<_> = process.as_std().get_args().collect();
+        assert_eq!(args.last().unwrap().to_str(), Some(IN_POWERSHELL));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("rm 'a"))
+        );
+        let shell = Path::new("/x/pwsh.exe");
+        assert_eq!(Family::PowerShell.program(shell, Purpose::Command), shell);
+        let hook = Family::PowerShell.program(shell, Purpose::Hook);
+        assert!(hook.ends_with("cmd.exe") || hook.to_string_lossy().ends_with(r"\cmd.exe"));
+        // What a script stands in begins no comment and leaves no quote open.
+        assert_eq!(IN_POWERSHELL.matches('\'').count() % 2, 0);
+        assert!(!IN_POWERSHELL.contains('#'));
     }
 
     #[test]
@@ -2825,49 +3250,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_call_takes_the_command_and_its_children_with_it() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("dropped.pid");
-        let command = format!("sleep 300 & echo $! > {}; wait", pid_file.display());
+        let command = starts_another(&pid_file) + &either("wait", "sleep 300");
         let arguments = json!({"command": command}).to_string();
-        let call = tools.call("bash", &arguments);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(700), call)
-                .await
-                .is_err()
-        );
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err());
+        let pid = tokio::select! {
+            (_, said) = tools.call("bash", &arguments) => panic!("it goes on: {said}"),
+            pid = number_in(&pid_file) => pid,
+        };
+        assert!(is_gone(pid).await);
     }
 
     #[tokio::test]
     async fn what_a_command_leaves_running_is_stopped_and_does_not_hold_the_call() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
         let pid_file = dir.join("left.pid");
         let started = std::time::Instant::now();
-        let (ok, text) = bash(
-            &tools,
-            &format!("sleep 300 & echo $! > {}; echo hi", pid_file.display()),
-        )
-        .await;
+        let (ok, text) = bash(&tools, &(starts_another(&pid_file) + "echo hi")).await;
         assert!(ok && text == "hi\n", "{text}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(rustix::process::test_kill_process(Pid::from_raw(pid).unwrap()).is_err());
+        assert!(started.elapsed() < Duration::from_secs(BEGINS_WITHIN + 4));
+        assert!(is_gone(number_in(&pid_file).await).await);
     }
 
     #[tokio::test]
     async fn a_stopped_run_stops_a_waiting_command_and_a_timeout_keeps_the_output_so_far() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
         let stop = StopFlag::default();
         let later = Arc::clone(&stop);
         tokio::spawn(async move {
@@ -2878,13 +3285,15 @@ mod tests {
         let (ok, text) = tools
             .call_until("bash", r#"{"command":"sleep 30"}"#, &stop)
             .await;
-        assert!(!ok && text.contains("killed by signal 9"), "{text}");
+        let how = either("killed by signal 9", "stopped");
+        assert!(!ok && text.contains(&how), "{text}");
         assert!(started.elapsed() < Duration::from_secs(5));
 
         let (_, text) = tools
             .call(
                 "bash",
-                &json!({"command": "echo before; sleep 30", "timeout_secs": 1}).to_string(),
+                &json!({"command": "echo before; sleep 60", "timeout_secs": BEGINS_WITHIN})
+                    .to_string(),
             )
             .await;
         assert!(
@@ -2895,7 +3304,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_ninth_job_is_refused() {
-        let (_dir, tools) = setup("/bin/bash", &[]);
+        let (_dir, tools) = setup(own_shell(), &[]);
         for _ in 0..MAX_JOBS {
             let (ok, _) = tools
                 .call(
@@ -2916,21 +3325,23 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_that_was_deleted_sends_the_next_command_home() {
-        let (dir, tools) = setup("/bin/bash", &[]);
+        let (dir, tools) = setup(own_shell(), &[]);
+        let here = either("pwd -P", "$PWD.Path");
         bash(&tools, "cd sub").await;
         std::fs::remove_dir(dir.join("sub")).unwrap();
         // A gate looks where the command would start before it does: the word on it is not lost.
-        let access = tools.access_of("bash", r#"{"command": "pwd -P"}"#);
+        let access = tools.access_of("bash", &json!({"command": here}).to_string());
         assert!(matches!(access, Some(Access::Bash { folder, .. }) if folder.is_empty()));
-        let (ok, text) = bash(&tools, "pwd -P").await;
+        let (ok, text) = bash(&tools, &here).await;
         assert!(ok, "{text}");
         assert!(
             text.contains("is gone")
-                && text.ends_with(&format!("{}\n", dir.canonicalize().unwrap().display())),
+                && text.ends_with(&format!("{}\n", dir.real().unwrap().display())),
             "{text}"
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_shell_other_than_zsh_or_bash_runs_as_sh() {
         let (_dir, tools) = setup("/opt/homebrew/bin/fish", &[]);
@@ -2947,6 +3358,7 @@ mod tests {
     /// W8: a command the declaration names exactly starts the caller's program directly — outside the sandbox, its
     /// words as arguments, with the program's own environment; anything more than words, or a command no pattern
     /// names, stays a shell command in the sandbox.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_declared_command_of_a_direct_program_runs_outside_the_sandbox() {
         use crate::permissions::{Mode, Nobody, Rule, RuleSet};
@@ -2958,12 +3370,13 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let outside =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/glut-shell-direct-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let probe = outside
-            .canonicalize()
+            .real()
             .unwrap()
             .join(format!("probe-{}", std::process::id()));
         let program = dir.join("fake-cli");
@@ -3105,6 +3518,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         crate::sandbox::choices::Choices {
             git_read_only: false,
@@ -3115,7 +3529,7 @@ mod tests {
         let ambient: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(key, _)| key == "PATH")
             .chain(std::iter::once((
-                "HOME".into(),
+                crate::ambient::HOME.into(),
                 dir.clone().into_os_string(),
             )))
             .collect();
@@ -3152,24 +3566,21 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         // Outside every writable place: the workspace's `target/`.
         let outside =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/glut-shell-sandbox-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let target = outside
-            .canonicalize()
+            .real()
             .unwrap()
             .join(format!("probe-{}", std::process::id()));
-        let ambient: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(key, _)| key == "PATH" || key == "TMPDIR")
-            .chain(std::iter::once((
-                "HOME".into(),
-                dir.clone().into_os_string(),
-            )))
-            .collect();
+        let mut ambient = ambient();
+        ambient.retain(|(key, _)| key != crate::ambient::HOME);
+        ambient.push((crate::ambient::HOME.into(), dir.clone().into_os_string()));
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
             ambient,
             sandbox: Some(Default::default()),
@@ -3182,17 +3593,15 @@ mod tests {
         tools.extend(shell_tools(&dir.join("work"), options).unwrap());
 
         let (ok, text) = bash(&tools, &format!("echo x > {}", target.display())).await;
-        // Seatbelt refuses the write; Linux's sandbox sees that place read-only.
+        // Seatbelt refuses the write; Linux's sandbox sees that place read-only; Windows denies the access.
+        let refused = ["Operation not permitted", "Read-only file system", "denied"];
         assert!(
-            !ok && (text.contains("Operation not permitted")
-                || text.contains("Read-only file system")),
+            !ok && refused.iter().any(|said| text.contains(said)),
             "{text}"
         );
         assert!(!target.exists());
-        assert_eq!(
-            bash(&tools, "echo inside > a.txt && cat a.txt").await,
-            (true, "inside\n".into())
-        );
+        let (ok, text) = bash(&tools, "echo inside > a.txt; cat a.txt").await;
+        assert_eq!((ok, text.trim_end()), (true, "inside"));
 
         let escape = json!({"command": format!("echo x > {}", target.display()), "dangerously_disable_sandbox": true});
         let (ok, text) = tools.call("bash", &escape.to_string()).await;
@@ -3201,17 +3610,18 @@ mod tests {
         std::fs::remove_file(&target).unwrap();
 
         // The network goes through the run's proxy, which only sandboxed commands are pointed at.
-        let (ok, text) = bash(&tools, "echo \"$HTTPS_PROXY|$no_proxy|\"").await;
+        let shows = either(
+            "echo \"$HTTPS_PROXY|$no_proxy|\"",
+            "\"$env:HTTPS_PROXY|$env:no_proxy|\"",
+        );
+        let (ok, text) = bash(&tools, &shows).await;
         assert!(ok, "{text}");
         assert!(
-            text.starts_with("http://127.0.0.1:") && text.ends_with("||\n"),
+            text.starts_with("http://127.0.0.1:") && text.trim_end().ends_with("||"),
             "{text}"
         );
-        let escape =
-            json!({"command": "echo \"[$HTTPS_PROXY]\"", "dangerously_disable_sandbox": true});
-        assert_eq!(
-            tools.call("bash", &escape.to_string()).await,
-            (true, "[]\n".into())
-        );
+        let escape = json!({"command": shows, "dangerously_disable_sandbox": true});
+        let (ok, text) = tools.call("bash", &escape.to_string()).await;
+        assert_eq!((ok, text.trim_end()), (true, "||"));
     }
 }

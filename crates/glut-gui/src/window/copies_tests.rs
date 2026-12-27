@@ -9,6 +9,7 @@ use glut_app::beside::testing::{says, sends_to_edit, takes, writes};
 use gpui_kit::TestAppContext;
 use serde_json::Value;
 
+use super::card_tests::LOOKS;
 use super::commands::Question;
 use super::subagents_tests::Scripted;
 use crate::live::Live;
@@ -150,7 +151,7 @@ fn a_conflict_takes_nothing_over_and_the_work_is_asked_about_before_it_goes(
     assert_eq!(copies(&mut scripted), None);
     let places = repo.parent().unwrap().join("home/.glut/worktrees");
     let stays = || std::fs::read_dir(&places).into_iter().flatten().count() > 0;
-    for _ in 0..500 {
+    for _ in 0..LOOKS {
         if !stays() {
             break;
         }

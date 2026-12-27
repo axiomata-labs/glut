@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glut::Message;
+use glut::paths::Real as _;
 use glut_app::looping::{Limits, Loop};
 use glut_app::prefs::Prefs;
 use glut_app::session;
@@ -13,7 +14,7 @@ use glut_app::worktree::{self, Tree};
 use gpui_kit::TestAppContext;
 use tokio::sync::mpsc;
 
-use super::card_tests::{Opened, settle};
+use super::card_tests::{LOOKS, Opened, settle};
 use super::commands::Question;
 use super::loops::Round;
 use super::{ENDING_LOOK, GlutWindow, Stage};
@@ -37,10 +38,10 @@ impl<'a> Place<'a> {
     fn of(name: &str, cx: &'a mut TestAppContext) -> Self {
         let (home, project) = repo(&format!("window-{name}"));
         std::fs::create_dir_all(&home).expect("a home");
-        let home = home.canonicalize().expect("a real folder");
+        let home = home.real().expect("a real folder");
         Self {
             opened: Opened::with(home.clone(), cx),
-            project: project.canonicalize().expect("a real folder"),
+            project: project.real().expect("a real folder"),
             home,
         }
     }
@@ -81,7 +82,7 @@ impl<'a> Place<'a> {
 
     /// Lets what runs beside the window come to its end, until `there`.
     fn until(&mut self, what: &str, there: impl Fn(&GlutWindow) -> bool) {
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if self.view(|view, _| there(view)) {
                 return;
             }
@@ -101,7 +102,7 @@ impl<'a> Place<'a> {
         });
         for id in ids {
             let id = (*id).to_owned();
-            for _ in 0..500 {
+            for _ in 0..LOOKS {
                 let there = self.view(|view, cx| view.panel.read(cx).place_of(&id).is_some());
                 if there {
                     break;
@@ -348,11 +349,7 @@ fn a_new_session_gets_a_worktree_and_leaves_none_behind_unmade(cx: &mut TestAppC
     let mut place = Place::of("new", cx);
     let project = place.project.clone();
     place.view(|view, cx| view.new_in_tree(Some(project), String::new(), None, cx));
-    let trees = place
-        .home
-        .canonicalize()
-        .expect("a home")
-        .join(".glut/worktrees");
+    let trees = place.home.real().expect("a home").join(".glut/worktrees");
     place.until(
         "it is made",
         |view| matches!(&view.stage, Stage::Starting(wanted) if wanted.folder.starts_with(&trees)),

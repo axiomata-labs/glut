@@ -61,6 +61,7 @@ mod tests {
     #[test]
     fn the_sessions_come_a_page_at_a_time_of_the_folder_named() {
         let home = std::env::temp_dir().join(format!("glut-acp-list-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         for at in 0..(PAGE + 2) {
             let mut session = Session::new(Path::new("/w/a"), "p", "m");
             session.title = format!("task {at}");

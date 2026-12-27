@@ -68,7 +68,9 @@ impl Lead {
         let host: Arc<dyn Host> = Arc::new(crate::Standalone);
         let began = Instant::now();
         while !done(self.app()) {
-            assert!(began.elapsed() < Duration::from_secs(20), "nothing came");
+            if began.elapsed() > Duration::from_secs(20) {
+                panic!("nothing came:\n{}", self.draws());
+            }
             while let Ok((id, report)) = self.inlets.reports.try_recv() {
                 self.panes.on_report(id, report);
             }

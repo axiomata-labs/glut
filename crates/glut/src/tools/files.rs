@@ -17,9 +17,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{CallContext, Tool, ToolFuture};
+use crate::edits::{self, Unclear};
 use crate::error::HarnessError;
 use crate::folders::Folders;
 use crate::model::ToolSpec;
+use crate::paths::{self, Real as _};
 use crate::permissions::{Access, Gate};
 
 /// Lines `read_file` gives out when the model does not say how many.
@@ -61,10 +63,16 @@ pub(crate) const PROTECTED_DIRS: [&str; 13] = [
 /// `.envrc` runs when the owner next enters the folder (direnv).
 const PROTECTED_FILES: [&str; 3] = [".mcp.json", "opencode.json", ".envrc"];
 
+/// Why no path like `\\server\share` is opened, nor a link that leads there: they are joined to a folder of the run's,
+/// which none of them lies in.
+const ANOTHER_MACHINE: &str =
+    "leads to another machine: the user can add a folder there with /folder add";
+
 /// Refuses a path whose folders include one of `dirs`, or whose name is one of `files` — folded as the disk folds
 /// them: macOS volumes do not tell `.git` from `.GIT`, nor `.vscode` from `.vſcode`.
 fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
     let is = |part: &str, names: &[&str]| names.contains(&crate::sandbox::folded(part).as_str());
+    let path = paths::slashed(path);
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.iter().any(|part| is(part, dirs)) || parts.last().is_some_and(|name| is(name, files)) {
         return Err(format!("{path} is protected: the run may not touch it"));
@@ -77,7 +85,9 @@ fn guard(path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
 /// Taken as it is, as the file is opened: trimmed here once more, ` x/a` would be judged as `x/a` and written as
 /// itself.
 fn real_path(root: &Root, path: &str) -> String {
-    let full = root.path().join(path);
+    let Some(full) = paths::named_in(&paths::folder(root), path) else {
+        return path.to_owned();
+    };
     let mut existing = full.as_path();
     while !existing.exists() {
         match existing.parent() {
@@ -85,11 +95,11 @@ fn real_path(root: &Root, path: &str) -> String {
             None => return path.to_owned(),
         }
     }
-    match existing
-        .canonicalize()
-        .ok()
-        .and_then(|real| real.strip_prefix(root.path()).ok().map(Path::to_path_buf))
-    {
+    match existing.real().ok().and_then(|real| {
+        real.strip_prefix(paths::folder(root))
+            .ok()
+            .map(Path::to_path_buf)
+    }) {
         Some(inside) => {
             let rest = full.strip_prefix(existing).unwrap_or(Path::new(""));
             // Joined with nothing a path ends in `/`: a folder's does, a rule `News/**` holds for a search of it — a
@@ -98,27 +108,40 @@ fn real_path(root: &Root, path: &str) -> String {
                 true => inside,
                 false => inside.join(rest),
             };
-            let text = joined.to_string_lossy();
+            let text = paths::text(&joined);
             if text.is_empty() {
                 ".".to_owned()
             } else {
-                text.into_owned()
+                text
             }
         }
         None => path.to_owned(),
     }
 }
 
+/// The full path of `path` in the folder, refused where it or a link on it leads to another machine.
+fn here(root: &Root, path: &str) -> Result<std::path::PathBuf, String> {
+    paths::named_in(&paths::folder(root), path).ok_or_else(|| format!("{path} {ANOTHER_MACHINE}"))
+}
+
 /// Refuses to change a file with more than one name: through a hard link, a change here is also a change to a file
 /// elsewhere — perhaps in a protected folder — that no rule was asked about.
 fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    match std::fs::symlink_metadata(root.path().join(path)) {
-        Ok(meta) if meta.is_file() && meta.nlink() > 1 => Err(format!(
-            "{path} has {} names (hard links): change it outside the run",
-            meta.nlink()
+    let full = here(root, path)?;
+    let Some(meta) = std::fs::symlink_metadata(&full)
+        .ok()
+        .filter(|meta| meta.is_file())
+    else {
+        return Ok(());
+    };
+    match crate::folder::names_of(&full, &meta) {
+        Ok(0 | 1) => Ok(()),
+        Ok(names) => Err(format!(
+            "{path} has {names} names (hard links): change it outside the run"
         )),
-        _ => Ok(()),
+        Err(err) => Err(format!(
+            "{path}: how many names it has cannot be told: {err}"
+        )),
     }
 }
 
@@ -126,7 +149,7 @@ fn refuse_hard_links(root: &Root, path: &str) -> Result<(), String> {
 /// open a protected folder under another name.
 fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Result<(), String> {
     guard(path, dirs, files)?;
-    let full = root.path().join(path);
+    let full = here(root, path)?;
     // The deepest part of the path that exists, resolved; what lies below it does not exist yet and cannot be a link.
     let mut existing = full.as_path();
     while !existing.exists() {
@@ -135,13 +158,13 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
             None => return Ok(()),
         }
     }
-    if let Ok(real) = existing.canonicalize()
-        && let Ok(inside) = real.strip_prefix(root.path())
+    if let Ok(real) = existing.real()
+        && let Ok(inside) = real.strip_prefix(paths::folder(root))
     {
         let rest = full
             .strip_prefix(existing)
             .unwrap_or(std::path::Path::new(""));
-        guard(&inside.join(rest).to_string_lossy(), dirs, files)?;
+        guard(&paths::text(&inside.join(rest)), dirs, files)?;
     }
     Ok(())
 }
@@ -151,7 +174,8 @@ fn guard_resolved(root: &Root, path: &str, dirs: &[&str], files: &[&str]) -> Res
 fn guard_change(root: &Root, path: &str) -> Result<(), String> {
     guard_resolved(root, path, &PROTECTED_DIRS, &PROTECTED_FILES)?;
     refuse_hard_links(root, path)?;
-    if crate::sandbox::scan::makes_git_run(root.path(), Path::new(&real_path(root, path))) {
+    if crate::sandbox::scan::makes_git_run(&paths::folder(root), Path::new(&real_path(root, path)))
+    {
         return Err(format!(
             "{path} would make its folder a git repository, or change what git runs in one: the run may not write it. \
              Take another name, or leave it to the user"
@@ -170,7 +194,7 @@ fn guard_change(root: &Root, path: &str) -> Result<(), String> {
 /// Why the write may not go there, for the owner to read.
 pub fn guard_owner_write(root: &Root, path: &str) -> Result<(), String> {
     guard_change(root, path)?;
-    let mut at = root.path().to_path_buf();
+    let mut at = paths::folder(root);
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     for (index, part) in parts.iter().enumerate() {
         at.push(part);
@@ -271,7 +295,7 @@ impl Places {
                 .map_err(|err| format!("{}: {err}", folder.shown))?;
             // The folder itself turned into a link since it was given (a command in a folder above it): the root
             // would lead wherever the link does.
-            if root.path() != folder.real {
+            if paths::folder(&root) != folder.real {
                 return Err(format!(
                     "{} is no longer the folder it was when it was given",
                     folder.shown
@@ -407,7 +431,7 @@ fn searched_folder(places: &Places, pattern: &str) -> String {
             None => folder.shown,
         };
     }
-    if pattern.starts_with(['/', '~']) {
+    if paths::leads_away(pattern) {
         return ".".into();
     }
     match fixed_part(pattern) {
@@ -599,9 +623,9 @@ fn parse<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, String> {
 /// it. Anything else is the disk's alone, through the root's guard: the editor opens a path as it likes and follows
 /// links, so it is never handed one the root did not judge.
 fn plain_path(root: &Root, path: &str) -> Option<std::path::PathBuf> {
-    let target = root.resolve(path).ok()?;
-    let full = root.path().join(path);
-    let plain = target == full && full.canonicalize().ok()? == full;
+    let target = paths::plain(root.resolve(path).ok()?);
+    let full = paths::folder(root).join(path);
+    let plain = target == full && full.real().ok()? == full;
     let file = full.symlink_metadata().is_ok_and(|meta| meta.is_file());
     (plain && file).then_some(full)
 }
@@ -735,13 +759,21 @@ fn write(places: &Places, args: WriteArgs) -> Result<String, String> {
     let (root, path) = &writable(places, &args.path)?;
     guard_change(root, path)?;
     make_parents(root, path)?;
-    if let Ok(disk) = read_text(root, path, MAX_READ_BYTES) {
+    let before = read_text(root, path, MAX_READ_BYTES).ok();
+    if let Some(disk) = &before {
         refuse_unsaved(places, root, path, &disk.content)?;
     }
-    write_text(root, path, &args.content, None, MAX_WRITE_BYTES).map_err(describe)?;
+    let before = before.as_ref().map(|disk| disk.content.as_str());
+    let content = edits::written(before, &args.content);
+    write_text(root, path, &content, None, MAX_WRITE_BYTES).map_err(describe)?;
+    let kept = if content == args.content {
+        ""
+    } else {
+        "; its lines end in \\r\\n as before"
+    };
     Ok(format!(
-        "wrote {} bytes to {}",
-        args.content.len(),
+        "wrote {} bytes to {}{kept}",
+        content.len(),
         rel(&args.path)
     ))
 }
@@ -765,6 +797,7 @@ fn writable(places: &Places, path: &str) -> Result<(Root, String), String> {
 /// Creates the folders above `path` that do not exist yet, one level at a time, each through the root's guard.
 fn make_parents(root: &Root, path: &str) -> Result<(), String> {
     let mut so_far = String::new();
+    let path = crate::paths::slashed(path);
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     for part in parts.iter().take(parts.len().saturating_sub(1)) {
         if !so_far.is_empty() {
@@ -810,16 +843,22 @@ fn edit(places: &Places, args: EditArgs) -> Result<String, String> {
             "{path} is no longer the file the edit was made for"
         ));
     }
-    let count = file.content.matches(&args.old_string).count();
-    let changed = match count {
-        0 => return Err(format!("old_string was not found in {path}")),
-        1 => file.content.replacen(&args.old_string, &args.new_string, 1),
-        _ if args.replace_all => file.content.replace(&args.old_string, &args.new_string),
-        n => {
-            return Err(format!(
+    let (changed, count) = if args.whole {
+        // The owner's own version, as it is.
+        (args.new_string, 1)
+    } else {
+        edits::edited(
+            &file.content,
+            &args.old_string,
+            &args.new_string,
+            args.replace_all,
+        )
+        .map_err(|unclear| match unclear {
+            Unclear::Missing => format!("old_string was not found in {path}"),
+            Unclear::Several(n) => format!(
                 "old_string occurs {n} times in {path}; add context to make it unique, or set replace_all"
-            ));
-        }
+            ),
+        })?
     };
     // The version read above: a file changed in between (by the owner, another agent) is not overwritten.
     write_text(root, path, &changed, Some(&file.version), MAX_WRITE_BYTES).map_err(describe)?;
@@ -947,7 +986,7 @@ pub(crate) fn shown(gate: Option<&Gate>, rel: &str) -> bool {
 /// the run (`~/Vault/**`, T60c) — a `~/…` in none of them is refused there, not searched here for nothing.
 fn searches_elsewhere(glob: &str) -> bool {
     let glob = rel(glob);
-    skill_path(glob).is_some() || glob == "~" || glob.starts_with("~/") || glob.starts_with('/')
+    skill_path(glob).is_some() || glob == "~" || glob.starts_with("~/") || paths::is_full(glob)
 }
 
 /// What an empty search adds when its glob names a hidden file or folder (`.env*`, `.github/**`): the walk never
@@ -1088,6 +1127,7 @@ mod tests {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut folders = Vec::new();
         for (name, files) in skills {
@@ -1227,10 +1267,10 @@ mod tests {
     #[tokio::test]
     async fn an_editors_unsaved_tab_is_read_and_a_change_waits_until_it_is_saved() {
         let (dir, _) = setup();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dir.real().unwrap();
         std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
         std::fs::write(dir.join("b.txt"), "b\r\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("a.txt"), dir.join("link.txt")).unwrap();
+        crate::own::link(dir.join("a.txt"), dir.join("link.txt")).unwrap();
         let editor = crate::editor::Editor::default();
         let mut tools = Toolbox::new();
         tools.extend(
@@ -1283,13 +1323,13 @@ mod tests {
     #[tokio::test]
     async fn the_editor_is_asked_only_of_a_path_the_folder_takes() {
         let (dir, _) = setup();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dir.real().unwrap();
         let outside = dir.with_extension("outside");
         std::fs::write(&outside, "secret\n").unwrap();
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         std::fs::create_dir(dir.join("real")).unwrap();
         std::fs::write(dir.join("real/c.txt"), "c\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("real"), dir.join("linked")).unwrap();
+        crate::own::link(dir.join("real"), dir.join("linked")).unwrap();
         let editor = crate::editor::Editor::default();
         let mut tools = Toolbox::new();
         tools.extend(
@@ -1361,6 +1401,20 @@ mod tests {
             )
             .await;
         assert!(!ok && text.contains("occurs 2 times"), "{text}");
+        // A file with Windows' line ends keeps them, and the model that never saw them finds its place.
+        std::fs::write(dir.join("two.txt"), "one\r\ntwo\r\n").unwrap();
+        let several = r#"{"path":"two.txt","old_string":"one\ntwo","new_string":"1\n2\n3"}"#;
+        let (ok, text) = tools.call("edit_file", several).await;
+        assert!(ok, "{text}");
+        let two = || std::fs::read_to_string(dir.join("two.txt")).unwrap();
+        assert_eq!(two(), "1\r\n2\r\n3\r\n");
+        let anew = r#"{"path":"two.txt","content":"a\nb\n"}"#;
+        let (ok, text) = tools.call("write_file", anew).await;
+        assert!(
+            ok && text.contains("wrote 6 bytes") && text.contains(r"\r\n"),
+            "{text}"
+        );
+        assert_eq!(two(), "a\r\nb\r\n");
         let (ok, text) = tools
             .call(
                 "edit_file",
@@ -1389,7 +1443,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.txt"), "s").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        crate::own::link(&outside, dir.join("link")).unwrap();
         for path in ["../x.txt", "/etc/hosts", "link/secret.txt"] {
             let (ok, text) = tools
                 .call("read_file", &json!({"path": path}).to_string())
@@ -1535,10 +1589,11 @@ mod tests {
     #[test]
     fn an_owners_write_keeps_out_of_protected_places_links_and_shared_files() {
         let dir = std::env::temp_dir().join(format!("glut-owner-write-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::create_dir_all(dir.join(".cargo")).unwrap();
         std::fs::write(dir.join("docs/a.md"), "a").unwrap();
-        std::os::unix::fs::symlink(dir.join(".cargo"), dir.join("cfg")).unwrap();
+        crate::own::link(dir.join(".cargo"), dir.join("cfg")).unwrap();
         std::fs::write(dir.join("one"), "x").unwrap();
         std::fs::hard_link(dir.join("one"), dir.join("two")).unwrap();
         let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
@@ -1570,7 +1625,7 @@ mod tests {
     async fn protected_folders_hold_in_any_case_and_behind_a_link() {
         let (dir, tools) = setup();
         std::fs::create_dir_all(dir.join(".glut")).unwrap();
-        std::os::unix::fs::symlink(dir.join(".glut"), dir.join("docs")).unwrap();
+        crate::own::link(dir.join(".glut"), dir.join("docs")).unwrap();
         for path in [
             ".GLUT/settings.json",
             ".Git/config",
@@ -1589,6 +1644,25 @@ mod tests {
         }
         assert!(!dir.join(".glut/settings.json").exists());
         assert!(!dir.join(".v\u{17F}code").exists() && !dir.join("sub").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn no_file_is_reached_through_a_link_to_another_machine() {
+        let (dir, tools) = setup();
+        std::os::windows::fs::symlink_dir(r"\\server.invalid\share", dir.join("far")).unwrap();
+        for (tool, arguments) in [
+            ("write_file", json!({"path": "far/a", "content": "x"})),
+            (
+                "edit_file",
+                json!({"path": "far/a", "old_string": "x", "new_string": "y"}),
+            ),
+            ("read_file", json!({"path": "far/a"})),
+            ("list_dir", json!({"path": "far"})),
+        ] {
+            let (ok, text) = tools.call(tool, &arguments.to_string()).await;
+            assert!(!ok && text.contains("another machine"), "{tool}: {text}");
+        }
     }
 
     /// Allows, after giving the owner's own text as an editor's changed diff would (T91).
@@ -1732,7 +1806,7 @@ mod tests {
         let (dir, mut tools) = setup();
         std::fs::create_dir_all(dir.join("secrets")).unwrap();
         std::fs::write(dir.join("secrets/key.txt"), "k").unwrap();
-        std::os::unix::fs::symlink(dir.join("secrets"), dir.join("link")).unwrap();
+        crate::own::link(dir.join("secrets"), dir.join("link")).unwrap();
         let rules = RuleSet {
             deny: vec![Rule::parse("Read(secrets/**)").unwrap()],
             ..RuleSet::default()
@@ -1812,7 +1886,7 @@ mod tests {
 
         // Climbing out of the skill's folder, a link out of it and an unknown name are all refused.
         let skill_dir = dir.join("skills-folder").join("demo");
-        std::os::unix::fs::symlink(std::env::temp_dir(), skill_dir.join("out")).unwrap();
+        crate::own::link(std::env::temp_dir(), skill_dir.join("out")).unwrap();
         for path in [
             "skill:demo/../../etc/passwd",
             "skill:demo/out/anything",
@@ -1858,7 +1932,7 @@ mod tests {
         use crate::folders::Folder;
         use crate::permissions::{Gate, Mode, Nobody, Rule, RuleSet};
         let (dir, _) = setup();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dir.real().unwrap();
         let (work, vault) = (dir.join("work"), dir.join("vault"));
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(&vault).unwrap();
@@ -1922,7 +1996,9 @@ mod tests {
         assert_eq!(text, "~/Vault/new/b.md:1: second");
 
         // What the working folder keeps out, the folder beside it keeps out too; nothing leads out of it.
-        std::os::unix::fs::symlink(&work, vault.join("out")).unwrap();
+        crate::own::link(&work, vault.join("out")).unwrap();
+        // Another folder by its case, but on Windows.
+        let another = if cfg!(windows) { "other" } else { "vault" };
         for (tool, args) in [
             (
                 "write_file",
@@ -1933,7 +2009,10 @@ mod tests {
                 json!({"path": "~/Vault/.envrc", "content": "x"}),
             ),
             ("read_file", json!({"path": "~/Vault/out/anything"})),
-            ("read_file", json!({"path": "~/Vault/../vault/note.md"})),
+            (
+                "read_file",
+                json!({"path": format!("~/Vault/../{another}/note.md")}),
+            ),
             ("read_file", json!({"path": "~/elsewhere.md"})),
         ] {
             let (ok, text) = call(tool, args.clone()).await;
@@ -1967,7 +2046,7 @@ mod tests {
 
         // The folder swapped for a link to another one: refused, never followed.
         std::fs::rename(&vault, dir.join("vault-was")).unwrap();
-        std::os::unix::fs::symlink(&work, &vault).unwrap();
+        crate::own::link(&work, &vault).unwrap();
         let (ok, text) = tools
             .call("list_dir", &json!({"path": "~/Vault"}).to_string())
             .await;
@@ -2031,17 +2110,17 @@ mod tests {
             assert_eq!(ok, may, "{path}: {text}");
         }
         // Written as it stands: a name's leading blank is no slip to be read past, nor what a link will lead to.
-        std::os::unix::fs::symlink(dir.join("fx/HEAD"), dir.join("later")).unwrap();
+        crate::own::link(dir.join("fx/HEAD"), dir.join("later")).unwrap();
         for refused in ["./ /usr/bin/HEAD", "./ fx/HEAD", "later"] {
             let (ok, text) = write(refused).await;
             assert!(!ok, "{refused}: {text}");
         }
-        assert!(
-            !dir.join(" ").exists() && !dir.join(" fx").exists() && !dir.join("fx/HEAD").exists()
-        );
+        // A name of a blank alone Windows takes for the folder itself.
+        assert!(cfg!(windows) || !dir.join(" ").exists());
+        assert!(!dir.join(" fx").exists() && !dir.join("fx/HEAD").exists());
         // A repository there is, under a name of its own, and through a link.
         std::fs::create_dir_all(dir.join("own/refs")).unwrap();
-        std::os::unix::fs::symlink(dir.join("own"), dir.join("link")).unwrap();
+        crate::own::link(dir.join("own"), dir.join("link")).unwrap();
         std::fs::write(dir.join("own/config"), "[core]\n").unwrap();
         for (path, may) in [
             ("own/config", false),

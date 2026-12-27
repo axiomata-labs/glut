@@ -7,6 +7,9 @@
 //! glut-gui look --page <page> --shot <file.png>   # built with `--features shots`: a page with samples, as a picture
 //! ```
 
+// Started from the desktop, a program for the console would open one beside the window.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod arena;
 mod asks;
 mod blank;
@@ -16,14 +19,17 @@ mod changes;
 mod commands;
 mod diffs;
 mod editors;
+mod file;
 mod find;
 mod folds;
 mod form;
 mod history;
 mod live;
+#[cfg(unix)]
 mod login_path;
 mod look;
 mod menus;
+mod named;
 mod overview;
 mod panel;
 mod pictures;
@@ -33,6 +39,7 @@ mod plain;
 mod plans;
 mod row;
 mod scroll;
+mod seek;
 mod settings;
 mod shelf;
 mod steps;
@@ -47,6 +54,7 @@ use std::process::ExitCode;
 
 use std::borrow::Cow;
 
+use glut::paths::Real as _;
 use gpui_kit::assets::Assets;
 use gpui_kit::*;
 use schimmer::shell::{self, Colours, OwnColours};
@@ -120,12 +128,18 @@ fn main() -> ExitCode {
     }
     // The Linux sandbox starts this program again inside it as its helper (T59): before anything else, no thread yet.
     if let Some(code) = glut::sandbox::serve_helper() {
-        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        // Whole: Windows says with a large number why a program did not start.
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
+    if let Err(reason) = glut::desktop::take_unseen_console() {
+        eprintln!("glut-gui: {reason}");
     }
     // The system starts a plan with the program that made it: this one too.
     if let Some(run) = glut_app::scheduled::run_asked(std::env::args_os().skip(1)) {
         return run_plan(run);
     }
+    #[cfg(unix)]
     login_path::adopt();
     let home = match glut::permissions::settings::home_dir() {
         Ok(home) => home,
@@ -211,7 +225,8 @@ fn folder_named() -> Result<Option<PathBuf>, String> {
     // A folder named relative to where `glut-gui` was started, and through no link: the session's folder is a real one.
     first
         .map(|folder| {
-            std::fs::canonicalize(&folder)
+            std::path::Path::new(&folder)
+                .real()
                 .map_err(|err| format!("glut-gui: {}: {err}", PathBuf::from(folder).display()))
         })
         .transpose()

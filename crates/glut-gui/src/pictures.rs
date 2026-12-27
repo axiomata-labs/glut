@@ -8,7 +8,7 @@ use glut::images::{self, Image};
 use glut_app::text;
 use gpui_kit::{App, ClipboardEntry, ClipboardItem, ImageFormat};
 
-use crate::texts::t;
+use crate::texts::{fill, t};
 
 /// The widest and the highest a picture stands in the conversation, px.
 const WIDEST: f32 = 280.;
@@ -271,6 +271,19 @@ pub fn room(image: &Image) -> (f32, f32) {
 /// Whether `image` is one Glut keeps: a session's file names it, and nothing else is drawn or opened for it.
 pub fn kept(image: &Image) -> bool {
     images::kept_media(&image.path).is_some()
+}
+
+/// The kept `image` as the clipboard takes it, for another program.
+///
+/// # Errors
+///
+/// Why there is nothing to copy.
+pub fn to_copy(image: &Image) -> Result<gpui_kit::Image, String> {
+    let gone = || fill(t().picture_gone, &[("n", &image.number)]);
+    let media = images::kept_media(&image.path).ok_or_else(gone)?;
+    let format = ImageFormat::from_mime_type(media).ok_or_else(gone)?;
+    let bytes = images::read_file(&image.path).map_err(|_| gone())?;
+    Ok(gpui_kit::Image::from_bytes(format, bytes))
 }
 
 /// Opens the kept picture at `path` in the system's viewer.

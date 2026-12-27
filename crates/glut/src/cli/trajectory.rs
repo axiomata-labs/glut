@@ -492,6 +492,7 @@ mod tests {
     #[test]
     fn the_file_is_there_before_the_run_ends_and_whole() {
         let dir = std::env::temp_dir().join(format!("glut-trajectory-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("trajectory.json");
         let mut sink = Recorded::new(Vec::<Event>::new(), path.clone(), Some("Go."));

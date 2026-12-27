@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use glut::group::{Group, Guard};
 use glut::masks::Masks;
-use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Command;
 
@@ -45,33 +45,32 @@ pub fn owners_command(text: &str) -> Option<(bool, String)> {
     Some((alone, rest.trim_end().to_owned()))
 }
 
-/// A command's process group, killed when nobody waits for it any more: at its time limit, and where the screen that
-/// started it stopped it or went — a server started with `&` as well as the shell.
-struct Group(Option<Pid>);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Some(group) = self.0.take() {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
+/// `command` in the owner's shell (`$SHELL -c`, `/bin/sh` without one; on Windows PowerShell).
+fn in_the_shell(command: &str) -> std::process::Command {
+    #[cfg(windows)]
+    return glut::powershell::command(command);
+    #[cfg(not(windows))]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let mut shell = std::process::Command::new(shell);
+        shell.arg("-c").arg(command);
+        shell
     }
 }
 
-/// Runs `command` in `cwd` with the owner's shell (`$SHELL -c`, `/bin/sh` without one).
+/// Runs `command` in `cwd` with the owner's shell.
 pub async fn run(command: &str, cwd: &Path) -> Ran {
     run_within(command, cwd, TIMEOUT).await
 }
 
 async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let spawned = Command::new(shell)
-        .arg("-c")
-        .arg(command)
+    let mut command = in_the_shell(command);
+    glut::group::lead(&mut command);
+    let spawned = Command::from(command)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true)
         .spawn();
     let mut child = match spawned {
@@ -83,7 +82,9 @@ async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
             };
         }
     };
-    let mut group = Group(child.id().and_then(|id| Pid::from_raw(id as i32)));
+    // Ended when nobody waits for it any more: at its time limit, and where the screen that started it stopped it or
+    // went — a server started with `&` as well as the shell.
+    let group = Guard(Group::of(child.id()));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Ran {
             ok: false,
@@ -98,7 +99,7 @@ async fn run_within(command: &str, cwd: &Path, timeout: Duration) -> Ran {
     match tokio::time::timeout(timeout, reading).await {
         Ok((out, err, status)) => {
             // It ended by itself: what it left running on purpose stays, and its number may be another's by now.
-            group.0 = None;
+            group.0.let_go();
             let ok = status.as_ref().is_ok_and(std::process::ExitStatus::success);
             let ending = match status {
                 Ok(status) if status.success() => String::new(),
@@ -139,6 +140,9 @@ async fn bounded(mut stream: impl AsyncRead + Unpin) -> (Vec<u8>, bool) {
 fn joined(out: &(Vec<u8>, bool), err: &(Vec<u8>, bool), ending: &str) -> String {
     let text = |(bytes, more): &(Vec<u8>, bool)| {
         let mut text = String::from_utf8_lossy(bytes).into_owned();
+        if cfg!(windows) {
+            text = text.replace("\r\n", "\n");
+        }
         if *more {
             text.push_str(&format!(
                 "\n… more than {} KB, the rest left out\n",
@@ -271,28 +275,40 @@ mod tests {
     #[tokio::test]
     async fn a_command_runs_in_the_folder_and_brings_its_output_and_errors() {
         let cwd = std::env::temp_dir();
-        let ran = run("echo out; echo err >&2", &cwd).await;
+        let says_wrong = |text: &str| match cfg!(windows) {
+            true => format!("[Console]::Error.WriteLine('{text}')"),
+            false => format!("echo {text} >&2"),
+        };
+        let ran = run(&format!("echo out; {}", says_wrong("err")), &cwd).await;
         assert!(ran.ok);
         assert_eq!(ran.output, "out\nerr\n");
         let failed = run("exit 3", &cwd).await;
         assert!(!failed.ok);
         assert!(failed.output.contains('3'), "{:?}", failed.output);
         assert!(for_the_model("exit 3", &failed).contains("(it failed)"));
-        let only_errors = run("echo bad >&2", &cwd).await;
+        let only_errors = run(&says_wrong("bad"), &cwd).await;
         assert_eq!(only_errors.output, "bad\n");
     }
 
     #[tokio::test]
     async fn a_command_without_end_is_cut_and_stopped_with_all_it_started() {
         let cwd = std::env::temp_dir();
-        let flood = run("yes | head -c 200000", &cwd).await;
+        let much = match cfg!(windows) {
+            true => "'y' * 200000",
+            false => "yes | head -c 200000",
+        };
+        let flood = run(much, &cwd).await;
         assert!(
             flood.output.len() < MAX_OUTPUT + 200,
             "{}",
             flood.output.len()
         );
         assert!(flood.output.contains("the rest left out"));
-        let slow = run_within("sleep 30 & sleep 30", &cwd, Duration::from_millis(300)).await;
+        let waits = match cfg!(windows) {
+            true => "ping -n 30 127.0.0.1",
+            false => "sleep 30 & sleep 30",
+        };
+        let slow = run_within(waits, &cwd, Duration::from_millis(300)).await;
         assert!(!slow.ok);
         assert!(slow.output.contains("stopped after"), "{:?}", slow.output);
     }
@@ -341,14 +357,25 @@ mod tests {
     #[tokio::test]
     async fn a_command_nobody_waits_for_any_more_stops_with_all_it_started() {
         let folder = std::env::temp_dir().join(format!("glut-shell-{}", std::process::id()));
+        glut::own::goes_with_the_test(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let mark = folder.join("late");
         let at = folder.clone();
-        let running =
-            tokio::spawn(async move { run("(sleep 1; touch late) & sleep 5", &at).await });
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let command = match cfg!(windows) {
+            // The first `ping` ends after two seconds.
+            true => {
+                "[IO.File]::WriteAllText(\"$PWD\\begun\", ''); \
+                 cmd /c 'ping -n 3 127.0.0.1 >nul & echo late >late'; sleep 5"
+            }
+            false => "touch begun; (sleep 1; touch late) & sleep 5",
+        };
+        let running = tokio::spawn(async move { run(command, &at).await });
+        while !folder.join("begun").exists() {
+            assert!(!running.is_finished());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         running.abort();
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
         let late = mark.exists();
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(!late, "what it started went on without it");

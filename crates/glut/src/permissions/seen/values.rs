@@ -295,7 +295,7 @@ pub(super) fn substituted(seen: &mut Seen, begins: usize) -> Option<String> {
     let mut told = |name: String, path: &std::path::Path| {
         seen.sets.push(Set {
             name: name.clone(),
-            value: Some(Word::plain(path.to_string_lossy())),
+            value: Some(Word::plain(crate::paths::text(path))),
             at: 0,
             listed: false,
         });
@@ -492,7 +492,12 @@ fn globbed(text: &str) -> Word {
 
 /// The values of the variable `name` at the command `at`, and whether each is a loop's own word.
 fn of(sets: &[Set], name: &str, at: usize, deep: usize) -> Option<Vec<(Word, bool)>> {
-    let given = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let given = |name: &str| {
+        // Windows takes `tmp` for its own `TMP`, a shell does not.
+        let is_it = !cfg!(windows) || std::env::vars_os().any(|(key, _)| key == name);
+        let value = std::env::var(name).ok();
+        value.filter(|value| is_it && !value.is_empty())
+    };
     let mut out: Vec<(Word, bool)> = Vec::new();
     let mut before = false;
     // Read in from elsewhere it may be anything, until the text sets it again.
@@ -540,7 +545,7 @@ fn of(sets: &[Set], name: &str, at: usize, deep: usize) -> Option<Vec<(Word, boo
         (true, HOME) => return Some(vec![(Word::plain(given(name)?), true)]),
         (true, "TMPDIR") => {
             let folder = std::env::temp_dir();
-            return Some(vec![(Word::plain(folder.to_string_lossy()), true)]);
+            return Some(vec![(Word::plain(crate::paths::text(&folder)), true)]);
         }
         (true, _) => return None,
         // Read before it is set: what it holds then does not show.

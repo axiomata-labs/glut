@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::helpers::Preview;
 use crate::worktree::{self, Tree};
+use glut::paths::Real as _;
 
 /// An agent's own copy of the repository.
 #[derive(Debug, Clone)]
@@ -106,12 +107,12 @@ impl Look {
                 self.name
             ));
         }
-        let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+        let real = |path: &PathBuf| path.real().unwrap_or_else(|_| path.clone());
         let (cwd, top) = (real(&self.cwd), real(&copy.tree.repo.top));
         let inside = |path: &String| -> Result<String, String> {
             top.join(path)
                 .strip_prefix(&cwd)
-                .map(|inside| inside.display().to_string())
+                .map(glut::paths::text)
                 .map_err(|_| {
                     format!("{path} lies outside your folder: take it from the repository's top")
                 })
@@ -143,7 +144,7 @@ mod tests {
             let (own, theirs) = (place.join(file), repo.join(file));
             assert_eq!(std::fs::read(own).unwrap(), std::fs::read(theirs).unwrap());
         }
-        let top = repo.canonicalize().unwrap();
+        let top = repo.real().unwrap();
         assert!(made.hidden.contains(&top) && made.hidden.contains(&top.join(".git")));
         let look = |copy: &Copy| {
             let look = Look {
@@ -162,6 +163,7 @@ mod tests {
     #[test]
     fn a_folder_without_a_repository_has_no_copy_and_nothing_is_left_of_the_try() {
         let root = std::env::temp_dir().join(format!("glut-own-copy-none-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let _ = std::fs::remove_dir_all(&root);
         let (home, folder) = (root.join("home"), root.join("folder"));
         for dir in [&home, &folder] {

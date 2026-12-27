@@ -6,6 +6,8 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use crate::paths::Real as _;
+
 /// The guide's names, the first found in a folder is read.
 const NAMES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 /// The most one guide may hold; a larger one is left out and said so.
@@ -102,7 +104,7 @@ pub fn instructions(guides: &[Guide], home: &Path) -> Option<String> {
 /// The folders from the repository's root (the nearest one above `cwd` holding `.git`) down to `cwd`. Without a
 /// repository only `cwd` itself; never the home folder or above it, which hold no project.
 fn folders(cwd: &Path, home: &Path) -> Vec<PathBuf> {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.opened().unwrap_or_else(|_| home.to_path_buf());
     let home = home.as_path();
     if cwd == home || home.starts_with(cwd) {
         return Vec::new();
@@ -114,7 +116,7 @@ fn folders(cwd: &Path, home: &Path) -> Vec<PathBuf> {
             break;
         }
         chain.push(folder.to_path_buf());
-        if folder.join(".git").exists() {
+        if folder.join(".git").look().is_some() {
             chain.reverse();
             return chain;
         }
@@ -162,8 +164,9 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     #[test]
@@ -212,7 +215,7 @@ mod tests {
         assert!(guides.is_empty());
         assert!(notes[0].contains("larger than"), "{notes:?}");
         std::fs::remove_file(folder.join("AGENTS.md")).unwrap();
-        std::os::unix::fs::symlink(home.join("AGENTS.md"), folder.join("AGENTS.md")).unwrap();
+        crate::own::link(home.join("AGENTS.md"), folder.join("AGENTS.md")).unwrap();
         let (guides, notes) = read(&home, &folder);
         assert!(
             guides.is_empty() && notes.len() == 1,
@@ -227,7 +230,7 @@ mod tests {
         let folder = home.join("project");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(home.join("elsewhere.md"), "not this").unwrap();
-        std::os::unix::fs::symlink(home.join("elsewhere.md"), folder.join("AGENTS.md")).unwrap();
+        crate::own::link(home.join("elsewhere.md"), folder.join("AGENTS.md")).unwrap();
         std::fs::write(folder.join("CLAUDE.md"), "the other name counts").unwrap();
         let (guides, notes) = read(&home, &folder);
         assert_eq!(notes.len(), 1, "the link is said: {notes:?}");

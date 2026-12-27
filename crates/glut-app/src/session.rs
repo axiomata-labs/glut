@@ -12,6 +12,7 @@ use std::time::Duration;
 use glut::compact::Compacted;
 use glut::config::ModelEndpoint;
 use glut::model::Role;
+use glut::paths::Real as _;
 use glut::permissions::settings::Trust;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker, Mode, build_gate};
 use glut::providers::{self, Providers, models};
@@ -21,7 +22,9 @@ use glut::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::budget::Budget;
 use crate::host::{EngineChoice, Host, Instructions, Launch, Search, Servers, Signal, State, Turn};
+use crate::text::Tone;
 
 /// What the session reports to the screen.
 pub enum Report {
@@ -389,7 +392,7 @@ pub async fn build(
     glut::folders::still(&launch.cwd).map_err(|reason| crate::reasons::told(&reason))?;
     let cwd = launch
         .cwd
-        .canonicalize()
+        .opened()
         .map_err(|err| tr!(cannot_use, path = launch.cwd.display(), reason = err))?;
     let mut notes = Vec::new();
 
@@ -1389,16 +1392,16 @@ fn framed(parts: &Parts, named: &str, span: &str, text: &str) -> String {
 /// it — where the model may be told of it at all: inside the run's folders (judged where it really leads, links and
 /// `..` resolved), held back by no read rule and no read-deny path of the sandbox.
 fn readable(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
-    let real = path.canonicalize().ok()?;
-    let cwd = parts.config.cwd.canonicalize().ok()?;
+    let real = path.real().ok()?;
+    let cwd = parts.config.cwd.real().ok()?;
     let named = match real.strip_prefix(&cwd) {
-        Ok(inside) => inside.display().to_string(),
+        Ok(inside) => glut::paths::text(inside),
         Err(_) => {
             let beside = parts.tools.folders().list();
             beside
                 .iter()
                 .any(|folder| real.starts_with(folder.real()))
-                .then(|| real.display().to_string())?
+                .then(|| glut::paths::text(&real))?
         }
     };
     let held = parts
@@ -1421,10 +1424,11 @@ pub(crate) fn references(text: &str) -> Vec<(String, usize, usize)> {
             let (path, lines) = word.strip_prefix('@')?.split_once("#L")?;
             let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
             let (first, last): (usize, usize) = (first.parse().ok()?, last.parse().ok()?);
+            let path = glut::paths::slashed(path);
             let plain = !path.is_empty()
-                && !path.starts_with('/')
+                && !glut::paths::is_full(&path)
                 && !path.split('/').any(|part| part == "..");
-            (plain && first >= 1 && last >= first).then(|| (path.to_owned(), first, last))
+            (plain && first >= 1 && last >= first).then(|| (path.into_owned(), first, last))
         })
         .collect()
 }
@@ -1478,7 +1482,7 @@ const READ_DIR: &str = "read";
 /// Where the handoff of the session in `cwd` is kept: `~/.glut/handoffs/<the folder's last names>-<a hash of its
 /// whole path>.md` — readable, and never the same file for two folders.
 pub fn handoff_path(home: &Path, cwd: &Path) -> PathBuf {
-    let whole = cwd.to_string_lossy();
+    let whole = glut::paths::text(cwd);
     let tail: Vec<&str> = whole
         .rsplit('/')
         .filter(|part| !part.is_empty())
@@ -1764,12 +1768,7 @@ pub fn mode_label_of(name: &str) -> String {
 
 /// The folder a session works in, as the header shows it: `~/…` below the home folder.
 pub fn shown_folder(cwd: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    match home.as_deref().and_then(|home| cwd.strip_prefix(home).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => cwd.display().to_string(),
-    }
+    glut::paths::short(cwd, glut::ambient::home().as_deref())
 }
 
 /// `named`'s servers beside `owner`'s: a name both have is `named`'s.
@@ -1789,6 +1788,17 @@ fn beside(
 #[cfg(any(test, feature = "testing"))]
 static TEST_HOMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The folder the test sessions work in: `/tmp`, on Windows one of its own beside their homes.
+#[cfg(any(test, feature = "testing"))]
+fn tests_folder() -> PathBuf {
+    if !cfg!(windows) {
+        return "/tmp".into();
+    }
+    let folder = std::env::temp_dir().join("glut-tui-tests");
+    let _ = std::fs::create_dir_all(&folder);
+    folder
+}
+
 /// A session that talks to nothing, for the screen's tests.
 #[cfg(any(test, feature = "testing"))]
 pub fn for_tests() -> (Parts, Engine) {
@@ -1806,22 +1816,24 @@ pub fn for_tests() -> (Parts, Engine) {
         effort: None,
         versioned: true,
     };
+    // A folder of its own per test session: a test that sets a window or an editor writes there, never in /tmp.
+    // Numbered, not timed: macOS's clock counts microseconds, and two tests at once got the same folder.
+    // Outside the working folder `/tmp` (Linux's temporary folder is it): a home inside it would make every
+    // folder of the home a part of the working one.
+    let home = if std::env::temp_dir().starts_with("/tmp") {
+        PathBuf::from("/var/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+    .join(format!(
+        "glut-tui-test-{}-{}",
+        std::process::id(),
+        TEST_HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    glut::own::goes_with_the_test(&home);
     let parts = Parts {
-        // A folder of its own per test session: a test that sets a window or an editor writes there, never in /tmp.
-        // Numbered, not timed: macOS's clock counts microseconds, and two tests at once got the same folder.
-        // Outside the working folder `/tmp` (Linux's temporary folder is it): a home inside it would make every
-        // folder of the home a part of the working one.
-        home: if std::env::temp_dir().starts_with("/tmp") {
-            PathBuf::from("/var/tmp")
-        } else {
-            std::env::temp_dir()
-        }
-        .join(format!(
-            "glut-tui-test-{}-{}",
-            std::process::id(),
-            TEST_HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        )),
-        config: RunConfig::new("/tmp"),
+        home,
+        config: RunConfig::new(tests_folder()),
         tools: Toolbox::new(),
         sink: SharedSink::new(Box::new(Nowhere)),
         owner_windows: HashMap::new(),
@@ -1920,6 +1932,65 @@ pub enum Step {
     },
 }
 
+/// What the owner's ⏎ in the empty field sends where Glut ended a turn before the model was done ([`TurnEnd::goes_on`]).
+pub const GO_ON: &str = "Go on where you stopped.";
+
+/// How a turn ended that came to no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub said: String,
+    pub tone: Tone,
+    /// Glut ended it at a limit, or for a model that repeated itself: ⏎ in the empty field goes on where it stopped.
+    /// Never after the refusals' end: those calls were the owner's no, or the sandbox's.
+    pub goes_on: bool,
+}
+
+/// What is said of a turn that ended for `why`; `None` where it was answered. `repeated`: the model sent the same calls
+/// again and again ([`glut::planning::REPEATED_END`]). `steps`: the most a turn takes. `spent`: the session's budget,
+/// where it is spent, and `began`: the one the turn began with, where that is.
+pub fn turn_end(
+    why: FinishReason,
+    repeated: bool,
+    steps: u32,
+    spent: Option<Budget>,
+    began: Option<Budget>,
+) -> Option<TurnEnd> {
+    let goes_on = |said: String, tone| TurnEnd {
+        said,
+        tone,
+        goes_on: true,
+    };
+    Some(match (why, spent, began) {
+        (FinishReason::Answered, ..) => return None,
+        (FinishReason::Cancelled, ..) => TurnEnd {
+            said: tr!(stopped).to_owned(),
+            tone: Tone::Quiet,
+            goes_on: false,
+        },
+        (FinishReason::MaxTurns, ..) => {
+            goes_on(tr!(steps_reached, n = steps).to_string(), Tone::Heed)
+        }
+        (FinishReason::Refused, ..) if repeated => goes_on(
+            tr!(turn_ended_go_on, reason = reason(why)).to_string(),
+            Tone::Fault,
+        ),
+        (FinishReason::Budget, Some(limit), _) => goes_on(
+            tr!(budget_spent, limit = limit.shown()).to_string(),
+            Tone::Heed,
+        ),
+        // The owner raised it meanwhile, or took it away.
+        (FinishReason::Budget, None, Some(limit)) => goes_on(
+            tr!(budget_stopped_old, limit = limit.shown()).to_string(),
+            Tone::Heed,
+        ),
+        (why, ..) => TurnEnd {
+            said: tr!(turn_ended, reason = reason(why)).to_string(),
+            tone: Tone::Fault,
+            goes_on: false,
+        },
+    })
+}
+
 /// A finish reason in words.
 pub fn reason(reason: FinishReason) -> &'static str {
     match reason {
@@ -1936,6 +2007,33 @@ pub fn reason(reason: FinishReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_glut_ended_at_a_limit_goes_on_and_one_the_owner_or_a_refusal_ended_does_not() {
+        let how = |why, repeated, spent, began| turn_end(why, repeated, 60, spent, began);
+        assert_eq!(how(FinishReason::Answered, false, None, None), None);
+        for (why, repeated) in [
+            (FinishReason::Cancelled, false),
+            (FinishReason::Refused, false),
+            (FinishReason::Failed, false),
+            (FinishReason::Timeout, false),
+            // A run's own budget, which is no session's limit.
+            (FinishReason::Budget, false),
+        ] {
+            let ended = how(why, repeated, None, None).expect("it says why");
+            assert!(!ended.goes_on, "{why:?}: {}", ended.said);
+        }
+        let (two, five) = (Some(Budget::Usd(2.0)), Some(Budget::Usd(5.0)));
+        for (why, repeated, spent, began, says) in [
+            (FinishReason::MaxTurns, false, None, None, "60"),
+            (FinishReason::Refused, true, None, None, "⏎"),
+            (FinishReason::Budget, false, five, two, "$5"),
+            (FinishReason::Budget, false, None, two, "$2"),
+        ] {
+            let ended = how(why, repeated, spent, began).expect("it says why");
+            assert!(ended.goes_on && ended.said.contains(says), "{}", ended.said);
+        }
+    }
 
     #[test]
     fn a_session_that_ends_is_not_held_by_the_judge_of_its_own_gate() {
@@ -2042,6 +2140,7 @@ mod tests {
     #[test]
     fn a_named_file_s_servers_join_the_owner_s_and_win_a_shared_name() {
         let dir = std::env::temp_dir().join(format!("glut-tui-beside-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: &str, servers: &str| {
             let path = dir.join(name);

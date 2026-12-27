@@ -112,11 +112,28 @@ impl Live {
         self.hold = Hold::Word;
     }
 
+    /// Whether what waits first would begin a turn at a spent budget: it stays where it is, for the owner's word. It
+    /// may be another agent's letter, which never comes into the owner's field.
+    pub fn waits_for_budget(&mut self) -> bool {
+        let turn = self.waiting.first().is_some_and(|first| {
+            shell::owners_command(&first.words).is_none()
+                && matches!(self.next_of(&first.words), Next::Turn(_))
+        });
+        if !turn || !self.budget_stops() {
+            return false;
+        }
+        self.hold = Hold::Word;
+        true
+    }
+
     /// What waits goes on while the window shows another session, one after another, until something works again or a
     /// command needs the window.
     pub fn go_on_unseen(&mut self, runtime: &Handle) {
         self.catch_up(runtime);
         while !self.busy() && self.hold == Hold::Free && !self.waiting.is_empty() {
+            if self.waits_for_budget() {
+                return;
+            }
             let first = &self.waiting[0];
             if let Some((alone, command)) = shell::owners_command(&first.words) {
                 self.waiting.remove(0);

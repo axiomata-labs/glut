@@ -980,6 +980,7 @@ mod tests {
     #[test]
     fn the_owners_file_round_trips_and_a_bad_pattern_fails_it() {
         let home = std::env::temp_dir().join(format!("glut-masks-owner-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         assert_eq!(Owner::load(&home).unwrap(), Owner::default());

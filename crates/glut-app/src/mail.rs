@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use glut::paths::Real as _;
 use glut::permissions::Mode;
 
 use crate::ask;
@@ -330,7 +331,7 @@ impl Files {
     /// `src/../a.rs`, a link in the folder's path) — two agents' changes of one file are compared as one path.
     pub fn wrote(&mut self, cwd: &Path, path: &str) -> PathBuf {
         let joined = lexical(&cwd.join(path));
-        let full = std::fs::canonicalize(&joined).unwrap_or(joined);
+        let full = joined.real().unwrap_or(joined);
         self.changed.retain(|(old, _)| *old != full);
         self.changed.push((full.clone(), Instant::now()));
         let excess = self.changed.len().saturating_sub(MOST_CHANGED);

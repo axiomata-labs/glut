@@ -64,7 +64,8 @@ nothing of it; [Around the conversation](#around-the-conversation) names the sou
 Glut is young and has one maintainer. Things the others do that Glut does not:
 
 - **Windows.** Codex CLI has a native Windows sandbox, Gemini CLI, Crush and pi run on Windows, Claude Code and Cursor
-  CLI install there. Glut runs on macOS and Linux, on Windows only in WSL2 (the Linux build and its sandbox).
+  CLI install there. Glut on Windows 11 is new and a preview; an older Windows has it only in WSL2 (the Linux build and
+  its sandbox).
   ([Codex](https://learn.chatgpt.com/docs/windows/windows-sandbox.md),
   [Crush](https://github.com/charmbracelet/crush/blob/main/README.md),
   [pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/windows.md))
@@ -99,7 +100,7 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 ### Licence and how it installs
 
-- **Glut**: MIT or Apache-2.0. One Rust program, under 60 MB with everything inside; no Node, no Python. Install
+- **Glut**: MIT or Apache-2.0. One Rust program, under 65 MB with everything inside; no Node, no Python. Install
   script, Homebrew, `cargo install`. ([install](install.md))
 - **Claude Code**: proprietary ("All rights reserved"); the public repository holds plugins and documentation. A
   native binary; npm only as a way to fetch it.

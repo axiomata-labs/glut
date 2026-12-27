@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
+use crate::paths::Real as _;
 pub use crate::permissions::settings::{Refused, may_trust};
 use crate::permissions::settings::{Trust, project_summary};
 
@@ -79,7 +80,14 @@ fn named(dir: &Path, shape: Shape) -> Vec<String> {
     names
 }
 
+fn is_file(path: &Path) -> bool {
+    path.look().is_some_and(|meta| meta.is_file())
+}
+
 fn walk(dir: &Path, prefix: &str, shape: Shape, names: &mut Vec<String>) {
+    if crate::paths::leads_elsewhere(dir) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -89,7 +97,7 @@ fn walk(dir: &Path, prefix: &str, shape: Shape, names: &mut Vec<String>) {
         };
         let name = printable(&entry.file_name().to_string_lossy());
         match shape {
-            Shape::SkillFolder if kind.is_dir() && entry.path().join("SKILL.md").is_file() => {
+            Shape::SkillFolder if kind.is_dir() && is_file(&entry.path().join("SKILL.md")) => {
                 names.push(name)
             }
             Shape::MarkdownFile | Shape::MarkdownTree if kind.is_file() => {
@@ -201,7 +209,7 @@ pub fn run(command: TrustCommand) -> ExitCode {
         TrustCommand::Remove { folder } => {
             // A folder gone from the disk is still taken off the list by the path it was kept under.
             let folder = match folder {
-                Some(folder) => match folder.canonicalize() {
+                Some(folder) => match folder.opened() {
                     Ok(real) => real,
                     Err(_) => std::path::absolute(&folder).unwrap_or(folder),
                 },
@@ -233,7 +241,7 @@ fn folder_of(folder: Option<PathBuf>) -> Result<PathBuf, String> {
         None => std::env::current_dir().map_err(|err| err.to_string())?,
     };
     folder
-        .canonicalize()
+        .opened()
         .map_err(|err| say!(cannot_use, path = folder.display(), err = err))
 }
 
@@ -250,7 +258,7 @@ mod tests {
     #[test]
     fn neither_the_home_folder_nor_the_root_is_trusted() {
         let home = std::env::temp_dir()
-            .canonicalize()
+            .real()
             .unwrap()
             .join(format!("glut-trust-home-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
@@ -259,13 +267,16 @@ mod tests {
         let project = home.join(format!("glut-trust-may-{}", std::process::id()));
         std::fs::create_dir_all(&project).unwrap();
         assert_eq!(may_trust(&project, &home), Ok(()));
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(
-            may_trust(&project, &home),
-            Err(Refused::Shared),
-            "anybody may write it"
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert_eq!(
+                may_trust(&project, &home),
+                Err(Refused::Shared),
+                "anybody may write it"
+            );
+        }
         std::fs::remove_dir_all(&project).unwrap();
         std::fs::remove_dir_all(&home).unwrap();
     }
@@ -273,6 +284,7 @@ mod tests {
     #[test]
     fn what_a_folder_adds_is_shown_without_control_characters() {
         let dir = std::env::temp_dir().join(format!("glut-trust-offered-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join(".glut")).unwrap();
         std::fs::write(
             dir.join(".glut/settings.json"),

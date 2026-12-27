@@ -1,6 +1,6 @@
 [package]
 name = "glut-gui"
-version = "0.4.1"
+version = "0.5.0"
 edition.workspace = true
 license.workspace = true
 description = "Glut's window: the coding agent on the desktop, its sessions, questions and changes, on Schimmer."
@@ -25,10 +25,10 @@ dev-keys = ["glut/dev-keys", "glut-app/dev-keys"]
 shots = ["schimmer/shots", "glut-app/testing"]
 
 [dependencies]
-glut = { version = "0.4.1", path = "../glut" }
-glut-app = { version = "0.4.1", path = "../glut-app" }
+glut = { version = "0.5.0", path = "../glut" }
+glut-app = { version = "0.5.0", path = "../glut-app" }
 # Schimmer, the look and the parts (a library of the Axiomata family on GPUI); gpui-kit pinned exactly as it pins it.
-schimmer = "0.4.10"
+schimmer = "0.5.1"
 gpui-kit = "=0.13.0"
 # The harness runs on tokio; the window's own work on GPUI's executor. The session's reports cross over a channel.
 tokio.workspace = true
@@ -39,8 +39,14 @@ serde_json.workspace = true
 image = { workspace = true, features = ["tiff", "bmp"] }
 # When a session was last worked in, by the owner's days.
 chrono.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 # The login shell of `login_path.rs` ends with all it started.
 rustix = { workspace = true, features = ["process"] }
+
+[build-dependencies]
+# The program's icon and version on Windows (`build.rs`); GPUI brings its manifest by the same crate.
+embed-resource = "3.0.12"
 
 [dev-dependencies]
 # T87: the tests keep their secrets in a scratch home's file — never the owner's Keychain.

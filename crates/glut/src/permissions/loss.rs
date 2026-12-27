@@ -23,6 +23,7 @@ use super::command::{base, is_wrapper, without_git_globals};
 use super::kinds;
 use super::seen::{self, Seen, Word, is_shell, texts};
 use super::tracked::{self, Tracked};
+use crate::paths::{Real as _, is_full, leads_elsewhere};
 use crate::snapshot::{
     self, Cover, Store, Unrecorded,
     aside::{Reach, Why},
@@ -222,7 +223,7 @@ fn leaves_store(word: &Word) -> bool {
 fn names_store(word: &Word) -> bool {
     let store = |part: &str| STORES.iter().any(|store| part.eq_ignore_ascii_case(store));
     // `dd of=.git/index`: the path begins behind the `=`.
-    word.text.split(['/', '=']).any(|part| {
+    word.text.split(['/', '=', '\\']).any(|part| {
         store(part)
             || (word.glob
                 && part.starts_with(['.', '['])
@@ -280,7 +281,7 @@ pub fn first_edited(paths: &[PathBuf], cover: Cover) -> Option<String> {
     let mut taken = Taken::default();
     for path in paths {
         let Some((store, real)) = path
-            .canonicalize()
+            .real()
             .ok()
             .filter(|real| real.is_file())
             .and_then(|real| Some((cover.store_for(&real)?, real)))
@@ -368,6 +369,7 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
         seen,
         moves: moves(seen, ground),
         lists: RefCell::default(),
+        folders: RefCell::default(),
         names: RefCell::default(),
         builds: Builds::default(),
         taken: RefCell::default(),
@@ -377,7 +379,7 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
     let mut gone = None;
     for at in 0..=seen.commands.len() {
         for file in seen.over.iter().filter(|over| over.at == at) {
-            let from_root = file.file.text.starts_with('/').then_some(&anywhere[..]);
+            let from_root = is_full(&file.file.text).then_some(&anywhere[..]);
             let Some(places) = folders.places().or(from_root) else {
                 looking.anything();
                 continue;
@@ -424,6 +426,7 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
                     looking.takes_files(words, &fed, folder)
                 }
             }),
+            None if folders.far => Err(FAR.into()),
             None if whole => Err(UNCLEAR.into()),
             None => looking.takes_any(words),
         };
@@ -432,9 +435,10 @@ fn taken(seen: &Seen, spared: &[bool], ground: &Ground) -> Taken {
             break;
         }
     }
+    let taken = looking.taken.into_inner();
     Taken {
-        gone,
-        ..looking.taken.into_inner()
+        gone: gone.or(taken.gone),
+        ..taken
     }
 }
 
@@ -497,7 +501,7 @@ fn from_root(words: &[Word]) -> bool {
     !named.is_empty()
         && named
             .iter()
-            .all(|word| word.is_literal() && word.text.starts_with('/'))
+            .all(|word| word.is_literal() && is_full(&word.text))
 }
 
 /// What a command of the text moves or links, and to where: deleted there, it is gone as if deleted where it lies now
@@ -567,43 +571,52 @@ fn moves(seen: &Seen, ground: &Ground) -> Vec<Move> {
 }
 
 /// `path` with its links followed and its `..` gone, a step at a time: the text itself may make a folder on the way
-/// (`mkdir q; rm -r q/../data`). `None` where it goes up from one that is not there, which may become a link.
-fn stepped(path: &Path) -> Option<PathBuf> {
+/// (`mkdir q; rm -r q/../data`). An error where it goes up from one that is not there, which may become a link.
+fn stepped(path: &Path) -> Result<PathBuf, &'static str> {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
             Component::ParentDir => {
-                std::fs::symlink_metadata(&out).ok()?;
+                std::fs::symlink_metadata(&out).map_err(|_| UNCLEAR)?;
                 out.pop();
             }
             Component::CurDir => {}
             other => {
                 out.push(other);
-                if let Ok(real) = out.canonicalize() {
-                    out = real;
+                match out.real() {
+                    Ok(real) => out = real,
+                    Err(_) if leads_elsewhere(&out) => return Err(FAR),
+                    Err(_) => {}
                 }
             }
         }
     }
-    Some(out)
+    Ok(out)
+}
+
+fn goes_up(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
 }
 
 /// [`stepped`] but for the last name, which may be a link that is meant itself.
 fn standing(path: &Path) -> Result<PathBuf, String> {
-    let goes_up = path.components().any(|part| part == Component::ParentDir);
-    match (goes_up, path.components().next_back(), path.parent()) {
-        (false, ..) => Some(path.to_path_buf()),
+    if path.parent().is_some_and(leads_elsewhere) {
+        return Err(FAR.into());
+    }
+    match (goes_up(path), path.components().next_back(), path.parent()) {
+        (false, ..) => Ok(path.to_path_buf()),
         (true, Some(Component::Normal(name)), Some(parent)) => {
             stepped(parent).map(|parent| parent.join(name))
         }
         _ => stepped(path),
     }
-    .ok_or_else(|| UNCLEAR.into())
+    .map_err(str::to_owned)
 }
 
 /// [`stepped`] as the disk folds it: for comparing only.
 fn settled(path: &Path) -> Option<PathBuf> {
-    stepped(path).map(|path| PathBuf::from(crate::sandbox::folded(&path.to_string_lossy())))
+    let stepped = stepped(path).ok()?;
+    Some(crate::sandbox::folded(&stepped.to_string_lossy()).into())
 }
 
 /// Whether no `cd` of the commands leaves the working folder, given the folder the shell stands in and its path from
@@ -638,6 +651,16 @@ pub fn stays_below(seen: &Seen, here: Option<&Path>, from_top: &str) -> bool {
 
 /// Said where the words do not show what would go.
 const UNCLEAR: &str = "what exactly it takes does not show";
+/// Said where a link leads to another machine: to see what would go there, Glut would have to go there itself, before
+/// anybody said yes.
+pub(super) const FAR: &str = "it reaches another machine";
+/// Said of a text whose reader found something it does not know: a command may stand behind it unseen.
+pub(super) const GARBLED: &str = "part of it cannot be read";
+
+/// Why nobody can tell what goes at `path`.
+fn unclear(path: &Path) -> &'static str {
+    if leads_elsewhere(path) { FAR } else { UNCLEAR }
+}
 
 /// The folders a command of the chain may run in: a `cd` before it may have failed, so the ones before it stay.
 #[derive(Default)]
@@ -646,6 +669,8 @@ struct Folders {
     all: Option<Vec<PathBuf>>,
     /// The text went somewhere already, so the way back leads to one of them.
     moved: bool,
+    /// Where it stands does not show, since that may be on another machine.
+    far: bool,
 }
 
 /// More folders than this are not followed: a chain of `cd` would double them each time.
@@ -656,6 +681,7 @@ impl Folders {
         Folders {
             all: Some(vec![here.to_path_buf()]),
             moved: false,
+            far: false,
         }
     }
 
@@ -690,15 +716,21 @@ impl Folders {
                 let next = if to.glob {
                     matching(&place, &to.text)
                 } else {
-                    Some(vec![place.join(&to.text)])
+                    Ok(vec![place.join(&to.text)])
                 };
-                let Some(next) = next else {
-                    self.all = None;
-                    return true;
+                let next = match next {
+                    Ok(next) => next,
+                    Err(why) => {
+                        self.far |= why == FAR;
+                        self.all = None;
+                        return true;
+                    }
                 };
                 // The pattern itself as well: a way up from a folder the text makes first cannot be told.
                 let shown = to.glob.then(|| place.join(&to.text));
-                let next = next.into_iter().filter(|next| !to.glob || next.is_dir());
+                let next = next
+                    .into_iter()
+                    .filter(|next| !to.glob || is_dir(next) || leads_elsewhere(next));
                 for next in next.chain(shown) {
                     let next = named(&next);
                     if !places.contains(&next) {
@@ -712,6 +744,16 @@ impl Folders {
         }
         true
     }
+}
+
+/// Whether `path` is a folder or leads to one, on no other machine.
+fn is_dir(path: &Path) -> bool {
+    path.look().is_some_and(|meta| meta.is_dir())
+}
+
+/// Whether `path` is a file or leads to one, on no other machine.
+fn is_file(path: &Path) -> bool {
+    path.look().is_some_and(|meta| meta.is_file())
 }
 
 /// `path` with its `..` gone by name, as a shell's `cd` goes back the way it came whatever links it took.
@@ -737,6 +779,8 @@ struct Looking<'a> {
     moves: Vec<Move>,
     /// What each recorded folder holds beside its snapshot, listed once.
     lists: RefCell<BTreeMap<PathBuf, Rc<Vec<Unrecorded>>>>,
+    /// Where each folder a path was named in really lies, looked up once: Windows is asked for every step of the way.
+    folders: RefCell<HashMap<PathBuf, PathBuf>>,
     /// The names each folder holds as the file system writes them, read once.
     names: RefCell<HashMap<PathBuf, Rc<HashSet<OsString>>>>,
     /// Which folders a build makes again, as found before.
@@ -933,7 +977,7 @@ impl Looking<'_> {
             if target.expands {
                 // `dist/app-$VERSION`: no more than what begins so.
                 let (dir, begins) = written::shown(target).ok_or(UNCLEAR)?;
-                for there in written::at_most(folder, target).ok_or(UNCLEAR)? {
+                for there in written::at_most(folder, target)? {
                     if way == Way::Files {
                         self.one_of(&there)?;
                     } else {
@@ -949,13 +993,12 @@ impl Looking<'_> {
                 self.brought_there(&folder.join(&target.text), "", target)?;
                 continue;
             }
-            for hit in matching(folder, &target.text).ok_or(UNCLEAR)? {
+            for hit in matching(folder, &target.text)? {
                 self.path(&hit, &hit.to_string_lossy(), way)?;
             }
             // Where its first sign stands, whatever the text moves below may be among what it matches.
             let fixed = target.text.split(['*', '?', '[']).next().unwrap_or("");
-            let (dir, begins) = fixed.rsplit_once('/').unwrap_or((".", fixed));
-            let dir = if dir.is_empty() { "/" } else { dir };
+            let (dir, begins) = crate::paths::split_name(fixed);
             self.brought_there(&folder.join(dir), begins, target)?;
         }
         Ok(())
@@ -963,10 +1006,13 @@ impl Looking<'_> {
 
     /// One file of what lies at `there` goes, which one does not show (`rm "data/$f"`): all of it is kept.
     fn one_of(&self, there: &Path) -> Result<(), String> {
+        if leads_elsewhere(there) {
+            return Err(FAR.into());
+        }
         let cover = &self.ground.cover;
         let held = |real: PathBuf| cover.store_for(&real).is_some();
         // Elsewhere — a temporary folder — it is no file known to be lost.
-        if cover.stores().is_empty() || there.canonicalize().is_ok_and(held) {
+        if cover.stores().is_empty() || there.real().is_ok_and(held) {
             let going = self.going(there, "", Way::Whole)?;
             self.taken.borrow_mut().maybe.extend(going);
         }
@@ -1011,13 +1057,13 @@ impl Looking<'_> {
                 }
                 followed[nth] = true;
                 let (earlier, begins) = if from.expands {
-                    for there in written::at_most(&moved.folder, from).ok_or(UNCLEAR)? {
+                    for there in written::at_most(&moved.folder, from)? {
                         self.path(&there, &there.to_string_lossy(), Way::Whole)?;
                     }
                     let (dir, begins) = written::shown(from).ok_or(UNCLEAR)?;
                     (moved.folder.join(dir), begins)
                 } else if from.glob {
-                    for hit in matching(&moved.folder, &from.text).ok_or(UNCLEAR)? {
+                    for hit in matching(&moved.folder, &from.text)? {
                         self.path(&hit, &hit.to_string_lossy(), Way::Whole)?;
                     }
                     (earlier, "")
@@ -1043,22 +1089,22 @@ impl Looking<'_> {
     fn going(&self, target: &Path, said: &str, way: Way) -> Result<Vec<PathBuf>, String> {
         // The folder it lies in as it really is; the last step as it stands, since `rm` takes a link and not its
         // target.
-        let target = &standing(target)?;
+        let target = &self.standing(target)?;
         let ends_in_name = matches!(target.components().next_back(), Some(Component::Normal(_)));
         let real = if ends_in_name && way != Way::Through {
             self.stored(target)
         } else {
-            target.canonicalize()
+            target.real()
         };
         let real = match real {
             Ok(real) => real,
             Err(err) if is_nowhere(&err) && !dangles(target) => return Ok(Vec::new()),
-            Err(_) => return Err(UNCLEAR.into()),
+            Err(_) => return Err(unclear(target).into()),
         };
         let meta = std::fs::symlink_metadata(&real).map_err(|_| UNCLEAR)?;
         // `rm -r link/` empties what the link names.
         if meta.is_symlink() && said.ends_with('/') {
-            return Err(UNCLEAR.into());
+            return Err(unclear(target).into());
         }
         if way == Way::Files && meta.is_dir() {
             return Ok(Vec::new());
@@ -1091,7 +1137,7 @@ impl Looking<'_> {
     /// ask.
     fn named_alone(&self, there: &Path, way: Way) {
         let link = way != Way::Through && there.is_symlink();
-        let real = there.canonicalize().ok();
+        let real = there.real().ok();
         let real = real.filter(|real| !link && real.is_file());
         if let Some(real) = real
             && let Some(store) = self.ground.cover.store_for(&real)
@@ -1104,13 +1150,37 @@ impl Looking<'_> {
         }
     }
 
+    /// Where `folder` really lies, looked up once.
+    fn real(&self, folder: &Path) -> std::io::Result<PathBuf> {
+        let known = self.folders.borrow().get(folder).cloned();
+        if let Some(real) = known {
+            return Ok(real);
+        }
+        let real = folder.real()?;
+        self.folders
+            .borrow_mut()
+            .insert(folder.to_path_buf(), real.clone());
+        Ok(real)
+    }
+
+    /// [`standing`], each folder looked up once.
+    fn standing(&self, path: &Path) -> Result<PathBuf, String> {
+        // One that has a real place leads to no other machine.
+        let known = path.parent().is_some_and(|dir| self.real(dir).is_ok());
+        if known && !goes_up(path) {
+            Ok(path.to_path_buf())
+        } else {
+            standing(path)
+        }
+    }
+
     /// [`as_stored`], each folder read once.
     fn stored(&self, path: &Path) -> std::io::Result<PathBuf> {
         std::fs::symlink_metadata(path)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return as_stored(path);
         };
-        let parent = parent.canonicalize()?;
+        let parent = self.real(parent)?;
         let known = self.names.borrow().get(&parent).cloned();
         let names = match known {
             Some(names) => names,
@@ -1237,10 +1307,11 @@ impl Looking<'_> {
             if !writes {
                 self.brought_there(&folder.join(&root.text), "", root)?;
             }
-            let real = match standing(&folder.join(&root.text))?.canonicalize() {
+            let root_at = standing(&folder.join(&root.text))?;
+            let real = match root_at.real() {
                 Ok(real) => real,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(UNCLEAR.into()),
+                Err(_) => return Err(unclear(&root_at).into()),
             };
             let Some(store) = self.ground.cover.store_for(&real) else {
                 self.path(&real, &root.text, Way::Whole)?;
@@ -1250,7 +1321,7 @@ impl Looking<'_> {
                 return Err(not_back(&real, Some(store)));
             }
             let matches = |path: &Path| {
-                if flat && (path.parent() != Some(&real) || path.is_dir()) {
+                if flat && (path.parent() != Some(&real) || is_dir(path)) {
                     return false;
                 }
                 path.strip_prefix(&real).is_ok_and(|below| {
@@ -1373,7 +1444,7 @@ impl Looking<'_> {
         if sub.text.starts_with('-') {
             return Err(UNCLEAR.into());
         }
-        let folder = folder.canonicalize().map_err(|_| UNCLEAR)?;
+        let folder = folder.real().map_err(|_| UNCLEAR)?;
         if sub.text == "branch" {
             return self.branches(args, &folder);
         }
@@ -1573,7 +1644,7 @@ fn outside_repositories(path: &Path) -> Vec<PathBuf> {
     let mut left = MOST_LOOKED_AT;
     let entries = || std::fs::read_dir(path).into_iter().flatten().flatten();
     let holds_one = entries().any(|entry| {
-        entry.path().is_dir() && beside_repositories(&entry.path(), &mut left).is_none()
+        is_dir(&entry.path()) && beside_repositories(&entry.path(), &mut left).is_none()
     });
     if !holds_one {
         return vec![path.to_path_buf()];
@@ -1614,23 +1685,22 @@ fn beside_repositories(path: &Path, left: &mut usize) -> Option<PathBuf> {
 /// `path`, whose last step may be a link, as the file system itself writes it: APFS opens `DATA` and a composed `ä`
 /// where `data` and a decomposed one lie, and git lists only those.
 fn as_stored(path: &Path) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt as _;
     let not_found = || std::io::Error::from(std::io::ErrorKind::NotFound);
-    let meta = std::fs::symlink_metadata(path)?;
+    let number = |path: &Path| -> std::io::Result<_> {
+        Ok(crate::folder::number(path, &std::fs::symlink_metadata(path)?)?.0)
+    };
+    let meant = number(path)?;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(not_found());
     };
-    let parent = parent.canonicalize()?;
+    let parent = parent.real()?;
     let mut others = Vec::new();
     for entry in std::fs::read_dir(&parent)? {
         let entry = entry?;
         if entry.file_name() == name {
             return Ok(parent.join(name));
         }
-        if entry
-            .metadata()
-            .is_ok_and(|entry| entry.ino() == meta.ino())
-        {
+        if number(&entry.path()).is_ok_and(|other| other == meant) {
             others.push(entry.file_name());
         }
     }
@@ -1730,16 +1800,18 @@ fn synced(args: &[Word]) -> Option<Vec<Word>> {
         .then(|| positional(args, &RSYNC_VALUED))
 }
 
-/// What the glob `word` matches in `folder` now; `None` where that cannot be told.
-fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
+/// What the glob `word` matches in `folder` now; an error where that cannot be told.
+fn matching(folder: &Path, word: &str) -> Result<Vec<PathBuf>, &'static str> {
     if word.contains(['(', '#', '^', '~']) || word.ends_with('/') && word.contains("**") {
-        return None;
+        return Err(UNCLEAR);
     }
-    let mut dirs = vec![if word.starts_with('/') {
-        PathBuf::from("/")
-    } else {
-        folder.to_path_buf()
-    }];
+    // From the root, from a drive's, or from the folder.
+    let (from, word) = match word.split_once('/') {
+        Some((drive, rest)) if is_full(word) => (PathBuf::from(format!("{drive}/")), rest),
+        _ if is_full(word) => return Err(UNCLEAR),
+        _ => (folder.to_path_buf(), word),
+    };
+    let mut dirs = vec![from];
     let parts: Vec<&str> = word.split('/').filter(|part| !part.is_empty()).collect();
     let mut left = MOST_IN_STORE;
     for (at, part) in parts.iter().enumerate() {
@@ -1748,23 +1820,29 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
             // zsh goes through every folder, bash through one: the more counts.
             let mut out = dirs.clone();
             for dir in &dirs {
-                below(dir, last, &mut left, &mut out)?;
+                if leads_elsewhere(dir) {
+                    return Err(FAR);
+                }
+                below(dir, last, &mut left, &mut out).ok_or(UNCLEAR)?;
             }
             out
         } else if part.contains(['*', '?', '[']) {
-            let hits = glob(part, false)?;
+            let hits = glob(part, cfg!(windows)).ok_or(UNCLEAR)?;
             let mut out = Vec::new();
             for dir in &dirs {
-                let dir = standing(dir).ok()?;
+                if leads_elsewhere(dir) {
+                    return Err(FAR);
+                }
+                let dir = standing(dir).map_err(|_| UNCLEAR)?;
                 let entries = match std::fs::read_dir(&dir) {
                     Ok(entries) => entries,
                     Err(err) if is_nowhere(&err) => continue,
-                    Err(_) => return None,
+                    Err(_) => return Err(UNCLEAR),
                 };
                 for entry in entries {
-                    left = left.checked_sub(1)?;
+                    left = left.checked_sub(1).ok_or(UNCLEAR)?;
                     // A shell may be told to let `*` match a leading dot: then it counts here too.
-                    let name = entry.ok()?.file_name();
+                    let name = entry.map_err(|_| UNCLEAR)?.file_name();
                     if hits.is_match(&name) {
                         out.push(dir.join(name));
                     }
@@ -1775,7 +1853,7 @@ fn matching(folder: &Path, word: &str) -> Option<Vec<PathBuf>> {
             dirs.iter().map(|dir| dir.join(part)).collect()
         };
     }
-    Some(dirs)
+    Ok(dirs)
 }
 
 /// Every folder below `dir` into `out`, `files` too; no link is followed.
@@ -1799,7 +1877,6 @@ fn below(dir: &Path, files: bool, left: &mut usize, out: &mut Vec<PathBuf>) -> O
 
 /// What `from`, copied to `there`, writes over: every file that is there already, handed to `over`.
 fn merged(from: &Path, there: &Path, left: &mut usize, over: &impl Fn(&Path)) {
-    let is_dir = |path: &Path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir());
     if !is_dir(from) || !is_dir(there) {
         return over(there);
     }
@@ -1829,7 +1906,7 @@ fn not_back(path: &Path, store: Option<&Store>) -> String {
         .unwrap_or(path);
     format!(
         "undo cannot bring back {}",
-        super::named(&shown.to_string_lossy())
+        super::named(&crate::paths::text(shown))
     )
 }
 
@@ -1847,9 +1924,11 @@ fn in_store(path: &Path, store: &Store) -> bool {
 
 /// Below a folder for temporary files, the ones every program shares.
 fn in_temporary(path: &Path) -> bool {
-    [PathBuf::from("/tmp"), std::env::temp_dir()]
-        .iter()
-        .filter_map(|folder| folder.canonicalize().ok())
+    let shared = (!cfg!(windows)).then(|| PathBuf::from("/tmp"));
+    shared
+        .into_iter()
+        .chain([std::env::temp_dir()])
+        .filter_map(|folder| folder.real().ok())
         .any(|folder| path != folder && path.starts_with(&folder))
 }
 
@@ -2012,7 +2091,7 @@ fn is_cache(dir: &Path) -> bool {
         .and_then(|name| name.to_str())
         .is_some_and(|name| CACHES.contains(&name))
         || snapshot::is_tagged_cache(dir)
-        || dir.join("pyvenv.cfg").is_file()
+        || is_file(&dir.join("pyvenv.cfg"))
 }
 
 fn is_rebuilt(dir: &Path, ignored: bool, builds: &Builds) -> bool {
@@ -2028,7 +2107,7 @@ fn is_rebuilt(dir: &Path, ignored: bool, builds: &Builds) -> bool {
         };
         ignored
             && OUTPUTS.contains(&name)
-            && BUILDS.iter().any(|file| parent.join(file).is_file())
+            && BUILDS.iter().any(|file| is_file(&parent.join(file)))
             && !holds_data(dir, &mut MOST_LOOKED_AT.clone())
     };
     let is_dir = std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
@@ -2358,6 +2437,7 @@ pub(super) fn born(path: &std::path::Path, meta: &std::fs::Metadata) -> Option<S
 mod tests {
     use super::super::seen;
     use super::*;
+    use crate::paths;
     use crate::snapshot::Snapshots;
 
     fn weight(command: &str) -> Option<Weight> {
@@ -2476,6 +2556,7 @@ mod tests {
     impl Project {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("glut-loss-{name}-{}", std::process::id()));
+            crate::own::goes_with_the_test(&dir);
             let _ = std::fs::remove_dir_all(&dir);
             let write = |path: &str, text: &str| {
                 let path = dir.join("work").join(path);
@@ -2500,7 +2581,7 @@ mod tests {
             write("src/a.pyc", "x");
             write("app.log", "log");
             write("vendor/lib/x.c", "x");
-            let work = dir.join("work").canonicalize().unwrap();
+            let work = dir.join("work").real().unwrap();
             let git = |args: &[&str]| {
                 let done = std::process::Command::new("git")
                     .arg("-C")
@@ -2574,10 +2655,8 @@ mod tests {
                 return None;
             }
             let all = [taken.aside, taken.maybe, taken.likely, taken.perhaps];
-            let below = |path: PathBuf| {
-                let below = path.strip_prefix(&self.ground.here).unwrap_or(&path);
-                below.to_string_lossy().into_owned()
-            };
+            let below =
+                |path: PathBuf| paths::text(path.strip_prefix(&self.ground.here).unwrap_or(&path));
             Some(all.into_iter().flatten().map(below).collect())
         }
 
@@ -2615,7 +2694,6 @@ mod tests {
             ": \"${OUT_OF_NOTHING:=dist}\"; rm -rf \"$OUT_OF_NOTHING\"",
             "rm -rf $(find . -name '*.pyc')",
             "rm -rf $(find old -name node_modules -type d | head -1)",
-            "for d in */; do (cd \"$d\" && rm -rf dist); done",
             "find . -type d -empty -not -path './.git/*' -delete",
             "rm -rf \"${TMPDIR:-/tmp}/not-there\"",
             "rsync -a --delete src/ notes/",
@@ -2633,6 +2711,9 @@ mod tests {
         ] {
             assert_eq!(project.loses(kept), None, "{kept}");
         }
+        // Windows takes no `*` in a name, which says nothing of what lies there: asked about.
+        let in_each = project.loses("for d in */; do (cd \"$d\" && rm -rf dist); done");
+        assert_eq!(in_each.is_some(), cfg!(windows), "{in_each:?}");
         for (lost, names) in [
             ("rm -rf data", "data"),
             ("rm -rf data/results.csv", "data/results.csv"),
@@ -2643,7 +2724,11 @@ mod tests {
             ),
             (
                 "for d in */; do (cd \"$d\" && rm -rf results.csv); done",
-                "data/results.csv",
+                if cfg!(windows) {
+                    "does not show"
+                } else {
+                    "data/results.csv"
+                },
             ),
             ("find . -type d -empty -delete", ".git"),
             ("find . -not -path './.git/*' -exec rm -rf {} +", ".git"),
@@ -2713,7 +2798,7 @@ mod tests {
         std::fs::create_dir_all(outside.join("own")).unwrap();
         let mut project = project;
         project.ground.since = SystemTime::now() + std::time::Duration::from_secs(60);
-        std::os::unix::fs::symlink(&outside, project.ground.here.join("way")).unwrap();
+        crate::own::link(&outside, project.ground.here.join("way")).unwrap();
         project.snapshot();
         assert_eq!(
             project.loses("rm -rf way"),
@@ -2799,10 +2884,7 @@ mod tests {
         project.git(&["add", "-f", "data/results.csv"]);
         let index = project.ground.here.join(".git/index");
         let later = SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::File::open(&index)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
+        crate::own::set_modified(&index, later).unwrap();
         assert_eq!(project.loses("git restore ."), None);
         std::fs::write(project.ground.here.join("data/results.csv"), "12").unwrap();
         for lost in ["git restore .", "git reset --hard", "git -C src checkout ."] {
@@ -2973,7 +3055,8 @@ mod tests {
         std::fs::write(&other, "x").unwrap();
         let mut project = project;
         project.ground.since = SystemTime::now() + std::time::Duration::from_secs(60);
-        assert!(project.asks(&format!("rm {}", other.display())).is_some());
+        let other = paths::text(&other);
+        assert!(project.asks(&format!("rm {other}")).is_some());
     }
 
     /// A path whose end does not show takes no more than what begins like it, a value read in from elsewhere may be
@@ -3013,7 +3096,7 @@ mod tests {
             let said = seen::read_in(command, Some(here.clone()));
             let gone = super::taken(&said, &[], &project.ground);
             assert_eq!(gone.gone, None, "{command}");
-            let first = gone.aside.first().map(|path| path.to_string_lossy());
+            let first = gone.aside.first().map(|path| paths::text(path));
             match taken {
                 Some(taken) => assert!(first.unwrap().ends_with(taken), "{command}"),
                 None => assert_eq!(first, None, "{command}"),
@@ -3287,8 +3370,7 @@ mod tests {
     #[test]
     fn what_is_written_in_an_unknown_folder_is_kept_as_well() {
         let project = Project::new("nowhere");
-        let whole = project.ground.here.join("data/results.csv");
-        let whole = whole.display();
+        let whole = paths::text(&project.ground.here.join("data/results.csv"));
         for command in [
             format!("cd \"$D\"; echo x > {whole}"),
             format!("cd \"$D\"; echo x >> {whole}"),
@@ -3584,6 +3666,44 @@ mod tests {
         }
     }
 
+    /// The question comes before anybody looks: only to look would sign the user in there.
+    #[cfg(windows)]
+    #[test]
+    fn what_lies_behind_a_link_to_another_machine_is_asked_about() {
+        let project = Project::new("far");
+        let here = &project.ground.here;
+        std::os::windows::fs::symlink_dir(r"\\server.invalid\share", here.join("far")).unwrap();
+        for lost in [
+            "rm -rf far/data",
+            "rm far/*.txt",
+            "rm far/a",
+            "rm */a.txt",
+            "rm \"far/$x\"",
+            "rm far/b$x",
+            "rm -rf far/",
+            "cd far && rm a",
+            "cd f* && rm a",
+            "cd far/* && rm a",
+            "rm -rf far/../far/a",
+            "find far -delete",
+            "find far -name a | xargs rm",
+            "echo x > far/a",
+            "echo x >> far/a",
+            "echo x | tee far/a",
+            "cp notes far/a",
+            "cp notes far/*.txt",
+            "cp Cargo.toml far",
+            "mv far/a notes",
+            "echo x > \"far/$x\"",
+            "echo x > far/a*",
+            "sed -i s/a/b/ far/*.rs",
+            "mkdir a && echo x > far/a",
+        ] {
+            assert_eq!(project.loses(lost).as_deref(), Some(FAR), "{lost}");
+        }
+        assert_ne!(project.loses("rm far").as_deref(), Some(FAR));
+    }
+
     /// A folder a command made look like a repository: the look at what `git clean` takes there starts no git in it.
     #[test]
     fn what_a_planted_repository_says_is_never_run() {
@@ -3622,21 +3742,27 @@ mod tests {
     fn a_deletion_is_seen_through_names_options_and_moves() {
         let mut project = Project::new("hidden");
         let here = project.ground.here.clone();
-        let nested = here.join("c# [x]! *");
+        // No name on Windows holds a `*`.
+        let odd = if cfg!(windows) {
+            "c# [x]! $"
+        } else {
+            "c# [x]! *"
+        };
+        let nested = here.join(odd);
         std::fs::create_dir_all(&nested).unwrap();
         project.git(&["init", "-q", nested.to_str().unwrap()]);
         std::fs::write(nested.join("only.c"), "x").unwrap();
         std::fs::create_dir_all(here.join("Ma\u{308}rz")).unwrap();
         std::fs::write(here.join("Ma\u{308}rz/a.log"), "x").unwrap();
-        std::os::unix::fs::symlink("data/results.csv", here.join("way")).unwrap();
+        crate::own::link("data/results.csv", here.join("way")).unwrap();
         std::fs::create_dir_all(here.join("tmpd")).unwrap();
         project.snapshot();
         let any_name = here.join("DATA").exists();
         for lost in [
             "rsync -a --delete src/ data/ --exclude keep",
             "rsync -a --delete --unheard-of src/ data/ keep",
-            "rm -rf 'c# [x]! *'",
-            "rm -rf 'c# [x]! *'/only.c",
+            &format!("rm -rf '{odd}'"),
+            &format!("rm -rf '{odd}'/only.c"),
             "find . -name '*.pack' -o -name master -delete",
             "find . -name description -delete",
             "find . -delete -name '*.pyc'",
@@ -3665,7 +3791,9 @@ mod tests {
         }
         if any_name {
             assert!(project.loses("rm -rf DATA").is_some());
-            assert!(project.loses("rm -rf M\u{e4}rz").is_some());
+            // APFS takes the two ways to write an accent for one, Windows does not.
+            let any_accent = here.join("M\u{e4}rz").exists();
+            assert_eq!(project.loses("rm -rf M\u{e4}rz").is_some(), any_accent);
             assert_eq!(project.loses("rm -rf SRC"), None);
         }
         for kept in [

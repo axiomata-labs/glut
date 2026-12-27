@@ -173,11 +173,21 @@ Every shell command, hook, background job and language server Glut starts goes t
   kernel keyring; `bpf`, `perf_event_open`, `userfaultfd`; access to another process's memory or files
   (`process_vm_*`, `pidfd_getfd`, `kcmp`); calls of a foreign architecture (killed) and x32 calls. A helper a command
   could write is refused. Bubblewrap is only taken from system paths, never from a project's `PATH`.
+- **Windows 11:** a security environment the system itself makes for each command
+  ([on Windows](#on-windows)).
 
-What a sandboxed command may do, on both systems:
+What a sandboxed command may do, on every system:
 
 **Write** only in the working folder (and folders you added beside it), the temporary folders, the package caches
-(`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) and the repository's git folder. Within those:
+(`~/.cargo/registry`, `~/.npm`, `~/.cache`, Go's `~/go/pkg/mod`, NuGet's `~/.nuget/packages`, …) and the repository's
+git folder. On Linux and Windows, where a sandbox opens only what is there, Glut makes the empty cache of a package
+manager you have before the first command, on macOS those of Go and .NET. If yours lies elsewhere (`GOPATH`,
+`GOMODCACHE`, `NUGET_PACKAGES`), name it in `sandbox.allowWrite`. Programs such a tool installs for you (`~/go/bin`,
+`~/.dotnet/tools`) no command writes. What `dotnet` itself keeps in your home folder goes to a temporary folder of the
+session instead (`DOTNET_CLI_HOME`, where you have not set it), so templates you added with `dotnet new install` are not
+found there, nor on Windows NuGet's plugins in `~/.nuget/plugins`. On Linux the same folder stands in for your
+`XDG_RUNTIME_DIR`; on Windows Glut writes NuGet's own first settings (`%APPDATA%\NuGet\NuGet.Config`, with nuget.org
+alone) where you have none. What else .NET needs is among [the limits](#known-limits-and-remaining-risks). Within those:
 
 - **A link opens nothing.** Where one of those places, or one you named in `sandbox.allowWrite`, is a link or has one on
   its way, commands do not write there, and Glut says so as the session begins: a command could have put it in the
@@ -210,7 +220,7 @@ What a sandboxed command may do, on both systems:
   `/Volumes`.
 - `~/.glut` is never writable to a command.
 
-**Read** everything except the owner's secrets: about a hundred places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
+**Read** everything except the owner's secrets: about a hundred and fifty places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
 `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other agents'
 sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, password managers, shell histories (see
 `HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder
@@ -247,7 +257,36 @@ folders for `.env` files and guarded paths; a search past 500,000 entries runs n
 inotify watch moves a newly made protected name (a new `.git`, `.cargo/config.toml`, `.envrc`, a git folder's
 `config` or `hooks`) to `~/.glut/quarantine`; after the command a second search does the same. Nothing is deleted.
 
-**No sandbox, no fence.** On a system without a sandbox (another OS, Linux without user namespaces or bubblewrap) or
+### On Windows
+
+Windows 11 has a sandbox of its own since 24H2 and its updates of September 2026: the system starts a program in an
+environment that says which folders it reads and writes, and shuts the rest. Glut asks for it with nothing opened that
+a command does not need: no network, no clipboard, no window of another program, no session of yours to end. Two of
+Glut's own programs stand around the command. The *starter*, outside, puts it into a job before its first instruction
+runs, so all it started ends with it. The *helper*, inside, has no right the command has not; it hands `127.0.0.1:<port>`
+on to the run's proxy over a pipe it was started with, which is the only way out.
+
+- **What runs already works for no command.** The Task Scheduler, WMI, the Explorer, the service manager, BITS and the
+  Run keys of the registry refuse it, and your other programs cannot be ended.
+- **Rules go by path, as on macOS.** So Glut searches the folders before every command, as on Linux, and while it runs
+  holds every `.env` file, protected name and git folder in its place, with each folder on the way: none of them is
+  renamed or replaced. A second name of such a file (a hard link) is shut with it.
+- **What is not there yet is watched for, as on Linux**, and moved to `~/.glut/quarantine` the moment it appears.
+- **Your sign-ins** in the Credential Manager stay shut, and with them the key files of Electron apps and browsers, which
+  Windows would else open for any program of yours. There is no list of programs that may have them, as macOS has for
+  the Keychain.
+- **A junction leads Glut nowhere.** Any command may put one in a folder's place, and Git for Windows takes it for the
+  folder: it would record what lies behind it, write there and delete there. Glut's own git leaves out what a junction
+  leads to, in its snapshots, its undo and wherever it takes over the work of a copy. An undo takes away the junctions
+  made since, and one that stands where a recorded folder was: the junction alone, what it leads to stays as it is.
+- **No link to another machine is followed** (`\\server\share`), by Glut or for a command: Windows would sign you in there.
+- **On another drive than Windows' own** the system tells a command no folder's real name. Git asks for it where it makes
+  symbolic links, so there it is told to make none: a link that a checkout brings becomes a file that says where it
+  leads. Other programs that ask (`fs.realpathSync.native` in Node.js) get an error.
+
+An older Windows and Windows Server have no such sandbox. There Glut runs in WSL2, with the Linux one.
+
+**No sandbox, no fence.** On a system without a sandbox (Windows 10, Linux without user namespaces or bubblewrap) or
 with `sandbox.enabled: false`, commands are judged by the rules and asked in every mode, `auto` too.
 `/sandbox required on` refuses every command and hook in that case, including the escape.
 
@@ -478,6 +517,22 @@ host you allowed (or every host, in `auto`), an MCP tool, a `git push` you appro
 which go to the model provider. Commands can read everything on the machine except the read-deny list: other
 projects (on Linux their `.env` files too), documents, and tokens of tools that list does not know, or that a build
 has to read (`~/.yarnrc.yml`, `~/.bundle/config`, composer's and nuget's settings). Add those to `sandbox.denyRead`.
+The other way round, a program that takes its keys from such a place does not find them in a command: `dotnet run` runs
+without the project's user secrets.
+
+**Package caches are shared with your own builds.** Commands fill them, as your terminal does, and a package that lies
+there is not checked again: one a command changed is what your next build outside the sandbox uses, in any project. The
+same goes for what such a tool runs straight from its cache: a Go toolchain a project's `go.mod` asks for, `npx`, `dnx`
+and `go run <module>@<version>`, an MCP server started that way among them. The folder a session gets for `dotnet` lies
+in the temporary folder, where every session's commands write. If that is too much, let the work run in a container
+(`glut run --container`), or empty the cache afterwards.
+
+**.NET does not get all it asks for.** A build of several projects shares its work among processes that talk to each
+other in ways the sandbox shuts on every system: it runs with `-m:1`, and Glut says so where one hangs or fails without
+an error. On macOS .NET makes no connection without the Keychain, so a command that fetches packages (`dotnet restore`,
+`dotnet add package`) fails there until you open it (`/keychain open`, for every command of the session) — or run it
+yourself, with a `!` before it; what builds and runs from fetched packages needs neither. `dotnet test` with VSTest
+listens on localhost, which on macOS takes `sandbox.allowLocalBinding`.
 
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 
@@ -500,6 +555,11 @@ created after a job started stays readable to that job; folders the search skips
 with `CACHEDIR.TAG`, `node_modules/` with a lockfile, a virtualenv) are not searched for `.env` files; past the
 watch's limit of 4,096 folders only the check after the command sees new names. Things that existed at start are
 mounted as they were: a change from outside (your own `git config`) is left alone.
+
+**Windows: the same window, and what is new.** A protected name a command makes stands until the watch has moved it, as
+on Linux, and `/sandbox git read-only` closes that for git folders here too. The sandbox itself is young: Microsoft calls
+its interface experimental. A folder that names another machine in a `.git` file (`gitdir: //server/…`) is followed by git
+itself; only an archive or a clone brings one.
 
 **macOS: what a path rule cannot see.** Seatbelt judges each write by the path it names; it has no mounts and no
 watch while a command runs. So on macOS Glut also searches the working folder before every command and checks it
@@ -557,7 +617,9 @@ Glut's fixed interface text, and a command the model runs is held by the sandbox
 
 **Language servers.** After an edit Glut asks only language servers on a fixed list that must not run the project's
 code, in the sandbox. A server that does run project code (a build script, a plugin) would be a gap; every new
-server needs an audit.
+server needs an audit. Where the first server on your `PATH` is one the project brings (an activated `.venv`), that one
+starts. Whatever it is, it only reads your project: it writes the temporary folder and the package caches, and nothing
+in your folders but what you opened yourself (`sandbox.allowWrite`).
 
 **Glut's own programs are not ones a command made.** Glut starts `git`, your editor and what opens a link outside the
 sandbox, and reads your shell's start-up files there once per session. For these it takes no program from a folder of

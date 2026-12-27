@@ -415,6 +415,7 @@ mod tests {
         let groups = at_hand(&parts.home, &engine);
         assert!(groups[&engine.provider].contains(&engine.model_name().to_owned()));
         let home = std::env::temp_dir().join(format!("glut-app-models-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         std::fs::write(
             home.join(".glut/providers.json"),

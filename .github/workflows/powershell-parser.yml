@@ -1,0 +1,29 @@
+# Asks PowerShell's own parser what it makes of the samples Glut's reader is tested with. Its answers are checked in
+# beside them (`parsed-5.jsonl`, `parsed-7.jsonl`): a changed sample needs new ones, taken from here.
+name: PowerShell's parser
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/glut/src/permissions/powershell/fixtures/**", ".github/workflows/powershell-parser.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  parse:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The answers stand in the log, a line per sample.
+      - name: PowerShell 5.1
+        shell: cmd
+        working-directory: crates/glut/src/permissions/powershell/fixtures
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File parse.ps1
+      - name: PowerShell 7
+        shell: cmd
+        working-directory: crates/glut/src/permissions/powershell/fixtures
+        run: pwsh -NoProfile -File parse.ps1

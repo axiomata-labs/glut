@@ -1347,6 +1347,7 @@ mod tests {
     fn a_failed_opening_is_not_tried_again_until_the_owner_asks() {
         let (reports, _) = mpsc::unbounded_channel();
         let home = std::env::temp_dir().join(format!("glut-tab-open-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(glut::plugins::root(&home)).unwrap();
         let mut shelf = Shelf {
             tried: true,

@@ -18,6 +18,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Utc};
+use glut::paths::Real as _;
 use glut_app::held::{self, By};
 use glut_app::marks::Marks;
 use glut_app::projects::{self, Project};
@@ -223,7 +224,10 @@ impl SessionsPanel {
         let read = cx.background_spawn(async move {
             let projects = projects::listed(&home);
             let folders = projects.iter().map(|project| &project.folder).chain(&open);
-            let repos = folders.filter(|folder| folder.join(".git").is_dir());
+            let repos = folders.filter(|folder| {
+                let git = folder.join(".git");
+                git.look().is_some_and(|git| git.is_dir())
+            });
             Read {
                 repos: repos.cloned().collect(),
                 projects,
@@ -716,6 +720,11 @@ pub fn grave(says: impl Into<SharedString>, cx: &mut App) {
     show_toast(Toast::new(says, t().dismiss).grave(), cx);
 }
 
+/// Says over the window why nothing came of what the owner asked for.
+pub fn light(says: impl Into<SharedString>, cx: &mut App) {
+    show_toast(Toast::new(says, t().dismiss), cx);
+}
+
 /// How many sessions, in words ("12 sessions").
 fn counted(sessions: usize) -> String {
     glut_app::texts::t().sessions_count.of(sessions as u64)
@@ -793,6 +802,7 @@ fn part_name(part: Part, texts: &Texts) -> String {
 
 #[cfg(test)]
 mod tests {
+    use glut::paths::Real as _;
     use std::path::Path;
     use std::time::Duration;
 
@@ -829,10 +839,11 @@ mod tests {
     #[gpui_kit::test]
     fn a_deleted_session_comes_back_by_undo_and_goes_with_its_hint(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("glut-gui-panel-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         let project = home.join("project");
         std::fs::create_dir_all(&project).expect("a scratch project");
-        let project = project.canonicalize().expect("a real folder");
+        let project = project.real().expect("a real folder");
         let ids: Vec<String> = ["one", "two"]
             .into_iter()
             .map(|title| {
@@ -888,9 +899,10 @@ mod tests {
     #[gpui_kit::test]
     fn a_session_open_elsewhere_by_the_time_its_hint_goes_stays(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("glut-gui-open-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        let project = home.canonicalize().expect("a real folder");
+        let project = home.real().expect("a real folder");
         let mut session = Session::new(&project, "p", "m");
         session.title = "one".into();
         session.conversation = vec![glut::Message::user("one")];
@@ -922,9 +934,10 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let home = std::env::temp_dir().join(format!("glut-gui-rows-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        let project = home.canonicalize().expect("a real folder");
+        let project = home.real().expect("a real folder");
         let mut session = Session::new(&project, "p", "m");
         session.title = "one".into();
         session.conversation = vec![glut::Message::user("one")];
@@ -987,9 +1000,10 @@ mod tests {
 
     fn scratch_home(name: &str) -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!("glut-gui-{name}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        home.canonicalize().expect("a real folder")
+        home.real().expect("a real folder")
     }
 
     #[gpui_kit::test]

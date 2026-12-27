@@ -676,6 +676,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_typeface_and_a_size_hold_at_once_and_can_be_taken_back(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("glut-gui-letters-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).expect("a scratch home");
         let page = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -757,6 +758,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_picked_look_shows_at_once_and_is_kept_and_one_not_kept_is_said(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("glut-gui-settings-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).expect("a scratch home");
         let page = cx.update(|cx| {
             gpui_kit::init(cx);

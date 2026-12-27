@@ -143,12 +143,15 @@ impl GlutFiles {
     fn ask_text(&self, scope: Scope, kind: Kind, name: &str, content: &str) -> String {
         let path = self.base(scope).join(relative(kind, name));
         let mut head = format!("write {}", path.display());
-        head.push_str(if path.symlink_metadata().is_ok() {
+        // A project's `.glut` may be a link to another machine: the write is refused, and nobody looks there for this.
+        let here = !crate::paths::leads_elsewhere(&path);
+        head.push_str(if here && path.symlink_metadata().is_ok() {
             " — replaces the file there"
         } else {
             " — a new file"
         });
         if kind == Kind::Hooks
+            && here
             && let Ok(old) = std::fs::read_to_string(&path)
         {
             head.push_str(&hooks_change(&old, content));
@@ -398,10 +401,7 @@ fn write(base: &Path, kind: Kind, name: &str, content: &str) -> Result<(), Strin
     }
     if existing_root(base, LinkPolicy::Strict)?.is_none() {
         // Glut's folder is the owner's alone, as `Trust` makes it.
-        use std::os::unix::fs::DirBuilderExt as _;
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(base)
+        crate::own::make_dir(base)
             .map_err(|err| format!("{} could not be made: {err}", base.display()))?;
     }
     // Strict: a written file is never one a link stands for, not even inside `.glut`.
@@ -477,6 +477,7 @@ mod tests {
 
     fn scratch(tag: &str) -> (PathBuf, PathBuf) {
         let base = std::env::temp_dir().join(format!("glut-files-{tag}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&base);
         let _ = std::fs::remove_dir_all(&base);
         let (home, cwd) = (base.join("home"), base.join("cwd"));
         std::fs::create_dir_all(&home).unwrap();
@@ -574,7 +575,7 @@ mod tests {
         );
         // A linked folder is no way out of `.glut`.
         std::fs::create_dir_all(cwd.join(".glut")).unwrap();
-        std::os::unix::fs::symlink(&home, cwd.join(".glut/agents")).unwrap();
+        crate::own::link(&home, cwd.join(".glut/agents")).unwrap();
         assert!(
             write("project", "agent", "reviewer", AGENT)
                 .unwrap_err()

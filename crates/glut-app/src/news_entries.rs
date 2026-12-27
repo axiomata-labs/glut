@@ -18,6 +18,132 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.5.0",
+        en: &[
+            "Glut runs on Windows 11, as a preview: the terminal and `glut run`, on Intel, AMD and ARM. Every command \
+             runs in the sandbox Windows itself brings, with the same rules as on macOS and Linux. It needs Windows' \
+             updates of September 2026; on Windows 10 Glut runs in WSL2.",
+            "On Windows commands run in PowerShell, which Glut reads as closely as a shell on Unix: what only reads \
+             runs unasked. Your keys lie in the Credential Manager, your plans in the Task Scheduler.",
+            "Go and .NET work inside the sandbox: `go get` and `dotnet add package` keep what they fetch (on macOS \
+             .NET needs `/keychain open` for it). On Linux the first `npm install` on a fresh machine goes too, and \
+             an edit over several lines finds its place in a file with Windows' line ends.",
+            "A path stuck to an option counts as a path: `rg -f/etc/x` is judged by where it leads. Where a picture is \
+             shown large, `←` and `→` go through all of the session.",
+            "A language server only reads your project now. On Linux, one that a project brings along itself could \
+             have left something there that your own `git` runs later.",
+        ],
+        de: &[
+            "Glut läuft auf Windows 11, als Vorschau: das Terminal und `glut run`, auf Intel, AMD und ARM. Jeder \
+             Befehl läuft in der Sandbox, die Windows selbst mitbringt, nach denselben Regeln wie auf macOS und Linux. \
+             Nötig sind die Windows-Updates vom September 2026; auf Windows 10 läuft Glut in WSL2.",
+            "Auf Windows laufen Befehle in PowerShell. Glut liest sie so genau wie eine Shell auf Unix: Was nur liest, \
+             läuft ohne Frage. Deine Schlüssel liegen in der Anmeldeinformationsverwaltung, deine Zeitpläne in der \
+             Aufgabenplanung.",
+            "Go und .NET laufen in der Sandbox: `go get` und `dotnet add package` behalten, was sie laden (auf macOS \
+             braucht .NET dafür `/keychain open`). Auf Linux klappt auch das erste `npm install` auf einem frischen \
+             Rechner, und eine Änderung über mehrere Zeilen findet ihre Stelle auch in Dateien mit \
+             Windows-Zeilenenden.",
+            "Ein Pfad, der direkt an einer Option hängt, zählt als Pfad: `rg -f/etc/x` wird danach beurteilt, wohin er \
+             führt. Ist ein Bild groß zu sehen, blättern `←` und `→` durch alle Bilder der Session.",
+            "Ein Sprachserver liest dein Projekt jetzt nur noch. Auf Linux hätte einer, den ein Projekt selbst \
+             mitbringt, dort etwas ablegen können, das dein eigenes `git` später ausführt.",
+        ],
+        fr: &[
+            "Glut fonctionne sous Windows 11, en avant-première : le terminal et `glut run`, sur Intel, AMD et ARM. \
+             Chaque commande s'exécute dans le bac à sable de Windows lui-même, avec les mêmes règles que sous macOS \
+             et Linux. Il faut les mises à jour Windows de septembre 2026 ; sous Windows 10, Glut tourne dans WSL2.",
+            "Sous Windows, les commandes s'exécutent dans PowerShell, que Glut lit aussi précisément qu'un shell Unix \
+             : ce qui ne fait que lire passe sans question. Tes clés sont dans le Gestionnaire d'identification, tes \
+             tâches planifiées dans le Planificateur de tâches.",
+            "Go et .NET fonctionnent dans le bac à sable : `go get` et `dotnet add package` gardent ce qu'ils \
+             téléchargent (sur macOS, .NET a besoin de `/keychain open` pour cela). Sous Linux, le premier `npm \
+             install` sur une machine neuve réussit aussi, et une modification sur plusieurs lignes trouve sa place \
+             dans un fichier aux fins de ligne de Windows.",
+            "Un chemin collé à une option compte comme un chemin : `rg -f/etc/x` est jugé selon l'endroit où il mène. \
+             Quand une image est affichée en grand, `←` et `→` parcourent toutes celles de la session.",
+            "Un serveur de langage ne fait plus que lire ton projet. Sous Linux, celui qu'un projet apporte lui-même \
+             aurait pu y laisser quelque chose que ton propre `git` exécute plus tard.",
+        ],
+        it: &[
+            "Glut gira su Windows 11, in anteprima: il terminale e `glut run`, su Intel, AMD e ARM. Ogni comando gira \
+             nella sandbox di Windows stesso, con le stesse regole di macOS e Linux. Servono gli aggiornamenti di \
+             Windows di settembre 2026; su Windows 10 Glut gira in WSL2.",
+            "Su Windows i comandi girano in PowerShell, che Glut legge con la stessa precisione di una shell Unix: ciò \
+             che legge soltanto parte senza domande. Le tue chiavi stanno in Gestione credenziali, le tue \
+             pianificazioni nell'Utilità di pianificazione.",
+            "Go e .NET funzionano nella sandbox: `go get` e `dotnet add package` conservano ciò che scaricano (su \
+             macOS a .NET serve `/keychain open`). Su Linux riesce anche il primo `npm install` su una macchina \
+             nuova, e una modifica su più righe trova il suo posto in un file con i fine riga di Windows.",
+            "Un percorso attaccato a un'opzione conta come percorso: `rg -f/etc/x` è giudicato da dove porta. Quando \
+             un'immagine è mostrata in grande, `←` e `→` scorrono tutte quelle della sessione.",
+            "Un language server ora legge soltanto il tuo progetto. Su Linux, uno portato dal progetto stesso \
+             avrebbe potuto lasciarvi qualcosa che il tuo `git` esegue più tardi.",
+        ],
+        es: &[
+            "Glut funciona en Windows 11, como vista previa: la terminal y `glut run`, en Intel, AMD y ARM. Cada \
+             comando se ejecuta en el sandbox del propio Windows, con las mismas reglas que en macOS y Linux. Hacen \
+             falta las actualizaciones de Windows de septiembre de 2026; en Windows 10, Glut funciona en WSL2.",
+            "En Windows los comandos se ejecutan en PowerShell, que Glut lee con la misma precisión que un shell de \
+             Unix: lo que solo lee se ejecuta sin preguntar. Tus claves están en el Administrador de credenciales y \
+             tus tareas programadas en el Programador de tareas.",
+            "Go y .NET funcionan en el sandbox: `go get` y `dotnet add package` conservan lo que descargan (en macOS, \
+             .NET necesita para ello `/keychain open`). En Linux también funciona el primer `npm install` en una \
+             máquina nueva, y un cambio de varias líneas encuentra su sitio en un archivo con finales de línea de \
+             Windows.",
+            "Una ruta pegada a una opción cuenta como ruta: `rg -f/etc/x` se juzga por adonde lleva. Cuando una imagen \
+             se ve en grande, `←` y `→` recorren todas las de la sesión.",
+            "Un servidor de lenguaje ahora solo lee tu proyecto. En Linux, uno que el propio proyecto trae consigo \
+             podría haber dejado allí algo que tu `git` ejecuta más tarde.",
+        ],
+        pt: &[
+            "O Glut roda no Windows 11, como prévia: o terminal e `glut run`, em Intel, AMD e ARM. Cada comando roda \
+             na sandbox do próprio Windows, com as mesmas regras do macOS e do Linux. São necessárias as atualizações \
+             do Windows de setembro de 2026; no Windows 10, o Glut roda no WSL2.",
+            "No Windows os comandos rodam no PowerShell, que o Glut lê com a mesma precisão de um shell Unix: o que só \
+             lê roda sem perguntar. Suas chaves ficam no Gerenciador de Credenciais e seus agendamentos no Agendador \
+             de Tarefas.",
+            "Go e .NET funcionam na sandbox: `go get` e `dotnet add package` guardam o que baixam (no macOS, o .NET \
+             precisa de `/keychain open` para isso). No Linux, o primeiro `npm install` numa máquina nova também \
+             funciona, e uma alteração de várias linhas encontra seu lugar num arquivo com fins de linha do Windows.",
+            "Um caminho colado a uma opção conta como caminho: `rg -f/etc/x` é avaliado pelo lugar aonde leva. Quando \
+             uma imagem está em tamanho grande, `←` e `→` percorrem todas as da sessão.",
+            "Um servidor de linguagem agora só lê o seu projeto. No Linux, um que o próprio projeto traz consigo \
+             poderia ter deixado ali algo que o seu `git` executa mais tarde.",
+        ],
+        zh: &[
+            "Glut 可以在 Windows 11 上运行了（预览版）：终端界面和 `glut run`，支持 Intel、AMD 和 ARM。每条命令都在 Windows \
+             自带的沙箱中运行，规则与 macOS 和 Linux 相同。需要 2026 年 9 月的 Windows 更新；在 Windows 10 上请通过 \
+             WSL2 使用。",
+            "在 Windows 上，命令在 PowerShell 中运行，Glut 对它的分析与 Unix shell 一样细致：只读命令无需询问即可运行。\
+             密钥保存在凭据管理器中，定时计划保存在任务计划程序中。",
+            "Go 和 .NET 可以在沙箱中使用：`go get` 和 `dotnet add package` 下载的内容\
+             会保留下来（在 macOS 上 .NET 需要先执行 `/keychain open`）。在 Linux 上，新\
+             机器的第一次 `npm install` 也能成功；跨多行的修改也能在使用 Windows 换行符的文件中找到位\
+             置。",
+            "紧贴在选项后面的路径也算路径：`rg -f/etc/x` 会按它指向的位置来判断。图片放大显示时，用 `←` 和 `→` \
+             可以浏览会话中的所有图片。",
+            "语言服务器现在只读取你的项目。在 Linux 上，项目自带的语言服务器原本可能在其中留下一些东西，之后被你自己\
+             的 `git` 执行。",
+        ],
+        ja: &[
+            "Glut が Windows 11 で動くようになりました（プレビュー版）。ターミナルと `glut run` が Intel、AMD、ARM で使えます。\
+             すべてのコマンドは Windows 自身のサンドボックスの中で、macOS や Linux と同じルールで実行されます。2026 年 9 月の \
+             Windows 更新プログラムが必要です。Windows 10 では WSL2 で使えます。",
+            "Windows ではコマンドは PowerShell で実行され、Glut はそれを Unix のシェルと同じ細かさで読み取ります。読むだけの\
+             コマンドは確認なしで動きます。キーは資格情報マネージャーに、スケジュールはタスク スケジューラに保存されます。",
+            "Go と .NET がサンドボックスの中で動きます。`go get` と \
+             `dotnet add package` が取得したものは残ります（macOS の .NET には \
+             `/keychain open` が必要です）。Linux では、新しいマシンでの最初の \
+             `npm install` も成功し、複数行にわたる変更が Windows の改行コードのファイルでも正しい場所\
+             に入ります。",
+            "オプションに直接つながったパスもパスとして扱われます。`rg -f/etc/x` は行き先で判断されます。画像を大きく表示して\
+             いるときは、`←` と `→` でセッションのすべての画像をめくれます。",
+            "言語サーバーはプロジェクトを読むだけになりました。Linux では、プロジェクトに含まれる言語サーバーが、あ\
+             とであなたの `git` に実行されるものを残せる可能性がありました。",
+        ],
+    },
+    Entry {
         version: "0.4.1",
         en: &[
             "A security release — please update. On macOS a command could put a link in the place of a package \

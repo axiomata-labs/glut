@@ -135,7 +135,7 @@ pub fn default_path(home: &Path, cwd: &Path, format: Format, now: DateTime<Local
 
 /// A named path as the owner typed it: `~/` is the home, a relative one is below `cwd`.
 pub fn named_path(typed: &str, home: &Path, cwd: &Path) -> PathBuf {
-    match typed.strip_prefix("~/") {
+    match glut::paths::slashed(typed).strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None => cwd.join(typed),
     }
@@ -148,18 +148,13 @@ pub fn named_path(typed: &str, home: &Path, cwd: &Path) -> PathBuf {
 ///
 /// The text the owner reads: the file is there, or cannot be written.
 pub fn write(path: &Path, text: &str, home: &Path) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let own = dir(home);
     if path.parent() == Some(own.as_path()) {
         glut::providers::make_private_dir(&own)
             .map_err(|err| tr!(cannot_use, path = own.display(), reason = err))?;
     }
     let shown = path.display();
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let mut file = glut::own::open(path, glut::own::options().write(true).create_new(true))
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::AlreadyExists => tr!(export_exists, path = shown),
             _ => tr!(cannot_write, path = shown, reason = err),
@@ -827,6 +822,7 @@ mod tests {
     #[test]
     fn jsonl_keeps_the_messages_as_stored_and_full_adds_the_whole_results() {
         let dir = std::env::temp_dir().join(format!("glut-export-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let store = glut::results::ResultStore::persistent(glut::results::StoreSpec {
             dir: dir.clone(),
@@ -916,17 +912,14 @@ mod tests {
     #[test]
     fn an_export_is_a_new_file_never_one_written_over() {
         let dir = std::env::temp_dir().join(format!("glut-export-file-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.md");
         let _ = std::fs::remove_file(&path);
         write(&path, "one", &dir).unwrap();
         assert!(write(&path, "two", &dir).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(glut::own::is_closed(&path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

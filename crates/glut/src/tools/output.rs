@@ -14,6 +14,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::permissions::powershell;
+
 /// Outputs shorter than this many lines are never compacted: there is little to gain, and the model reads them as is.
 const MIN_LINES: usize = 12;
 /// A compacted output must be at most this share (in percent) of the original's characters, or it is left whole.
@@ -194,17 +196,20 @@ pub(crate) struct Chain<'a> {
 /// The marks put each part on lines of its own inside braces, so the chain may hold nothing that would read otherwise
 /// there: the gate's own reader must vouch for every bit of it (no comment, grouping, keyword, substitution), and no
 /// part may use `$` (a mark's `printf` would be the "last command" for `$?` and `$_`) or a backslash (a trailing one
-/// would join the closing brace onto the part).
+/// would join the closing brace onto the part). In PowerShell, where a mark is a text of its own between two parts and
+/// a backslash is only one, that holds for a chain of `;` alone.
 pub(crate) fn chain(command: &str) -> Option<Chain<'_>> {
+    let in_powershell = powershell::is_the_shell();
     // `cd dir && cargo test` is one command to [`compact`] already: no marks needed.
     if simple_command(command).is_some()
-        || command.contains(['$', '\\', '#'])
+        || command.contains(['$', '#'])
+        || !in_powershell && command.contains('\\')
         || crate::permissions::command::analyze(command).is_opaque()
     {
         return None;
     }
-    let (parts, ops) = split_chain(command)?;
-    if parts.len() < 2 {
+    let (parts, ops) = split_chain(command, !in_powershell)?;
+    if parts.len() < 2 || in_powershell && ops.iter().any(|op| *op != ";") {
         return None;
     }
     let mut known = false;
@@ -218,9 +223,9 @@ pub(crate) fn chain(command: &str) -> Option<Chain<'_>> {
     known.then_some(Chain { parts, ops })
 }
 
-/// The command's parts and the operators between them, split outside quotes and escapes; `None` for an empty part or
-/// a `;;`, which no chain of simple commands has.
-fn split_chain(command: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+/// The command's parts and the operators between them, split outside quotes and, where a backslash `escapes`, behind
+/// one; `None` for an empty part or a `;;`, which no chain of simple commands has.
+fn split_chain(command: &str, escapes: bool) -> Option<(Vec<&str>, Vec<&str>)> {
     let bytes = command.as_bytes();
     let (mut parts, mut ops) = (Vec::new(), Vec::new());
     let (mut start, mut i) = (0, 0);
@@ -232,7 +237,7 @@ fn split_chain(command: &str) -> Option<(Vec<&str>, Vec<&str>)> {
                 single = byte != b'\'';
                 0
             }
-            b'\\' => {
+            b'\\' if escapes => {
                 // The escaped byte is skipped: it opens no quote and ends no part.
                 i += 2;
                 continue;
@@ -294,9 +299,16 @@ pub(crate) fn piped(command: &str) -> Option<&'static str> {
 /// were — a brace group runs in the shell itself, so a `cd` still moves the folder and `&&`/`||` see the part's own
 /// exit status. A part sits on lines of its own, so a trailing comment cannot swallow the closing brace. The mark and
 /// the number are printed as two words joined by `printf`, so the command text itself — which a part can print, as
-/// `env` does with `AXH_COMMAND` — never holds a mark [`unmark`] would take out.
+/// `env` does with `AXH_COMMAND` — never holds a mark [`unmark`] would take out. In PowerShell each part stands behind
+/// a line that is only its mark, a text put together there.
 pub(crate) fn marked(chain: &Chain<'_>, mark: &str, builtin: &str) -> String {
     let mut out = String::new();
+    if powershell::is_the_shell() {
+        for (k, part) in chain.parts.iter().enumerate() {
+            out.push_str(&format!("'{mark}'+'-{k}'\n{part}\n"));
+        }
+        return out;
+    }
     for (k, part) in chain.parts.iter().enumerate() {
         if let Some(op) = k.checked_sub(1).and_then(|before| chain.ops.get(before)) {
             out.push_str(&format!(" {op} "));
@@ -361,7 +373,18 @@ fn kind_of(words: &[&str]) -> Option<Kind> {
     };
     // A flag that carries its value glued on (`-U10`, `--unified=5`).
     let starts = |flags: &[&str]| words.iter().any(|w| flags.iter().any(|f| w.starts_with(f)));
-    let program = words[0].rsplit('/').next().unwrap_or(words[0]);
+    let mut program = words[0].rsplit('/').next().unwrap_or(words[0]);
+    if powershell::is_the_shell() {
+        let name = program.rsplit('\\').next().unwrap_or(program);
+        let end = [".exe", ".cmd"]
+            .iter()
+            .find_map(|end| name.strip_suffix(end));
+        program = end.unwrap_or(name);
+        // Its own of these names print tables, or take other words.
+        if ["ls", "find", "tree"].contains(&program) {
+            return None;
+        }
+    }
     let args = &words[1..];
     match program {
         "git" => {

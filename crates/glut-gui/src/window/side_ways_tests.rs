@@ -5,13 +5,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use glut::Mode;
+use glut::paths::Real as _;
 use glut_app::held::{By, Held};
 use glut_app::session;
 use glut_app::team::Helper;
 use glut_app::worktree::testing::repo;
 use gpui_kit::{ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat, TestAppContext};
 
-use super::card_tests::Opened;
+use super::card_tests::{LOOKS, Opened};
 use super::commands::Question;
 use super::providers::Unmade;
 use super::side::Where;
@@ -99,8 +100,8 @@ fn on_a_repository<'a>(
     let (home, project) = repo(name);
     std::fs::create_dir_all(&home).expect("a home");
     let root = home.parent().expect("a scratch folder").to_owned();
-    let mut opened = Opened::with(home.canonicalize().expect("a home"), cx);
-    let project = project.canonicalize().expect("a project");
+    let mut opened = Opened::with(home.real().expect("a home"), cx);
+    let project = project.real().expect("a project");
     opened.view.update(opened.visual, |view, cx| {
         view.project = Some(project);
         view.leave(Stage::Talking(Box::new(live())), cx);
@@ -112,7 +113,7 @@ fn on_a_repository<'a>(
 
 /// The worktree on its way is made, or was called off.
 fn tree_is_through(opened: &mut Opened) {
-    for _ in 0..500 {
+    for _ in 0..LOOKS {
         let makes = opened
             .view
             .read_with(opened.visual, |view, _| view.treeing.is_some());

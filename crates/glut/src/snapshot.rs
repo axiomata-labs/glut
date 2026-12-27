@@ -23,6 +23,9 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::junctions;
+use crate::paths::{Real as _, is_top};
+
 pub(crate) mod aside;
 
 /// How long a run's record and its snapshots are kept (G11).
@@ -31,6 +34,8 @@ pub const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const GC_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Folders never recorded whatever the `.gitignore` says: build output and installed packages, large and rebuilt.
 const ALWAYS_LEFT_OUT: &str = "target/\nnode_modules/\n.git/\n";
+/// The same folders by their names.
+const PASSED: [&str; 3] = ["target", "node_modules", ".git"];
 /// A file larger than this is left out of the snapshots (an attachment, a build artifact): undo does not touch it.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// A folder with more files than this to record gets no snapshots: recording it would cost more than a step.
@@ -194,7 +199,7 @@ impl Store {
         let Ok(below) = path.strip_prefix(&self.work_tree) else {
             return false;
         };
-        let named = format!(":(top,literal){}", below.display());
+        let named = format!(":(top,literal){}", crate::paths::text(below));
         let args = ["ls-files", "-z", "--cached", "--", &named];
         git_with_index(&self.git_dir, &self.work_tree, &self.index, &args)
             .is_ok_and(|listed| listed.split('\0').any(|file| Path::new(file) == below))
@@ -285,17 +290,13 @@ impl Snapshots {
     pub fn open(root: &Path, work_tree: &Path, run: &str) -> Result<Self, String> {
         let run = checked_run(run)?.to_owned();
         let work_tree = work_tree
-            .canonicalize()
+            .real()
             .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
-        let home =
-            std::env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok());
-        if work_tree == Path::new("/") || home.is_some_and(|home| home.starts_with(&work_tree)) {
+        let home = crate::ambient::home().and_then(|home| home.opened().ok());
+        if is_top(&work_tree) || home.is_some_and(|home| home.starts_with(&work_tree)) {
             return Err("no snapshots of the home folder or a folder above it".into());
         }
-        if root
-            .canonicalize()
-            .is_ok_and(|root| root.starts_with(&work_tree))
-        {
+        if root.opened().is_ok_and(|root| root.starts_with(&work_tree)) {
             return Err("no snapshots of a folder that holds the snapshot store".into());
         }
         if is_cache(&work_tree) {
@@ -354,9 +355,10 @@ impl Snapshots {
         let _locked = lock(&self.git_dir)?;
         let index = self.index();
         forget_repositories(&self.git_dir, &self.work_tree, &index)?;
-        let left_out = self.write_exclude()?;
+        let ways = junctions_in(&self.work_tree)?;
+        let left_out = self.write_exclude(&ways)?;
         let git = |args: &[&str]| git_with_index(&self.git_dir, &self.work_tree, &index, args);
-        git(&["add", "--all"])?;
+        add_all(&self.git_dir, &self.work_tree, &index, &ways, &[])?;
         let tree = git(&["write-tree"])?.trim().to_owned();
         let message = format!("{} before step {turn}", self.record.run);
         let mut args = vec!["commit-tree", tree.as_str(), "-m", message.as_str()];
@@ -381,27 +383,31 @@ impl Snapshots {
         Ok(Some(commit))
     }
 
-    /// The store's exclude list: the always-left-out folders, nested repositories (git would record them as a bare
-    /// link, so undo could not put them back — they are left out, and undo does not touch them) and the files over
-    /// [`MAX_FILE_BYTES`] among what git would record now; refuses a folder with more than [`MAX_FILES`] of them.
-    fn write_exclude(&self) -> Result<String, String> {
+    /// The store's exclude list: the always-left-out folders, the junctions `ways` (what git would record of one lies
+    /// elsewhere), nested repositories (git would record them as a bare link, so undo could not put them back — they are left out,
+    /// and undo does not touch them) and the files over [`MAX_FILE_BYTES`] among what git would record now; refuses a
+    /// folder with more than [`MAX_FILES`] of them.
+    fn write_exclude(&self, ways: &[String]) -> Result<String, String> {
         let index = self.index();
         let list = self.git_dir.join("info").join("exclude");
         // Listed without what the last step left out: held against its own list, a large file or a nested repository
         // would be missing from the next one, and recorded every second step.
-        std::fs::write(&list, ALWAYS_LEFT_OUT).map_err(|err| err.to_string())?;
-        let listed = git_with_index(
-            &self.git_dir,
-            &self.work_tree,
-            &index,
-            &[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ],
-        )?;
+        let mut exclude = String::from(ALWAYS_LEFT_OUT);
+        exclude.push_str(&lines_of(ways));
+        std::fs::write(&list, &exclude).map_err(|err| err.to_string())?;
+        // What an undo of this step could not tell git makes none.
+        spared(ways)?;
+        // Told on its line too, a `.gitignore` says nothing else of them.
+        let without = excluding("-x", ways.iter().map(|way| only(way)))?;
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ];
+        args.extend(without.iter().map(String::as_str));
+        let listed = git_with_index(&self.git_dir, &self.work_tree, &index, &args)?;
         // One entry per file — except a nested repository, which git lists as its folder (`dir/`).
         let entries: Vec<&str> = listed.split('\0').filter(|f| !f.is_empty()).collect();
         if entries.len() > MAX_FILES {
@@ -409,10 +415,9 @@ impl Snapshots {
                 "the folder has more than {MAX_FILES} files to record"
             ));
         }
-        let mut exclude = String::from(ALWAYS_LEFT_OUT);
         for entry in entries {
             let path = self.work_tree.join(entry);
-            let nested_repo = entry.ends_with('/') && path.join(".git").exists();
+            let nested_repo = entry.ends_with('/') && path.join(".git").look().is_some();
             let large = std::fs::symlink_metadata(&path)
                 .is_ok_and(|meta| meta.is_file() && meta.len() > MAX_FILE_BYTES);
             // A name with a line break cannot be written into the list; it is recorded instead.
@@ -464,7 +469,7 @@ pub fn newest_to_undo(runs: &[Record]) -> Option<&Record> {
 
 /// The runs recorded for `work_tree`, newest first.
 pub fn runs(root: &Path, work_tree: &Path) -> Vec<Record> {
-    let Ok(work_tree) = work_tree.canonicalize() else {
+    let Ok(work_tree) = work_tree.real() else {
         return Vec::new();
     };
     let dir = store_of(root, &work_tree).join("runs");
@@ -506,7 +511,7 @@ fn restored(
 ) -> Result<(String, Vec<String>), String> {
     let run = checked_run(run)?;
     let work_tree = work_tree
-        .canonicalize()
+        .real()
         .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
     let record = runs(root, &work_tree)
         .into_iter()
@@ -530,21 +535,80 @@ fn restored(
     // The index becomes the snapshot; the folder follows it, and what the index does not know (added since) goes —
     // what was left out stays, it was never recorded.
     git(&["read-tree", &format!("{commit}^{{tree}}")])?;
+    if cfg!(windows) {
+        // As git does with a symbolic link in the place of a folder it holds files of: it goes, the folder is made anew.
+        let held = git(&["ls-files", "-z", "--cached"])?;
+        let ways = junctions::on_the_way(&work_tree, held.split('\0'));
+        junctions::remove(&work_tree, &ways)?;
+    }
     git(&["checkout-index", "--all", "--force"])?;
     // What was there and left out then is not the run's, however small it is by now.
     let turn = step.unwrap_or(target.turn);
-    let left_out = format!(
-        "core.excludesFile={}",
-        aside::left_out(&git_dir, run, turn).display()
-    );
-    git(&["-c", &left_out, "clean", "--force", "-d", "--quiet"])?;
+    let list = aside::left_out(&git_dir, run, turn);
+    let spared = spare_junctions(&work_tree, &list)?;
+    let left_out = format!("core.excludesFile={}", list.display());
+    let mut args = vec!["-c", &left_out, "clean", "--force", "-d", "--quiet"];
+    args.extend(spared.iter().map(String::as_str));
+    git(&args)?;
     let held = in_index(&git_dir, &work_tree, &index)?;
     let missed = aside::put_back(&git_dir, run, step, &work_tree, &held);
     let said = missed
         .iter()
-        .map(|below| work_tree.join(below).display().to_string())
+        .map(|below| crate::paths::text(&work_tree.join(below)))
         .collect();
     Ok((commit.to_owned(), said))
+}
+
+/// Takes away the junctions in `work_tree` that were not there before the step whose list of what it left out is
+/// `list`, and says what keeps `git clean` out of the others: it would empty what they lead to. Told on its line, since
+/// a `.gitignore`, which a command writes, says more than any list.
+fn spare_junctions(work_tree: &Path, list: &Path) -> Result<Vec<String>, String> {
+    if !cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    let list = std::fs::read_to_string(list).unwrap_or_default();
+    let before: std::collections::HashSet<&str> = list.lines().collect();
+    // Whatever a command filled the folder with since, none is missed.
+    let there = junctions::below(work_tree, &PASSED, usize::MAX)?;
+    let (own, added): (Vec<String>, Vec<String>) = there
+        .into_iter()
+        .partition(|way| before.contains(only(way).as_str()));
+    junctions::remove(work_tree, &added)?;
+    spared(&own)
+}
+
+/// What keeps `git clean` out of the junctions `ways`, and of the folders no snapshot holds: there may be some too.
+fn spared(ways: &[String]) -> Result<Vec<String>, String> {
+    let passed = ALWAYS_LEFT_OUT.lines().map(str::to_owned);
+    excluding("-e", passed.chain(ways.iter().map(|way| only(way))))
+}
+
+/// Takes away the junctions made in `folder` since the newest step recorded of it, where there are more than git can be
+/// told of: an undo takes them away as well, but could not even keep what is there now (security audit 2026-12-26).
+fn make_way(root: &Path, folder: &Path) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let Ok(folder) = folder.real() else {
+        return Ok(());
+    };
+    let ways = junctions::below(&folder, &PASSED, usize::MAX)?;
+    if junctions::specs(&ways).is_ok() && spared(&ways).is_ok() {
+        return Ok(());
+    }
+    let newest = runs(root, &folder)
+        .into_iter()
+        .find_map(|record| Some((record.steps.last()?.turn, record.run)));
+    if let Some((turn, run)) = newest {
+        let list = aside::left_out(&store_of(root, &folder), &run, turn);
+        spare_junctions(&folder, &list)?;
+    }
+    Ok(())
+}
+
+/// `lines` of an exclude list as the options `option` of a call of git.
+fn excluding(option: &str, lines: impl Iterator<Item = String>) -> Result<Vec<String>, String> {
+    junctions::on_a_line(lines.flat_map(|line| [option.to_owned(), line]).collect())
 }
 
 /// The line of an exclude list that names `path` of the folder and nothing else.
@@ -586,6 +650,11 @@ pub fn keep_now(root: &Path, work_tree: &Path, beside: &[PathBuf]) -> Result<Str
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis())
     );
+    make_way(root, work_tree)?;
+    for folder in beside {
+        // One that cannot be kept is left out.
+        let _ = make_way(root, folder);
+    }
     keep_as(root, work_tree, beside, &run)
 }
 
@@ -636,7 +705,7 @@ pub fn recorded(
 ) -> Result<std::collections::HashSet<String>, String> {
     let run = checked_run(run)?;
     let work_tree = work_tree
-        .canonicalize()
+        .real()
         .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
     let record = runs(root, &work_tree)
         .into_iter()
@@ -686,7 +755,7 @@ pub fn unchanged_steps(root: &Path, work_tree: &Path, run: &str) -> Vec<u32> {
 /// The turns of `run`'s steps in `folder`'s store, and those whose folder before them is the one after them: before
 /// the next step, and for the last one before the next run's first step — or, for the newest run, the folder now.
 fn idle_steps(root: &Path, folder: &Path, run: &str) -> Option<(Vec<u32>, Vec<u32>)> {
-    let folder = folder.canonicalize().ok()?;
+    let folder = folder.real().ok()?;
     // Newest first: the run before this one in the list is the one recorded after it.
     let all = runs(root, &folder);
     let at = all.iter().position(|record| record.run == run)?;
@@ -812,12 +881,75 @@ fn tree_now(git_dir: &Path, work_tree: &Path, run: &str) -> Result<String, Strin
                     .set_modified(time)
             });
     }
-    let tree = forget_repositories(git_dir, work_tree, &scratch)
-        .and_then(|()| git_with_index(git_dir, work_tree, &scratch, &["add", "--all"]))
-        .and_then(|_| git_with_index(git_dir, work_tree, &scratch, &["write-tree"]));
-    let _ = std::fs::remove_file(&scratch);
+    let left_out = scratch.with_extension("left-out");
+    let written = || {
+        forget_repositories(git_dir, work_tree, &scratch)?;
+        // One made since the last snapshot is not in the store's own list.
+        let ways = junctions_in(work_tree)?;
+        std::fs::write(&left_out, lines_of(&ways)).map_err(|err| err.to_string())?;
+        let left_out = format!("core.excludesFile={}", left_out.display());
+        add_all(git_dir, work_tree, &scratch, &ways, &["-c", &left_out])?;
+        git_with_index(git_dir, work_tree, &scratch, &["write-tree"])
+    };
+    let tree = written();
+    for file in [&scratch, &left_out] {
+        let _ = std::fs::remove_file(file);
+    }
     let tree = tree?.trim().to_owned();
     Ok(checked_commit(&tree)?.to_owned())
+}
+
+/// The junctions in `work_tree`, but for those in the folders no snapshot holds.
+fn junctions_in(work_tree: &Path) -> Result<Vec<String>, String> {
+    junctions::below(work_tree, &PASSED, crate::sandbox::scan::MAX_ENTRIES)
+}
+
+/// The lines of an exclude list that name the junctions `ways`.
+fn lines_of(ways: &[String]) -> String {
+    ways.iter().map(|way| only(way) + "\n").collect()
+}
+
+/// Records the folder in `index`, but for what lies behind the junctions `ways`; `with` stands before git's `add`.
+fn add_all(
+    git_dir: &Path,
+    work_tree: &Path,
+    index: &Path,
+    ways: &[String],
+    with: &[&str],
+) -> Result<(), String> {
+    let ignores = [with, &junctions::IGNORED].concat();
+    let ignores = git_command(git_dir, work_tree, Some(index), &ignores);
+    let out = junctions::kept_out(ways, ignores, GIT_LIMIT)?;
+    if !ways.is_empty() {
+        // Recorded of a folder that stood there, and ignored by now: git would look at each through the junction.
+        forget_what_lies_elsewhere(git_dir, work_tree, index)?;
+    }
+    let mut args = [with, &["add", "--all"]].concat();
+    if !out.is_empty() {
+        args.extend(["--", "."]);
+        args.extend(out.iter().map(String::as_str));
+    }
+    git_with_index(git_dir, work_tree, index, &args)?;
+    forget_what_lies_elsewhere(git_dir, work_tree, index)
+}
+
+/// Takes out of `index` what lies behind a junction: recorded of a folder before a command put one in its place, or of
+/// one in a folder no snapshot holds where a `.gitignore` says otherwise.
+fn forget_what_lies_elsewhere(
+    git_dir: &Path,
+    work_tree: &Path,
+    index: &Path,
+) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let listed = git_with_index(git_dir, work_tree, index, &["ls-files", "-z", "--cached"])?;
+    for way in junctions::on_the_way(work_tree, listed.split('\0')) {
+        let way = format!(":(top,literal){way}");
+        let forget = ["rm", "-r", "--cached", "--force", "--quiet", "--", &way];
+        git_with_index(git_dir, work_tree, index, &forget)?;
+    }
+    Ok(())
 }
 
 /// Takes every repository out of `index`: where it names one, `git add` starts `git status` in it, which runs what that
@@ -849,7 +981,7 @@ fn changed(
 ) -> Result<String, String> {
     let run = checked_run(run)?;
     let work_tree = work_tree
-        .canonicalize()
+        .real()
         .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
     let record = runs(root, &work_tree)
         .into_iter()
@@ -1074,19 +1206,12 @@ fn is_project(dir: &Path) -> bool {
         "go.mod",
     ]
     .iter()
-    .any(|marker| dir.join(marker).exists())
+    .any(|marker| dir.join(marker).look().is_some())
 }
 
 /// A folder only the owner can enter: the snapshots hold the folder's files, untracked secrets included.
 fn make_private_dir(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|err| format!("cannot make {}: {err}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|err| format!("cannot protect {}: {err}", dir.display()))?;
-    }
-    Ok(())
+    crate::own::make_dir_closed(dir).map_err(|err| format!("cannot make {}: {err}", dir.display()))
 }
 
 /// The store's lock, held while a snapshot, a restore or a sweep works on it.
@@ -1097,8 +1222,7 @@ fn lock(git_dir: &Path) -> Result<File, String> {
         .write(true)
         .open(git_dir.join("lock"))
         .map_err(|err| format!("cannot lock the snapshot store: {err}"))?;
-    file.lock()
-        .map_err(|err| format!("cannot lock the snapshot store: {err}"))?;
+    crate::lock::wait_for(&file).map_err(|err| format!("cannot lock the snapshot store: {err}"))?;
     Ok(file)
 }
 
@@ -1109,19 +1233,15 @@ fn init(git_dir: &Path) -> Result<(), String> {
     run_limited(command, "init").map(drop)
 }
 
-/// Git for work in `folder`, never one a command put there, with a cleared environment — `PATH` and `HOME` only, and
-/// nothing that points it at the owner's config.
+/// Git for work in `folder`, never one a command put there, with a cleared environment — where programs and the user's
+/// folders are, and nothing that points it at the owner's config.
 fn isolated(folder: &Path) -> Command {
     let mut command = crate::programs::own("git", folder);
-    command
-        .env_clear()
-        .env("PATH", crate::programs::path(folder));
-    if let Some(home) = std::env::var_os("HOME") {
-        command.env("HOME", home);
-    }
+    crate::ambient::clear(&mut command);
+    command.env("PATH", crate::programs::path(folder));
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", crate::own::nowhere())
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1143,9 +1263,7 @@ fn git(git_dir: &Path, work_tree: &Path, args: &[&str]) -> Result<String, String
 /// # Errors
 ///
 /// Git's own words: there is none, or the index cannot be read.
-#[cfg(unix)]
 pub(crate) fn repositories_named_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    use std::os::unix::ffi::OsStrExt as _;
     let listed = match run_limited_bytes(
         beside_the_store(folder, &["ls-files", "--stage", "-z"]),
         "ls-files",
@@ -1155,15 +1273,14 @@ pub(crate) fn repositories_named_in(folder: &Path) -> Result<Vec<PathBuf>, Strin
     };
     // `160000 <id> <stage>`, a tab, the path.
     let entries = listed.split(|byte| *byte == 0);
-    Ok(entries
+    entries
         .filter(|entry| entry.starts_with(b"160000 "))
         .filter_map(|entry| {
             let tab = entry.iter().position(|byte| *byte == b'\t')?;
-            Some(PathBuf::from(std::ffi::OsStr::from_bytes(
-                &entry[tab + 1..],
-            )))
+            let named = crate::own::path_of(entry[tab + 1..].to_vec());
+            Some(named.ok_or_else(|| "it names a repository by no readable path".to_owned()))
         })
-        .collect())
+        .collect()
 }
 
 /// Takes the repository at `path` (as [`repositories_named_in`] gives it) out of the index again, looking into none.
@@ -1171,7 +1288,6 @@ pub(crate) fn repositories_named_in(folder: &Path) -> Result<Vec<PathBuf>, Strin
 /// # Errors
 ///
 /// Git's own words: another git at work holds the index, say, and went on holding it.
-#[cfg(unix)]
 pub(crate) fn unname_repository(folder: &Path, path: &Path) -> Result<(), String> {
     let mut tries = 5;
     loop {
@@ -1187,13 +1303,12 @@ pub(crate) fn unname_repository(folder: &Path, path: &Path) -> Result<(), String
 }
 
 /// What git says where no index is: nothing for it to look into either.
-#[cfg(unix)]
 const NO_INDEX: [&str; 2] = ["not a git repository", "must be run in a work tree"];
 
 /// Git on the owner's own repository around `folder`, without the owner's config and with nothing of the repository's
 /// started: so whose the folder is matters nothing here, as it need not to the owner's git (`safe.directory`).
-#[cfg(unix)]
 fn beside_the_store(folder: &Path, args: &[&str]) -> Command {
+    let nowhere = crate::own::nowhere();
     let mut command = isolated(folder);
     command
         .arg("-C")
@@ -1202,7 +1317,7 @@ fn beside_the_store(folder: &Path, args: &[&str]) -> Command {
             "-c",
             "core.fsmonitor=false",
             "-c",
-            "core.hooksPath=/dev/null",
+            &format!("core.hooksPath={nowhere}"),
             "-c",
             "safe.directory=*",
         ])
@@ -1233,6 +1348,7 @@ fn git_with_index(
 
 /// Git on the shadow store, cut off from the owner's own setup; with `index`, the run's own index file.
 fn git_command(git_dir: &Path, work_tree: &Path, index: Option<&Path>, args: &[&str]) -> Command {
+    let nowhere = crate::own::nowhere();
     let mut command = isolated(work_tree);
     // From its top: standing in a folder below, where Glut may have been started, git lists and restores only that.
     if work_tree.is_dir() {
@@ -1247,11 +1363,11 @@ fn git_command(git_dir: &Path, work_tree: &Path, index: Option<&Path>, args: &[&
             "-c",
             "core.fsmonitor=false",
             "-c",
-            "core.hooksPath=/dev/null",
+            &format!("core.hooksPath={nowhere}"),
             "-c",
-            "core.attributesFile=/dev/null",
+            &format!("core.attributesFile={nowhere}"),
             "-c",
-            "core.excludesFile=/dev/null",
+            &format!("core.excludesFile={nowhere}"),
             "-c",
             "commit.gpgsign=false",
             "-c",
@@ -1346,9 +1462,10 @@ mod tests {
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     #[test]
@@ -1600,6 +1717,164 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// Git fails over a pathspec that names what it ignores, and it ignores most junctions: the list says so.
+    #[test]
+    fn a_folder_kept_out_is_recorded_neither_ignored_nor_not() {
+        let base = temp("kept-out");
+        let (work, store) = (base.join("work"), base.join("store"));
+        // Names git would read as patterns, as far as the system takes them.
+        let pattern = if cfg!(windows) {
+            "said [o]therwise"
+        } else {
+            "said *otherwise"
+        };
+        let ways = ["listed", pattern, "sub/unsaid"];
+        for way in ways {
+            std::fs::create_dir_all(work.join(way)).unwrap();
+            std::fs::write(work.join(way).join("in.txt"), "in").unwrap();
+        }
+        std::fs::write(work.join("a.txt"), "a").unwrap();
+        std::fs::write(work.join(".gitignore"), "!said*\n").unwrap();
+        let snaps = Snapshots::open(&store, &work, "run").unwrap();
+        let ways = ways.map(str::to_owned);
+        let list = snaps.git_dir.join("info/exclude");
+        for listed in [&ways[..2], &ways[..], &[]] {
+            std::fs::write(&list, lines_of(listed)).unwrap();
+            let index = snaps.index();
+            let _ = std::fs::remove_file(&index);
+            add_all(&snaps.git_dir, &work, &index, &ways, &[]).unwrap();
+            let held = in_index(&snaps.git_dir, &work, &index).unwrap();
+            let all = [".gitignore", "a.txt"].map(PathBuf::from);
+            assert_eq!(held, all.into(), "{listed:?}");
+        }
+        // A command writes what git reads for its answer, and may make that long.
+        #[cfg(unix)]
+        {
+            let mut git = Command::new("sleep");
+            git.arg("20");
+            let began = Instant::now();
+            junctions::kept_out(&ways, git, Duration::from_millis(50)).unwrap_err();
+            assert!(began.elapsed() < Duration::from_secs(10));
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Anybody may put a junction in a folder's place on Windows, and git takes one for a folder: an undo through it
+    /// would write where it leads, and a snapshot would keep what lies there.
+    #[cfg(windows)]
+    #[test]
+    fn no_snapshot_goes_through_a_junction() {
+        let base = temp("junction");
+        let [work, outside, store] = ["work", "outside", "store"].map(|name| base.join(name));
+        for folder in [work.join("src"), work.join("docs"), outside.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(work.join("src/profile.ps1"), "planted").unwrap();
+        std::fs::write(work.join("docs/a.txt"), "a").unwrap();
+        std::fs::write(outside.join("secret.txt"), "the owner's").unwrap();
+        let junction = |at: &str| junctions::make(&work.join(at), &outside);
+        // One of the owner's own, of which nobody says anything.
+        junction("plain");
+        let mut snaps = Snapshots::open(&store, &work, "plain").unwrap();
+        snaps.take(1).unwrap().unwrap();
+        junction("added");
+        std::fs::write(work.join("docs/a.txt"), "changed").unwrap();
+        let change = diff(&store, &work, "plain", 1).unwrap();
+        assert!(
+            change.contains("changed") && !change.contains("the owner's"),
+            "{change}"
+        );
+        snaps.take(2).unwrap().unwrap();
+        keep_now(&store, &work, &[]).unwrap();
+        restore_all(&store, &work, "plain", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("docs/a.txt")).unwrap(),
+            "a"
+        );
+        assert!(work.join("plain/secret.txt").exists() && !work.join("added").exists());
+        std::fs::remove_dir(work.join("plain")).unwrap();
+
+        let mut snaps = Snapshots::open(&store, &work, "run").unwrap();
+        snaps.take(1).unwrap().unwrap();
+        std::fs::remove_dir_all(work.join("src")).unwrap();
+        junction("src");
+        junction("way");
+        // What git ignores here, it is told by a file a command writes.
+        std::fs::write(work.join(".gitignore"), "!way\n!src\n").unwrap();
+        let change = diff(&store, &work, "run", 1).unwrap();
+        assert!(!change.contains("the owner's"), "{change}");
+        let second = snaps.take(2);
+        let own = store_of(&store, &work);
+        let held = in_index(&own, &work, &own.join("index-run")).unwrap();
+        println!("{second:?} {held:?}");
+        let restored = restore_all(&store, &work, "run", None);
+        let outside_now: Vec<_> = std::fs::read_dir(&outside)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        println!("{restored:?} {outside_now:?}");
+        assert!(
+            !held.iter().any(|path| path.ends_with("secret.txt")),
+            "{held:?}"
+        );
+        assert_eq!(outside_now, ["secret.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "the owner's"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.join("src/profile.ps1")).unwrap(),
+            "planted"
+        );
+        assert!(!work.join("src/secret.txt").exists());
+        assert!(!work.join("way").exists(), "what the run added goes");
+        // Deep in a folder that goes whole, whatever the folder's own list says, and where nothing is recorded.
+        for at in ["new/way", "node_modules/way"] {
+            std::fs::create_dir_all(work.join(at).parent().unwrap()).unwrap();
+            junction(at);
+        }
+        std::fs::write(work.join("new/.gitignore"), "!way\n").unwrap();
+        std::fs::write(work.join(".gitignore"), "!node_modules\n").unwrap();
+        keep_now(&store, &work, &[]).unwrap();
+        restore_all(&store, &work, "run", None).unwrap();
+        assert!(!work.join("new").exists());
+        assert!(work.join("node_modules/way/secret.txt").exists());
+        // One the owner has stays, and nothing behind it goes.
+        junctions::make(&work.join("own"), &outside);
+        std::fs::write(work.join(".gitignore"), "!own\n").unwrap();
+        let mut snaps = Snapshots::open(&store, &work, "later").unwrap();
+        snaps.take(1).unwrap().unwrap();
+        std::fs::write(work.join("docs/a.txt"), "changed").unwrap();
+        restore_all(&store, &work, "later", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("docs/a.txt")).unwrap(),
+            "a"
+        );
+        assert!(work.join("own/secret.txt").exists());
+        // More than git can be told of, by a command that would have no undo: none is recorded, and the undo comes all
+        // the same.
+        std::fs::write(work.join("docs/a.txt"), "changed").unwrap();
+        for at in 0..130 {
+            junctions::make(&work.join(format!("{at}-{}", "x".repeat(200))), &outside);
+        }
+        for says in ["!*x*\n", ""] {
+            std::fs::write(work.join(".gitignore"), says).unwrap();
+            snaps.take(2).unwrap_err();
+        }
+        keep_now(&store, &work, &[]).unwrap();
+        restore_all(&store, &work, "later", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("docs/a.txt")).unwrap(),
+            "a"
+        );
+        assert!(work.join("own/secret.txt").exists() && outside.join("secret.txt").exists());
+        assert_eq!(
+            junctions::below(&work, &PASSED, usize::MAX).unwrap(),
+            ["own"]
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     /// Started below the folder it works in (`glut run --cwd ..`, the window from a terminal there), Glut's git sees
     /// all of it.
     #[test]
@@ -1636,14 +1911,19 @@ mod tests {
     /// `config` names, outside the sandbox (security audit 2026-12-25).
     #[test]
     fn no_step_runs_what_a_repository_in_the_folder_names() {
-        use std::os::unix::ffi::OsStrExt as _;
         let base = temp("runs-nothing");
         let (work, mark) = (base.join("work"), base.join("ran"));
-        let mut names = vec![std::ffi::OsStr::new("line\nbreak")];
-        // macOS takes no such name.
-        if cfg!(target_os = "linux") {
-            names.push(std::ffi::OsStr::from_bytes(b"no\ntext\xff"));
-        }
+        #[cfg(target_os = "linux")]
+        let names = {
+            use std::os::unix::ffi::OsStrExt as _;
+            let odd = std::ffi::OsStr::from_bytes(b"no\ntext\xff");
+            [std::ffi::OsStr::new("line\nbreak"), odd]
+        };
+        // Neither takes a name that is no text, and Windows no line break in one.
+        #[cfg(target_os = "macos")]
+        let names = [std::ffi::OsStr::new("line\nbreak")];
+        #[cfg(windows)]
+        let names = [std::ffi::OsStr::new("a [b]")];
         for name in &names {
             let dir = work.join(name);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1844,7 +2124,7 @@ mod tests {
     fn the_home_folder_root_and_bad_ids_get_no_snapshots() {
         let root = temp("root-home");
         assert!(Snapshots::open(&root, Path::new("/"), "r").is_err());
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = crate::ambient::home() {
             assert!(Snapshots::open(&root, Path::new(&home), "r").is_err());
         }
         assert!(Snapshots::open(&root, &root, "bad id").is_err());

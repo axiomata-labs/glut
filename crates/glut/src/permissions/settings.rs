@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Mode, Rule, RuleSet};
+use crate::ambient::HOME;
 use crate::config::{Compaction, Effort, MIN_CONTEXT_WINDOW, Prices, RefusalLimits};
 use crate::error::HarnessError;
 use crate::hooks::{Hooks, HooksSection};
+use crate::paths::Real as _;
 
 /// The folder of the owner's settings, below the home folder.
 pub const USER_DIR: &str = ".glut";
@@ -33,14 +35,36 @@ const MAX_RULES: usize = 1_000;
 /// embedder runs against its own `~/.glut` and never reads the owner's settings or starts the owner's MCP servers.
 const HOME_ENV: &str = "GLUT_HOME";
 
-/// The harness's home folder: `$GLUT_HOME` when set, else `$HOME`.
+/// The harness's home folder: `$GLUT_HOME` when set, else the user's ([`HOME`]).
 ///
 /// # Errors
 ///
 /// [`HarnessError::Settings`] when neither variable holds an absolute path — everything below this folder
-/// (`settings.json`, `trusted.json`, `mcp.json`, `skills/`) would otherwise silently resolve somewhere else.
+/// (`settings.json`, `trusted.json`, `mcp.json`, `skills/`) would otherwise silently resolve somewhere else — and on
+/// Windows where the folder `.glut` in it is somebody else's.
 pub fn home_dir() -> Result<PathBuf, HarnessError> {
-    home_from_env(std::env::var_os(HOME_ENV), std::env::var_os("HOME"))
+    let home = home_from_env(std::env::var_os(HOME_ENV), std::env::var_os(HOME))?;
+    #[cfg(windows)]
+    close_once(&home)?;
+    Ok(home)
+}
+
+/// Closes the folder `.glut` in `home` to others where it is there already, once while Glut runs: on a drive's top
+/// Windows lets every user of the machine write into a folder, and what lies in this one is run and obeyed.
+#[cfg(windows)]
+fn close_once(home: &Path) -> Result<(), HarnessError> {
+    static CLOSED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let dir = home.join(USER_DIR);
+    // A command in the sandbox may not even look at it; one made later is looked at then, whoever made it.
+    if std::env::var_os(crate::tools::shell::SANDBOXED_ENV).is_some() || !dir.is_dir() {
+        return Ok(());
+    }
+    let close = || crate::own::make_dir_closed(&dir).map_err(|err| err.to_string());
+    let closed = CLOSED.get_or_init(close);
+    closed.clone().map_err(|reason| HarnessError::Settings {
+        path: dir.display().to_string(),
+        reason: format!("cannot be kept from the other users of this machine: {reason}"),
+    })
 }
 
 /// The user's own home folder beside Glut's `glut_home`: `$HOME` where `GLUT_HOME` moves Glut's folder elsewhere,
@@ -54,7 +78,7 @@ pub fn user_home_beside(glut_home: &Path) -> PathBuf {
     }
     user_home_from_env(
         std::env::var_os(HOME_ENV),
-        std::env::var_os("HOME"),
+        std::env::var_os(HOME),
         glut_home,
     )
 }
@@ -88,7 +112,7 @@ fn home_from_env(
     };
     let (name, found) = match folder(glut_home) {
         Some(path) => (HOME_ENV, Some(path)),
-        None => ("HOME", folder(home)),
+        None => (HOME, folder(home)),
     };
     match found {
         Some(path) if path.is_absolute() => Ok(path),
@@ -431,7 +455,7 @@ fn read_capped(path: &Path) -> Result<Option<String>, HarnessError> {
         reason,
     };
     use std::io::Read as _;
-    let file = match std::fs::File::open(path) {
+    let file = match crate::own::open_to_look(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(fail(err.to_string())),
@@ -561,7 +585,9 @@ pub fn project_files(project: &Path) -> [PathBuf; 2] {
 
 /// Whether the project has settings files of its own.
 pub fn project_has_settings(project: &Path) -> bool {
-    project_files(project).iter().any(|file| file.is_file())
+    project_files(project)
+        .iter()
+        .any(|file| file.look().is_some_and(|meta| meta.is_file()))
 }
 
 /// What the project's files would add if the folder were trusted: their allow rules and mode, for the trust prompt.
@@ -795,7 +821,7 @@ pub enum Refused {
 ///
 /// [`Refused`] for any of them.
 pub fn may_trust(folder: &Path, home: &Path) -> Result<(), Refused> {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = home.opened().unwrap_or_else(|_| home.to_path_buf());
     if folder == home {
         return Err(Refused::Home);
     }
@@ -803,10 +829,10 @@ pub fn may_trust(folder: &Path, home: &Path) -> Result<(), Refused> {
         return Err(Refused::Root);
     }
     // A folder another user owns, or one anybody may write (`/tmp`), may get a `.glut` the owner never saw.
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(folder), std::fs::metadata(&home)) {
-        (Ok(own), Ok(home)) if own.uid() == home.uid() && own.mode() & 0o002 == 0 => Ok(()),
-        _ => Err(Refused::Shared),
+    if crate::own::is_owners_folder(folder, &home) {
+        Ok(())
+    } else {
+        Err(Refused::Shared)
     }
 }
 
@@ -885,43 +911,25 @@ impl Trust {
     }
 
     fn save(&self, home: &Path) -> Result<(), HarnessError> {
-        use std::os::unix::fs::DirBuilderExt;
         let path = Self::path(home);
         let fail = |reason: String| HarnessError::Settings {
             path: path.display().to_string(),
             reason,
         };
-        if let Some(dir) = path.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(|err| fail(err.to_string()))?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(|err| fail(err.to_string()))?;
         // Written beside and renamed over: a crash halfway leaves the old list, never half a list. Readable by the
         // owner only.
-        let temp = path.with_extension("json.tmp");
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temp)
-                .map_err(|err| fail(err.to_string()))?;
-            file.write_all(text.as_bytes())
-                .map_err(|err| fail(err.to_string()))?;
-        }
-        std::fs::rename(&temp, &path).map_err(|err| fail(err.to_string()))
+        let dir = path.parent().unwrap_or(home);
+        crate::providers::make_private_dir(dir)
+            .and_then(|()| crate::providers::write_replacing(dir, &path, text.as_bytes(), 0o600))
+            .map_err(|err| fail(err.to_string()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::testing::full;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -929,6 +937,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -940,14 +949,19 @@ mod tests {
 
     #[test]
     fn glut_home_overrides_home_and_both_must_be_absolute() {
-        let own = home_from_env(Some("/scratch/glut".into()), Some("/Users/owner".into())).unwrap();
-        assert_eq!(own, PathBuf::from("/scratch/glut"));
+        let (glut, owner) = (full("/scratch/glut"), full("/Users/owner"));
+        let (glut, owner) = (
+            || Some(OsString::from(&glut)),
+            || Some(OsString::from(&owner)),
+        );
+        let own = home_from_env(glut(), owner()).unwrap();
+        assert_eq!(own, PathBuf::from(full("/scratch/glut")));
         // An empty override (an unset-looking variable) counts as absent, not as "" below the drive root.
-        let fallback = home_from_env(Some(OsString::new()), Some("/Users/owner".into())).unwrap();
-        assert_eq!(fallback, PathBuf::from("/Users/owner"));
-        assert!(home_from_env(None, Some("/Users/owner".into())).is_ok());
+        let fallback = home_from_env(Some(OsString::new()), owner()).unwrap();
+        assert_eq!(fallback, PathBuf::from(full("/Users/owner")));
+        assert!(home_from_env(None, owner()).is_ok());
         for (glut, home) in [
-            (Some("relative/glut".into()), Some("/Users/owner".into())),
+            (Some("relative/glut".into()), owner()),
             (None, Some("relative".into())),
             (None, None),
         ] {
@@ -957,39 +971,26 @@ mod tests {
             );
         }
         // A valid GLUT_HOME never consults HOME, whatever HOME says.
-        assert!(home_from_env(Some("/scratch/glut".into()), Some("relative".into())).is_ok());
+        assert!(home_from_env(glut(), Some("relative".into())).is_ok());
     }
 
     #[test]
     fn the_user_s_home_is_home_where_glut_s_is_moved_and_glut_s_own_otherwise() {
-        let glut = Path::new("/scratch/glut");
-        let moved = user_home_from_env(
-            Some("/scratch/glut".into()),
-            Some("/Users/owner".into()),
-            glut,
-        );
+        let (glut, owner) = (full("/scratch/glut"), full("/Users/owner"));
+        let (glut, owner) = (Path::new(&glut), Path::new(&owner));
+        let of = |glut_home: Option<&Path>, home: Option<&Path>, glut: &Path| {
+            user_home_from_env(glut_home.map(Into::into), home.map(Into::into), glut)
+        };
         assert_eq!(
-            moved,
-            PathBuf::from("/Users/owner"),
+            of(Some(glut), Some(owner), glut),
+            owner,
             "a `~` the owner writes is the owner's"
         );
-        assert_eq!(
-            user_home_from_env(None, Some("/Users/owner".into()), Path::new("/Users/owner")),
-            PathBuf::from("/Users/owner")
-        );
+        assert_eq!(of(None, Some(owner), owner), owner);
         // An empty override is none; a HOME that is not absolute leaves Glut's own.
-        assert_eq!(
-            user_home_from_env(Some(OsString::new()), Some("/Users/owner".into()), glut),
-            glut
-        );
-        assert_eq!(
-            user_home_from_env(Some("/scratch/glut".into()), Some("relative".into()), glut),
-            glut
-        );
-        assert_eq!(
-            user_home_from_env(Some("/scratch/glut".into()), None, glut),
-            glut
-        );
+        assert_eq!(of(Some(Path::new("")), Some(owner), glut), glut);
+        assert_eq!(of(Some(glut), Some(Path::new("relative")), glut), glut);
+        assert_eq!(of(Some(glut), None, glut), glut);
     }
 
     #[test]
@@ -1102,7 +1103,7 @@ mod tests {
 
     #[test]
     fn a_home_folder_written_into_the_list_by_hand_is_not_trusted() {
-        let home = temp("trust-by-hand").canonicalize().unwrap();
+        let home = temp("trust-by-hand").real().unwrap();
         let listed = serde_json::json!({ "folders": [home, "/"] }).to_string();
         write(&home.join(".glut/trusted.json"), &listed);
         let trust = Trust::load(&home).unwrap();
@@ -1113,7 +1114,6 @@ mod tests {
 
     #[test]
     fn trust_taken_back_leaves_the_other_folders() {
-        use std::os::unix::fs::PermissionsExt;
         let (home, one, two) = (
             temp("untrust-home"),
             temp("untrust-one"),
@@ -1129,11 +1129,7 @@ mod tests {
         );
         let kept = Trust::load(&home).unwrap();
         assert_eq!(kept.folders(), [two]);
-        let mode = std::fs::metadata(home.join(".glut/trusted.json"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert!(crate::own::is_closed(home.join(".glut/trusted.json")));
     }
 
     #[test]

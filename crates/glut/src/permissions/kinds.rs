@@ -4,6 +4,7 @@
 //! does not know makes it none either. The sandbox stays the fence; this only decides what is worth a question.
 
 use super::command::{Analysis, Part, base, is_wrapper, without_git_globals};
+use super::powershell;
 
 /// Programs that only read and print, whatever their options.
 const READERS: [&str; 41] = [
@@ -205,7 +206,9 @@ pub fn judgeable(analysis: &Analysis) -> bool {
         "a compound command (if, for, while, …)",
         "a variable or other expansion",
     ];
-    if !analysis.opaque.iter().all(|why| WEIGHABLE.contains(why))
+    // The words weighed here are a POSIX shell's.
+    if powershell::is_the_shell()
+        || !analysis.opaque.iter().all(|why| WEIGHABLE.contains(why))
         || !analysis.writes.is_empty()
         || !analysis.reads.is_empty()
         || !analysis.nested.is_empty()
@@ -231,7 +234,7 @@ pub fn judgeable(analysis: &Analysis) -> bool {
     }
     // A path out of the folder, an option, or a glob that may name a parent (`.*` matches `..` in some shells).
     let outside = |word: &str| {
-        word.starts_with(['/', '~'])
+        crate::paths::leads_away(word)
             || word.contains(".*")
             || word.split('/').any(|step| step == "..")
     };
@@ -300,7 +303,7 @@ pub fn reads_only(analysis: &Analysis) -> bool {
         && analysis
             .parts
             .iter()
-            .all(|part| part.assignments.is_empty() && reader(&part.words))
+            .all(|part| part.assignments.is_empty() && reader(part.means()))
         && names_shown(analysis)
 }
 
@@ -310,10 +313,10 @@ pub fn reads_only(analysis: &Analysis) -> bool {
 /// contents or words a model typed (`cat list | xargs cat`, `echo /etc/x | xargs cat`).
 fn names_shown(analysis: &Analysis) -> bool {
     analysis.parts.iter().enumerate().all(|(at, part)| {
-        part.words.first().map(String::as_str) != Some("xargs")
+        part.means().first().map(String::as_str) != Some("xargs")
             // A file redirected in (`xargs cat < list`) hands it its contents as names.
             || (analysis.reads.is_empty()
-                && analysis.parts[..at].iter().all(|before| lists_names(&before.words)))
+                && analysis.parts[..at].iter().all(|before| lists_names(before.means())))
     })
 }
 
@@ -597,6 +600,11 @@ pub fn heavy_in_text(command: &str) -> Option<&'static str> {
         .filter(|word| !word.is_empty())
         .map(|word| base(word).to_ascii_lowercase())
         .collect();
+    if powershell::is_the_shell()
+        && let Some(why) = powershell::heavy_among(&words)
+    {
+        return Some(why);
+    }
     let named = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
     if named(&[
         "rm",
@@ -644,6 +652,7 @@ pub fn reaches_out(analysis: &Analysis, command: &str) -> Option<&'static str> {
             name if name.starts_with("mkfs") || HEAVY_PROGRAMS.contains(&name) => {
                 Some("it changes the system")
             }
+            name if of_windows(name, args) => Some("it changes the system"),
             name if publishes(name, args) => Some("it publishes a package"),
             "gh" => Some("it acts on GitHub"),
             "git" => without_git_globals(&words)
@@ -671,6 +680,11 @@ pub fn reaches_out(analysis: &Analysis, command: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether `name` is one of Windows' own programs or cmdlets that change the system, where PowerShell is the shell.
+fn of_windows(name: &str, args: &[String]) -> bool {
+    powershell::is_the_shell() && powershell::changes_the_system(name, args)
 }
 
 /// Whether the program `name` with `args` puts a package where others get it.
@@ -742,6 +756,7 @@ pub(super) fn heavy_words(words: &[String]) -> Option<&'static str> {
         name if name.starts_with("mkfs") || HEAVY_PROGRAMS.contains(&name) => {
             Some("it changes the system")
         }
+        name if of_windows(name, args) => Some("it changes the system"),
         "git" => heavy_git(words),
         "glut" => heavy_glut(args),
         "gh" if args
@@ -869,7 +884,7 @@ pub fn reaches(part: &Part) -> Vec<Reach> {
                 .chars()
                 .any(|c| c.is_whitespace() || matches!(c, '*' | '(' | ')' | ':'))
     };
-    if !writable(first) || is_wrapper(first) {
+    if !writable(first) || is_wrapper(first) || part.is_handed() {
         return Vec::new();
     }
     // The exact scope needs every word written into the rule, a prefix only its own.

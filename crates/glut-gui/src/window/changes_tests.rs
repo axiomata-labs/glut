@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use glut::Message;
 use glut::images::Image;
+use glut::paths::Real as _;
 use glut::snapshot::Snapshots;
 use glut_app::store::{Mark, Session};
 use gpui_kit::{Focusable as _, Modifiers, TestAppContext, px};
@@ -35,11 +36,12 @@ impl Folder {
         let nth = MADE.fetch_add(1, Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("glut-gui-changes-{}-{nth}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         for part in ["project", "home"] {
             std::fs::create_dir_all(root.join(part)).expect("a folder");
         }
         Self {
-            root: root.canonicalize().expect("a real folder"),
+            root: root.real().expect("a real folder"),
         }
     }
 

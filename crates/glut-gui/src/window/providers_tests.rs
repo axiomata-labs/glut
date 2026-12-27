@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use glut::FinishReason;
+use glut::paths::Real as _;
 use glut::providers::{Providers, change};
 use glut_app::mcp::Step;
 use glut_app::providers::Lacking;
@@ -92,11 +93,12 @@ impl Home {
         let nth = MADE.fetch_add(1, Ordering::Relaxed);
         let home =
             std::env::temp_dir().join(format!("glut-gui-providers-{}-{nth}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let path = Providers::path(&home);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("a home");
         let text = format!(r#"{{"credentialStore":"file","providers":{{{providers}}}}}"#);
         std::fs::write(path, text).expect("written");
-        Self(home.canonicalize().expect("a real folder"))
+        Self(home.real().expect("a real folder"))
     }
 
     fn kept(&self) -> Providers {
@@ -200,7 +202,9 @@ impl Opened<'_> {
     }
 
     pub(super) fn waits_until_that(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
-        for _ in 0..200 {
+        // By the clock on the wall: a plugin's code is compiled meanwhile, which takes a busy machine its time.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(30) {
             self.drive(Duration::from_millis(20));
             // The window looks for what a thread of its own sends by its clock, which a test moves.
             self.visual.executor().advance_clock(ENDING_LOOK);
@@ -209,7 +213,11 @@ impl Opened<'_> {
                 return;
             }
         }
-        panic!("waited for {what}; it stayed at: {}", self.doing());
+        let said = self.said_of_plugin();
+        panic!(
+            "waited for {what}; it stayed at: {}, {said:?}",
+            self.doing()
+        );
     }
 
     fn types(&mut self, words: &str) {

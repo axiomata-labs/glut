@@ -1,6 +1,6 @@
 [package]
 name = "glut"
-version = "0.4.1"
+version = "0.5.0"
 edition.workspace = true
 license.workspace = true
 description = "A coding-agent harness as a library: a tool-calling loop over OpenAI-compatible, Anthropic and Responses APIs, with guarded file tools, every command in an OS sandbox, a permission gate and a network proxy."
@@ -62,6 +62,32 @@ security-framework = "3"
 # The Linux sandbox (T59): its system call numbers, `prctl` and the seccomp filter's layout.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+# Windows' own calls: whose a file is, programs ended with all they started, the console.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 # The fake model server of the tests listens on the loopback.

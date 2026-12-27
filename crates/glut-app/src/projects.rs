@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::branch;
 use crate::store::{Head, Session};
+use glut::paths::Real as _;
 
 /// The owner's picks, below `~/.glut`.
 const FILE: &str = "projects.json";
@@ -322,7 +323,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
     if typed.is_empty() {
         return Err(tr!(projects_no_folder).into());
     }
-    let named = match typed.strip_prefix('~') {
+    let named = match glut::paths::slashed(typed).strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
             home.join(rest.trim_start_matches('/'))
         }
@@ -330,7 +331,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
     };
     let shown = crate::text::clean(typed);
     let folder = named
-        .canonicalize()
+        .opened()
         .map_err(|_| tr!(no_such_folder, folder = shown))?;
     if !folder.is_dir() {
         return Err(tr!(not_a_folder, folder = shown));
@@ -343,11 +344,7 @@ pub fn folder_of(typed: &str, home: &Path, cwd: &Path) -> Result<PathBuf, String
 
 /// `folder` as the list writes it: the owner's home as `~`.
 pub fn shown_path(folder: &Path, home: &Path) -> String {
-    match folder.strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => folder.display().to_string(),
-    }
+    glut::paths::short(folder, Some(home))
 }
 
 /// How long ago `then` was, in a few words.
@@ -370,9 +367,10 @@ mod tests {
     fn home(name: &str) -> PathBuf {
         let home =
             std::env::temp_dir().join(format!("glut-projects-{name}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        home.canonicalize().unwrap()
+        home.real().unwrap()
     }
 
     /// A session of `cwd` saved `minutes_ago` (negative: later than now), written as `save` writes it.

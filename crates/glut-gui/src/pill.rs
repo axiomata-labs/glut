@@ -89,6 +89,32 @@ impl Fit {
 pub enum Spend {
     Cost(String),
     Plan(String),
+    /// What is spent of the session's own limit (`/budget`).
+    Limit(String),
+}
+
+impl Spend {
+    /// What the pill says of a session that cost `dollars` so far, on the subscription `plan`, with `limit` spent of
+    /// what it may (`$0.84 / $2`, `120k / 1M`), which counts `money` or tokens.
+    pub fn of(
+        dollars: Option<f64>,
+        plan: Option<String>,
+        limit: Option<String>,
+        money: bool,
+    ) -> Option<Self> {
+        let spend = match (dollars, plan) {
+            (Some(dollars), _) => Some(Self::Cost(cost(dollars))),
+            (None, plan) => plan.map(Self::Plan),
+        };
+        match (limit, spend) {
+            (None, spend) => spend,
+            // Tokens alone would read like the context beside them.
+            (Some(limit), Some(Self::Cost(what) | Self::Plan(what))) if !money => {
+                Some(Self::Limit(format!("{what} · {limit}")))
+            }
+            (Some(limit), _) => Some(Self::Limit(limit)),
+        }
+    }
 }
 
 /// The context used of the model's window, as the pill shows it.
@@ -135,6 +161,33 @@ mod tests {
         assert_eq!(Fit::of(640.), Fit::Short);
         assert_eq!(Fit::of(420.), Fit::Least);
         assert_eq!(Fit::of(240.), Fit::Bare);
+    }
+
+    #[test]
+    fn a_limit_stands_beside_what_it_counts() {
+        let of = |dollars, plan: Option<&str>, limit: Option<&str>, money| {
+            Spend::of(
+                dollars,
+                plan.map(str::to_owned),
+                limit.map(str::to_owned),
+                money,
+            )
+        };
+        let limit = |shown: &str| Some(Spend::Limit(shown.into()));
+        assert_eq!(of(None, None, None, false), None);
+        assert_eq!(
+            of(None, Some("Plus"), None, false),
+            Some(Spend::Plan("Plus".into()))
+        );
+        assert_eq!(
+            of(Some(0.84), None, Some("$0.84 / $2"), true),
+            limit("$0.84 / $2")
+        );
+        assert_eq!(
+            of(None, Some("Plus"), Some("120k / 1M"), false),
+            limit("Plus · 120k / 1M")
+        );
+        assert_eq!(of(None, None, Some("0 / 1M"), false), limit("0 / 1M"));
     }
 
     #[test]

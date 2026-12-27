@@ -13,7 +13,7 @@ authors = ["Roman Thimian"]
 [workspace.dependencies]
 # The guarded file service the file tools go through (Axiomata-Foundation, a repository of its own). Working beside
 # it, `.cargo/config.toml` (local, not checked in) patches this source to the checkout next door.
-axiomata-files = { version = "0.1.1", git = "https://github.com/axiomata-labs/Axiomata-Foundation", branch = "main" }
+axiomata-files = { version = "0.1.2", git = "https://github.com/axiomata-labs/Axiomata-Foundation", branch = "main" }
 # Plugins: WebAssembly components on the shared host of the Axiomata apps (glut-notes/plans/glut-plugins.md).
 axiomata-plugin = { version = "0.1.0", git = "https://github.com/axiomata-labs/Axiomata-Foundation", branch = "main" }
 # Which repository a session's folder belongs to, read from git's files alone (Axiomata-Foundation,

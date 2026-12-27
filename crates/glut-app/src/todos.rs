@@ -411,13 +411,12 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 
 /// `text` written as the list: whole, beside it, then renamed into place — with the mode the file had.
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
     let mode = match path.symlink_metadata() {
         // Renaming over it would get past the owner's own word that nothing writes it.
         Ok(meta) if meta.is_file() && meta.permissions().readonly() => {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string());
         }
-        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o777,
+        Ok(meta) if meta.is_file() => glut::own::mode_of(&meta),
         Ok(_) => return Err(tr!(no_plain_file).to_owned()),
         Err(_) => NEW_MODE,
     };
@@ -640,6 +639,7 @@ mod tests {
     #[test]
     fn the_tab_folds_the_done_ones_and_reads_the_file_anew_when_it_changes() {
         let dir = std::env::temp_dir().join(format!("glut-app-todos-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut todos = Todos::default();
         todos.refresh(&dir);
@@ -691,9 +691,10 @@ mod tests {
     #[test]
     fn a_linked_list_is_neither_read_nor_written() {
         let dir = std::env::temp_dir().join(format!("glut-app-todos-link-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("elsewhere.md"), "- [ ] secret\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("elsewhere.md"), dir.join("TODO.md")).unwrap();
+        glut::own::link(dir.join("elsewhere.md"), dir.join("TODO.md")).unwrap();
         let mut todos = Todos::default();
         todos.refresh(&dir);
         assert_eq!(todos.open(), 0);
@@ -708,6 +709,7 @@ mod tests {
     #[test]
     fn an_item_ticked_in_place_stays_until_it_is_folded_or_the_file_changes() {
         let dir = std::env::temp_dir().join(format!("glut-app-todos-place-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("TODO.md");
         std::fs::write(&file, "- [ ] one\n- [ ] two\n- [x] three\n").unwrap();
@@ -733,13 +735,15 @@ mod tests {
 
     #[test]
     fn a_file_the_owner_made_read_only_is_not_replaced() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir =
             std::env::temp_dir().join(format!("glut-app-todos-read-only-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("TODO.md");
         std::fs::write(&file, "- [ ] one\n").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let mut only_read = file.metadata().unwrap().permissions();
+        only_read.set_readonly(true);
+        std::fs::set_permissions(&file, only_read).unwrap();
         let mut todos = Todos::default();
         todos.refresh(&dir);
         assert!(matches!(todos.tick(&dir, 0), Err(Failure::Unwritable(_))));

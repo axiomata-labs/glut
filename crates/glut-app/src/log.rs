@@ -227,19 +227,11 @@ fn streamed(event: &Event) -> bool {
 
 /// `path` opened to append, made for the owner alone (a log holds what the tools read) and never through a link.
 fn open_append(path: &Path) -> Option<File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     // The owner's alone, as the sessions' folder is: the log may be written before the session's first save makes it.
     if let Some(dir) = path.parent() {
         glut::providers::make_private_dir(dir).ok()?;
     }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        // Never written through a link someone left in its place.
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)
-        .ok()
+    glut::own::open(path, glut::own::options().create(true).append(true)).ok()
 }
 
 #[cfg(test)]
@@ -248,6 +240,7 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("glut-tui-log-{}-{name}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -287,11 +280,7 @@ mod tests {
                 })
             ]
         );
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(glut::own::is_closed(&path));
         let line = std::fs::read_to_string(&path).unwrap();
         assert!(line.lines().all(|line| line.contains("\"at\":")), "{line}");
         // Another session opened: its own log — later than the first by more than the file system's clock tells apart

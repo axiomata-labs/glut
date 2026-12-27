@@ -394,6 +394,7 @@ fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) fn kept_for_tests(name: &str) -> (PathBuf, Image) {
     let home = std::env::temp_dir().join(format!("glut-images-{name}-{}", std::process::id()));
+    crate::own::goes_with_the_test(&home);
     let picture = image::RgbImage::from_pixel(4, 3, image::Rgb([200, 80, 20]));
     let mut bytes = Vec::new();
     image::DynamicImage::ImageRgb8(picture)
@@ -434,6 +435,7 @@ mod tests {
     #[test]
     fn a_large_image_is_kept_scaled_once_by_its_hash_and_read_back() {
         let home = std::env::temp_dir().join(format!("glut-images-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let image = keep(&home, &png(1600, 900), 1).unwrap();
         assert_eq!((image.width, image.height), (LONG_SIDE, 882));
         assert_eq!(image.media, "image/png");
@@ -473,6 +475,7 @@ mod tests {
     #[test]
     fn an_image_claiming_to_be_huge_or_broken_fails_quickly_and_never_panics() {
         let home = std::env::temp_dir().join(format!("glut-images-bomb-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let started = std::time::Instant::now();
         assert!(keep(&home, &claimed_png(60_000, 60_000), 1).is_err());
         assert!(keep(&home, &claimed_png(4, 3), 2).is_err(), "no pixels");

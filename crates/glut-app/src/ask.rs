@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use axiomata_files::{FilesError, LinkPolicy, MAX_READ_BYTES, Root};
+use glut::edits;
 use glut::permissions::{Answer, AskRequest};
 use serde_json::Value;
 
@@ -221,7 +222,7 @@ pub fn proposed(
         return None;
     };
     let held = gate.is_some_and(|gate| gate.read_held_back(&request.target));
-    if held || request.target.starts_with('/') || request.target.starts_with('~') {
+    if held || glut::paths::leads_away(&request.target) {
         return None;
     }
     let root = Root::dir(&folder(parts), LinkPolicy::Contained).ok()?;
@@ -233,19 +234,14 @@ pub fn proposed(
     };
     // What the tool would write, by its own rule: one match, or every one where it is asked to.
     let new = if request.tool == "write_file" {
-        text("content")?
+        edits::written(old.as_deref(), &text("content")?).into_owned()
     } else {
         let (from, to, base) = (text("old_string")?, text("new_string")?, old.as_ref()?);
         let all = args
             .get("replace_all")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        match base.matches(&from).count() {
-            0 => return None,
-            1 => base.replacen(&from, &to, 1),
-            _ if all => base.replace(&from, &to),
-            _ => return None,
-        }
+        edits::edited(base, &from, &to, all).ok()?.0
     };
     Some(Proposed { old, new })
 }
@@ -281,7 +277,7 @@ pub fn renamed(parts: &Parts, request: &AskRequest) -> Option<Renamed> {
         .iter()
         .map(|file| {
             let path = text(file, "path")?;
-            if gate.read_held_back(&path) || path.starts_with(['/', '~']) {
+            if gate.read_held_back(&path) || glut::paths::leads_away(&path) {
                 return None;
             }
             Some((path, text(file, "oldText")?, text(file, "newText")?))

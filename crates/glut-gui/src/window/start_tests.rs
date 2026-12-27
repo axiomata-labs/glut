@@ -46,6 +46,7 @@ fn a_session_begins_with_a_card_until_something_was_said(cx: &mut TestAppContext
     let mine = Said::Mine {
         text: "Hello".into(),
         images: Vec::new(),
+        names: Vec::new(),
         at: None,
     };
     opened.stands_there(vec![note, mine]);

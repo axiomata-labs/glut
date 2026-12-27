@@ -7,13 +7,15 @@
 //!   `didChange` with the whole text, and wait until the server has been quiet for a moment (at most
 //!   [`WAIT_LIMIT`]); the last `publishDiagnostics` for the file counts. Only errors go to the model, at most
 //!   [`MAX_ERRORS`]. A server that is not installed, or slow, adds nothing — it never fails the edit.
+//!   rust-analyzer is asked for its errors instead ([`is_asked`]), once it has loaded the project; what was edited
+//!   before that is asked about at the next edit ([`Server::late`]).
 //! * **Questions** (T62, the `lsp` tool): definition, references, hover and rename go to the same servers, once a
 //!   server has finished indexing ([`INDEX_LIMIT`] at its first question); the `code` module shapes them.
 //! * **Blocking work** (the server's pipes) runs on tokio's blocking pool. The servers live in [`LanguageServers`],
 //!   which a host keeps for a whole session (a new run would index the project anew) and a run shares with its
 //!   subagents; a change of the root or of the sandbox's rules starts them anew.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
@@ -24,6 +26,8 @@ use std::time::{Duration, Instant};
 use axiomata_files::lsp::framing;
 use axiomata_files::lsp::servers::{self, Overrides, Resolution};
 use serde_json::{Value, json};
+
+use crate::paths::{self, Real as _};
 
 /// The longest an edit waits for the server's verdict.
 const WAIT_LIMIT: Duration = Duration::from_secs(4);
@@ -54,6 +58,9 @@ const SILENT_PAUSE: Duration = Duration::from_secs(300);
 /// LSP's errors for a question overtaken by a change or cancelled by the server: asked again, they are answered.
 const CONTENT_MODIFIED: i64 = -32801;
 const REQUEST_CANCELLED: i64 = -32800;
+const SERVER_CANCELLED: i64 = -32802;
+/// How long a question for a file's errors that was overtaken rests before it is asked again.
+const OVERTAKEN_REST: Duration = Duration::from_millis(100);
 /// How often a question overtaken that way is asked again.
 const ASK_AGAIN: usize = 3;
 /// What [`Server::ask`] says of a question overtaken.
@@ -64,9 +71,10 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// The programs asked after an edit, by file name — never by the table's server id, which also stands for fallbacks
 /// (`pylsp` for "pyright", with plugins that run the project's config). A language server reads files the agent wrote
 /// and may run programs because of them (rust-analyzer: `cargo metadata`, which obeys the project's
-/// `.cargo/config.toml`; pyright: the interpreter a project's config names). So a server starts only where the run's
-/// gate would allow its command line, and only in the run's sandbox — writes inside the folder, no network — as a
-/// command of the run would ([`Diagnostics::launch`], `run.rs` `diagnostics_after`).
+/// `.cargo/config.toml`; pyright: the interpreter a project's config names), or be the project's itself (a virtual
+/// environment first on the `PATH`). So a server starts only where the run's gate would allow its command line, and
+/// only in the run's sandbox, where it changes nothing in the folder ([`Server::start`], [`Diagnostics::launch`],
+/// `run.rs` `diagnostics_after`).
 const SAFE_PROGRAMS: [&str; 9] = [
     "rust-analyzer",
     "pyright-langserver",
@@ -79,16 +87,36 @@ const SAFE_PROGRAMS: [&str; 9] = [
     "marksman",
 ];
 
+/// What the file of a program ends in after its name: on Windows npm's servers are started by a `.cmd`.
+const PROGRAM_ENDS: &[&str] = if cfg!(windows) {
+    &[".exe", ".cmd"]
+} else {
+    &[""]
+};
+
+/// Whether the program at `path` is one of [`SAFE_PROGRAMS`], by its file's name.
+fn is_safe(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let mut names = PROGRAM_ENDS
+        .iter()
+        .flat_map(|end| SAFE_PROGRAMS.map(|safe| format!("{safe}{end}")));
+    names.any(|safe| paths::is_same_name(&safe, name))
+}
+
 /// Whether the command line `line` starts one of the language servers Glut knows, by its whole path, as Glut starts
 /// them: for the words of a card that asks about it.
 pub fn starts_server(line: &str) -> bool {
-    SAFE_PROGRAMS.iter().any(|name| {
-        line.match_indices(&format!("/{name}")).any(|(at, found)| {
-            let (program, rest) = line.split_at(at + found.len());
-            let program = Path::new(program);
-            // A path may hold spaces: what stands before the name is one only if the program is there.
-            (rest.is_empty() || rest.starts_with(' ')) && program.is_absolute() && program.is_file()
-        })
+    // A path may hold spaces: what stands before one is a program only if it is there.
+    let ends = line.match_indices(' ').map(|(at, _)| at);
+    ends.chain([line.len()]).any(|end| {
+        let program = Path::new(&line[..end]);
+        // One on another machine is none of Glut's, and to look at it would sign the user in there.
+        is_safe(program)
+            && program.is_absolute()
+            && !paths::is_remote(&line[..end])
+            && program.is_file()
     })
 }
 
@@ -106,6 +134,13 @@ fn rust_analyzer_settings() -> Value {
         // Without `cargo check` only rust-analyzer's own diagnostics remain; type errors are among its experimental ones.
         "diagnostics": { "experimental": { "enable": true } },
     })
+}
+
+/// Whether the server `id` is asked for a file's errors instead of heard. What rust-analyzer says by itself while it
+/// loads a project is "no errors", and it often never takes that back (measured 2026-12-26: 0.6 s after the start of a
+/// project of one file); asked once it has loaded, it answers right.
+fn is_asked(id: &str) -> bool {
+    id == "rust-analyzer"
 }
 
 /// What a server is started with and answers `workspace/configuration` with.
@@ -160,11 +195,30 @@ fn lsp_language(language: &str, path: &Path) -> &'static str {
     }
 }
 
+/// What a server says of a file just edited.
+enum Said {
+    Errors(Vec<String>),
+    /// It has not loaded the project yet: whatever it said would count for nothing.
+    Loading,
+    /// No word within the limit.
+    Nothing,
+}
+
+/// A file whose errors are still to be told.
+struct Untold {
+    /// The file as its edit named it.
+    rel: String,
+    /// How often the server was asked about it since and gave no answer.
+    asked: usize,
+}
+
 /// One running server.
 struct Server {
     /// The server's id in the table, which decides its settings.
     id: &'static str,
     child: Child,
+    /// The server leads it: its children (cargo, node workers) go with it.
+    group: crate::group::Group,
     stdin: ChildStdin,
     incoming: Receiver<Value>,
     next_id: u64,
@@ -173,6 +227,10 @@ struct Server {
     /// The last errors the server reported per document: a server that finds nothing new in a change says nothing,
     /// and its last word still stands.
     known: HashMap<String, Vec<String>>,
+    /// Whether it answers when asked for a file's errors ([`is_asked`]).
+    answers: bool,
+    /// The files, by URI, that were edited while it still loaded or whose errors it did not tell in time.
+    untold: BTreeMap<String, Untold>,
     /// Edits in a row the server said nothing about within the limit.
     silent: u32,
     /// When it fell silent the last time: it is not waited for until [`SILENT_PAUSE`] has passed.
@@ -194,10 +252,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // The server leads its own process group: its children (cargo, node workers) go with it.
-        if let Some(pid) = rustix::process::Pid::from_raw(self.child.id() as i32) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        self.group.finish();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -211,25 +266,27 @@ impl Server {
         root: &Path,
         policy: &crate::sandbox::Policy,
     ) -> Result<Self, String> {
-        use std::os::unix::process::CommandExt;
-        // In the run's sandbox, as a command of the run; with a cleared environment. The `.env` files are covered as
-        // they stand when it starts (T59: Linux covers only what is there).
-        let found = crate::sandbox::scan::search(root, &policy.beside, &policy.git_dirs);
+        // In the run's sandbox, with a cleared environment. The `.env` files are covered as they stand when it starts
+        // (T59: Linux covers only what is there). It only reads: no watch stands over a program that runs for a whole
+        // session, so a `.git` or `.vscode` it made would be taken for the owner's (security audit 2026-12-26).
+        let mut found = crate::sandbox::scan::search(root, &policy.beside, &policy.git_dirs);
+        found.built.clear();
+        let policy = policy.clone().reading();
         let mut command = policy.command(program, root, &found, None)?;
-        command.args(args).env_clear();
-        for key in ["PATH", "HOME", "TMPDIR"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
-        let mut child = command
+        command.args(args);
+        crate::ambient::clear(&mut command);
+        // Under rustup rust-analyzer is whatever program the project's toolchain file names by a path.
+        axiomata_files::toolenv::set_toolchain(&mut command, program, root)?;
+        command
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
+            .stderr(Stdio::null());
+        crate::group::lead(&mut command);
+        let mut child = command
             .spawn()
             .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
+        let group = crate::group::Group::of(Some(child.id()));
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let (tx, incoming) = mpsc::sync_channel(MAX_WAITING);
@@ -248,11 +305,14 @@ impl Server {
         let mut server = Self {
             id,
             child,
+            group,
             stdin,
             incoming,
             next_id: 1,
             versions: HashMap::new(),
             known: HashMap::new(),
+            answers: false,
+            untold: BTreeMap::new(),
             silent: 0,
             silent_at: Instant::now(),
             texts: HashMap::new(),
@@ -263,6 +323,22 @@ impl Server {
             asked: false,
         };
         let uri = uri_of(root);
+        let mut capabilities = json!({
+            "textDocument": {
+                "publishDiagnostics": { "relatedInformation": false },
+                "definition": { "linkSupport": true },
+                "references": {},
+                "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "rename": { "prepareSupport": false },
+            },
+            // Edits of documents only: no file a rename would create, move or delete (none is announced).
+            "workspace": { "configuration": true, "workspaceEdit": { "documentChanges": true } },
+            // Its indexing reported, so a question waits until the server knows the project.
+            "window": { "workDoneProgress": true },
+        });
+        if is_asked(id) {
+            capabilities["textDocument"]["diagnostic"] = json!({ "dynamicRegistration": false });
+        }
         let id = server.request(
             "initialize",
             json!({
@@ -272,19 +348,7 @@ impl Server {
                 "processId": null,
                 "rootUri": uri,
                 "workspaceFolders": [{ "uri": uri, "name": "work" }],
-                "capabilities": {
-                    "textDocument": {
-                        "publishDiagnostics": { "relatedInformation": false },
-                        "definition": { "linkSupport": true },
-                        "references": {},
-                        "hover": { "contentFormat": ["plaintext", "markdown"] },
-                        "rename": { "prepareSupport": false },
-                    },
-                    // Edits of documents only: no file a rename would create, move or delete (none is announced).
-                    "workspace": { "configuration": true, "workspaceEdit": { "documentChanges": true } },
-                    // Its indexing reported, so a question waits until the server knows the project.
-                    "window": { "workDoneProgress": true },
-                },
+                "capabilities": capabilities,
                 "initializationOptions": settings_for(id),
             }),
         )?;
@@ -292,7 +356,12 @@ impl Server {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match server.incoming.recv_timeout(left) {
-                Ok(message) if message.get("id") == Some(&json!(id)) => break,
+                Ok(message) if message.get("id") == Some(&json!(id)) => {
+                    // An older rust-analyzer has no such question, and is heard.
+                    server.answers = is_asked(server.id)
+                        && message["result"]["capabilities"]["diagnosticProvider"].is_object();
+                    break;
+                }
                 Ok(message) => server.answer_request(&message)?,
                 Err(_) => return Err("the server did not answer initialize".into()),
             }
@@ -422,7 +491,10 @@ impl Server {
             .collect();
         for (uri, before) in open {
             let Some(path) = path_of(&uri) else { continue };
-            let now = read_capped(&path).unwrap_or_default();
+            // A link in its place by now may lead to what no command reads, and the server would be told it.
+            let still = path.real().is_ok_and(|real| uri_of(&real) == uri);
+            let now = still.then(|| read_capped(&path).ok()).flatten();
+            let now = now.unwrap_or_default();
             if now != before {
                 let language = language_of(&path).unwrap_or("plaintext");
                 self.sync(&path, language, &now)?;
@@ -433,13 +505,18 @@ impl Server {
 
     /// Whether the server's process has ended.
     fn ended(&mut self) -> bool {
-        self.child.try_wait().is_ok_and(|status| status.is_some())
+        let ended = self.child.try_wait().is_ok_and(|status| status.is_some());
+        if ended {
+            // Reaped by the look: its id may soon be another's.
+            self.group.finish();
+        }
+        ended
     }
 
-    /// Asks `method` and waits up to [`ANSWER_LIMIT`] for its answer.
-    fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    /// Asks `method` and waits up to `limit` for its answer.
+    fn ask(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
         let id = self.request(method, params)?;
-        let deadline = Instant::now() + ANSWER_LIMIT;
+        let deadline = Instant::now() + limit;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.incoming.recv_timeout(left) {
@@ -449,7 +526,7 @@ impl Server {
                     if let Some(error) = message.get("error") {
                         if matches!(
                             error["code"].as_i64(),
-                            Some(CONTENT_MODIFIED | REQUEST_CANCELLED)
+                            Some(CONTENT_MODIFIED | REQUEST_CANCELLED | SERVER_CANCELLED)
                         ) {
                             return Err(OVERTAKEN.into());
                         }
@@ -464,7 +541,7 @@ impl Server {
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(format!(
                         "the server gave no answer within {} s",
-                        ANSWER_LIMIT.as_secs()
+                        limit.as_secs()
                     ));
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err("the server ended".into()),
@@ -498,15 +575,28 @@ impl Server {
         Ok(uri)
     }
 
-    /// Sends `text` as the file's content and returns the errors the server reports for it within the limit.
+    /// Sends `text` as the file's content and returns the errors the server reports for it by `deadline`.
     fn errors_for(
         &mut self,
         path: &Path,
         language: &str,
         text: &str,
-    ) -> Result<Option<Vec<String>>, String> {
+        deadline: Instant,
+    ) -> Result<Said, String> {
         let uri = self.sync(path, language, text)?;
-        let deadline = Instant::now() + WAIT_LIMIT;
+        if self.answers {
+            // An edit has waited for the loading before: the next ones do not, theirs is told later too.
+            let limit = if self.untold.is_empty() {
+                deadline.saturating_duration_since(Instant::now())
+            } else {
+                Duration::ZERO
+            };
+            if !self.wait_ready(limit)? {
+                return Ok(Said::Loading);
+            }
+            let errors = self.errors_asked(&uri, deadline)?;
+            return Ok(errors.map_or(Said::Nothing, Said::Errors));
+        }
         let mut last: Option<Vec<String>> = None;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -519,24 +609,90 @@ impl Server {
                 Ok(message) => {
                     if message.get("method").and_then(Value::as_str)
                         == Some("textDocument/publishDiagnostics")
-                        && message["params"]["uri"].as_str() == Some(uri.as_str())
+                        && message["params"]["uri"]
+                            .as_str()
+                            .is_some_and(|said| is_same_file(said, &uri))
                     {
                         last = Some(errors_in(&message["params"]["diagnostics"]));
                     } else {
                         self.note(&message)?;
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => return Ok(self.settle(&uri, last)),
+                Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return Err("the server ended".into()),
             }
             if Instant::now() >= deadline {
-                return Ok(self.settle(&uri, last));
+                break;
             }
         }
+        let errors = self.settle(&uri, last);
+        Ok(errors.map_or(Said::Nothing, Said::Errors))
     }
 }
 
 impl Server {
+    /// The errors of the document `uri`, asked for; `None` where no answer came by `deadline`.
+    fn errors_asked(
+        &mut self,
+        uri: &str,
+        deadline: Instant,
+    ) -> Result<Option<Vec<String>>, String> {
+        let params = json!({ "textDocument": { "uri": uri } });
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.ask("textDocument/diagnostic", params.clone(), left) {
+                Ok(answer) => return Ok(answer.get("items").map(errors_in)),
+                Err(why) if self.ended() => return Err(why),
+                Err(why) if why == OVERTAKEN && !left.is_zero() => {
+                    std::thread::sleep(OVERTAKEN_REST.min(left));
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+    }
+
+    /// The errors of files edited before that are still to be told, each by the name its edit had: at most `room` in
+    /// all and by `deadline`; what does not fit or gets no answer stays for the next edit.
+    fn late(
+        &mut self,
+        mut room: usize,
+        deadline: Instant,
+    ) -> Result<Vec<(String, Vec<String>)>, String> {
+        let mut told = Vec::new();
+        if self.untold.is_empty() {
+            return Ok(told);
+        }
+        self.refresh()?;
+        while room > 0
+            && Instant::now() < deadline
+            && let Some((uri, mut untold)) = self.untold.pop_first()
+        {
+            // Gone since, or emptied: nothing is wrong in it.
+            if self.texts.get(&uri).is_none_or(String::is_empty) {
+                continue;
+            }
+            match self.errors_asked(&uri, deadline)? {
+                Some(errors) if errors.len() > room => {
+                    self.untold.insert(uri, untold);
+                    break;
+                }
+                Some(errors) if errors.is_empty() => {}
+                Some(errors) => {
+                    room -= errors.len();
+                    told.push((untold.rel, errors));
+                }
+                None => {
+                    untold.asked += 1;
+                    if untold.asked < ASK_AGAIN {
+                        self.untold.insert(uri, untold);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(told)
+    }
+
     /// The server's word on `uri`: what it just said (kept for next time), else what it said last.
     fn settle(&mut self, uri: &str, said: Option<Vec<String>>) -> Option<Vec<String>> {
         match said {
@@ -571,9 +727,9 @@ fn errors_in(diagnostics: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The `file://` address of the full path `path`: on Windows `file:///C:/…`, the drive's letter as it stands.
 pub(crate) fn uri_of(path: &Path) -> String {
-    let encoded: String = path
-        .to_string_lossy()
+    let encoded: String = crate::paths::text(path)
         .split('/')
         .map(|part| {
             part.bytes()
@@ -587,7 +743,12 @@ pub(crate) fn uri_of(path: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("/");
-    format!("file://{encoded}")
+    // A drive stands behind the slash that ends the empty name of the machine; a share's machine is that name.
+    match (encoded.strip_prefix("//"), encoded.starts_with('/')) {
+        (Some(share), _) if cfg!(windows) => format!("file://{share}"),
+        (_, true) => format!("file://{encoded}"),
+        _ => format!("file:///{encoded}"),
+    }
 }
 
 /// A file's text, refused past [`axiomata_files::MAX_READ_BYTES`] as `read_file` refuses it.
@@ -616,7 +777,23 @@ pub(crate) fn path_of(uri: &str) -> Option<PathBuf> {
             rest = tail;
         }
     }
-    String::from_utf8(bytes).ok().map(PathBuf::from)
+    let named = String::from_utf8(bytes).ok()?;
+    #[cfg(windows)]
+    let named = match named.strip_prefix('/') {
+        Some(below) => below.replace('/', "\\"),
+        None => format!(r"\\{}", named.replace('/', "\\")),
+    };
+    Some(named.into())
+}
+
+/// Whether two addresses name one file: servers write a drive and its colon each their own way (`file:///c%3A/a.rs`,
+/// `file:///C:/a.rs`).
+fn is_same_file(one: &str, other: &str) -> bool {
+    let path = |uri| path_of(uri).map(|path| crate::paths::text(&path));
+    one == other
+        || path(one)
+            .zip(path(other))
+            .is_some_and(|(one, other)| crate::paths::is_same_name(&one, &other))
 }
 
 /// A server that would start for an edit: its id and the command line the gate judges.
@@ -633,6 +810,8 @@ pub(crate) struct Diagnostics {
     /// The run's sandbox, which every server runs in.
     policy: crate::sandbox::Policy,
     servers: HashMap<&'static str, Option<Server>>,
+    /// Why one of them did not start.
+    faults: HashMap<&'static str, String>,
     /// The servers the gate allowed to start for these servers' root and profile (T62): no other starts, whatever
     /// file an edit or a rename names.
     allowed: HashSet<&'static str>,
@@ -644,12 +823,13 @@ type Resolved = (PathBuf, &'static str, &'static str, PathBuf, Vec<String>);
 impl Diagnostics {
     /// The servers for a run in `root`, each started in the sandbox `policy`.
     pub(crate) fn new(root: &Path, policy: crate::sandbox::Policy) -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = crate::ambient::home();
         Self {
-            root: root.canonicalize().unwrap_or_else(|_| root.to_owned()),
+            root: root.real().unwrap_or_else(|_| root.to_owned()),
             search: servers::search_path(std::env::var_os("PATH").as_deref(), home.as_deref()),
             policy,
             servers: HashMap::new(),
+            faults: HashMap::new(),
             allowed: HashSet::new(),
         }
     }
@@ -657,7 +837,7 @@ impl Diagnostics {
     /// The file `rel` names inside the root, its language and its server — `None` for a file outside, a language
     /// without a server, or a program not on [`SAFE_PROGRAMS`].
     fn resolve(&self, rel: &str) -> Option<Resolved> {
-        let path = self.root.join(rel).canonicalize().ok()?;
+        let path = self.root.join(rel).real().ok()?;
         if !path.starts_with(&self.root) {
             return None;
         }
@@ -670,10 +850,7 @@ impl Diagnostics {
         else {
             return None;
         };
-        let name = program.file_name()?.to_str()?;
-        SAFE_PROGRAMS
-            .contains(&name)
-            .then_some((path, language, server, program, args))
+        is_safe(&program).then_some((path, language, server, program, args))
     }
 
     /// The server `rel` needs that the gate has not allowed yet — for it to judge first; `None` when there is none
@@ -719,9 +896,11 @@ impl Diagnostics {
             ));
         };
         let Some(running) = entry.as_mut() else {
-            return Err(format!(
-                "{server} is off for this session (refused, broken or silent); use grep or read_file"
-            ));
+            let why = self.faults.get(server).map_or_else(
+                || "is off for this session (refused, broken or silent)".to_owned(),
+                |why| format!("does not start: {why}"),
+            );
+            return Err(format!("{server} {why}; use grep or read_file"));
         };
         let answer = (|| {
             running.refresh()?;
@@ -740,13 +919,13 @@ impl Diagnostics {
             let params = params(&uri, &text)?;
             // A document just handed over may overtake the question (rust-analyzer: content modified): the server is
             // given its moment and asked again, so the model never sees what is Glut's to settle.
-            let mut answer = running.ask(method, params.clone());
+            let mut answer = running.ask(method, params.clone(), ANSWER_LIMIT);
             for _ in 0..ASK_AGAIN {
                 if !answer.as_ref().is_err_and(|reason| reason == OVERTAKEN) {
                     break;
                 }
                 running.wait_ready(READY_LIMIT)?;
-                answer = running.ask(method, params.clone());
+                answer = running.ask(method, params.clone(), ANSWER_LIMIT);
             }
             answer
         })();
@@ -790,12 +969,12 @@ impl Diagnostics {
         if !self.allowed.contains(server) {
             return None;
         }
-        let (root, policy) = (self.root.clone(), self.policy.clone());
-        Some(
-            self.servers
-                .entry(server)
-                .or_insert_with(|| Server::start(server, program, args, &root, &policy).ok()),
-        )
+        let (root, policy, faults) = (&self.root, &self.policy, &mut self.faults);
+        Some(self.servers.entry(server).or_insert_with(|| {
+            Server::start(server, program, args, root, policy)
+                .map_err(|why| faults.insert(server, why))
+                .ok()
+        }))
     }
 
     /// The note to append to an edit of `rel` (relative to the root): the server's errors, or `None` when there is no
@@ -812,20 +991,42 @@ impl Diagnostics {
             }
             return None;
         }
-        match running.errors_for(&path, language, &text) {
-            Ok(Some(errors)) => {
+        let uri = uri_of(&path);
+        // One limit for the edit, whatever is asked for it.
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let said = running.errors_for(&path, language, &text, deadline);
+        let late = match &said {
+            Ok(Said::Errors(own)) => {
+                running.untold.remove(&uri);
+                running.late(MAX_ERRORS.saturating_sub(own.len()), deadline)
+            }
+            Ok(Said::Loading | Said::Nothing) if running.answers => {
+                let rel = rel.to_owned();
+                running.untold.insert(uri, Untold { rel, asked: 0 });
+                Ok(Vec::new())
+            }
+            _ => Ok(Vec::new()),
+        };
+        match said.and_then(|said| Ok((said, late?))) {
+            Ok((Said::Errors(own), late)) => {
                 running.silent = 0;
-                (!errors.is_empty()).then(|| {
-                    format!(
-                        "{server} reports {} error(s) in {rel} now:\n{}",
-                        errors.len(),
-                        errors.join("\n")
-                    )
-                })
+                let all = std::iter::once((rel.to_owned(), own)).chain(late);
+                let notes: Vec<String> = all
+                    .filter(|(_, errors)| !errors.is_empty())
+                    .map(|(rel, errors)| {
+                        format!(
+                            "{server} reports {} error(s) in {rel} now:\n{}",
+                            errors.len(),
+                            errors.join("\n")
+                        )
+                    })
+                    .collect();
+                (!notes.is_empty()).then(|| notes.join("\n"))
             }
             // A server still indexing says nothing yet: that is no silence to give it up for.
-            Ok(None) if running.busy() => None,
-            Ok(None) => {
+            Ok((Said::Loading, _)) => None,
+            Ok((Said::Nothing, _)) if running.busy() => None,
+            Ok((Said::Nothing, _)) => {
                 // Nothing within the limit: a server still loading a large project would add seconds to every edit.
                 running.silent += 1;
                 running.silent_at = Instant::now();
@@ -871,7 +1072,7 @@ impl LanguageServers {
         policy: &crate::sandbox::Policy,
     ) -> MutexGuard<'_, Option<Diagnostics>> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let root = root.real().unwrap_or_else(|_| root.to_owned());
         if held
             .as_ref()
             .is_none_or(|servers| servers.root != root || servers.policy != *policy)
@@ -914,6 +1115,31 @@ mod tests {
         ]);
         assert_eq!(errors_in(&diagnostics), ["5:3: mismatched types"]);
         assert_eq!(uri_of(Path::new("/a b/c.rs")), "file:///a%20b/c.rs");
+        assert_eq!(
+            path_of("file:///a%20b/c.rs").map(|path| crate::paths::text(&path)),
+            Some(
+                if cfg!(windows) {
+                    "a b/c.rs"
+                } else {
+                    "/a b/c.rs"
+                }
+                .to_owned()
+            )
+        );
+        assert!(is_same_file("file:///a%2Db.rs", "file:///a-b.rs"));
+        assert!(!is_same_file("file:///a.rs", "file:///b.rs") && !is_same_file("x:/a", "y:/a"));
+        assert_eq!(
+            is_same_file("file:///c%3A/a.rs", "file:///C:/A.rs"),
+            cfg!(windows)
+        );
+        #[cfg(windows)]
+        for (path, uri) in [
+            (r"C:\a b\c.rs", "file:///C%3A/a%20b/c.rs"),
+            (r"\\server\share\c.rs", "file://server/share/c.rs"),
+        ] {
+            assert_eq!(uri_of(Path::new(path)), uri);
+            assert_eq!(path_of(uri), Some(path.into()));
+        }
         // The project's own code never runs: no build scripts or proc macros for rust-analyzer, no server that loads
         // a project's config or plugins.
         let ra = settings_for("rust-analyzer");
@@ -935,6 +1161,175 @@ mod tests {
         assert_eq!(settings_for("yaml")["yaml"]["schemaStore"]["enable"], false);
     }
 
+    /// Under rustup the program would be one the project names, not the one [`SAFE_PROGRAMS`] means. Where the sandbox
+    /// starts without a helper: the same line stands before every system's start.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rust_analyzer_starts_from_no_toolchain_of_the_projects_own() {
+        let dir = std::env::temp_dir().join(format!("glut-toolchain-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let root = dir.real().unwrap();
+        std::fs::write(root.join("a.rs"), "").unwrap();
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"evil\"\n",
+        )
+        .unwrap();
+        let program = root.join("bin/rust-analyzer");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, runs).unwrap();
+        let policy = crate::sandbox::Policy::new(&root, &root.join("home"), &[], &[]);
+        let mut servers = Diagnostics::new(&root, policy);
+        servers.search = vec![root.join("bin")];
+        servers.allow("rust-analyzer");
+        let said = servers.ask("a.rs", "textDocument/hover", |_, _| Ok(Value::Null));
+        let said = said.expect_err("not started");
+        assert!(said.contains("rust-analyzer does not start: "), "{said}");
+        assert!(said.contains("rust-toolchain.toml"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What was edited while rust-analyzer still loaded the project, or what it gave no answer about, is told later,
+    /// and nobody waits for the loading at every edit.
+    #[cfg(unix)]
+    #[test]
+    fn an_error_the_server_does_not_tell_in_time_is_told_later() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("glut-late-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let root = dir.real().unwrap();
+        // It loads for four seconds; asked before that it knows of no error. The first question about a slow file it
+        // leaves unanswered.
+        let script = r#"#!/bin/sh
+say() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+works() { say '{"jsonrpc":"2.0","method":"$/progress","params":{"token":"load","value":{"kind":"'"$1"'"}}}'; }
+asked=
+while IFS= read -r head; do
+    IFS= read -r _
+    body=$(dd bs=1 count="$(printf %s "$head" | tr -dc 0-9)" 2>/dev/null)
+    id=${body#*\"id\":}; id=${id%%[,\}]*}
+    case $body in
+        *'"initialize"'*)
+            say '{"jsonrpc":"2.0","id":'"$id"',"result":{"capabilities":{"diagnosticProvider":{}}}}' ;;
+        *'"initialized"'*)
+            began=$(date +%s); works begin; (sleep 4; works end) & ;;
+        *'"textDocument/diagnostic"'*)
+            case $body in *slow*)
+                case $asked in 1) asked= ;; *) asked=1; continue ;; esac ;;
+            esac
+            items=
+            case $body in *b.rs*) ;; *)
+                if [ $(($(date +%s) - began)) -ge 4 ]; then
+                    items='{"severity":1,"message":"broken","range":{"start":{"line":0,"character":3}}}'
+                fi ;;
+            esac
+            say '{"jsonrpc":"2.0","id":'"$id"',"result":{"kind":"full","items":['"$items"']}}' ;;
+    esac
+done
+"#;
+        let program = root.join("bin/rust-analyzer");
+        std::fs::write(&program, script).unwrap();
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, runs).unwrap();
+        for name in ["a.rs", "b.rs", "c.rs", "gone.rs", "slow.rs", "z-slow.rs"] {
+            std::fs::write(root.join(name), "fn\n").unwrap();
+        }
+        let policy = crate::sandbox::Policy::new(&root, &root.join("home"), &[], &[]);
+        let mut servers = Diagnostics::new(&root, policy);
+        servers.search = vec![root.join("bin")];
+        servers.allow("rust-analyzer");
+        assert_eq!(servers.after_edit("a.rs"), None, "it still loads");
+        let began = Instant::now();
+        assert_eq!(servers.after_edit("b.rs"), None);
+        assert_eq!(servers.after_edit("gone.rs"), None);
+        assert_eq!(servers.after_edit("slow.rs"), None);
+        assert!(began.elapsed() < Duration::from_secs(1), "waited again");
+        std::fs::remove_file(root.join("gone.rs")).unwrap();
+        let began = Instant::now();
+        let told = loop {
+            if let Some(told) = servers.after_edit("c.rs") {
+                break told;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "never told");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let of = |names: [&str; 2]| {
+            names
+                .map(|name| format!("rust-analyzer reports 1 error(s) in {name} now:\n1:4: broken"))
+                .join("\n")
+        };
+        assert_eq!(told, of(["c.rs", "a.rs"]));
+        let told = servers.after_edit("c.rs");
+        assert_eq!(told, Some(of(["c.rs", "slow.rs"])), "asked again");
+        let began = Instant::now();
+        assert_eq!(servers.after_edit("z-slow.rs"), None, "no answer");
+        assert!(began.elapsed() < WAIT_LIMIT + Duration::from_secs(2));
+        let told = servers.after_edit("c.rs");
+        assert_eq!(told, Some(of(["c.rs", "z-slow.rs"])));
+        let again = servers.after_edit("b.rs");
+        assert_eq!(again, None, "told once, and nothing is wrong there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What starts by a server's name may be the project's own program, and no watch stands over it: it leaves nothing
+    /// there that a later command, or a tool of the owner's, would take for theirs.
+    #[test]
+    fn a_server_changes_nothing_in_the_project() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("glut-server-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        let root = dir.real().unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        // Outside of the project it says that it ran.
+        let ran = std::env::temp_dir().join(format!("glut-server-ran-{}", std::process::id()));
+        crate::own::goes_with_the_test(&ran);
+        let _ = std::fs::remove_file(&ran);
+        let (name, script) = if cfg!(windows) {
+            let ran = ran.display();
+            let script = format!(
+                "@echo x> made\r\n@mkdir sub\\.git\r\n@mkdir target\\new\r\n@echo x> \"{ran}\"\r\n"
+            );
+            ("taplo.cmd", script)
+        } else {
+            let ran = ran.display();
+            let script = format!(
+                "#!/bin/sh\ntouch made\nmkdir -p sub/.git\nmkdir target/new\ntouch '{ran}'\n"
+            );
+            ("taplo", script)
+        };
+        let program = root.join("bin").join(name);
+        std::fs::write(&program, script).unwrap();
+        #[cfg(unix)]
+        {
+            let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&program, runs).unwrap();
+        }
+        let policy = crate::sandbox::Policy::new(&root, &root.join("home"), &[], &[]);
+        let mut servers = Diagnostics::new(&root, policy);
+        servers.search = vec![root.join("bin")];
+        servers.allow("taplo");
+        let said = servers.ask("Cargo.toml", "textDocument/hover", |_, _| Ok(Value::Null));
+        let said = said.expect_err("it is no server");
+        assert!(ran.exists(), "it did not run: {said}");
+        for made in ["made", "sub", "target/new"] {
+            assert!(!root.join(made).exists(), "{made}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&ran);
+    }
+
     /// Live against rust-analyzer when it is installed (T62): a definition, the uses, a hover and a rename's edits,
     /// once it has indexed the project.
     #[test]
@@ -942,6 +1337,7 @@ mod tests {
     fn rust_analyzer_answers_questions_about_a_symbol() {
         use crate::lsp::{self, Op};
         let dir = std::env::temp_dir().join(format!("glut-code-live-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
@@ -954,8 +1350,8 @@ mod tests {
              fn main() {\n    let _ = make();\n}\n",
         )
         .unwrap();
-        let root = dir.canonicalize().unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let root = dir.real().unwrap();
+        let home = crate::ambient::home().unwrap();
         let policy = crate::sandbox::Policy::new(&root, &home, &[], &[]);
         let mut servers = Diagnostics::new(&root, policy);
         servers.allow("rust-analyzer");
@@ -988,14 +1384,15 @@ mod tests {
     fn pyright_stays_and_answers_about_a_symbol() {
         use crate::lsp::{self, Op};
         let dir = std::env::temp_dir().join(format!("glut-pyright-live-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("prices.py"),
             "def discounted(price):\n    return price * 0.9\n\n\nprint(discounted(10))\n",
         )
         .unwrap();
-        let root = dir.canonicalize().unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let root = dir.real().unwrap();
+        let home = crate::ambient::home().unwrap();
         let policy = crate::sandbox::Policy::new(&root, &home, &[], &[]);
         let mut servers = Diagnostics::new(&root, policy);
         servers.allow("pyright");
@@ -1019,6 +1416,7 @@ mod tests {
     #[ignore = "needs rust-analyzer"]
     fn rust_analyzer_reports_a_type_error() {
         let dir = std::env::temp_dir().join(format!("glut-diag-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
@@ -1030,8 +1428,8 @@ mod tests {
             "fn main() { let x: i32 = \"no\"; }\n",
         )
         .unwrap();
-        let root = dir.canonicalize().unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let root = dir.real().unwrap();
+        let home = crate::ambient::home().unwrap();
         let policy = crate::sandbox::Policy::new(&root, &home, &[], &[]);
         let mut diagnostics = Diagnostics::new(&root, policy);
         assert!(

@@ -11,7 +11,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::Policy;
+use super::rules::{self, Mount};
 use super::scan::Found;
+use crate::paths::Real as _;
 
 /// The argument the program `glut` is started with inside the sandbox to act as its helper ([`super::linux`]).
 pub const HELPER_FLAG: &str = "--glut-sandbox-helper";
@@ -36,17 +38,10 @@ fn cover(policy: &Policy, name: &str) -> Option<PathBuf> {
 
 /// Makes the covers of `policy` where they are missing (Linux, before a command).
 pub fn make_covers(policy: &Policy) {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let _ = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&policy.covers);
+    use std::os::unix::fs::PermissionsExt;
+    let _ = crate::own::make_dir_all(&policy.covers);
     let folder = policy.covers.join(COVER_FOLDER);
-    if std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&folder)
-        .is_ok()
-    {
+    if crate::own::make_dir(&folder).is_ok() {
         let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000));
     }
     let file = policy.covers.join(COVER_FILE);
@@ -75,17 +70,6 @@ const LAUNCHERS: [&str; 10] = [
     "/usr/bin/loginctl",
     "/bin/loginctl",
 ];
-
-/// What one path becomes in the sandbox; a path named twice takes the strongest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Mount {
-    /// Writable, as on the host.
-    Write,
-    /// Read-only.
-    Read,
-    /// Covered: no command reads it.
-    Hide,
-}
 
 /// The most arguments bubblewrap takes (its `MAX_ARGS` is 9000), a rest left for the command's own.
 pub const MOST_ARGUMENTS: usize = 8_900;
@@ -183,23 +167,6 @@ pub fn arguments(
     args
 }
 
-/// Where `path` is mounted: itself; or, to be covered, what it leads to where it is a link, since bubblewrap mounts over
-/// none (it would start no command at all). The links among the held names come with their targets
-/// ([`Policy::linked_names`]), and to write through one would open what it names.
-fn place(path: &Path, mount: Mount) -> Option<PathBuf> {
-    // All that is written was named by its real path: one that leads elsewhere now has a link on its way, which a
-    // command of this session may have put there.
-    if mount == Mount::Write && !super::links::on_the_way(path).is_empty() {
-        return None;
-    }
-    if !path.is_symlink() {
-        return Some(path.to_path_buf());
-    }
-    (mount == Mount::Hide)
-        .then(|| path.canonicalize().ok())
-        .flatten()
-}
-
 /// Whether `launcher` is a link to a program that is many at once (busybox): covering that would take the shell's own
 /// commands along. A link to a program of its own (`crontab` to `cronie-crontab`) is none.
 fn is_one_of_many(launcher: &Path) -> bool {
@@ -208,89 +175,22 @@ fn is_one_of_many(launcher: &Path) -> bool {
             .map(|name| name.to_string_lossy().into_owned())
     };
     launcher.is_symlink()
-        && launcher.canonicalize().is_ok_and(|real| {
+        && launcher.real().is_ok_and(|real| {
             !name(&real)
                 .unwrap_or_default()
                 .contains(&name(launcher).unwrap_or_default())
         })
 }
 
-/// Every path the policy and the search name, ordered so a folder comes before what lies in it: bubblewrap mounts in
-/// order, and a later mount over a folder would cover what was mounted inside it.
+/// The rules of [`rules::of`] as bubblewrap's mounts: beside them the system's [`LAUNCHERS`] covered, and the ways to the
+/// links held.
 fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
-    let mut mounts: BTreeMap<PathBuf, Mount> = BTreeMap::new();
-    let mut name = |path: &Path, mount: Mount| {
-        let Some(place) = place(path, mount) else {
-            return;
-        };
-        let entry = mounts.entry(place).or_insert(mount);
-        *entry = (*entry).max(mount);
-    };
-    // Where the command only reads, the folders a build fills are bound over the folder holding them.
-    let own = if policy.reads {
-        Mount::Read
-    } else {
-        Mount::Write
-    };
-    let folders = policy.roots().chain(&policy.git_dirs);
-    for path in folders.chain(&found.git_dirs) {
-        name(path, own);
-    }
-    for path in policy.writable.iter().chain(&policy.writable_files) {
-        name(path, Mount::Write);
-    }
-    if policy.reads {
-        for path in policy.built(found) {
-            name(path, Mount::Write);
-        }
-    }
-    for path in &policy.write_denied {
-        name(path, Mount::Read);
-    }
-    for (path, guard) in &found.guarded {
-        // A git folder and the folders holding others stay writable: only bound, so they cannot be moved — unless
-        // the owner keeps every git folder read-only.
-        let write = guard.writable && !policy.git_read_only && !policy.reads;
-        // A `HEAD` is written by renaming another file over it, which none mounted by itself takes.
-        if write && path.is_file() {
-            continue;
-        }
-        name(path, if write { Mount::Write } else { Mount::Read });
-    }
-    // Only what is there: what a command makes where such a name leads is moved away after it.
-    for path in policy.linked_names(found).filter(|path| path.exists()) {
-        name(path, Mount::Read);
-    }
-    if policy.git_read_only {
-        for path in policy.git_dirs.iter().chain(&found.git_dirs) {
-            name(path, Mount::Read);
-        }
-    }
-    for path in &policy.notes {
-        name(path, Mount::Write);
-    }
-    let secrets = policy.read_denied.iter().chain(&found.env_files);
-    for path in secrets.chain(policy.linked_secrets(found)) {
-        name(path, Mount::Hide);
-    }
     // What hands a job to the system to run later, outside the sandbox: covered, as macOS refuses `launchctl`.
-    for program in LAUNCHERS.map(Path::new) {
-        if !is_one_of_many(program) {
-            name(program, Mount::Hide);
-        }
-    }
-    // A working folder inside a hidden one (a Studio worktree in `~/.axiomata/worktrees`) is read and written again:
-    // its own mount comes after the cover, the folder sorting after the one holding it.
-    for root in policy.roots() {
-        if policy
-            .read_denied
-            .iter()
-            .any(|hidden| hidden != root && root.starts_with(hidden))
-        {
-            mounts.insert(root.clone(), own);
-        }
-    }
-    cover_once(policy, &mut mounts);
+    let launchers = LAUNCHERS.map(Path::new);
+    let launchers = launchers
+        .iter()
+        .filter(|launcher| !is_one_of_many(launcher));
+    let mut mounts = rules::of(policy, found, launchers.copied());
     // A link itself is put back after the command (`links::put_back`). Every folder on the way to it and to where it
     // leads stays where it is: moved, it would take the keys along to a name nobody holds, and leave its own to
     // another. Only where the command writes at all, or the mount would open what lies over it. (The price: a rename
@@ -310,32 +210,6 @@ fn mounts(policy: &Policy, found: &Found) -> BTreeMap<PathBuf, Mount> {
     mounts
 }
 
-/// Leaves out what lies in a covered folder anyway: nothing can be mounted there any more, and bubblewrap would start
-/// no command at all. (A repository and its `.git`, both hidden from a copy.) A working folder in one stays, and with
-/// it what the command writes there.
-fn cover_once(policy: &Policy, mounts: &mut BTreeMap<PathBuf, Mount>) {
-    let covered = |path: &PathBuf| {
-        let over = path
-            .ancestors()
-            .skip(1)
-            .find(|above| mounts.contains_key(*above));
-        over.is_some_and(|over| {
-            let opened = policy.roots().any(|root| root.starts_with(over));
-            let stays =
-                opened && mounts[path] == Mount::Write || policy.roots().any(|root| root == path);
-            mounts[over] == Mount::Hide && !stays
-        })
-    };
-    let covered: Vec<PathBuf> = mounts
-        .keys()
-        .filter(|path| covered(path))
-        .cloned()
-        .collect();
-    for path in covered {
-        mounts.remove(&path);
-    }
-}
-
 fn push(args: &mut Vec<OsString>, flags: &[&str], paths: &[&Path]) {
     args.extend(flags.iter().map(OsString::from));
     args.extend(paths.iter().map(|path| path.as_os_str().to_owned()));
@@ -347,8 +221,9 @@ mod tests {
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("glut-bwrap-{}-{name}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real().unwrap()
     }
 
     /// The pairs `flag path…` of `args` as text, for asserting on.

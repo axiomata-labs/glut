@@ -1,8 +1,10 @@
 //! The branch a screen shows — the TUI's footer (T39), the window's pill: read from the repository's `HEAD` file, never by
 //! running git — the folder's repository may be anyone's, and the footer is drawn many times a second.
 
+use glut::paths::Real as _;
+use glut::repository::git_folder;
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How often the branch is looked at again: a checkout in another terminal shows within this.
@@ -50,8 +52,10 @@ impl Branch {
 /// The top of the working tree holding `cwd`: the nearest folder up from it with a `.git`, its links resolved — two
 /// windows that name it differently (`/tmp`, `/private/tmp`) name one tree.
 fn tree_of(cwd: &Path) -> Option<std::path::PathBuf> {
-    let top = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
-    Some(std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf()))
+    let top = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").look().is_some())?;
+    Some(top.real().unwrap_or_else(|_| top.to_path_buf()))
 }
 
 /// The branch of the worktree `cwd` lies in; `None` in the `project`'s main folder itself, and for a project inside a
@@ -70,17 +74,7 @@ fn head_of(cwd: &Path) -> Option<String> {
 /// What `HEAD` names for the repository whose `.git` is `git`: a folder or — in a worktree or a submodule — a file
 /// pointing to one.
 fn head_in(git: &Path) -> Option<String> {
-    named(&read_small(&git_dir(git)?.join("HEAD"))?)
-}
-
-/// The git folder `git` is, or — a worktree's or a submodule's file — points to.
-fn git_dir(git: &Path) -> Option<PathBuf> {
-    if git.is_dir() {
-        return Some(git.to_path_buf());
-    }
-    let text = read_small(git)?;
-    let target = text.trim().strip_prefix("gitdir:")?.trim();
-    Some(git.parent()?.join(target))
+    named(&read_small(&git_folder(git)?.join("HEAD"))?)
 }
 
 /// A `HEAD` file's text as the footer shows it: `ref: refs/heads/main` is `main`, a commit id its first characters.
@@ -99,13 +93,7 @@ fn named(head: &str) -> Option<String> {
 /// is no regular file: the folder is anyone's, and a FIFO, a device or a link there must not hold up the screen —
 /// opened without following a link and without waiting, then checked for what it is.
 fn read_small(path: &Path) -> Option<String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits() as i32)
-        .open(path)
-        .ok()?;
+    let file = glut::own::open(path, glut::own::options().read(true)).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -120,7 +108,8 @@ mod tests {
 
     #[test]
     fn the_working_tree_is_the_nearest_folder_with_a_git() {
-        let top = std::fs::canonicalize(std::env::temp_dir())
+        let top = std::env::temp_dir()
+            .real()
             .unwrap()
             .join(format!("glut-tree-{}", std::process::id()));
         let inner = top.join("a/b");
@@ -154,6 +143,7 @@ mod tests {
     #[test]
     fn the_branch_is_found_up_the_folders_and_through_a_worktrees_git_file() {
         let root = std::env::temp_dir().join(format!("glut-tui-branch-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let repo = root.join("repo");
         let inner = repo.join("src/deep");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
@@ -171,7 +161,7 @@ mod tests {
         std::fs::write(held.join("HEAD"), "x".repeat(2000)).unwrap();
         assert_eq!(head_of(&tree), None, "too long to be a HEAD");
         std::fs::remove_file(held.join("HEAD")).unwrap();
-        std::os::unix::fs::symlink(repo.join(".git/HEAD"), held.join("HEAD")).unwrap();
+        glut::own::link(repo.join(".git/HEAD"), held.join("HEAD")).unwrap();
         assert_eq!(head_of(&tree), None, "a link is not followed");
         let _ = std::fs::remove_dir_all(&root);
     }

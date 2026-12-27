@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use super::scan::{Found, Identity};
+use crate::paths;
 
 /// How many links one way may have; the systems give up sooner.
 const MOST_HOPS: usize = 40;
@@ -30,6 +31,14 @@ pub struct Link {
     pub secret: bool,
 }
 
+impl Link {
+    /// It leads to another machine ([`paths::is_elsewhere`]), where nobody looked: [`Link::real`] is what the last
+    /// link names.
+    pub(super) fn leads_elsewhere(&self) -> bool {
+        paths::is_elsewhere(&self.real.to_string_lossy(), &self.name)
+    }
+}
+
 /// One link on the way.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Hop {
@@ -44,7 +53,7 @@ impl Link {
     /// in circles.
     pub(super) fn at(name: &Path, secret: bool) -> Option<Self> {
         let mut hops = Vec::new();
-        let mut real = PathBuf::from("/");
+        let mut real = top_of(name);
         let mut there = true;
         let mut ahead: VecDeque<OsString> = parts(name);
         while let Some(part) = ahead.pop_front() {
@@ -64,8 +73,14 @@ impl Link {
             if hops.len() == MOST_HOPS {
                 return None;
             }
-            if target.is_absolute() {
-                real = PathBuf::from("/");
+            if paths::is_elsewhere(&target.to_string_lossy(), name) {
+                real.clone_from(&target);
+                hops.push(Hop { path: next, target });
+                break;
+            }
+            // Windows knows one more kind: from the top of the drive the link lies on, no drive named.
+            if target.has_root() {
+                real = top_of(&real.join(&target));
             }
             for part in parts(&target).into_iter().rev() {
                 ahead.push_front(part);
@@ -87,6 +102,13 @@ pub(crate) fn on_the_way(path: &Path) -> Vec<PathBuf> {
     let link = Link::at(path, false);
     let hops = link.into_iter().flat_map(|link| link.hops);
     hops.map(|hop| hop.path).collect()
+}
+
+/// What a full path begins at: `/`, on Windows a drive's top or a share.
+pub(super) fn top_of(path: &Path) -> PathBuf {
+    path.components()
+        .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+        .collect()
 }
 
 /// The parts of `path` as they are gone through: its names and each `..`.
@@ -234,8 +256,7 @@ pub(super) fn put_back(
             let there = std::fs::symlink_metadata(path).is_ok();
             let moved = there.then(|| super::scan::move_away(path, quarantine, at));
             let moved = moved.transpose()?;
-            let folder = super::scan::open_without_links(folder)?;
-            rustix::fs::symlinkat(target, &folder, name)?;
+            crate::folder::Folder::open(folder)?.new_link(target, name)?;
             Ok(moved)
         };
         let said = match put() {
@@ -505,13 +526,15 @@ impl Drop for Search {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use crate::own::link as symlink;
+    use crate::paths::Real as _;
 
     #[test]
     fn a_link_is_followed_part_by_part_to_where_nothing_lies_yet_too() {
         let root = std::env::temp_dir().join(format!("glut-links-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         std::fs::create_dir_all(root.join("shared/claude")).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = root.real().unwrap();
         for (name, to) in [
             (".claude", "cfg/claude"),
             ("cfg", "shared/../shared"),

@@ -3,7 +3,9 @@
 //! part.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(not(windows))]
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::{Mutex, PoisonError};
 
 pub use crate::choices::Drawing;
@@ -11,12 +13,36 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use tokio::sync::mpsc::UnboundedSender;
 
+/// The image in the clipboard on Windows: PowerShell hands it over as a PNG.
+///
+/// # Errors
+///
+/// A message when the clipboard holds no image.
+#[cfg(windows)]
+pub fn from_clipboard() -> Result<Vec<u8>, String> {
+    const AS_PNG: &str = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$image = [Windows.Forms.Clipboard]::GetImage()
+if ($null -eq $image) { exit 1 }
+$png = [IO.MemoryStream]::new()
+$image.Save($png, [Drawing.Imaging.ImageFormat]::Png)
+[BitConverter]::ToString($png.ToArray()).Replace('-', '')";
+    let out = glut::powershell::command(AS_PNG)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|err| format!("PowerShell: {err}"))?;
+    bytes_of(String::from_utf8_lossy(&out.stdout).trim())
+        .filter(|png| out.status.success() && !png.is_empty())
+        .ok_or_else(|| tr!(no_clipboard_image).into())
+}
+
 /// The image in the clipboard, as the system gives it: macOS through `osascript` (its PNG), Linux through
 /// `wl-paste` under Wayland, else `xclip`.
 ///
 /// # Errors
 ///
 /// A message when the clipboard holds no image, or the program that reads it is missing.
+#[cfg(not(windows))]
 pub fn from_clipboard() -> Result<Vec<u8>, String> {
     if cfg!(target_os = "macos") {
         let out = Command::new("/usr/bin/osascript")
@@ -51,9 +77,14 @@ pub fn from_clipboard() -> Result<Vec<u8>, String> {
 }
 
 /// The bytes of AppleScript's `«data PNGf89504E47…»`.
+#[cfg(any(not(windows), test))]
 fn hex_data(said: &str) -> Option<Vec<u8>> {
-    let hex = said.trim().strip_prefix("«data PNGf")?.strip_suffix('»')?;
-    if hex.len() % 2 != 0 {
+    bytes_of(said.trim().strip_prefix("«data PNGf")?.strip_suffix('»')?)
+}
+
+/// The bytes two signs each of `hex` stand for.
+fn bytes_of(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     (0..hex.len())
@@ -71,17 +102,7 @@ pub fn open(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(tr!(path_gone, path = path.display()));
     }
-    let mut opener = glut::programs::opener();
-    let mut child = opener
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| format!("{}: {err}", opener.get_program().display()))?;
-    // Waited for beside the screen: no process left behind, no frame held up.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    crate::links::hand_over(path.as_os_str())
 }
 
 /// The way chosen, as its number: 0 inline, 1 blocks, 2 off.
@@ -387,6 +408,7 @@ mod tests {
     #[tokio::test]
     async fn a_picture_is_made_beside_the_screen_blank_until_it_is_ready() {
         let home = std::env::temp_dir().join(format!("glut-beside-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let image = glut::images::keep(&home, &crate::app::tests::TINY_PNG, 1).unwrap();
         let (ready, mut told) = tokio::sync::mpsc::unbounded_channel();
         let blank = half_blocks_on(&image, 2, 1, Some(ready.clone())).unwrap();

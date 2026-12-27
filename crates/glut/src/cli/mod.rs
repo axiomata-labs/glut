@@ -15,6 +15,7 @@ use std::sync::Arc;
 #[macro_use]
 mod texts;
 
+mod echo;
 pub mod keychain;
 pub mod mcp_servers;
 pub mod models;
@@ -26,6 +27,7 @@ pub mod trust;
 
 use crate::commands::{PermissionsView, Registry};
 use crate::mcp;
+use crate::paths::Real as _;
 use crate::permissions::settings::Trust;
 use crate::permissions::{GateOptions, Mode, Nobody, build_gate};
 use crate::setup::{self, Draft, Prepared};
@@ -755,7 +757,7 @@ async fn execute(args: RunArgs, resumed: Option<String>) -> ExitCode {
         Err(reason) => return fail(format!("--effort: {reason}")),
     };
     let args_cwd = cwd;
-    let cwd = match args_cwd.canonicalize() {
+    let cwd = match args_cwd.opened() {
         Ok(cwd) => cwd,
         Err(err) => return fail(format!("cannot use {}: {err}", args_cwd.display())),
     };
@@ -1166,7 +1168,7 @@ fn undo(cwd: &std::path::Path, run: Option<String>, step: Option<u32>, list: boo
     let Some(root) = glut_folder("snapshots") else {
         return fail(say!(home_unset).into());
     };
-    let cwd = match cwd.canonicalize() {
+    let cwd = match cwd.opened() {
         Ok(cwd) => cwd,
         Err(err) => return fail(say!(cannot_use, path = cwd.display(), err = err)),
     };
@@ -1228,6 +1230,7 @@ mod tests {
     #[test]
     fn a_runs_books_name_its_provider_and_a_plan_has_no_price() {
         let home = std::env::temp_dir().join(format!("glut-cli-books-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let endpoint = ModelEndpoint {
             base_url: "https://api.example.com/v1".into(),
@@ -1374,6 +1377,7 @@ mod tests {
     #[test]
     fn the_container_flag_does_not_overrule_a_required_sandbox() {
         let home = std::env::temp_dir().join(format!("glut-required-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         assert_eq!(no_sandbox_required(Some(&home)), Ok(()));
         let file = home.join(".glut").join("sandbox.json");

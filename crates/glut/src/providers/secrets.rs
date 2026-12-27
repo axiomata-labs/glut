@@ -2,9 +2,11 @@
 //! file only the owner can read — the owner's choice (`credentialStore`). Never `providers.json`, never a command's
 //! environment.
 
+#[cfg(windows)]
+mod vault;
+
 use std::collections::BTreeMap;
 use std::io::Read as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +23,9 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// Whether this build reads secrets from the file where the system has a store of its own (T87, owner 2026-10-30):
 /// on macOS only a build with the feature `dev-keys` (`scripts/install-dev.sh`, the bench) — every new build is a new
 /// program to the Keychain, which asks again and leaves an unattended run hanging while Glut is developed; a build
-/// that goes to others keeps the Keychain as the one place of truth. Elsewhere the file is the only store yet. Tests
-/// keep theirs in a scratch home's file, never in the owner's Keychain.
+/// that goes to others keeps the Keychain as the one place of truth. On Windows the owner may choose it (a session over
+/// SSH reaches no Credential Manager), on Linux it is the only store yet. Tests keep theirs in a scratch home's file,
+/// never in the owner's Keychain.
 pub const FILE_ALLOWED: bool = cfg!(any(not(target_os = "macos"), feature = "dev-keys", test));
 
 /// Which store the owner chose (`credentialStore` in `~/.glut/providers.json`).
@@ -140,9 +143,14 @@ fn system() -> Option<Box<dyn SecretStore>> {
     Some(Box::new(Keychain))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 fn system() -> Option<Box<dyn SecretStore>> {
-    // Windows' Credential Manager and Linux' Secret Service follow with keys-platforms.md (P4).
+    Some(Box::new(vault::Vault::new(SERVICE)))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn system() -> Option<Box<dyn SecretStore>> {
+    // Linux' Secret Service follows with keys-platforms.md (P4).
     None
 }
 
@@ -256,11 +264,9 @@ impl FileStore {
         if !meta.is_file() {
             return Err(self.fail("not a regular file"));
         }
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(self.fail(format!(
-                "others may read it (mode {:o}); `chmod 600` it, or remove it and add the keys again",
-                meta.permissions().mode() & 0o777
-            )));
+        if crate::own::is_open_to_others(&meta) {
+            return Err(self
+                .fail("others may read it; `chmod 600` it, or remove it and add the keys again"));
         }
         let mut text = String::new();
         file.take(MAX_FILE_BYTES + 1)
@@ -286,20 +292,13 @@ impl FileStore {
     /// The file's lock, held while one change reads and writes it whole: two writers at once (an MCP token, a
     /// subscription's renewal, `glut providers add`) would otherwise each write back what the other did not see.
     fn lock(&self) -> Result<std::fs::File, HarnessError> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         let dir = self.path.parent().unwrap_or(Path::new("."));
         super::make_private_dir(dir).map_err(|err| self.fail(err.to_string()))?;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(dir.join(".credentials.lock"))
-            .map_err(|err| self.fail(err.to_string()))?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|err| self.fail(err.to_string()))?;
-        Ok(file)
+        let mut options = crate::own::options();
+        options.create(true).truncate(false).write(true);
+        crate::own::open(&dir.join(".credentials.lock"), &options)
+            .and_then(|file| crate::lock::wait_for(&file).map(|()| file))
+            .map_err(|err| self.fail(err.to_string()))
     }
 }
 
@@ -347,6 +346,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -359,8 +359,7 @@ mod tests {
         store.set("groq", "gsk-2").unwrap();
         store.set("openrouter", "sk-3").unwrap();
         assert_eq!(store.get("openrouter").unwrap().as_deref(), Some("sk-3"));
-        let mode = std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        assert!(crate::own::is_closed(&store.path));
         store.delete("openrouter").unwrap();
         store.delete("never-there").unwrap();
         assert_eq!(store.get("openrouter").unwrap(), None);
@@ -372,14 +371,20 @@ mod tests {
         let dir = scratch("refuse");
         let store = FileStore::new(dir.join(FILE));
         store.set("openrouter", "sk-1").unwrap();
-        std::fs::set_permissions(&store.path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let err = store.get("openrouter").unwrap_err().to_string();
-        assert!(err.contains("others may read it"), "{err}");
+        // On Windows the folder says who may read it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let open = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(&store.path, open).unwrap();
+            let err = store.get("openrouter").unwrap_err().to_string();
+            assert!(err.contains("others may read it"), "{err}");
+        }
 
         let elsewhere = dir.join("elsewhere.json");
         std::fs::write(&elsewhere, r#"{"secrets":{}}"#).unwrap();
         let linked = FileStore::new(dir.join("linked.json"));
-        std::os::unix::fs::symlink(&elsewhere, &linked.path).unwrap();
+        crate::own::link(&elsewhere, &linked.path).unwrap();
         assert!(linked.get("x").is_err(), "a link is not followed");
     }
 

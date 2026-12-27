@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use glut::paths::Real as _;
 use glut::permissions::settings::NotifyWhen;
 use glut::permissions::{Answer, AskRequest, Mode};
 use glut::providers::Providers;
@@ -22,7 +23,6 @@ use crate::mail::{Delivered, Files, Mail, Stands, Step, Why};
 use crate::picker::{Item, Pick, Picker};
 use crate::prefs::{self, Prefs};
 use crate::select::{self, Copied, Point, Selection};
-pub(crate) use crate::session::reason;
 use crate::session::{self, Engine, Parts, Report};
 use crate::shell::owners_command;
 use crate::store::Session;
@@ -187,9 +187,6 @@ pub struct SwitchAfter {
     /// What the footer names until then.
     pub shown: String,
 }
-
-/// The owner's ⏎ after a turn stopped at the step limit (T73b): its words to the model.
-const GO_ON: &str = "Go on where you stopped.";
 
 /// What a cut-off turn going on works on, as a side question tells it to the model (T57).
 const RESUMED_TURN: &str = "(a turn that was cut off, going on where it stopped)";
@@ -1689,48 +1686,21 @@ impl App {
     /// `/budget` (limit for this session): alone the limit and what of it is spent, `<usd|tokens>` sets one, `off`
     /// removes it.
     fn budget_command(&mut self, rest: &str) {
-        let priced = self.budget_priced();
-        let spent = self.budget_spent_now();
-        match glut_app::budget::parse(rest, priced) {
-            Ok(glut_app::budget::Action::Show) => {
-                let said = match self.session.budget {
-                    None => tr!(budget_none).to_string(),
-                    Some(limit) => match glut_app::budget::now(limit, spent, priced) {
-                        Some((used, limit)) => {
-                            tr!(budget_now, used = used, limit = limit).to_string()
-                        }
-                        None => tr!(budget_uncounted_limit, limit = limit.shown()).to_string(),
-                    },
-                };
-                self.tell(said);
-            }
-            Ok(glut_app::budget::Action::Set(limit)) => {
-                self.session.budget = Some(limit);
+        let (spent, priced, busy) = (
+            self.budget_spent_now(),
+            self.budget_priced(),
+            self.working(),
+        );
+        match glut_app::budget::answer(&mut self.session.budget, rest, spent, priced, busy) {
+            Ok((said, false)) => self.tell(said),
+            Ok((said, true)) => {
                 self.rest_in_budget();
-                if !self.working() {
+                if !busy {
                     self.keep();
-                }
-                let mut said = tr!(budget_set, limit = limit.shown()).to_string();
-                if self.working() {
-                    said.push_str(&format!(" ({})", tr!(budget_next_message)));
                 }
                 self.say(said);
             }
-            Ok(glut_app::budget::Action::Off) => {
-                self.session.budget = None;
-                if !self.working() {
-                    self.keep();
-                }
-                self.say(tr!(budget_removed).to_string());
-            }
-            Err(glut_app::budget::Bad::Usage) => {
-                self.transcript
-                    .note(tr!(budget_bad).to_string(), Tone::Fault);
-            }
-            Err(glut_app::budget::Bad::NoMoney) => {
-                self.transcript
-                    .note(tr!(budget_no_money).to_string(), Tone::Fault);
-            }
+            Err(why) => self.transcript.note(why, Tone::Fault),
         }
     }
 
@@ -2619,43 +2589,20 @@ impl App {
                 // Ended by Glut at its limit or for a model repeating itself (T88): the owner's ⏎ is the word to go
                 // on. Never after the refusal ledger's end — those calls were the owner's or the sandbox's no.
                 let repeated = std::mem::take(&mut self.repeat_ended);
-                let spent = self.budget_spent_now();
-                let priced = self.budget_priced();
-                let turn_budget = self.turn_budget;
-                let budget_hit = outcome.reason == FinishReason::Budget
-                    && (self.budget_reached()
-                        || turn_budget
-                            .is_some_and(|limit| glut_app::budget::reached(limit, spent, priced)));
-                self.go_on = outcome.reason == FinishReason::MaxTurns
-                    || outcome.reason == FinishReason::Refused && repeated
-                    || budget_hit;
-                match outcome.reason {
-                    FinishReason::Answered => {}
-                    FinishReason::Cancelled => self.transcript.note(tr!(stopped), Tone::Quiet),
-                    FinishReason::MaxTurns => {
-                        self.transcript
-                            .note(tr!(steps_reached, n = self.steps_now()), Tone::Heed);
-                    }
-                    FinishReason::Refused if repeated => self.transcript.note(
-                        tr!(turn_ended_go_on, reason = reason(FinishReason::Refused)),
-                        Tone::Fault,
-                    ),
-                    FinishReason::Budget if budget_hit && self.budget_reached() => {
-                        let limit = self
-                            .session
-                            .budget
-                            .map_or_else(String::new, |limit| limit.shown());
-                        self.transcript
-                            .note(tr!(budget_spent, limit = limit), Tone::Heed);
-                    }
-                    FinishReason::Budget if budget_hit => {
-                        let limit = turn_budget.map_or_else(String::new, |limit| limit.shown());
-                        self.transcript
-                            .note(tr!(budget_stopped_old, limit = limit), Tone::Heed);
-                    }
-                    other => self
-                        .transcript
-                        .note(tr!(turn_ended, reason = reason(other)), Tone::Fault),
+                let (spent, priced) = (self.budget_spent_now(), self.budget_priced());
+                let reached = |limit: &glut_app::budget::Budget| {
+                    glut_app::budget::reached(*limit, spent, priced)
+                };
+                let ended = session::turn_end(
+                    outcome.reason,
+                    repeated,
+                    self.steps_now(),
+                    self.session.budget.filter(reached),
+                    self.turn_budget.filter(reached),
+                );
+                self.go_on = ended.as_ref().is_some_and(|ended| ended.goes_on);
+                if let Some(ended) = ended {
+                    self.transcript.note(ended.said, ended.tone);
                 }
                 let answered = outcome.reason == FinishReason::Answered;
                 // What follows the turn goes on the new engine where one is being built (T73b).
@@ -3561,7 +3508,7 @@ impl App {
             KeyCode::Enter if self.go_on && self.input.is_empty() && !self.working() => {
                 if !self.budget_stops() {
                     self.go_on = false;
-                    self.send(GO_ON.to_owned());
+                    self.send(session::GO_ON.to_owned());
                 }
             }
             KeyCode::Enter => {
@@ -5579,7 +5526,7 @@ impl App {
         let Some(run) = self.session.branch_files.clone() else {
             return;
         };
-        if self.parts.config.snapshots.is_none() || self.parts.config.cwd.canonicalize().is_err() {
+        if self.parts.config.snapshots.is_none() || self.parts.config.cwd.real().is_err() {
             return;
         }
         if !rewind::branch_kept(&self.parts, &run) {
@@ -5684,6 +5631,8 @@ impl App {
         self.beside = self.beside.take().map(|beside| beside.rewound(kept));
         let (message, images) = rewind::written_at(&self.conversation, at);
         self.conversation.truncate(at);
+        // What the turn stopped at is gone with it.
+        self.go_on = false;
         self.session.marks.truncate(mark);
         self.session.conversation.clone_from(&self.conversation);
         self.transcript = Transcript {
@@ -8238,10 +8187,47 @@ impl App {
         }
     }
 
-    /// A key while an image is shown whole: ⎋ closes it, `o` opens it in the system's viewer.
+    /// Where among the stream's images `shown` stands, counted from 0, and all of them.
+    pub fn pictures_around(
+        &self,
+        shown: &glut::images::Image,
+    ) -> (usize, Vec<&glut::images::Image>) {
+        let images = self
+            .transcript
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                crate::transcript::Kind::Picture(image) => Some(image),
+                _ => None,
+            });
+        let images: Vec<_> = images.collect();
+        let at = images.iter().position(|image| *image == shown);
+        (at.unwrap_or_default(), images)
+    }
+
+    /// The next image of the stream whole, or the one before.
+    fn turn_picture(&mut self, forward: bool) {
+        let Some(shown) = &self.picture_view else {
+            return;
+        };
+        let (at, images) = self.pictures_around(shown);
+        let to = if forward {
+            at.checked_add(1)
+        } else {
+            at.checked_sub(1)
+        };
+        if let Some(image) = to.and_then(|to| images.get(to)) {
+            self.picture_view = Some((*image).clone());
+        }
+    }
+
+    /// A key while an image is shown whole: ⎋ closes it, ← → show the one before and after, `o` opens it in the
+    /// system's viewer.
     fn on_picture_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.picture_view = None,
+            KeyCode::Left | KeyCode::PageUp => self.turn_picture(false),
+            KeyCode::Right | KeyCode::PageDown => self.turn_picture(true),
             KeyCode::Char('o') => {
                 let Some(image) = self.picture_view.clone() else {
                     return;
@@ -8263,7 +8249,7 @@ impl App {
     fn copy_text(&mut self, text: &str) {
         let count = text.chars().count();
         match select::copy(text) {
-            Ok(Copied::Pbcopy) => self.say(crate::texts::t().copied.of(count as u64)),
+            Ok(Copied::System) => self.say(crate::texts::t().copied.of(count as u64)),
             Ok(Copied::Terminal) => self.say(format!(
                 "{} ({})",
                 crate::texts::t().copied.of(count as u64),
@@ -10272,11 +10258,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_branch_keeps_its_files_and_offers_them_back_once_as_it_opens() {
         let folder = std::env::temp_dir().join(format!("glut-branch-{}", std::process::id()));
+        glut::own::goes_with_the_test(&folder);
         let root = folder.with_extension("snapshots");
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&folder).unwrap();
-        let folder = folder.canonicalize().unwrap();
+        let folder = folder.real().unwrap();
         std::fs::write(folder.join("a.txt"), "before\n").unwrap();
         glut::snapshot::Snapshots::open(&root, &folder, "run1")
             .unwrap()
@@ -10417,9 +10404,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_rejected_hunk_goes_back_on_disk_and_the_model_is_told_why() {
         let folder = std::env::temp_dir().join(format!("glut-review-{}", std::process::id()));
+        glut::own::goes_with_the_test(&folder);
         let root = folder.with_extension("snapshots");
         std::fs::create_dir_all(&folder).unwrap();
-        let folder = folder.canonicalize().unwrap();
+        let folder = folder.real().unwrap();
         std::fs::write(folder.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         glut::snapshot::Snapshots::open(&root, &folder, "run1")
             .unwrap()
@@ -10705,6 +10693,7 @@ pub(crate) mod tests {
     #[test]
     fn a_guide_too_large_is_said_in_orange_at_the_start_and_quiet_once_init_checked_it() {
         let dir = std::env::temp_dir().join(format!("glut-tui-app-guide-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let guide = dir.join("AGENTS.md");
         std::fs::write(&guide, "x".repeat(9 * 1024)).unwrap();
@@ -10748,6 +10737,7 @@ pub(crate) mod tests {
     #[test]
     fn todo_adds_at_once_and_ctrl_y_shows_the_list_space_ticks_and_esc_gives_the_keys_back() {
         let dir = std::env::temp_dir().join(format!("glut-tui-app-todos-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (mut parts, engine) = session::for_tests();
         parts.config.cwd = dir.clone();
@@ -11121,9 +11111,13 @@ pub(crate) mod tests {
         let file = dir.join("a shot.png");
         std::fs::write(&file, TINY_PNG).unwrap();
         type_text(&mut app, "what is");
-        app.on_terminal(TermEvent::Paste(
-            file.display().to_string().replace(' ', "\\ "),
-        ));
+        // As the system's terminals write a path with a space.
+        let dropped = if cfg!(windows) {
+            format!("\"{}\"", file.display())
+        } else {
+            file.display().to_string().replace(' ', "\\ ")
+        };
+        app.on_terminal(TermEvent::Paste(dropped.clone()));
         // Read beside the screen (T47): a message waits until it is in.
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.working() && app.input.images().is_empty());
@@ -11161,6 +11155,25 @@ pub(crate) mod tests {
         );
         app.picture_view = app.image_of(picture);
         assert!(wide_screen(&mut app).contains("⎋ closes · o opens it"));
+        // Alone there is nothing to turn to; with another, ← and → go from one to the other, and not beyond.
+        app.on_terminal(key(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.picture_view, app.image_of(picture));
+        assert!(!wide_screen(&mut app).contains("1/1"));
+        let mut second = app.image_of(picture).unwrap();
+        second.number = 9;
+        let second = crate::transcript::Kind::Picture(second);
+        app.transcript.push(second);
+        for (turn, number, place) in [
+            (KeyCode::Left, 1, "← 1/2 →"),
+            (KeyCode::Right, 9, "← 2/2 →"),
+            (KeyCode::Right, 9, "← 2/2 →"),
+            (KeyCode::PageUp, 1, "← 1/2 →"),
+        ] {
+            app.on_terminal(key(turn, KeyModifiers::NONE));
+            let shown = app.picture_view.as_ref().map(|image| image.number);
+            assert_eq!(shown, Some(number), "{turn:?}");
+            assert!(wide_screen(&mut app).contains(place), "{turn:?}");
+        }
         app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.picture_view.is_none());
         // The next image numbers on, and a mark deleted takes its image out.
@@ -11168,9 +11181,7 @@ pub(crate) mod tests {
         sent.images = vec![glut::images::keep(&app.parts.home, &TINY_PNG, 1).unwrap()];
         app.conversation = vec![sent];
         app.input.clear();
-        app.on_terminal(TermEvent::Paste(
-            file.display().to_string().replace(' ', "\\ "),
-        ));
+        app.on_terminal(TermEvent::Paste(dropped));
         app.on_report(reports.recv().await.unwrap());
         assert_eq!(app.input.text(), "[image #2] ");
         app.on_terminal(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
@@ -11225,7 +11236,7 @@ pub(crate) mod tests {
         let (mut parts, engine) = session::for_tests();
         // A project's folder has its links resolved, and macOS's temp folder lies behind one.
         std::fs::create_dir_all(&parts.home).unwrap();
-        let home = parts.home.canonicalize().unwrap();
+        let home = parts.home.real().unwrap();
         parts.home = home.clone();
         let (send, _reports) = mpsc::unbounded_channel();
         let mut app = App::new(Arc::new(parts), engine, send);
@@ -11279,7 +11290,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.pane_request,
             Some(crate::panes::Request::Switch(crate::panes::Switch::to(
-                newer.canonicalize().unwrap()
+                newer.real().unwrap()
             )))
         );
         let _ = std::fs::remove_dir_all(&home);
@@ -12954,7 +12965,7 @@ pub(crate) mod tests {
             if done(app) {
                 return;
             }
-            assert!(began.elapsed() < Duration::from_secs(10), "nothing came");
+            assert!(began.elapsed() < Duration::from_secs(60), "nothing came");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -13697,6 +13708,7 @@ pub(crate) mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         let mut app = app_in(&home, &[], &home);
         let keychain = app.parts.tools.keychain().clone();
@@ -15156,6 +15168,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_path_typed_lists_its_folder_tab_completes_enter_takes_and_a_file_ends_the_list() {
         let root = std::env::temp_dir().join(format!("glut-app-paths-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("crates/glut")).unwrap();
         std::fs::create_dir_all(root.join("crates/glut-tui")).unwrap();
@@ -15249,6 +15262,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn init_writes_checks_or_asks_once_about_the_guide_the_session_read() {
         let base = std::env::temp_dir().join(format!("glut-init-{}", std::process::id()));
+        glut::own::goes_with_the_test(&base);
         let (dir, home) = (base.join("repo"), base.join("home"));
         std::fs::create_dir_all(&dir).unwrap();
         // No guide: a new one.

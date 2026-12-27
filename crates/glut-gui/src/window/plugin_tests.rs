@@ -46,7 +46,7 @@ impl Opened<'_> {
             .read_with(self.visual, |view, cx| view.settings.read(cx).plugin_page())
     }
 
-    fn said_of_plugin(&mut self) -> Option<Said> {
+    pub(super) fn said_of_plugin(&mut self) -> Option<Said> {
         self.view.read_with(self.visual, |view, cx| {
             view.settings.read(cx).said_of_plugin("test")
         })

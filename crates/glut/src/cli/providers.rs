@@ -375,6 +375,7 @@ fn move_store(home: &Path, place: StorePlace) -> Result<(), String> {
 /// keeps it from the real `~/.glut`. The account's home comes from the system's user database, never the environment.
 #[cfg(all(feature = "dev-keys", target_os = "macos"))]
 fn owners_home(home: &Path) -> Result<(), String> {
+    use crate::paths::Real as _;
     // `id -P`: the current user's passwd line, its ninth field the home folder.
     let out = std::process::Command::new("/usr/bin/id")
         .arg("-P")
@@ -386,7 +387,7 @@ fn owners_home(home: &Path) -> Result<(), String> {
         .split(':')
         .nth(8)
         .filter(|dir| dir.starts_with('/'));
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let real = |path: &Path| path.opened().unwrap_or_else(|_| path.to_path_buf());
     match owners {
         Some(dir) if real(Path::new(dir)) == real(home) => Ok(()),
         _ => Err(say!(owners_only).to_owned()),
@@ -488,7 +489,7 @@ fn read_key_from(prompt: String, shared: bool) -> Result<Option<String>, String>
     let key = if stdin.is_terminal() {
         eprint!("{prompt}");
         let _ = std::io::stderr().flush();
-        let line = without_echo(|| {
+        let line = super::echo::without_echo(|| {
             let mut line = String::new();
             stdin
                 .lock()
@@ -521,41 +522,6 @@ fn read_key_from(prompt: String, shared: bool) -> Result<Option<String>, String>
         return Err(say!(key_odd).into());
     }
     Ok(Some(key))
-}
-
-/// Runs `read` with the terminal's echo off, and turns it back on whatever happens: on return, on a panic (the
-/// guard) and on Ctrl-C (a signal task that restores it before the process ends).
-pub(super) fn without_echo<T>(read: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
-    use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcsetattr};
-
-    /// Puts the terminal back as it was when dropped.
-    struct Restore(Termios);
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = tcsetattr(std::io::stdin(), OptionalActions::Flush, &self.0);
-        }
-    }
-
-    let stdin = std::io::stdin();
-    let before = tcgetattr(&stdin)?;
-    let mut quiet = before.clone();
-    quiet.local_modes.remove(LocalModes::ECHO);
-    quiet.local_modes.insert(LocalModes::ECHONL);
-    let on_signal = before.clone();
-    let interrupt = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            let _ = tcsetattr(std::io::stdin(), OptionalActions::Flush, &on_signal);
-            eprintln!();
-            std::process::exit(130);
-        }
-    });
-    let restore = Restore(before);
-    tcsetattr(&stdin, OptionalActions::Flush, &quiet)?;
-    let result = read();
-    drop(restore);
-    interrupt.abort();
-    result
 }
 
 /// `glut providers key <id>` (T70): the new key read without echo, checked against the provider's model list before
@@ -842,6 +808,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         let mut server = entry(CUSTOM);
         server.root = Some("http://localhost:8080/v1".into());
         server.key = Some(false);

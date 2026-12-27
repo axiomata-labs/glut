@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "glut"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "axiomata-files",
  "axiomata-plugin",
@@ -2750,11 +2750,12 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "glut-app"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "axiomata-files",
  "axiomata-projects",
@@ -2769,14 +2770,29 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-css",
+ "tree-sitter-highlight",
+ "tree-sitter-html",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-svelte-ng",
+ "tree-sitter-swift",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
  "unicode-width",
 ]
 
 [[package]]
 name = "glut-gui"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "chrono",
+ "embed-resource",
  "glut",
  "glut-app",
  "gpui-kit",
@@ -2798,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "glut-tui"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "clap",
@@ -2810,20 +2826,6 @@ dependencies = [
  "rustix",
  "serde_json",
  "tokio",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-css",
- "tree-sitter-highlight",
- "tree-sitter-html",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-svelte-ng",
- "tree-sitter-swift",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
  "unicode-width",
 ]
 
@@ -7643,9 +7645,9 @@ dependencies = [
 
 [[package]]
 name = "schimmer"
-version = "0.4.10"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1024c3af7d371ae998026b319288ae31a29b4831d7df8a0b71554d1074d764bb"
+checksum = "b30c9f0131623e7f0d50ec9f053bad9c14851e89a4050f1aaafec932a4e7d086"
 dependencies = [
  "anyhow",
  "chrono",

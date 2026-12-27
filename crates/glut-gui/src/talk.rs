@@ -21,6 +21,7 @@ use glut_app::text::{self, Tone};
 use glut_app::watch::{Aside, beside_the_call};
 use serde_json::Value;
 
+use crate::file::Named;
 use crate::pictures;
 use crate::texts::t;
 
@@ -97,6 +98,8 @@ pub struct Call {
     /// The texts it was called with that neither its row nor `asked` says: what a file is written with, what an edit
     /// changes. Shown where the search finds something in them.
     pub called: String,
+    /// The file of the session's it is about, to be read beside the conversation.
+    pub file: Option<Named>,
     /// The arguments as their event brought them, their head: how the call is known again in the conversation.
     sent: String,
     /// It renames a symbol across the project: a change, where the tool's other questions only read.
@@ -132,6 +135,7 @@ impl Call {
             asked: None,
             asked_cut: Cut::Whole,
             called: String::new(),
+            file: None,
             sent,
             renames: false,
             state: CallState::Running,
@@ -167,6 +171,8 @@ pub enum Said {
     Mine {
         text: String,
         images: Vec<Image>,
+        /// What the owner calls each of them, where they have a name.
+        names: Vec<Option<String>>,
         /// Where in the conversation the turn it began stands, as the session's marks name it: the place to go back to.
         at: Option<usize>,
     },
@@ -367,6 +373,10 @@ impl Talk {
                         Some(letter) => talk.letter(letter),
                         None => {
                             talk.mine(&words, &message.images);
+                            talk.named(pictures::names_in(
+                                message.content.as_deref().unwrap_or_default(),
+                                &message.images,
+                            ));
                             if let Some(place) = place {
                                 talk.placed(place);
                             }
@@ -428,9 +438,40 @@ impl Talk {
         self.said.push(Said::Mine {
             text: text::clean(text),
             images: images.to_vec(),
+            names: Vec::new(),
             at: None,
         });
         self.streamed = false;
+    }
+
+    /// The owner's last message has pictures they call `names`.
+    pub fn named(&mut self, names: Vec<Option<String>>) {
+        if let Some(Said::Mine { names: own, .. }) = self.said.last_mut() {
+            let clean = |name: String| text::clean(&name).replace('\n', " ");
+            *own = names.into_iter().map(|name| name.map(clean)).collect();
+        }
+    }
+
+    /// The pictures of the conversation from its beginning on, each with its name: one the model looked at has its
+    /// file's path. A subagent's stand under its call, and are not among them.
+    pub fn pictures(&self) -> Vec<(&Image, Option<&str>)> {
+        let mut all = Vec::new();
+        for said in &self.said {
+            match said {
+                Said::Mine { images, names, .. } => {
+                    let names = names.iter().map(Option::as_deref);
+                    all.extend(images.iter().zip(names.chain(std::iter::repeat(None))));
+                }
+                Said::Answer { calls, .. } => {
+                    for call in calls {
+                        let name = Some(call.target.as_str()).filter(|target| !target.is_empty());
+                        all.extend(call.images.iter().map(|image| (image, name)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        all
     }
 
     /// What another agent wrote, before the turn it starts.
@@ -696,10 +737,22 @@ impl Talk {
         })
     }
 
-    /// A step of the subagent that runs beside the turns as `number`.
-    pub fn beside_did(&mut self, number: u64, event: &Event) {
+    /// A step of the subagent that runs beside the turns as `number`. `in_copy` it has a copy of the project of its own:
+    /// what its steps name is no file of the session's.
+    pub fn beside_did(&mut self, number: u64, in_copy: bool, event: &Event) {
         if let Some(inner) = self.beside(number).and_then(|call| call.inner.as_mut()) {
             inner.event(event);
+            if in_copy && matches!(event, Event::ToolCall { .. }) {
+                inner.names_no_file();
+            }
+        }
+    }
+
+    fn names_no_file(&mut self) {
+        for said in &mut self.said {
+            if let Said::Answer { calls, .. } = said {
+                calls.iter_mut().for_each(|call| call.file = None);
+            }
         }
     }
 
@@ -968,10 +1021,10 @@ impl Talk {
         }
     }
 
-    /// The last answer, for a screen reader once the turn ended.
+    /// The model's last answer that says anything, as it wrote it: for a screen reader once the turn ended, and to copy.
     pub fn last_answer(&self) -> Option<&str> {
         self.said.iter().rev().find_map(|said| match said {
-            Said::Answer { text, .. } if !text.is_empty() => Some(text.as_str()),
+            Said::Answer { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,
         })
     }
@@ -996,6 +1049,7 @@ impl Call {
     fn asks(&mut self, arguments: &str, cut: Cut) {
         let field = |key: &str| field_of(arguments, key).filter(|text| !text.trim().is_empty());
         self.asked_cut = cut;
+        self.file = Named::by(&self.name, arguments);
         self.renames = self.name == LSP && field("op").as_deref() == Some("rename");
         if self.renames {
             let part = |key: &str| one_line(&field(key).unwrap_or_default());
@@ -1250,6 +1304,7 @@ mod tests {
                 Said::Mine {
                     text: "hi".into(),
                     images: Vec::new(),
+                    names: Vec::new(),
                     at: None,
                 },
                 Said::Answer {
@@ -1258,6 +1313,23 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_step_names_its_file_but_for_one_in_a_copy_of_its_own() {
+        let mut talk = Talk::default();
+        talk.event(&call("c1", r#"{"path":"src/main.rs"}"#));
+        let named = |talk: &Talk| talk.calls().filter(|call| call.file.is_some()).count();
+        assert_eq!(named(&talk), 1);
+        for (number, in_copy) in [(1, false), (2, true)] {
+            let task = format!("t{number}");
+            talk.event(&Event::tool_call(1, &task, "task", r#"{"prompt":"x"}"#));
+            talk.runs_beside(&task, number);
+            talk.beside_did(number, in_copy, &call("s1", r#"{"path":"src/main.rs"}"#));
+            let inner = talk.beside(number).and_then(|call| call.inner.as_ref());
+            let inner = inner.expect("its own conversation");
+            assert_eq!(named(inner), usize::from(!in_copy), "{in_copy}");
+        }
     }
 
     #[test]

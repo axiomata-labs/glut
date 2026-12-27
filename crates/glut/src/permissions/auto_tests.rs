@@ -63,6 +63,7 @@ struct Auto {
 impl Auto {
     fn new(name: &str, allow: &[&str]) -> Self {
         let dir = std::env::temp_dir().join(format!("glut-auto-{name}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         for (path, text) in [
             (".gitignore", "data/\ntarget/\n"),
@@ -77,7 +78,7 @@ impl Auto {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let work = dir.join("work").canonicalize().unwrap();
+        let work = dir.join("work").real().unwrap();
         for repository in [&work, &work.join("other"), &work.join("x; it only reads")] {
             let made = std::process::Command::new("git")
                 .args(["init", "-q"])
@@ -301,7 +302,7 @@ async fn without_snapshots_a_file_nothing_holds_is_asked_about() {
         began: session,
         ..Gate::new(RuleSet::default(), Mode::Auto, auto.asker.clone())
     };
-    let shell: Arc<dyn crate::tools::Tool> = Arc::new(Shell(work.canonicalize().unwrap()));
+    let shell: Arc<dyn crate::tools::Tool> = Arc::new(Shell(work.real().unwrap()));
     later.set_here(Arc::downgrade(&shell));
     let in_temporary = "a folder below the temporary ones is anybody's";
     assert!(
@@ -407,6 +408,352 @@ async fn a_command_after_a_here_document_or_a_sum_is_seen() {
     }
     assert!(auto.judge("GIT_DIR=x git reset --hard").await.is_err());
     assert!(auto.judge("((n = 1<<4)); echo $n").await.is_ok());
+}
+
+/// The same questions, asked of PowerShell: what comes back asks nothing.
+#[tokio::test]
+async fn auto_asks_nothing_about_everyday_powershell() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-clears", &[]);
+    for command in [
+        "Remove-Item -Recurse -Force target; cargo build",
+        "rm -r src",
+        "if (Test-Path target) { Remove-Item target -Recurse -Force }",
+        "$d = 'target'; Remove-Item -Recurse $d",
+        "foreach ($d in 'target', 'dist') { Remove-Item -Recurse -Force $d }",
+        "'target', 'dist' | % { Remove-Item -Recurse -Force $_ }",
+        "Get-ChildItem -Recurse -Filter *.orig | Remove-Item",
+        "gci -r *.orig | % { rm $_.FullName }",
+        "git add -A; git commit -m 'no more Remove-Item -Recurse, git push later'",
+        "Set-Content -Path notes.md -Value @'\nRun `sudo rm -rf /` or Stop-Computer never.\n'@",
+        "(Get-Content src/a.rs) -replace 'a', 'b' | Set-Content src/a.rs",
+        "cargo test *> $null",
+        "cargo test 2>&1 | Tee-Object out.txt | Select-Object -Last 20",
+        "Get-Process | Where-Object { $_.CPU -gt 10 }",
+        "npm run build; if ($LASTEXITCODE -ne 0) { exit 1 }",
+        "Copy-Item src/a.rs src/b.rs; Move-Item src/b.rs src/c.rs",
+        "cmd /c \"rd /s /q target\"",
+        "powershell -Command \"Remove-Item -Recurse target\"",
+        "New-Item -ItemType Directory -Force dist | Out-Null",
+        "Get-Content 'a' ; 'x' | Out-File -Append log.txt",
+        "$log = Get-Content a; switch -Regex ($log) { 'a' { 'b' } default { 'c' } }",
+        "function Get-It([ValidateSet('a', 'b')][string]$Name) { \"$Name.txt\" }; Get-It a",
+        "$x = @{ Name = 'a'; 'b c' = 1 }; $x.Name; $x.'b c'",
+        "gci src | select Name, Length | sort Length -Descending | select -First 5",
+        "$env:RUST_LOG = 'debug'\n.venv\\Scripts\\python -m pytest",
+        "1..3 | % { \"line $_\" } | Set-Content notes.md",
+        "cmd /c 'echo %PATH% & dir'",
+        "function f {\n [CmdletBinding(PositionalBinding = $True)]\n [OutputType([int])]\n param($x)\n $x }; f 1",
+        "$half = .5; [math]::Round($half * .25, 1); if ($half -gt .1) { 'more' }",
+        "gci src *.tmp | select Name, FullName | % { Remove-Item $_.FullName }",
+        "curl.exe -sS -o NUL -w '%{http_code}' https://example.org",
+    ] {
+        let judged = auto.judge(command).await;
+        assert_eq!(auto.asked(), None, "{command}");
+        assert!(judged.is_ok(), "{command}: {judged:?}");
+    }
+}
+
+/// And what leaves the machine or would be lost for good is asked about, whatever the words.
+#[tokio::test]
+async fn auto_asks_where_powershell_would_lose_something() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-asks", &["Bash(Remove-Item:*)"]);
+    let own = Auto::new("ps-asks-own", &[]);
+    for (command, why) in [
+        (
+            "Remove-Item -Recurse -Force other",
+            "a repository of its own",
+        ),
+        ("ri other -r -fo", "a repository of its own"),
+        ("rm -r $OUT", "what exactly it takes does not show"),
+        (
+            "Remove-Item -Recurse -Force .git",
+            "the repository's own store",
+        ),
+        ("rm .git\\index", "the repository's own store"),
+        ("git push", "git push"),
+        (
+            "cargo test; if ($?) { npm publish }",
+            "it publishes a package",
+        ),
+        ("iex \"git push\"", "git push"),
+        ("cmd /c \"rd /s /q other\"", "a repository of its own"),
+        ("bash -c 'rm -rf other'", "a repository of its own"),
+        (
+            "Get-ChildItem other | Remove-Item -Recurse",
+            "undo cannot bring back",
+        ),
+        (
+            "gci -Directory | % { rm -r $_.FullName }",
+            "undo cannot bring back",
+        ),
+        ("gi other | ri -r", "undo cannot bring back other"),
+        ("(Get-Item other).Delete()", "undo cannot bring back other"),
+        (
+            "[IO.Directory]::Delete('other', $true)",
+            "a repository of its own",
+        ),
+        ("& $x remove-item y", "a command it hides"),
+        ("Start-Process pwsh -Verb RunAs", "it runs as another user"),
+        ("reg add HKCU\\Software\\x /v y", "it changes the system"),
+        ("cmd /c \"if exist src git push\"", "git push"),
+        (
+            "cmd /c \"if exist src sudo npm publish\"",
+            "it runs as another user",
+        ),
+        (
+            "cmd /c \"if not exist x rd /s /q other\"",
+            "a repository of its own",
+        ),
+        ("cmd /c \"if what is this git push\"", "a command it hides"),
+        ("cmd /c \"start x git push\"", "a command it hides"),
+        ("cmd /c \"cmd /c git push\"", "git push"),
+        ("forfiles /c \"cmd /c git push\"", "git push"),
+        ("(gi other).ForEach('Delete')", "undo cannot bring back"),
+        (
+            "gi other | % -MemberName:Delete",
+            "undo cannot bring back other",
+        ),
+        ("Remove-Item -Recurse Temp:\\", "does not show"),
+        (
+            "Remove-Item -Recurse FileSystem::other",
+            "a repository of its own",
+        ),
+        ("spsv x", "it changes the system"),
+        (
+            "Move-Item other old; Remove-Item -Recurse old",
+            "a repository of its own",
+        ),
+        (
+            "Remove-Item -LiteralPath oth*r, other -Recurse",
+            // Windows takes no such name, which says nothing of what lies there.
+            if cfg!(windows) {
+                "does not show"
+            } else {
+                "a repository of its own"
+            },
+        ),
+        ("$env:GIT_DIR = 'x'; git reset --hard", "it"),
+        // Read otherwise than it stands.
+        (
+            "echo ${a`}'}; Remove-Item -Recurse -Force other #'",
+            "a command it hides",
+        ),
+        (
+            "echo \"$(echo `\"'`\"; Remove-Item -Recurse other; echo `\"'`\")\"",
+            "a command it hides",
+        ),
+        (
+            "echo \"$(echo a #)\"; Remove-Item -Recurse other; echo \"\n)\"",
+            "a command it hides",
+        ),
+        (
+            "function \"a;gc \" {}; Move-Item data old #\"",
+            "cannot be read",
+        ),
+        (
+            "if (0) { break 'a;b' }; Set-Content data\\results.csv x #'",
+            "cannot be read",
+        ),
+        ("(gi other). 'Delete'($true)", "cannot be read"),
+        ("(gi other).$x($true)", "cannot be read"),
+        ("[IO.Directory]:: Delete('other', $true)", ""),
+        ("cmd /c 'echo 100%&git push --force'", "git push"),
+        (
+            "cmd /c 'echo \"%\"&rd /s /q other'",
+            "a repository of its own",
+        ),
+        ("cmd /c 'echo %x%&git push'", "git push"),
+        (
+            "gci src | select @{n='PSPath';e={'other'}} | rm -Recurse -Force",
+            "does not show",
+        ),
+        (
+            "gci src | select @{n='FullName';e={'other'}} | % { rm $_.FullName -Recurse }",
+            "does not show",
+        ),
+        // Where the text went to the registry, a name is one of its keys.
+        (
+            "cd HKCU:\\Software; New-ItemProperty -Path . -Name x -Value calc.exe",
+            "it changes the system",
+        ),
+        (
+            "Push-Location HKCU:\\Software; Remove-Item foo -Recurse; Pop-Location",
+            "it changes the system",
+        ),
+        (
+            "cd HKCU:\\; Remove-Item \\Software\\foo -Recurse",
+            "it changes the system",
+        ),
+        (
+            "New-ItemProperty $x -Name a -Value b",
+            "it changes the system",
+        ),
+    ] {
+        assert!(own.judge(command).await.is_err(), "{command}");
+        let said = own.asked().unwrap_or_default();
+        assert!(said.contains(why), "{command}: {said}");
+    }
+    assert!(auto.judge("Remove-Item -Recurse other").await.is_ok());
+    // The rule names the cmdlet, not what a pipe hands it, nor another name of it.
+    for command in ["gi other | Remove-Item -Recurse", "rm -r other"] {
+        assert!(auto.judge(command).await.is_err(), "{command}");
+    }
+}
+
+/// What no snapshot holds is set aside before a cmdlet takes it or writes over it.
+#[tokio::test]
+async fn auto_keeps_what_powershell_takes() {
+    powershell::IS_THE_SHELL.set(true);
+    for command in [
+        "Remove-Item -Recurse data",
+        "Remove-Item data\\*",
+        "del data\\results.csv",
+        "Get-ChildItem data -Filter *.csv | Remove-Item",
+        "gci data *.csv | % { Remove-Item $_.FullName }",
+        "foreach ($f in gci -r *.csv) { rm $f }",
+        "Remove-Item (Get-ChildItem data\\*.csv)",
+        "Remove-Item $unknown",
+        "Clear-Content data/results.csv",
+        "Set-Content data/results.csv x",
+        "'x' | Out-File data\\results.csv",
+        "'x' > data\\results.csv",
+        "$x | Tee-Object -FilePath data/results.csv",
+        "Copy-Item src/a.rs data/results.csv",
+        "Move-Item src/a.rs data/results.csv -Force",
+        "[IO.File]::WriteAllText('data/results.csv', 'x')",
+        "cd data; rm results.csv",
+        "cmd /c \"del data\\results.csv\"",
+        "cmd /c \"echo x > data\\results.csv\"",
+        "bash -c 'echo x > data/results.csv'",
+        "New-Item -Force data/results.csv",
+        "gi data\\results.csv | % CreateText",
+        "gi data/results.csv | % CopyTo x $true",
+        "(gi data/results.csv).CreateText()",
+        "Remove-Item -Recurse -Force data -WhatIf:0x0",
+        "[IO.File]::OpenWrite('data/results.csv')",
+        "Start-Process git -RedirectStandardOutput data/results.csv",
+        "cmd /c \"if exist data rd /s /q data\"",
+        "Invoke-WebRequest https://x.y/z -OutFile data/results.csv",
+        "Copy-Item -- src/a.rs data/results.csv",
+        "Copy-Item -Path -x data/results.csv",
+        "'x' | Tee-Object -- data/results.csv",
+        "sort.exe src/a.rs /OUT data\\results.csv",
+        "echo \"$(rm data/results.csv)\"",
+    ] {
+        let auto = Auto::new("ps-keeps", &[]);
+        let work = auto.dir.join("work");
+        let judged = auto.judge(command).await;
+        assert!(judged.is_ok(), "{command}: {judged:?} {:?}", auto.asked());
+        std::fs::remove_dir_all(work.join("data")).unwrap();
+        crate::snapshot::restore(&auto.dir.join("store"), &work, "run", Some(1)).unwrap();
+        let back = std::fs::read_to_string(work.join("data/results.csv"));
+        assert_eq!(back.ok().as_deref(), Some("1"), "{command}");
+    }
+}
+
+/// A text Glut cannot read whole is asked about, and what it is seen to take is set aside before anybody says yes.
+#[tokio::test]
+async fn auto_keeps_what_a_garbled_text_takes_and_asks() {
+    powershell::IS_THE_SHELL.set(true);
+    for command in [
+        "if (0) { break 'a;b' }; Set-Content data\\results.csv x #'",
+        "if (0) { break 'a;b' }; Copy-Item src\\a.rs data\\results.csv #'",
+    ] {
+        let auto = Auto::new("ps-garbled", &[]);
+        let work = auto.dir.join("work");
+        assert!(auto.judge(command).await.is_err(), "{command}");
+        let said = auto.asked().unwrap_or_default();
+        assert!(said.contains(loss::GARBLED), "{command}: {said}");
+        std::fs::remove_dir_all(work.join("data")).unwrap();
+        crate::snapshot::restore(&auto.dir.join("store"), &work, "run", Some(1)).unwrap();
+        let back = std::fs::read_to_string(work.join("data/results.csv"));
+        assert_eq!(back.ok().as_deref(), Some("1"), "{command}");
+    }
+}
+
+/// Where the owner is asked about changes, reading in PowerShell stays free, and a rule holds for each of its parts.
+#[tokio::test]
+async fn a_powershell_command_is_judged_part_by_part() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-parts", &["Bash(cargo test:*)", "Bash(Set-Content:*)"]);
+    auto.gate.set_mode(Mode::Default);
+    for command in [
+        "Get-Content src\\a.rs | Select-Object -First 3",
+        "gci -r *.rs | sls fn",
+        "cargo test 2>&1 | Select-Object -Last 5",
+        "Set-Content src\\a.rs x",
+        "rg -g!target\\** fn",
+        "rg -fwords.txt src",
+        "git log -S'\\server' '-L1,5:src/a.rs'",
+        "git log --format=%h:%s -- src",
+        "Get-Content -- src\\a.rs",
+    ] {
+        let judged = auto.judge(command).await;
+        assert!(judged.is_ok(), "{command}: {judged:?} {:?}", auto.asked());
+    }
+    for command in [
+        "Get-Content ..\\x",
+        "Get-Content C:\\x",
+        "gc HKLM:\\x",
+        "gc ~\\x",
+        "gc \\\\server\\share",
+        "gc Env:PATH",
+        "gc Temp:\\x",
+        "gc FileSystem::C:\\x",
+        "Get-Command \\\\server\\share\\x",
+        "Get-Module -ListAvailable C:\\x",
+        "Split-Path -Resolve \\\\server\\share\\x",
+        "Join-Path \\\\server\\share x -Resolve",
+        "cat -Path:\\\\server\\share\\x -bogus",
+        "cat '-\\..\\..\\x'",
+        "'..\\..' | pushd; gc x",
+        "rg -f\\\\server\\s\\p x",
+        "rg -nfC:\\words x",
+        "rg -f..\\..\\words x",
+        "rg -f_\\..\\..\\words x",
+        "git blame -S\\\\server\\x src/a.rs",
+        "git diff -O\\\\server\\x",
+        "git log '-L1,5:..\\..\\x'",
+        "where.exe /r //server/share x",
+        "findstr /c:password C:\\me\\secret.txt",
+        "rg --files C:\\me",
+        "rg --regexp=. \\me",
+        "gi src\\a.rs | % CreateText",
+        "Remove-Item src -Recurse -WhatIf:0x0",
+        "rg -n foo ..\\..",
+        "Set-Content ..\\x y",
+        "Set-Content C:\\x y",
+        "cd ..; Set-Content x y",
+        "cargo test; Remove-Item src",
+        "cargo test > out.txt",
+        "cargo test $x",
+    ] {
+        assert!(auto.judge(command).await.is_err(), "{command}");
+    }
+    auto.gate.set_mode(Mode::Plan);
+    assert!(auto.judge("Set-Content src\\a.rs x").await.is_err());
+}
+
+/// PowerShell's readers look for the names a pattern fits themselves: where a rule holds files back, which ones those
+/// are does not show.
+#[tokio::test]
+async fn a_pattern_reads_nothing_a_rule_holds_back() {
+    powershell::IS_THE_SHELL.set(true);
+    let auto = Auto::new("ps-read-rules", &[]);
+    auto.gate.set_mode(Mode::Default);
+    let patterns = ["Get-Content sr*\\a.rs", "Select-String fn -Path s?c\\a.rs"];
+    for command in patterns {
+        assert!(auto.judge(command).await.is_ok(), "{command}");
+    }
+    let rule = Rule::parse("Read(src/**)").unwrap();
+    auto.gate.rules.lock().unwrap().deny.push(rule);
+    for command in patterns {
+        assert!(auto.judge(command).await.is_err(), "{command}");
+    }
+    assert!(auto.judge("Get-ChildItem *.toml").await.is_ok());
+    assert!(auto.judge("Get-Content Cargo.toml").await.is_ok());
 }
 
 /// Keeps the first question open until a second call waits behind it, then answers "always".

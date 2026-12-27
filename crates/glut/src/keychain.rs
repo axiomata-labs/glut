@@ -328,7 +328,7 @@ impl Keychain {
                     found.get_or_insert(entry);
                 }
                 Some(_) => return None,
-                None if crate::permissions::kinds::reader(words) => {}
+                None if crate::permissions::kinds::reader(part.means()) => {}
                 None => return None,
             }
         }
@@ -433,7 +433,11 @@ pub fn blocked_program(command: &str, output: &str) -> Option<String> {
         "unable to access keychain",
         "keychain cannot be found",
     ];
-    if !signs.iter().any(|sign| lower.contains(sign)) {
+    // .NET says the first before whatever it does with a certificate, and only a connection fails on it.
+    let is_dotnets = ["cssm_moduleload", "ssl connection could not be established"]
+        .iter()
+        .all(|sign| lower.contains(sign));
+    if !is_dotnets && !signs.iter().any(|sign| lower.contains(sign)) {
         return None;
     }
     // The part that reached for it: not one that only reads or moves (`printf … | git credential-osxkeychain get`,
@@ -463,10 +467,10 @@ pub fn blocked_program(command: &str, output: &str) -> Option<String> {
 
 /// Programs Glut never suggests putting on the list: a shell, an interpreter, a wrapper or a build or package runner
 /// runs whatever it is given — on the list, the Keychain would go to any code the model writes for it.
-const NEVER_SUGGESTED: [&str; 26] = [
+const NEVER_SUGGESTED: [&str; 29] = [
     "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "sudo", "doas", "nohup", "python",
     "python3", "node", "deno", "bun", "ruby", "perl", "php", "make", "cargo", "npm", "npx", "pnpm",
-    "yarn", "go", "swift",
+    "yarn", "go", "swift", "dotnet", "dnx", "msbuild",
 ];
 
 /// Glut's note under the output of a command the Keychain was shut to, for the model and the owner: the program to
@@ -509,6 +513,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -643,6 +648,17 @@ mod tests {
             "named as the list names it, without its folder"
         );
         assert_eq!(blocked_program("cargo test", "test failed: 3 of 9"), None);
+        // .NET 11's words: the first alone stands under what went well, too.
+        let begins =
+            "CSSM_ModuleLoad(): One or more parameters passed to a function were not valid.";
+        let failed = format!(
+            "{begins}\nerror:   The SSL connection could not be established, see inner exception."
+        );
+        assert_eq!(
+            blocked_program("dotnet restore", &failed).as_deref(),
+            Some("dotnet")
+        );
+        assert_eq!(blocked_program("dotnet test", begins), None);
         assert!(blocked_note("codesign").contains("/keychain add codesign"));
         let never = blocked_note("cargo");
         assert!(

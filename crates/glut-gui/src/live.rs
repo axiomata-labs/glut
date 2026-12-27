@@ -3,6 +3,7 @@
 //! and the terminal keep theirs (`crates/glut-tui/src/acp/mod.rs`, `app.rs`).
 
 pub mod aside;
+mod limits;
 mod onward;
 mod rewind;
 pub mod round;
@@ -10,6 +11,8 @@ pub mod seat;
 mod subagents;
 
 use aside::Aside;
+use limits::Limits;
+pub use limits::Stopped;
 use rewind::Following;
 pub use rewind::{Again, Back, Undo};
 use seat::Seat;
@@ -47,6 +50,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::asks::{self, Asks, Details, GateAsk, What};
 use crate::card;
 use crate::diffs::Changed;
+use crate::named::NamedFiles;
 use crate::pictures::{self, Picture};
 use crate::talk::Talk;
 use crate::texts::{fill, t};
@@ -186,6 +190,8 @@ pub struct Live {
     pub engine: Engine,
     pub kept: store::Session,
     pub talk: Talk,
+    /// The files its answers name in their code.
+    pub named: Arc<NamedFiles>,
     reports: mpsc::UnboundedSender<Report>,
     pub inbox: Inbox,
     /// The turn under way; `None` while the owner may write.
@@ -230,7 +236,7 @@ pub struct Live {
     sub_prices: SubPrices,
     /// How many times the session was handed to be kept, and the latest of them written: an older one coming later
     /// is not written over a newer.
-    saves: u64,
+    pub(crate) saves: u64,
     written: Arc<Mutex<u64>>,
     /// A message was sent since the session was last handed to be kept. One only read is not written again: its file
     /// says when it was last worked in.
@@ -282,6 +288,8 @@ pub struct Live {
     aside: Option<Aside>,
     /// What the turn under way works on: the message, and the pictures with it.
     works_on: Option<(String, Vec<Image>)>,
+    /// The limits Glut ends a turn at.
+    limits: Limits,
     /// The tools the last turn's calls offered: with them a side question finds its head in the provider's cache.
     tools_offered: Option<Vec<glut::ToolSpec>>,
 }
@@ -435,6 +443,7 @@ impl Live {
             pending: Vec::new(),
             sent: Vec::new(),
             images_sent: 0,
+            named: Arc::default(),
             own: OwnCommands::default(),
             passes: false,
             following: Following::default(),
@@ -448,6 +457,7 @@ impl Live {
             seat: Seat::new(),
             aside: None,
             works_on: None,
+            limits: Limits::default(),
             tools_offered: None,
         };
         live.beside = live.subagents_of(subagents);
@@ -732,7 +742,8 @@ impl Live {
             .map(|limit| tr!(budget_spent, limit = limit.shown()).to_string())
     }
 
-    fn budget_stops(&mut self) -> bool {
+    /// Whether the session's budget is spent, said where it is: what was to be paid for is not done then.
+    pub fn budget_stops(&mut self) -> bool {
         let said = self.budget_spent();
         let stops = said.is_some();
         if let Some(said) = said {
@@ -858,6 +869,7 @@ impl Live {
                 match result {
                     Ok((path, usage)) => {
                         self.spent(usage);
+                        self.limits_gone();
                         let path = session::shown_folder(&path);
                         self.talk.say(tr!(handoff_written, path = path), Tone::Fine);
                         true
@@ -1162,6 +1174,7 @@ impl Live {
         let (message, said, moved) = session::read_handoff(&self.parts)?;
         self.kept.conversation.push(message);
         self.unkept = true;
+        self.limits_gone();
         let path = session::shown_folder(&moved);
         self.talk.say(
             format!(
@@ -1351,6 +1364,7 @@ impl Live {
     /// A step of the turn: what it cost, its task list, its first snapshot, a compaction — and what it shows.
     fn event(&mut self, event: &Event) {
         self.count(event);
+        self.limits_heard(event);
         self.follow_writes(event);
         self.meter.take(event, self.engine.prices);
         self.watch.take(event);
@@ -1475,18 +1489,12 @@ impl Live {
         if let Some(warm) = &outcome.warm {
             self.tools_offered = Some(warm.tools.clone());
         }
-        match outcome.reason {
-            FinishReason::Answered => {
-                if let Some(guide) = guide
-                    && let Err(reason) = guide_looked_at(&self.parts.home, &guide)
-                {
-                    self.talk.note(text::clean(&reason));
-                }
-            }
-            FinishReason::Cancelled => self.talk.note(tr!(stopped)),
-            other => self
-                .talk
-                .note(tr!(turn_ended, reason = session::reason(other))),
+        self.limits_ended(outcome);
+        if answered
+            && let Some(guide) = guide
+            && let Err(reason) = guide_looked_at(&self.parts.home, &guide)
+        {
+            self.talk.note(text::clean(&reason));
         }
     }
 
@@ -1526,7 +1534,8 @@ impl Live {
             self.images_sent = number;
         }
         let images: Vec<Image> = pictures.iter().map(|sent| sent.image.clone()).collect();
-        let prompt = pictures::with_marks(words, &images, &pictures::names(&pictures));
+        let names = pictures::names(&pictures);
+        let prompt = pictures::with_marks(words, &images, &names);
         self.sent = pictures;
         // What Glut made of a command reads as the owner gave it.
         let typed = said::as_typed(words);
@@ -1539,6 +1548,7 @@ impl Live {
             Some(letter) => self.talk.letter(letter.clone()),
             None => {
                 self.talk.mine(shown, &images);
+                self.talk.named(names);
                 self.talk.placed(self.kept.conversation.len());
             }
         }
@@ -1578,6 +1588,7 @@ impl Live {
     /// The turn that begins now, on `prompt`: the conversation waits for it from here on.
     fn turn(&mut self, prompt: String, images: Vec<Image>) -> Turn {
         self.offer.clear();
+        self.limits_begin();
         self.talk.begin();
         let before = Before {
             session: self.kept.id.clone(),
@@ -1820,13 +1831,7 @@ pub(crate) mod tests {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        let mut live = Live::new(
-            Wanted::new(PathBuf::from("/tmp")),
-            parts,
-            engine,
-            reports,
-            inbox,
-        );
+        let mut live = Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox);
         live.event(&Event::Started {
             model: "m".into(),
             cwd: String::new(),
@@ -1854,6 +1859,7 @@ pub(crate) mod tests {
     #[test]
     fn a_resting_sessions_cache_is_kept_until_its_next_turn_or_the_owners_off() {
         let home = std::env::temp_dir().join(format!("glut-gui-warm-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).expect("a home");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1939,13 +1945,7 @@ pub(crate) mod tests {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        let mut live = Live::new(
-            Wanted::new(PathBuf::from("/tmp")),
-            parts,
-            engine,
-            reports,
-            inbox,
-        );
+        let mut live = Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox);
         live.event(&Event::Usage {
             turn: 1,
             input_tokens: 1_000,
@@ -1956,17 +1956,16 @@ pub(crate) mod tests {
         assert!(!live.cache_seen && live.warm_until.is_none());
     }
 
+    /// `path` with the drive in front that Windows calls a path whole by.
+    pub(crate) fn full(path: &str) -> PathBuf {
+        std::path::absolute(path).expect("a path")
+    }
+
     pub(crate) fn live() -> Live {
         let (parts, engine) = session::for_tests();
         let (reports, inbox) = mpsc::unbounded_channel();
         let inbox = Arc::new(tokio::sync::Mutex::new(inbox));
-        Live::new(
-            Wanted::new(PathBuf::from("/tmp")),
-            parts,
-            engine,
-            reports,
-            inbox,
-        )
+        Live::new(Wanted::new(full("/tmp")), parts, engine, reports, inbox)
     }
 
     pub(crate) fn asked(
@@ -2078,6 +2077,7 @@ pub(crate) mod tests {
     /// A scratch home of its own for each test.
     fn scratch(name: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("glut-gui-{name}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("a scratch home");
         home

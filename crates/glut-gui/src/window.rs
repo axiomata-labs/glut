@@ -35,13 +35,21 @@ mod copies_tests;
 mod editor;
 #[cfg(test)]
 mod editor_tests;
+mod file;
+#[cfg(test)]
+mod file_tests;
 mod find;
 #[cfg(test)]
 mod find_tests;
+mod gallery;
+#[cfg(test)]
+mod gallery_tests;
 mod house;
 #[cfg(test)]
 mod house_tests;
 mod keys;
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod loop_tests;
 mod loops;
@@ -60,6 +68,7 @@ mod providers_tests;
 mod rewind;
 #[cfg(feature = "shots")]
 pub mod sample;
+mod seek;
 mod send;
 #[cfg(test)]
 mod server_tests;
@@ -96,10 +105,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glut::Event;
+use glut::paths::Real as _;
 use glut::permissions::Mode;
 use glut::permissions::settings::Trust;
 use glut_app::ask::Settle;
 use glut_app::branch::Branch;
+use glut_app::budget::Budget;
 use glut_app::held::{By, Held, Taken};
 use glut_app::host::{Host, Launch, Screen};
 use glut_app::meter::{self, Near};
@@ -458,6 +469,10 @@ pub struct GlutWindow {
     loads: u64,
     /// The one being read now.
     loading: Option<String>,
+    /// The conversation's pictures large over the window.
+    gallery: gallery::Gallery,
+    /// What the answers name is looked up once this frame is drawn.
+    names_due: bool,
     /// What lay before a card as it last looked for the keys, and when it got them back from a field beside it.
     covered: asks::Covered,
     /// The dialog that had them went just now.
@@ -583,6 +598,8 @@ fn open_with(
     let opening = Opening::main(size.0, size.1).title(GLUT);
     let mut options = opening.options(cx);
     options.window_min_size = Some(gpui_kit::size(px(LEAST.0), px(LEAST.1)));
+    // By this name a Linux desktop finds the entry the window belongs to, and with it its icon.
+    options.app_id = Some(APP_ID.to_owned());
     if let Some(place) = Place::read(&home) {
         place.apply(&mut options, cx);
     }
@@ -639,6 +656,8 @@ impl GlutWindow {
             quitting: false,
             loads: 0,
             loading: None,
+            gallery: gallery::Gallery::default(),
+            names_due: false,
             covered: asks::Covered::default(),
             uncovered: false,
             keys_back: None,
@@ -1235,8 +1254,12 @@ impl GlutWindow {
         }
     }
 
-    /// Whether a dialog stands over the page: no shortcut acts behind it.
+    /// Whether a dialog, or a picture shown large, stands over the page: no shortcut acts behind it.
     fn behind_dialog(&self, cx: &App) -> bool {
+        self.gallery.is_open() || self.has_dialog(cx)
+    }
+
+    fn has_dialog(&self, cx: &App) -> bool {
         self.quitting
             || self.asking.is_some()
             || self.supplying.is_some()
@@ -1854,6 +1877,7 @@ impl GlutWindow {
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if view.escape_left(key, cx)
+                    || view.escape_closes_file(key, cx)
                     || view.stop_left(key, window, cx)
                     // Held down since it answered a question, it is no letter of the message's.
                     || !event.is_held && view.types_left(key, window, cx)
@@ -1870,6 +1894,7 @@ impl GlutWindow {
                 }
             }))
             .child(shell)
+            .child(self.light_box(cx))
             .children(SessionsPanel::dialog(&self.panel, cx))
             .children(
                 self.quit_dialog(cx)
@@ -1912,8 +1937,12 @@ impl GlutWindow {
         }
     }
 
-    /// Sizes what is read a step, or as the interface again (⌘+, ⌘−, ⌘0).
+    /// Sizes what is read a step, or as the interface again (⌘+, ⌘−, ⌘0). Not behind a picture shown large: nobody
+    /// would see what they did.
     pub(crate) fn size_text(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        if self.gallery.is_open() {
+            return;
+        }
         self.in_window(cx, move |view, window, cx| {
             if let Err(reason) = look::size_reading(larger, window, cx) {
                 view.say(text::clean(&reason), text::Tone::Fault);
@@ -2030,11 +2059,13 @@ impl GlutWindow {
             .filter(|_| config.compaction.auto)
             .map(|window| glut::compact_from(window, config.max_output_tokens));
         // A subscription's use is the plan's (PV4): its name where money would stand.
-        let spend = match (live.kept.cost, live.engine.plan) {
-            (Some(dollars), _) => Some(Spend::Cost(pill::cost(dollars))),
-            (None, Some(plan)) => Some(Spend::Plan(tr!(plan_footer, name = plan.name))),
-            (None, None) => None,
-        };
+        let plan = live.engine.plan;
+        let spend = Spend::of(
+            live.kept.cost,
+            plan.map(|plan| tr!(plan_footer, name = plan.name)),
+            live.limit_shown(),
+            matches!(live.kept.budget, Some(Budget::Usd(_))),
+        );
         let branch = self.branch.name(&live.folder).map(text::clean);
         Some(Pill {
             mode,
@@ -2261,6 +2292,7 @@ impl GlutWindow {
             self.subagents_over(live, cx)
                 .filter(|_| !(asks && self.low)),
             held,
+            self.stopped_over(live, cx),
             self.undo_over(live, cx).filter(|_| !(asks && self.low)),
             self.stood_over(live, cx),
             self.out_over(live, cx),
@@ -2329,6 +2361,10 @@ impl GlutWindow {
                 .map(|finding| finding.marked(&self.history.place)),
             left: self.left.as_ref(),
             chosen: self.chosen_block(),
+            named: match &self.stage {
+                Stage::Talking(live) => Some(&live.named),
+                _ => None,
+            },
             model: match &self.stage {
                 Stage::Talking(live) => live.talk.model.as_deref(),
                 _ => None,
@@ -2355,6 +2391,7 @@ impl GlutWindow {
             found: None,
             left: None,
             chosen: None,
+            named: Some(&live.named),
             model: live.talk.model.as_deref(),
             ..self.drawing(live.busy(), view, cx)
         }
@@ -2788,6 +2825,9 @@ impl GlutWindow {
             Spend::Plan(plan) => {
                 opens_usage(pill_part("pill-cost", None, texts.pill_plan), &p, cx).child(plan)
             }
+            Spend::Limit(limit) => {
+                opens_usage(pill_part("pill-cost", None, texts.pill_limit), &p, cx).child(limit)
+            }
         });
         let ink = p.ink;
         let behind = pill.behind.map(|rest| {
@@ -2875,6 +2915,7 @@ impl Render for GlutWindow {
         self.watch_behind(cx);
         self.watch_subagents(cx);
         self.tell_panel(cx);
+        self.stand_gallery(cx);
         self.stand_dialog(window, cx);
         self.supply_takes_keys(window, cx);
         self.rest_field(window, cx);
@@ -2886,6 +2927,7 @@ impl Render for GlutWindow {
         self.stand_find(cx);
         self.stand_aside();
         self.stand_reader(window);
+        self.know_names(cx);
         // Reads the branch, which a session that begins names in its middle too.
         let mut pill = self.pill(cx);
         let content = match self.page {
@@ -3108,7 +3150,7 @@ fn refused_folder(reason: &str) -> String {
 
 /// `folder`, which the owner named just now, where it really lies.
 fn where_it_lies(folder: PathBuf) -> PathBuf {
-    folder.canonicalize().unwrap_or(folder)
+    folder.opened().unwrap_or(folder)
 }
 
 /// A folder's name, as the title and the picker show it.
@@ -3233,6 +3275,7 @@ mod tests {
 /// The cards' guard in a real window of GPUI's: what is pressed and clicked there, and what it answers.
 #[cfg(test)]
 mod card_tests {
+    use glut::paths::Real as _;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3365,6 +3408,10 @@ mod card_tests {
         }
     }
 
+    /// How often a test looks, some 10 ms apart, for what is made beside the window before it gives up: git and a
+    /// helper of Glut's take their time on a machine busy with every other test.
+    pub(super) const LOOKS: usize = 6_000;
+
     pub(super) fn settle() {
         std::thread::sleep(SETTLE + std::time::Duration::from_millis(30));
     }
@@ -3375,9 +3422,10 @@ mod card_tests {
         let nth = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("glut-gui-card-{name}-{}-{nth}", std::process::id());
         let home = std::env::temp_dir().join(name);
+        glut::own::goes_with_the_test(&home);
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).expect("a scratch home");
-        home.canonicalize().expect("a real folder")
+        home.real().expect("a real folder")
     }
 
     #[gpui_kit::test]
@@ -3825,10 +3873,7 @@ mod card_tests {
         for project in [&one, &two] {
             std::fs::create_dir_all(project.join(".git")).expect("a repository");
         }
-        let (one, two) = (
-            one.canonicalize().expect("real"),
-            two.canonicalize().expect("real"),
-        );
+        let (one, two) = (one.real().expect("real"), two.real().expect("real"));
         let first = kept(&home, &one, "first");
         let mut opened = Opened::with(home.clone(), cx);
         let project = |opened: &mut Opened| {
@@ -3869,7 +3914,7 @@ mod card_tests {
         let home = scratch("delete-home");
         let project = home.join("project");
         std::fs::create_dir_all(project.join(".git")).expect("a repository");
-        let project = project.canonicalize().expect("real");
+        let project = project.real().expect("real");
         let free = kept(&home, &project, "free");
         let taken = kept(&home, &project, "taken");
         let _lock = Held::take(&home, &taken.id, By::Terminal).expect("free");

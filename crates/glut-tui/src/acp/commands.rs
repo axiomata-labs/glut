@@ -416,7 +416,7 @@ async fn export(live: &Live, rest: &str) -> Ran {
                 &crate::export::of_session(&session, asked.full, &parts.home),
                 crate::export::Format::Markdown,
             );
-            return match crate::select::pbcopy(&text) {
+            return match crate::select::to_system(&text) {
                 Ok(()) if masking => tr!(export_copied_masked).to_string(),
                 Ok(()) => tr!(export_copied).to_string(),
                 Err(reason) => format!("⚠ {reason}"),

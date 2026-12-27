@@ -205,6 +205,7 @@ glut::catalog! {
         pill_cache_cold: &'static str,
         pill_rate: &'static str,
         pill_plan: &'static str,
+        pill_limit: &'static str,
         pill_keychain: &'static str,
         /// The question card's keys: `{keys}` the digits of its scopes ("1" or "1–3").
         ask_keys_scopes: &'static str,
@@ -435,6 +436,11 @@ glut::catalog! {
         queue_held_short: &'static str,
         queue_held_pick: &'static str,
         queue_go: &'static str,
+        /// Over the field, where Glut ended a turn before the model was done; beside it stands `go_on`.
+        stopped_says: &'static str,
+        /// The same where the session's budget is spent, and the button that begins `/budget` in the field.
+        stopped_spent: &'static str,
+        stopped_raise: &'static str,
         /// More files than `@` finds: `{n}` how many it does.
         files_more: &'static str,
         /// The two cards of the typefaces: the interface, and what is read and written.
@@ -488,6 +494,8 @@ glut::catalog! {
         picture_remove: &'static str,
         /// In place of a picture whose file is gone: {n}.
         picture_gone: &'static str,
+        /// The key that opens a picture shown large in the system's own viewer.
+        picture_elsewhere: &'static str,
         /// How many pictures go with a waiting message: {n}.
         queue_pictures: &'static str,
         /// What a command the owner ran themselves is called among the steps.
@@ -625,6 +633,8 @@ glut::catalog! {
         usage_no_price: &'static str,
         usage_effort: &'static str,
         usage_budget: &'static str,
+        /// The session's own limit (`/budget`), as `usage_budget` is each turn's.
+        usage_limit: &'static str,
         /// What Glut spared the model by keeping command output short.
         usage_spared: &'static str,
         usage_spared_here: &'static str,
@@ -729,6 +739,20 @@ glut::catalog! {
         usage_tool_calls: &'static str,
         /// Over the overview, where it hides the conversation and the owner writes a to-do: a question waits behind it.
         overview_asked: &'static str,
+        /// A file beside the conversation: the key that shows it, the one that hands it on, the lines that are meant.
+        file_show: &'static str,
+        /// The search in the file.
+        file_find: &'static str,
+        file_in_editor: &'static str,
+        file_line: &'static str,
+        file_lines: &'static str,
+        file_empty: &'static str,
+        /// It went while it was open; and why one is not shown.
+        file_was: &'static str,
+        file_missing: &'static str,
+        file_outside: &'static str,
+        file_no_text: &'static str,
+        file_large: &'static str,
         /// Several sessions behind the window wait for the owner: `{n}` how many.
         behind_ask: &'static str,
         /// `/close` ended the session `{name}`.

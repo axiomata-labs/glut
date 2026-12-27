@@ -204,6 +204,10 @@ impl GlutWindow {
     pub(super) fn ask_came(&mut self, cx: &mut Context<Self>) {
         let letter = matches!(&self.stage, Stage::Talking(live)
             if live.asks.last().is_some_and(crate::asks::Open::waits));
+        if !letter {
+            // The turn stands still until it is answered.
+            self.close_gallery(cx);
+        }
         if letter && self.page != PageKind::Conversation {
             self.say_letter(cx);
         } else if self.page != PageKind::Conversation {
@@ -675,6 +679,7 @@ impl GlutWindow {
         } else if self.finds(window, cx) && !self.find_waits(cx)
             || self.panel.read(cx).takes_keys(window, cx)
             || self.writes_todo(window, cx)
+            || self.seeks(window, cx)
             || self.letter_stands() && !self.ask_focus.contains_focused(window, cx)
         {
             Covered::Keys

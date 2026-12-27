@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use crate::paths::Real as _;
+
 /// A build's folders by name, each with the files that make it one where they lie beside it: a project may call a
 /// folder of its own `build`. One without such files says it by its name alone.
 const BUILT: [(&str, &[&str]); 25] = [
@@ -45,10 +47,14 @@ const BUILT: [(&str, &[&str]); 25] = [
 /// Where the tools of a JavaScript project keep what they made, inside [`super::PACKAGES`].
 pub(super) const IN_PACKAGES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
 
+fn is_file(path: &Path) -> bool {
+    path.look().is_some_and(|meta| meta.is_file())
+}
+
 /// Whether the folder `name` in `dir` is one a build fills.
 pub(super) fn is_built(dir: &Path, name: &str) -> bool {
     BUILT.iter().any(|(built, beside)| {
-        *built == name && (beside.is_empty() || beside.iter().any(|file| dir.join(file).is_file()))
+        *built == name && (beside.is_empty() || beside.iter().any(|file| is_file(&dir.join(file))))
     })
 }
 
@@ -69,7 +75,7 @@ pub fn make_ready(top: &Path) {
     let make = |folder: &Path| {
         let _ = std::fs::create_dir(folder);
     };
-    if top.join("Cargo.toml").is_file() {
+    if is_file(&top.join("Cargo.toml")) {
         make(&top.join("target"));
     }
     let packages = top.join(super::PACKAGES);

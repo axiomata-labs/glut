@@ -303,6 +303,8 @@ html:not(.js) button.copy { display: none; }
 .facts dt small { font-size: 0.45em; margin-left: 0.15em; color: var(--ember); letter-spacing: 0.08em; }
 .facts dd { margin: 0.5em 0 0; font: 0.72rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); }
 .facts-note { margin: 1em 0 0; max-width: 44em; font-size: 0.78rem; color: var(--dim); opacity: 0.75; }
+/* A command stays on one line where it fits on one. */
+.facts-note code { display: inline-block; }
 @media (max-width: 40em) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Numbered cards. */

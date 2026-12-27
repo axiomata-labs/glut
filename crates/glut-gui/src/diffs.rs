@@ -14,9 +14,9 @@ use crate::texts::{fill, t};
 
 /// The most cells of a line in one row: a longer one goes on in rows of its own without a number. The view breaks a row
 /// to its room, but lays out all of it at once.
-const MOST_CELLS: usize = 2_000;
+pub const MOST_CELLS: usize = 2_000;
 /// A tab in a diff: marked where the line changed, for a tab turned into blanks is a change too.
-const TAB: &str = "    ";
+pub const TAB: &str = "    ";
 const TAB_CHANGED: &str = "→   ";
 /// How a `\r` before a line's break reads behind it.
 const RETURN_SIGN: &str = " ␍";

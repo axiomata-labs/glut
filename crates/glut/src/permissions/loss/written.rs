@@ -6,11 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use super::super::command::base;
+use super::super::powershell::is_the_shell;
 use super::super::seen::{self, Word, texts};
 use super::{
-    Fed, Found, Looking, MOST_LOOKED_AT, TRUNCATE_VALUED, Tracked, UNCLEAR, Way, Weight, matching,
-    merged, positional, synced, weigh,
+    FAR, Fed, Found, Looking, MOST_LOOKED_AT, TRUNCATE_VALUED, Tracked, UNCLEAR, Way, Weight,
+    matching, merged, positional, synced, weigh,
 };
+use crate::paths::{Real as _, leads_elsewhere};
 
 /// Programs that write a file anew which their words name, each in its own way ([`named`]).
 pub(super) const WRITERS: [&str; 31] = [
@@ -42,7 +44,7 @@ pub(super) fn writes_each(program: &str, given: &[Word]) -> Option<bool> {
         let mut words = vec![Word::plain(program)];
         words.extend_from_slice(given);
         let script = seen::given_with_c(&words)?;
-        let script = seen::read(&script.text);
+        let script = seen::read_posix(&script.text);
         let over = script.over.iter().any(|over| over.file.text != "/dev/null");
         let loses =
             |words: &Vec<Word>| matches!(weigh(words), Some(Weight::Takes(_) | Weight::Loses(_)));
@@ -181,8 +183,24 @@ fn behind_script(args: &[Word]) -> Vec<Word> {
         .collect()
 }
 
+/// Whether what is written to the file `word` names is thrown away.
+fn is_thrown_away(word: &Word) -> bool {
+    // Windows' own, whatever shell writes there.
+    let nul = || (cfg!(windows) || is_the_shell()) && word.text.eq_ignore_ascii_case("nul");
+    word.is_literal() && (word.text == "/dev/null" || nul())
+}
+
 /// What `name`, one of the [`WRITERS`] that is no copy, writes over by its words.
 fn named(name: &str, args: &[Word]) -> Vec<Over> {
+    let mut out = all_named(name, args);
+    out.retain(
+        |over| !matches!(over, Over::File(word) | Over::Added(word) if is_thrown_away(word)),
+    );
+    out
+}
+
+/// The same with what is thrown away.
+fn all_named(name: &str, args: &[Word]) -> Vec<Over> {
     let files = |words: Vec<Word>| words.into_iter().map(Over::File).collect();
     let below = |words: Vec<Word>| words.into_iter().map(Over::Below).collect();
     match name {
@@ -304,11 +322,7 @@ pub(super) fn shown(word: &Word) -> Option<(&str, &str)> {
     if fixed.is_empty() || !told {
         return None;
     }
-    let (dir, begins) = match fixed.rsplit_once('/') {
-        Some(("", begins)) => ("/", begins),
-        Some((dir, begins)) => (dir, begins),
-        None => (".", fixed),
-    };
+    let (dir, begins) = crate::paths::split_name(fixed);
     let only_dots = |name: &str| name.chars().all(|c| c == '.');
     let told = if begins.is_empty() {
         // `./$x` and `../$x` name nothing.
@@ -320,23 +334,26 @@ pub(super) fn shown(word: &Word) -> Option<(&str, &str)> {
 }
 
 /// Everything a word can name of which only the start shows ([`shown`]): what lies there and begins so.
-pub(super) fn at_most(folder: &Path, word: &Word) -> Option<Vec<PathBuf>> {
-    let (dir, begins) = shown(word)?;
+pub(super) fn at_most(folder: &Path, word: &Word) -> Result<Vec<PathBuf>, &'static str> {
+    let (dir, begins) = shown(word).ok_or(UNCLEAR)?;
     let dir = folder.join(dir);
     if begins.is_empty() {
-        return Some(vec![dir]);
+        return Ok(vec![dir]);
     }
     let begins = crate::sandbox::folded(begins);
+    if leads_elsewhere(&dir) {
+        return Err(FAR);
+    }
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(err) if super::is_nowhere(&err) => return Some(Vec::new()),
-        Err(_) => return None,
+        Err(err) if super::is_nowhere(&err) => return Ok(Vec::new()),
+        Err(_) => return Err(UNCLEAR),
     };
     let fits = |entry: &std::fs::DirEntry| {
         crate::sandbox::folded(&entry.file_name().to_string_lossy()).starts_with(&begins)
     };
     let found = entries.flatten().filter(fits);
-    Some(found.map(|entry| entry.path()).collect())
+    Ok(found.map(|entry| entry.path()).collect())
 }
 
 /// The options of the copying programs that take the next word.
@@ -453,7 +470,7 @@ impl Looking<'_> {
     /// Any file at or below `paths` may be written over; without one, any in the folder at hand.
     fn below_named(&self, paths: &[Word], folder: &Path) {
         // The value of an option it does not know (`rg -g '*.rs'`) is none.
-        let named = |path: &Word| !path.is_literal() || folder.join(&path.text).exists();
+        let named = |path: &Word| !path.is_literal() || folder.join(&path.text).look().is_some();
         if !paths.iter().any(named) {
             self.may_write_at(folder);
         }
@@ -466,21 +483,38 @@ impl Looking<'_> {
         }
     }
 
+    /// What was `found`, where it was; what lies on another machine is asked about.
+    fn told<T>(&self, found: Result<T, impl AsRef<str>>) -> Option<T> {
+        if found.as_ref().is_err_and(|why| why.as_ref() == FAR) {
+            let mut taken = self.taken.borrow_mut();
+            taken.gone.get_or_insert_with(|| FAR.to_owned());
+        }
+        found.ok()
+    }
+
+    /// Whether a file lies at `there` that is written over.
+    fn is_over(&self, there: &Path) -> bool {
+        if leads_elsewhere(there) {
+            return self.told(Err::<bool, _>(FAR)).is_some();
+        }
+        std::fs::metadata(there).is_ok_and(|meta| meta.is_file())
+    }
+
     /// Takes in what `file` holds now, about to be written over; `way`: a link there itself or what it leads to. What
     /// lies in no recorded folder is let go: nothing could hold it.
     pub(super) fn written_over(&self, file: &Word, folder: &Path, way: Way) {
-        let is_file = |there: &Path| std::fs::metadata(there).is_ok_and(|meta| meta.is_file());
         if file.is_literal() {
             let there = folder.join(&file.text);
-            if is_file(&there) {
+            if self.is_over(&there) {
                 let _ = self.path(&there, &file.text, way);
                 self.named_alone(&there, way);
             }
             return;
         }
-        match matching(folder, &file.text).filter(|_| !file.expands) {
+        let hits = (!file.expands).then(|| matching(folder, &file.text));
+        match hits.and_then(|hits| self.told(hits)) {
             Some(hits) => {
-                for hit in hits.iter().filter(|hit| is_file(hit)) {
+                for hit in hits.iter().filter(|hit| self.is_over(hit)) {
                     let _ = self.path(hit, &hit.to_string_lossy(), way);
                 }
             }
@@ -492,7 +526,7 @@ impl Looking<'_> {
     pub(super) fn added_to(&self, file: &Word, folder: &Path) {
         if file.is_literal() {
             let there = folder.join(&file.text);
-            if std::fs::metadata(&there).is_ok_and(|meta| meta.is_file())
+            if self.is_over(&there)
                 && let Ok(going) = self.going(&there, &file.text, Way::Through)
             {
                 self.taken.borrow_mut().perhaps.extend(going);
@@ -508,7 +542,7 @@ impl Looking<'_> {
         if word.text == HANDED {
             return;
         }
-        match at_most(folder, word) {
+        match self.told(at_most(folder, word)) {
             Some(all) => all.iter().for_each(|there| self.may_write_at(there)),
             None => self.anything(),
         }
@@ -530,7 +564,7 @@ impl Looking<'_> {
 
     /// Any file git knows may be written over: the snapshot holds them, but for those too large for it.
     fn known_to_git(&self, folder: &Path) {
-        let Ok(folder) = folder.canonicalize() else {
+        let Ok(folder) = folder.real() else {
             return;
         };
         let store = self.ground.cover.store_for(&folder);
@@ -547,13 +581,16 @@ impl Looking<'_> {
     pub(super) fn may_write_at(&self, there: &Path) {
         match self.going(there, "", Way::Through) {
             Ok(going) => self.taken.borrow_mut().likely.extend(going),
+            Err(why) if why == FAR || leads_elsewhere(there) => {
+                self.told(Err::<(), _>(FAR));
+            }
             // A recorded folder whole: what git keeps for itself is no file among others.
             Err(_) => {
                 let holds_one = |real: PathBuf| {
                     let mut stores = self.ground.cover.stores().iter();
                     stores.any(|store| store.work_tree().starts_with(&real))
                 };
-                if there.canonicalize().is_ok_and(holds_one) {
+                if there.real().is_ok_and(holds_one) {
                     self.anything();
                 }
             }
@@ -574,9 +611,12 @@ impl Looking<'_> {
                 continue;
             };
             for there in there {
-                let going = self.going(&there, "", Way::Whole).unwrap_or_default();
+                let going = self.told(self.going(&there, "", Way::Whole));
+                let going = going.unwrap_or_default();
                 // A repository moves with its history, and the files alone would be half of it.
-                let whole = going.into_iter().filter(|path| !path.join(".git").exists());
+                let whole = going
+                    .into_iter()
+                    .filter(|path| path.join(".git").look().is_none());
                 self.taken.borrow_mut().likely.extend(whole);
             }
         }
@@ -585,9 +625,9 @@ impl Looking<'_> {
     /// Everything a word may name; `None` where that does not show.
     pub(super) fn there(&self, word: &Word, folder: &Path) -> Option<Vec<PathBuf>> {
         if word.expands {
-            at_most(folder, word)
+            self.told(at_most(folder, word))
         } else if word.glob {
-            matching(folder, &word.text)
+            self.told(matching(folder, &word.text))
         } else {
             Some(vec![folder.join(&word.text)])
         }
@@ -612,7 +652,7 @@ impl Looking<'_> {
             }
         };
         let there = folder.join(&to.text);
-        if !to.is_literal() || !there.is_dir() {
+        if !to.is_literal() || !super::is_dir(&there) {
             return self.written_over(to, folder, way);
         }
         let mut looked = MOST_LOOKED_AT;
@@ -622,7 +662,7 @@ impl Looking<'_> {
                 continue;
             }
             let sources = if from.glob {
-                matching(folder, &from.text).unwrap_or_default()
+                self.told(matching(folder, &from.text)).unwrap_or_default()
             } else {
                 vec![folder.join(&from.text)]
             };

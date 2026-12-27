@@ -183,18 +183,13 @@ fn number_of(path: &Path) -> Option<usize> {
 /// Writes text `number` into `dir`, readable by the owner alone: the texts are tool output — files, commands' output.
 fn write_text(dir: &Path, number: usize, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let mut folder = std::fs::DirBuilder::new();
-    folder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-    folder.create(dir)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(text_path(dir, number))?
-        .write_all(text.as_bytes())
+    crate::own::make_dir_all(dir)?;
+    let mut options = crate::own::options();
+    crate::own::open(
+        &text_path(dir, number),
+        options.write(true).create_new(true),
+    )?
+    .write_all(text.as_bytes())
 }
 
 /// Keeps a store's folder under [`MAX_STORED_BYTES`]: the oldest texts go first.
@@ -294,6 +289,7 @@ mod tests {
     #[test]
     fn an_export_reads_a_bounded_results_whole_text_from_its_own_store_only() {
         let dir = std::env::temp_dir().join(format!("glut-whole-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let store = ResultStore::persistent(StoreSpec {
             dir: dir.clone(),
@@ -386,6 +382,7 @@ mod store_tests {
     #[test]
     fn a_persistent_store_answers_a_later_turn_and_numbers_on() {
         let dir = std::env::temp_dir().join(format!("glut-results-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let spec = StoreSpec {
             dir: dir.clone(),

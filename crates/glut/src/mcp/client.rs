@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio as Piped;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,6 +25,7 @@ use super::elicit;
 use super::keys::{Keys, Signed};
 use crate::config::API_KEY_ENV;
 use crate::error::HarnessError;
+use crate::group::{self, Group, Guard};
 use crate::permissions::Gate;
 
 /// The protocol version the client proposes: the first with a page among the questions a server may ask (T67). The
@@ -270,7 +270,10 @@ pub(super) const NO_PROGRAM: &str = "no such program is installed";
 /// a server that writes over the run's own diagnostics makes both unreadable.
 pub struct Stdio {
     server: String,
-    child: Child,
+    /// Before the child: dropped first, it takes down what the server started; `kill_on_drop` reaches only the child
+    /// (M4).
+    _group: Guard,
+    _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     owed: Owed,
@@ -288,10 +291,11 @@ impl Stdio {
             return Err(mcp_err(server, "not a stdio server"));
         };
         let vars = server_env(env);
-        let path = vars.iter().rev().find(|(key, _)| key == "PATH");
+        let is_path = |key: &std::ffi::OsStr| crate::ambient::is(key, "PATH");
+        let path = vars.iter().rfind(|(key, _)| is_path(key));
         let path = path.map(|(_, path)| path.clone()).unwrap_or_default();
         // A `PATH` of its own in its entry is the owner's word on where its programs lie.
-        let found = if env.contains_key("PATH") {
+        let found = if env.keys().any(|key| is_path(key.as_ref())) {
             None
         } else {
             crate::programs::server(command, &path, &crate::programs::here())
@@ -299,7 +303,7 @@ impl Stdio {
         };
         let mut program = match &found {
             Some(found) => Command::new(&found.program),
-            None => Command::new(command),
+            None => Command::new(crate::ambient::program_on(command, Some(&path))),
         };
         program
             .args(args)
@@ -309,9 +313,9 @@ impl Stdio {
             .stdin(Piped::piped())
             .stdout(Piped::piped())
             .stderr(Piped::null())
-            // A process group of its own: what the server starts goes down with it (M4).
-            .process_group(0)
             .kill_on_drop(true);
+        // A group of its own: what the server starts goes down with it (M4).
+        group::lead(program.as_std_mut());
         let mut child = program.spawn().map_err(|err| {
             let why = match err.kind() {
                 std::io::ErrorKind::NotFound => NO_PROGRAM.to_owned(),
@@ -319,6 +323,7 @@ impl Stdio {
             };
             mcp_err(server, format!("cannot start {command:?}: {why}"))
         })?;
+        let group = Guard(Group::of(child.id()));
         let stdin = child
             .stdin
             .take()
@@ -329,7 +334,8 @@ impl Stdio {
             .ok_or_else(|| mcp_err(server, "its stdout is not piped"))?;
         Ok(Stdio {
             server: server.to_owned(),
-            child,
+            _group: group,
+            _child: child,
             stdin,
             stdout: BufReader::new(stdout),
             owed: Owed::default(),
@@ -407,17 +413,6 @@ impl Stdio {
     }
 }
 
-impl Drop for Stdio {
-    fn drop(&mut self) {
-        // `kill_on_drop` reaches only the child; the group is what takes a server it started down with it (M4).
-        if let Some(pid) = self.child.id()
-            && let Some(pid) = rustix::process::Pid::from_raw(pid as i32)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-    }
-}
-
 impl Transport for Stdio {
     fn send<'a>(&'a mut self, request: Request, asks: &'a Asks) -> TransportFuture<'a, Value> {
         Box::pin(async move {
@@ -480,13 +475,7 @@ impl Stdio {
 /// (`axiomata_files::toolenv`, so not the harness's keys), then the server's own `env` on top — that is what it
 /// is there for.
 fn server_env(extra: &BTreeMap<String, String>) -> Vec<(OsString, OsString)> {
-    let ambient: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let search: Vec<PathBuf> = ambient
-        .iter()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| std::env::split_paths(value).collect())
-        .unwrap_or_default();
-    let mut env = axiomata_files::toolenv::tool_env_from(ambient, &search);
+    let mut env = crate::ambient::for_tools(std::env::vars_os().collect());
     env.extend(
         extra
             .iter()
@@ -1250,7 +1239,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex as StdMutex;
 
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::tools::shell::testing::{either, own_shell};
 
     /// The environment the mock server reads its mode from, and the file it writes its own process id to.
     const MOCK_MODE: &str = "AXH_MCP_MOCK";
@@ -1264,6 +1256,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1318,13 +1311,17 @@ mod tests {
     #[tokio::test]
     async fn a_line_over_the_limit_is_an_error_and_the_next_one_is_read_whole() {
         // A line of exactly the limit, one a byte over it, then an ordinary one.
-        let script = format!(
-            "head -c {max} /dev/zero | tr '\\0' x; echo; head -c {over} /dev/zero | tr '\\0' y; echo; echo ok",
-            max = MAX_ANSWER_BYTES,
-            over = MAX_ANSWER_BYTES + 1,
+        let (max, over) = (MAX_ANSWER_BYTES, MAX_ANSWER_BYTES + 1);
+        let script = either(
+            &format!(
+                "head -c {max} /dev/zero | tr '\\0' x; echo; head -c {over} /dev/zero | tr '\\0' y; echo; echo ok"
+            ),
+            &format!(
+                "[Console]::Write('x' * {max} + \"`n\" + 'y' * {over} + \"`n\" + 'ok' + \"`n\")"
+            ),
         );
         let config = ServerConfig::Stdio {
-            command: "/bin/sh".into(),
+            command: own_shell().into(),
             args: vec!["-c".into(), script],
             env: BTreeMap::new(),
         };
@@ -1733,22 +1730,19 @@ mod tests {
         )
         .await
         .unwrap();
-        let pid: i32 = std::fs::read_to_string(&pid_file)
+        let pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         assert!(
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_ok(),
+            crate::processes::is_ours(pid),
             "the server is running while its client holds it"
         );
         drop(client);
         // Dropping the transport kills its process group (M4); give the reaper a moment to catch up.
         for _ in 0..200 {
-            if rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_err()
-            {
+            if crate::processes::has_ended(pid) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;

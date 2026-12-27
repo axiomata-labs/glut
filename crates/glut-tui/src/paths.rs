@@ -3,6 +3,7 @@
 //! `@`'s. The folder typed in is read while typing, its names only: no file is opened, nothing is kept beyond the list
 //! on the screen, and Glut's `credentials.json` is never offered. The model sees none of it.
 
+use glut::paths::Real as _;
 use std::path::{Path, PathBuf};
 
 /// The most names a list shows; past it the list counts the rest.
@@ -81,7 +82,7 @@ pub fn typed(
             path = after.trim_start();
         }
         let is_fixed =
-            !path.contains(['/', ' ']) && fixed.iter().any(|fixed| fixed.starts_with(path));
+            !path.contains([' ', '/', '\\']) && fixed.iter().any(|fixed| fixed.starts_with(path));
         return (!path.is_empty() && !is_fixed).then_some(Typed {
             word: path,
             wants,
@@ -90,9 +91,10 @@ pub fn typed(
     }
     let word = text.split_whitespace().last()?;
     // A message (or a first word with a slash in it, which is one): only what starts like a path.
-    let pathlike = ["~/", "/", "./", "../"]
+    let pathlike = ["~/", "./", "../"]
         .iter()
-        .any(|start| word.starts_with(start));
+        .any(|start| glut::paths::slashed(word).starts_with(start))
+        || glut::paths::is_full(word);
     // A lone command being typed (`/mod`) is the command list's.
     let command_typed =
         text.starts_with('/') && !text.contains(char::is_whitespace) && !text[1..].contains('/');
@@ -120,17 +122,21 @@ pub fn list(typed: Typed, home: &Path, cwd: &Path) -> Option<Listing> {
         wants,
         spaces,
     } = typed;
+    let word = glut::paths::slashed(word);
     let (parent, start) = match word.rfind('/') {
         Some(at) => (&word[..=at], &word[at + 1..]),
-        None => ("", word),
+        None => ("", &*word),
     };
     let folder = match parent.strip_prefix("~/") {
         Some(rest) => home.join(rest),
-        None if parent.starts_with('/') => PathBuf::from(parent),
         None => cwd.join(parent),
     };
+    // Typing alone signs nobody in at another machine: neither a path to one nor a link there is looked at.
+    if glut::paths::is_elsewhere(&word, cwd) || glut::paths::leads_elsewhere(&folder) {
+        return None;
+    }
     let secret = home.join(glut::providers::DIR).join(SECRET);
-    let secret = secret.canonicalize().unwrap_or(secret);
+    let secret = secret.real().unwrap_or(secret);
     let lower = start.to_lowercase();
     let mut entries: Vec<Entry> = std::fs::read_dir(&folder)
         .ok()?
@@ -157,13 +163,13 @@ pub fn list(typed: Typed, home: &Path, cwd: &Path) -> Option<Listing> {
             // closer.
             let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
             if (link || name.eq_ignore_ascii_case(SECRET))
-                && path.canonicalize().is_ok_and(|real| real == secret)
+                && path.real().is_ok_and(|real| real == secret)
             {
                 return None;
             }
             // The entry's own type costs nothing; only a link is followed to see what it is.
             let dir = match entry.file_type() {
-                Ok(kind) if kind.is_symlink() => path.is_dir(),
+                Ok(kind) if kind.is_symlink() => path.look().is_some_and(|meta| meta.is_dir()),
                 Ok(kind) => kind.is_dir(),
                 Err(_) => false,
             };
@@ -202,6 +208,7 @@ mod tests {
 
     fn tree(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("glut-paths-{tag}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&root);
         let _ = std::fs::remove_dir_all(&root);
         for dir in ["src", "Scripts", ".git", "docs", ".glut"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
@@ -224,6 +231,20 @@ mod tests {
             wants,
             spaces: false,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn typing_a_path_looks_at_no_other_machine() {
+        let root = tree("far");
+        let far = std::path::Path::new(r"\\server.invalid\share");
+        std::os::windows::fs::symlink_dir(far, root.join("sfar")).unwrap();
+        for word in ["sfar/", "sfar/a", "//server.invalid/share/", "src/../sfar/"] {
+            assert!(list(t(word, Wants::Any), &root, &root).is_none(), "{word}");
+        }
+        // The link itself stands there as a name, nobody says of what.
+        let listing = list(t("s", Wants::Any), &root, &root).unwrap();
+        assert_eq!(names(&listing), ["Scripts", "src", "sfar"]);
     }
 
     fn names(listing: &Listing) -> Vec<&str> {
@@ -328,8 +349,7 @@ mod tests {
             ["settings.json"],
             "Glut's keys are never offered"
         );
-        std::os::unix::fs::symlink(root.join(".glut/credentials.json"), root.join("docs/keys"))
-            .unwrap();
+        glut::own::link(root.join(".glut/credentials.json"), root.join("docs/keys")).unwrap();
         std::fs::write(root.join("docs/notes\u{202e}txt.sh"), "").unwrap();
         std::fs::write(root.join("docs/plan.md"), "").unwrap();
         assert_eq!(

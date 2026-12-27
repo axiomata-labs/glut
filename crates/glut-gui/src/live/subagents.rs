@@ -107,12 +107,16 @@ impl Live {
                 self.talk.runs_beside(&worker.task, worker.number);
                 After::Nothing
             }
-            Step::Did { number, event, .. } => {
+            Step::Did {
+                number,
+                in_copy,
+                event,
+            } => {
                 self.count(&event);
                 self.meter.take(&event, self.engine.prices);
                 self.watch.take(&event);
                 if let Event::Sub { event, .. } = &event {
-                    self.talk.beside_did(number, event);
+                    self.talk.beside_did(number, in_copy, event);
                 }
                 After::Nothing
             }

@@ -44,10 +44,8 @@ pub fn too_large(paths: &[PathBuf], warn: u64, checked: &BTreeMap<String, u64>) 
 /// guide (`nearest`): a farther one is shortened by an `/init` in its own folder.
 pub fn note(large: &Large, cwd: &Path, nearest: Option<&Path>) -> String {
     let shown_path = |path: &Path| {
-        path.strip_prefix(cwd).map_or_else(
-            |_| path.display().to_string(),
-            |rel| rel.display().to_string(),
-        )
+        path.strip_prefix(cwd)
+            .map_or_else(|_| glut::paths::text(path), glut::paths::text)
     };
     let shown = shown_path(&large.path);
     let how = if nearest == Some(large.path.as_path()) {
@@ -100,6 +98,7 @@ mod tests {
     #[test]
     fn a_large_guide_is_pointed_out_until_init_checked_it_and_again_once_it_grew() {
         let dir = std::env::temp_dir().join(format!("glut-app-guides-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let guide = dir.join("AGENTS.md");
         std::fs::write(&guide, "x".repeat(9 * 1024)).unwrap();
@@ -126,8 +125,8 @@ mod tests {
             note(&found[0], &deeper, Some(&deeper.join("AGENTS.md"))),
             format!(
                 "{} has 9 KB, about 2304 tokens on every turn — /init in {} shortens it",
-                guide.display(),
-                dir.display()
+                glut::paths::text(&guide),
+                glut::paths::text(&dir)
             )
         );
         checked.insert(guide.display().to_string(), 9 * 1024);

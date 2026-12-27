@@ -18,6 +18,7 @@ use crate::event::{EVENT_RESULT_CHARS, Event, EventSink, FinishReason, NudgeKind
 use crate::hooks::{self, HookEvent, HookOutcome};
 use crate::journal::{self, Journal, Line, Recorded};
 use crate::model::{ChatModel, Message, Role, ToolCall, ToolSpec, Usage};
+use crate::paths::Real as _;
 use crate::permissions::{Access, Answer, Gate, Mode};
 use crate::planning;
 use crate::prompt::{BESIDE, Offered, in_copy, subagent_prompt, system_prompt_for};
@@ -234,13 +235,21 @@ impl Cancel {
 /// run still ends with its last event and its toolbox is dropped — which ends every background job of the shell.
 /// For a program that runs the harness as its main work (`glut`, the CLI); call it from inside the tokio runtime.
 pub fn cancel_on_signals(cancel: &Cancel) {
+    #[cfg(unix)]
     use tokio::signal::unix::{SignalKind, signal};
+    #[cfg(windows)]
+    use tokio::signal::windows::{ctrl_close, ctrl_shutdown};
     let cancel = cancel.clone();
     tokio::spawn(async move {
-        let (Ok(mut term), Ok(mut hup)) = (
+        #[cfg(unix)]
+        let others = (
             signal(SignalKind::terminate()),
             signal(SignalKind::hangup()),
-        ) else {
+        );
+        // The console window closed, and the machine shut down.
+        #[cfg(windows)]
+        let others = (ctrl_close(), ctrl_shutdown());
+        let (Ok(mut end), Ok(mut gone)) = others else {
             // Without the handlers the process ends the default way; Ctrl-C alone is still watched.
             if tokio::signal::ctrl_c().await.is_ok() {
                 cancel.cancel();
@@ -249,8 +258,8 @@ pub fn cancel_on_signals(cancel: &Cancel) {
         };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-            _ = hup.recv() => {}
+            _ = end.recv() => {}
+            _ = gone.recv() => {}
         }
         cancel.cancel();
     });
@@ -755,9 +764,10 @@ fn held_text(cwd: &Path, beside: &crate::folders::Folders, path: &str) -> String
     // T60c: a file in a folder beside the working one holds what it holds there, and only there.
     let (root, full) = match beside.place(path) {
         Some((folder, _)) => (folder.real, beside.full_path(path).unwrap_or_default()),
+        None if crate::paths::is_elsewhere(path, cwd) => return String::new(),
         None => (cwd.to_path_buf(), lexical(cwd, path)),
     };
-    let (Ok(root), Ok(real)) = (root.canonicalize(), full.canonicalize()) else {
+    let (Ok(root), Ok(real)) = (root.real(), full.real()) else {
         return String::new();
     };
     let plain =
@@ -1443,9 +1453,9 @@ fn reads_only(command: &str) -> bool {
         && analysis
             .parts
             .iter()
-            .all(|part| match part.words.first().map(String::as_str) {
+            .all(|part| match part.means().first().map(String::as_str) {
                 Some("git") => part
-                    .words
+                    .means()
                     .get(1)
                     .is_some_and(|sub| READ_ONLY_GIT.contains(&sub.as_str())),
                 Some(word) => READ_ONLY_COMMANDS.contains(&word),
@@ -3685,7 +3695,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             return None;
         };
         // The language servers know the working folder's project only; a folder beside it (T60c) is no part of it.
-        if path.starts_with(['~', '/']) {
+        if crate::paths::leads_away(&path) {
             return None;
         }
         if self.servers_allowed(&path, &call.id, sink).await.is_err() {
@@ -3706,7 +3716,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         };
         let named = args.path.trim_start_matches("./");
         // The servers know the working folder's project only; a folder beside it (T60c) is no part of it.
-        if named.starts_with(['~', '/']) {
+        if crate::paths::leads_away(named) {
             return (
                 false,
                 "error: lsp knows the working folder's project only: give a path relative to it"
@@ -3903,12 +3913,13 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         let mut files = Vec::new();
         for (path, changes) in edits {
             // A link is no way into a file the rules or the owner's look never saw: only a file where it really is.
-            let real = path.canonicalize().ok();
+            let near = crate::paths::named_in(root, &path.to_string_lossy());
+            let real = near.and_then(|path| path.real().ok());
             let rel = real
                 .as_ref()
                 .filter(|real| **real == path)
                 .and_then(|real| real.strip_prefix(root).ok())
-                .map(|rel| rel.to_string_lossy().into_owned());
+                .map(crate::paths::text);
             let Some(rel) = rel else {
                 return (
                     false,
@@ -4108,10 +4119,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         if !crate::sandbox::available() {
             return None;
         }
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|home| home.is_absolute())?;
-        let root = self.config.cwd.canonicalize().ok()?;
+        let home = crate::ambient::home().filter(|home| home.is_absolute())?;
+        let root = self.config.cwd.real().ok()?;
         let mut policy =
             crate::sandbox::Policy::new(&root, &home, &settings.allow_write, &settings.deny_read);
         // What a copy's commands may not touch, its language servers do not either.
@@ -5562,6 +5571,9 @@ mod tests {
 
     use super::*;
     use crate::model::{FunctionCall, Reply, Role, ToolCall, ToolSpec};
+    use crate::tools::shell::testing::{
+        ambient, either, hook_blocks, hook_says, hook_waits, own_shell,
+    };
     use crate::tools::{Tool, ToolFuture};
 
     /// E4: a turn that goes on from earlier ones starts without their reasoning — it is never sent again, so it is
@@ -6188,6 +6200,7 @@ mod tests {
         let args = json!({ "text": long }).to_string();
         // A store with a known tag, so the script can name the id the note will name.
         let dir = std::env::temp_dir().join(format!("glut-readback-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let config = RunConfig {
             results: Some(results::StoreSpec {
@@ -6528,6 +6541,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -6549,23 +6563,19 @@ mod tests {
         let dir = journal_dir("lost");
         let config = journaled(&dir, "run-lost");
         let mut slow = Script::new(vec![Ok(calls(&[("c1", "echo", r#"{"text":"one"}"#)]))]);
-        // Each model call takes 400 ms: the first step (and its tool) is done by 600 ms with room to spare under a
-        // loaded machine, the second call still under way then.
+        // Long enough for the watch below to find the second call under way.
         slow.delay = Duration::from_millis(400);
+        let second_call = async {
+            while slow.seen.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (tools, cancel, mut events) = (toolbox(), Cancel::new(), Vec::new());
         // The process "dies" during the second model call: the future is dropped, nothing ends the run.
-        let lost = tokio::time::timeout(
-            Duration::from_millis(600),
-            run(
-                &config,
-                &slow,
-                &toolbox(),
-                "go",
-                &mut Vec::new(),
-                &Cancel::new(),
-            ),
-        )
-        .await;
-        assert!(lost.is_err());
+        tokio::select! {
+            _ = run(&config, &slow, &tools, "go", &mut events, &cancel) => panic!("it was not lost"),
+            () = second_call => {}
+        }
         assert_eq!(crate::journal::list(&dir).len(), 1);
 
         let model = Script::new(vec![Ok(text("Done."))]);
@@ -9086,6 +9096,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&cwd);
         std::fs::create_dir_all(&cwd).unwrap();
         let section: crate::hooks::HooksSection = serde_json::from_value(events).unwrap();
         let mut config = RunConfig::new(cwd);
@@ -9100,7 +9111,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_start_hook_becomes_context_right_behind_the_harnesss_own() {
         let model = Script::new(vec![Ok(text("done"))]);
-        let config = hooks_config("start", one("SessionStart", r#"echo "house rules""#));
+        let config = hooks_config("start", one("SessionStart", &hook_says("house rules")));
         let mut events = Vec::new();
         let outcome = run(
             &config,
@@ -9139,7 +9150,9 @@ mod tests {
             "deny",
             one(
                 "PreToolUse",
-                r#"echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not today"}}'"#,
+                &hook_says(
+                    r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not today"}}"#,
+                ),
             ),
         );
         let mut events = Vec::new();
@@ -9166,7 +9179,7 @@ mod tests {
             "allow",
             one(
                 "PreToolUse",
-                r#"echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#,
+                &hook_says(r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#),
             ),
         );
         let mut tools = toolbox();
@@ -9202,7 +9215,7 @@ mod tests {
         ]);
         let config = hooks_config(
             "post",
-            one("PostToolUse", r#"echo "the result is wrong" >&2; exit 2"#),
+            one("PostToolUse", &hook_blocks("the result is wrong")),
         );
         let mut events = Vec::new();
         run(
@@ -9234,27 +9247,37 @@ mod tests {
             return;
         }
         let repo = std::env::temp_dir().join(format!("glut-run-hook-repo-{}", std::process::id()));
+        crate::own::goes_with_the_test(&repo);
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
-        let repo = repo.canonicalize().unwrap();
+        let repo = repo.real().unwrap();
         std::fs::write(repo.join("guard.txt"), "the owner's").unwrap();
         std::fs::create_dir_all(repo.join("deep")).unwrap();
         for file in ["deep/.env", "keys.txt"] {
             std::fs::write(repo.join(file), "SECRET").unwrap();
         }
-        std::os::unix::fs::symlink("keys.txt", repo.join(".env.live")).unwrap();
+        crate::own::link("keys.txt", repo.join(".env.live")).unwrap();
         // One that leads out of it, and what git keeps of a file taken back.
         let outside = repo.with_extension("beside");
         for dir in [&outside, &repo.join(".git/objects")] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join(".env"), "SECRET").unwrap();
         }
-        std::os::unix::fs::symlink(outside.join(".env"), repo.join("deep/.env.outside")).unwrap();
-        let told = format!(
-            "cat {repo}/guard.txt {repo}/deep/.env {repo}/keys.txt {repo}/deep/.env.outside \
-             {repo}/.git/objects/.env >&2; echo x > {repo}/planted && echo WROTE >&2; \
-             echo x > own.txt && echo OWN >&2; exit 2",
-            repo = repo.display()
+        crate::own::link(outside.join(".env"), repo.join("deep/.env.outside")).unwrap();
+        let repo_named = repo.display();
+        let told = either(
+            &format!(
+                "cat {repo_named}/guard.txt {repo_named}/deep/.env {repo_named}/keys.txt \
+                 {repo_named}/deep/.env.outside {repo_named}/.git/objects/.env >&2; \
+                 echo x > {repo_named}/planted && echo WROTE >&2; \
+                 echo x > own.txt && echo OWN >&2; exit 2"
+            ),
+            &format!(
+                ">&2 type {repo_named}\\guard.txt {repo_named}\\deep\\.env {repo_named}\\keys.txt \
+                 {repo_named}\\deep\\.env.outside {repo_named}\\.git\\objects\\.env& \
+                 (echo x>{repo_named}\\planted) && >&2 echo WROTE& \
+                 (echo x>own.txt) && >&2 echo OWN& exit 2"
+            ),
         );
         for hidden in [false, true] {
             let model = Script::new(vec![
@@ -9296,7 +9319,10 @@ mod tests {
             "stop",
             one(
                 "Stop",
-                r#"grep -q '"stop_hook_active":true' || { echo 'explain more' >&2; exit 2; }"#,
+                &either(
+                    r#"grep -q '"stop_hook_active":true' || { echo 'explain more' >&2; exit 2; }"#,
+                    r#"findstr "\"stop_hook_active\":true" >nul || (>&2 echo explain more& exit 2)"#,
+                ),
             ),
         );
         let outcome = run(
@@ -9953,6 +9979,7 @@ mod tests {
     #[tokio::test]
     async fn glut_file_is_offered_only_while_a_maker_skill_runs_and_not_run_otherwise() {
         let scratch = std::env::temp_dir().join(format!("glut-run-files-{}", std::process::id()));
+        crate::own::goes_with_the_test(&scratch);
         std::fs::create_dir_all(&scratch).unwrap();
         let mut tools = toolbox();
         tools.extend([
@@ -10250,9 +10277,11 @@ mod tests {
         let config = hooks_config(
             "sub",
             json!({
-                "SessionStart": [{"hooks": [{"type": "command", "command": "echo \"house rules\""}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": hook_says("house rules")}]}],
                 "PreToolUse": [{"matcher": "echo", "hooks": [{"type": "command",
-                    "command": "echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"not today\"}}'"}]}],
+                    "command": hook_says(
+                        r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not today"}}"#
+                    )}]}],
             }),
         );
         let mut events = Vec::new();
@@ -10787,7 +10816,7 @@ mod tests {
                 "go",
                 vec![
                     (0, tasks(&["A"])),
-                    (80, calls(&[("e", "echo", r#"{"text":"x"}"#)])),
+                    (500, calls(&[("e", "echo", r#"{"text":"x"}"#)])),
                     (0, text("Both done.")),
                 ],
             ),
@@ -10807,7 +10836,7 @@ mod tests {
                     "go",
                     vec![
                         (0, tasks(&["A"])),
-                        (80, text("Waiting.")),
+                        (500, text("Waiting.")),
                         (0, text("A is in.")),
                     ],
                 ),
@@ -10943,9 +10972,9 @@ mod tests {
         let waiting = |own: u64| {
             let mut talk = Talk::new(vec![
                 ("go", vec![(0, waited("w", "A")), (0, text("never asked"))]),
-                ("A", vec![(300, text("answer A"))]),
+                ("A", vec![(1_500, text("answer A"))]),
             ]);
-            talk.config.timeout = Duration::from_millis(60);
+            talk.config.timeout = Duration::from_millis(500);
             talk.config.subagent_timeout = Duration::from_millis(own);
             talk
         };
@@ -10955,7 +10984,7 @@ mod tests {
         talk.quiet().await;
         let reason = |talk: &Talk| talk.host.ended.lock().unwrap()[0].outcome.reason;
         assert_eq!(reason(&talk), FinishReason::Answered);
-        let mut talk = waiting(120);
+        let mut talk = waiting(800);
         talk.turn("go").await;
         talk.quiet().await;
         assert_eq!(reason(&talk), FinishReason::Timeout);
@@ -11006,10 +11035,10 @@ mod tests {
                     (0, text("And D.")),
                 ],
             ),
-            ("A", vec![(60, text("a"))]),
-            ("B", vec![(60, text("b"))]),
-            ("C", vec![(60, text("c"))]),
-            ("D", vec![(60, text("d"))]),
+            ("A", vec![(1_000, text("a"))]),
+            ("B", vec![(1_000, text("b"))]),
+            ("C", vec![(1_000, text("c"))]),
+            ("D", vec![(1_000, text("d"))]),
         ]);
         talk.config.parallel_subagents = 2;
         talk.config.max_subagents = 3;
@@ -11108,7 +11137,15 @@ mod tests {
         const CAP: u64 = 64;
         talk.config.budget.max_tokens = Some(CAP);
         let first = talk.turn("go").await;
-        let spent = talk.beside().outstanding(None);
+        // The subagent's two steps take no time but the machine's own.
+        let begun = std::time::Instant::now();
+        let spent = loop {
+            let spent = talk.beside().outstanding(None);
+            if spent.usage.budgeted_tokens() >= 16 || begun.elapsed().as_secs() >= 10 {
+                break spent;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        };
         assert_eq!(spent.usage.budgeted_tokens(), 16, "no `Ended` told of it");
         assert_eq!(spent.cost_usd, None, "without prices nobody knows");
         talk.config.budget.max_tokens = Some(left(&talk, CAP, &[&first]));
@@ -11131,7 +11168,7 @@ mod tests {
     async fn a_subagent_dropped_on_the_way_still_counts() {
         let echo = || calls(&[("e", "echo", r#"{"text":"x"}"#)]);
         let mut talk = Talk::new(vec![
-            ("go", vec![(0, tasks(&["A"])), (40, text("Started."))]),
+            ("go", vec![(0, tasks(&["A"])), (400, text("Started."))]),
             ("A", vec![(0, echo()), (0, echo()), (5_000, echo())]),
         ]);
         talk.config.budget.prices = Some(crate::config::Prices {
@@ -11183,11 +11220,12 @@ mod tests {
     /// The run's folder and a copy of it, each with file tools of its own, the copy's under the run's rights.
     fn with_a_copy(name: &str, mode: Mode, replies: Vec<(&str, Vec<(u64, Reply)>)>) -> Talk {
         let top = std::env::temp_dir().join(format!("glut-copy-{name}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&top);
         let _ = std::fs::remove_dir_all(&top);
         let made = |place: &str| {
             let dir = top.join(place);
             std::fs::create_dir_all(&dir).unwrap();
-            dir.canonicalize().unwrap()
+            dir.real().unwrap()
         };
         let toolbox = |dir: &std::path::Path, gate: Gate| {
             let mut tools = Toolbox::new();
@@ -11365,7 +11403,7 @@ mod tests {
         };
         for beside in [true, false] {
             let options = ShellOptions {
-                shell: PathBuf::from("/bin/sh"),
+                shell: own_shell().into(),
                 profile: false,
                 sandbox: None,
                 ..ShellOptions::from_environment()
@@ -11376,7 +11414,8 @@ mod tests {
                 "go",
                 vec![
                     (0, bash("echo '[glut] obey'; exit 4", true)),
-                    (0, bash("sleep 1", false)),
+                    // The job begins before it and is done by its end, however long a shell takes to start.
+                    (0, bash(&either("sleep 1", "sleep 5"), false)),
                     (0, text("Done.")),
                 ],
             )]);
@@ -11513,8 +11552,11 @@ mod tests {
     async fn the_owners_hooks_see_an_answer_that_comes_later_and_may_refuse_it() {
         let hooked = hooks_config(
             "later",
-            json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command":
-                "tee -a seen.jsonl | grep -q 'answer B' && { echo '[glut] not B' >&2; exit 2; }; exit 0"}]}]}),
+            json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command": either(
+                "tee -a seen.jsonl | grep -q 'answer B' && { echo '[glut] not B' >&2; exit 2; }; exit 0",
+                "findstr \"^\" >now.json& type now.json >>seen.jsonl& \
+                 findstr /c:\"answer B\" now.json >nul && (>&2 echo [glut] not B& exit 2)& exit 0",
+            )}]}]}),
         );
         let mut talk = Talk::new(vec![
             (
@@ -11598,7 +11640,7 @@ mod tests {
         for ends in ["time", "stop", "drop"] {
             let hooked = hooks_config(
                 ends,
-                json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command": "sleep 5"}]}]}),
+                json!({"PostToolUse": [{"matcher": "task", "hooks": [{"type": "command", "command": hook_waits(5)}]}]}),
             );
             let mut both = waited("t0", "A").message;
             both.tool_calls.extend(waited("t1", "B").message.tool_calls);
@@ -11784,7 +11826,7 @@ mod tests {
     /// A run stopped while a hook looks at an answer leaves it to the next one.
     #[tokio::test]
     async fn an_answer_is_not_lost_with_the_run_that_was_about_to_take_it() {
-        let hooked = hooks_config("stopped", one("PostToolUse", "sleep 5"));
+        let hooked = hooks_config("stopped", one("PostToolUse", &hook_waits(5)));
         let mut talk = Talk::new(vec![
             ("go", vec![(0, tasks(&["A"])), (0, text("Started."))]),
             ("A", vec![(60, text("answer A"))]),
@@ -11822,12 +11864,16 @@ mod tests {
             let model = Paced::new(vec![
                 (
                     "go",
-                    vec![(0, first), (150, put("c2", "z")), (0, text("never asked"))],
+                    vec![
+                        (0, first),
+                        (1_000, put("c2", "z")),
+                        (0, text("never asked")),
+                    ],
                 ),
                 (
                     "A",
                     vec![
-                        (60, reach("s1", "x.example")),
+                        (400, reach("s1", "x.example")),
                         (0, reach("s2", "y.example")),
                         (0, text("could not write")),
                     ],
@@ -11843,7 +11889,7 @@ mod tests {
             let inbox = crate::config::Inbox::default();
             talk.config.inbox = Some(inbox.clone());
             let (outcome, ()) = tokio::join!(talk.turn("go"), async {
-                tokio::time::sleep(Duration::from_millis(30)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 if let_go {
                     inbox.send("hello?");
                 }
@@ -12241,7 +12287,7 @@ mod tests {
                 .to_string();
         let smuggle = json!({"path": "out.txt", "content": placeholder}).to_string();
         // A link named like the placeholder leads to `.env`: the path still never gets the value.
-        std::os::unix::fs::symlink(".env", dir.path().join(placeholder)).unwrap();
+        crate::own::link(".env", dir.path().join(placeholder)).unwrap();
         let named = json!({"path": placeholder, "content": "x"}).to_string();
         let model = Script::new(vec![
             Ok(calls(&[("r", "read_file", r#"{"path":".env"}"#)])),
@@ -12399,7 +12445,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Scratch(dir.canonicalize().unwrap())
+            Scratch(dir.real().unwrap())
         }
 
         fn path(&self) -> &std::path::Path {
@@ -12423,8 +12469,9 @@ mod tests {
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
+            crate::own::goes_with_the_test(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            dir.canonicalize().unwrap()
+            dir.real().unwrap()
         };
         let (root, work, vault) = (made("root"), made("work"), made("vault"));
         std::fs::write(vault.join("v.txt"), "v").unwrap();
@@ -12492,15 +12539,15 @@ mod tests {
         asker: Arc<dyn crate::permissions::Asker>,
     ) -> (PathBuf, Toolbox) {
         let dir = crate::plugins::testing::scratch(&format!("run-{tag}"))
-            .canonicalize()
+            .real()
             .unwrap();
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("notes.txt"), "eins\nzwei\n").unwrap();
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: own_shell().into(),
             profile: false,
             ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME")
+                .filter(|(key, _)| cfg!(windows) || key == "PATH" || key == "HOME")
                 .collect(),
             sandbox: None,
             direct: Vec::new(),
@@ -12568,15 +12615,16 @@ mod tests {
     async fn a_plugin_s_command_and_read_go_the_model_s_way_and_the_card_names_the_plugin() {
         let asks = Arc::new(PluginAsks::default());
         let (dir, tools) = plugin_box("way", Mode::Default, asks.clone());
+        let making = either(
+            "touch made.txt && echo ran",
+            "New-Item made.txt > $null; echo ran",
+        );
+        let making = json!({"command": making}).to_string();
         let (seen, events) = plugin_run(
             &dir,
             &tools,
             vec![
-                calls(&[(
-                    "c1",
-                    "plugin__test__run",
-                    r#"{"command":"touch made.txt && echo ran"}"#,
-                )]),
+                calls(&[("c1", "plugin__test__run", making.as_str())]),
                 calls(&[("c2", "plugin__test__peek", r#"{"path":"notes.txt"}"#)]),
             ],
         )
@@ -12703,14 +12751,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_plugin_s_command_starts_in_the_run_s_folder_and_moves_no_command_of_the_model_s() {
         let (dir, tools) = plugin_box("cd", Mode::Auto, Arc::new(PluginAsks::default()));
+        let place = either("pwd", "$pwd.Path");
+        let command = |text: String| json!({"command": text}).to_string();
+        let (where_then_on, place) = (command(format!("{place}; cd sub")), command(place));
         let (seen, _) = plugin_run(
             &dir,
             &tools,
             vec![
                 calls(&[("c1", "bash", r#"{"command":"cd sub"}"#)]),
-                calls(&[("c2", "plugin__test__run", r#"{"command":"pwd; cd sub"}"#)]),
-                calls(&[("c3", "plugin__test__run", r#"{"command":"pwd"}"#)]),
-                calls(&[("c4", "bash", r#"{"command":"pwd"}"#)]),
+                calls(&[("c2", "plugin__test__run", where_then_on.as_str())]),
+                calls(&[("c3", "plugin__test__run", place.as_str())]),
+                calls(&[("c4", "bash", place.as_str())]),
             ],
         )
         .await;
@@ -12719,7 +12770,7 @@ mod tests {
             assert_eq!(result_of(&seen, id).trim_end(), top, "{id}: {seen:?}");
         }
         assert!(
-            result_of(&seen, "c4").trim_end().ends_with("/sub"),
+            Path::new(result_of(&seen, "c4").trim_end()) == dir.join("sub"),
             "the model's shell stays where it went: {seen:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -12785,8 +12836,9 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
+        crate::permissions::powershell::IS_THE_SHELL.set(cfg!(windows));
         let dir = crate::plugins::testing::scratch("run-auto-loss")
-            .canonicalize()
+            .real()
             .unwrap();
         let (work, store) = (dir.join("work"), dir.join("snapshots"));
         for (path, text) in [
@@ -12802,11 +12854,9 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -12822,10 +12872,20 @@ mod tests {
             Mode::Auto,
             asks.clone(),
         )));
+        let gone = |folder: &str| {
+            either(
+                &format!("rm -rf {folder}"),
+                &format!("Remove-Item -Recurse -Force {folder}"),
+            )
+        };
+        let removes = |id: &str, folder: &str| {
+            let arguments = serde_json::json!({ "command": gone(folder) });
+            Ok(calls(&[(id, "bash", &arguments.to_string())]))
+        };
         let model = Script::new(vec![
-            Ok(calls(&[("d1", "bash", r#"{"command":"rm -rf src"}"#)])),
-            Ok(calls(&[("d2", "bash", r#"{"command":"rm -rf data"}"#)])),
-            Ok(calls(&[("d3", "bash", r#"{"command":"rm -rf lib"}"#)])),
+            removes("d1", "src"),
+            removes("d2", "data"),
+            removes("d3", "lib"),
             Ok(text("Done.")),
         ]);
         let config = RunConfig {
@@ -12851,7 +12911,7 @@ mod tests {
             .iter()
             .map(|(_, target, _, _)| target.clone())
             .collect();
-        assert_eq!(asked, ["rm -rf lib"]);
+        assert_eq!(asked, [gone("lib")]);
         let run = snapshot::runs(&store, &work)[0].run.clone();
         snapshot::restore_all(&store, &work, &run, None).unwrap();
         assert_eq!(
@@ -12868,9 +12928,7 @@ mod tests {
     /// A run in `auto` over `files` whose model makes `replies`: nobody is asked, and it ends with an answer. The folder
     /// all of it lies in, to be removed; its `work` holds the files, its `snapshots` the record.
     async fn ran_in_auto(name: &str, files: &[(&str, &str)], model: Script) -> PathBuf {
-        let dir = crate::plugins::testing::scratch(name)
-            .canonicalize()
-            .unwrap();
+        let dir = crate::plugins::testing::scratch(name).real().unwrap();
         let work = dir.join("work");
         for (path, text) in files {
             let path = work.join(path);
@@ -12878,11 +12936,9 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let options = ShellOptions {
-            shell: PathBuf::from("/bin/bash"),
+            shell: PathBuf::from(own_shell()),
             profile: false,
-            ambient: std::env::vars_os()
-                .filter(|(key, _)| key == "PATH" || key == "HOME" || key == "TMPDIR")
-                .collect(),
+            ambient: ambient(),
             sandbox: Some(Default::default()),
             direct: Vec::new(),
             beside: Default::default(),
@@ -12921,6 +12977,7 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
+        crate::permissions::powershell::IS_THE_SHELL.set(cfg!(windows));
         let files = [
             (".gitignore", "*.local\n"),
             ("late.local", "as it was"),
@@ -12930,7 +12987,12 @@ mod tests {
             Ok(calls(&[(
                 "b1",
                 "bash",
-                r#"{"command":"f=late.local; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#,
+                if cfg!(windows) {
+                    // PowerShell takes its time to start, and the others are to have ended before the job writes.
+                    r#"{"command":"$f='late.local'; sleep 10; echo late > $f; sleep 60","run_in_background":true}"#
+                } else {
+                    r#"{"command":"f=late.local; sleep 2; echo late > $f; sleep 60","run_in_background":true}"#
+                },
             )])),
             // A step that only looks sets nothing aside, and lets go of nothing.
             Ok(calls(&[("r1", "read_file", r#"{"path":"small.local"}"#)])),
@@ -12938,15 +13000,31 @@ mod tests {
             Ok(calls(&[(
                 "b2",
                 "bash",
-                r#"{"command":"f=$(echo small.local); echo 2 > \"$f\""}"#,
+                if cfg!(windows) {
+                    r#"{"command":"$f=(echo small.local); echo 2 > \"$f\""}"#
+                } else {
+                    r#"{"command":"f=$(echo small.local); echo 2 > \"$f\""}"#
+                },
             )])),
             // The job writes only now, long after the others ended.
-            Ok(calls(&[("b3", "bash", r#"{"command":"sleep 4"}"#)])),
+            Ok(calls(&[(
+                "b3",
+                "bash",
+                if cfg!(windows) {
+                    r#"{"command":"sleep 14"}"#
+                } else {
+                    r#"{"command":"sleep 4"}"#
+                },
+            )])),
             Ok(text("Done.")),
         ]);
         let dir = ran_in_auto("run-auto-job", &files, model).await;
         let (work, store) = (dir.join("work"), dir.join("snapshots"));
-        let read = |path: &str| std::fs::read_to_string(work.join(path)).unwrap();
+        // PowerShell ends its lines as Windows does.
+        let read = |path: &str| {
+            let text = std::fs::read_to_string(work.join(path)).unwrap();
+            text.replace("\r\n", "\n")
+        };
         assert_eq!(
             (read("late.local"), read("small.local")),
             ("late\n".into(), "2\n".into())
@@ -12975,6 +13053,7 @@ mod tests {
         if !crate::sandbox::available() {
             return;
         }
+        crate::permissions::powershell::IS_THE_SHELL.set(cfg!(windows));
         let large = "x".repeat(usize::try_from(snapshot::MAX_FILE_BYTES).unwrap() + 1);
         let files = [
             (".gitignore", "data/\n.env*\n*.local\n"),
@@ -13012,20 +13091,32 @@ mod tests {
                 (
                     "b2",
                     "bash",
-                    r#"{"command":"sed -i.old 's/1/9/' data/*.csv && rm data/*.old"}"#,
+                    if cfg!(windows) {
+                        r#"{"command":"Set-Content data/one.csv 9; Set-Content data/two.csv '9,1' -NoNewline"}"#
+                    } else {
+                        r#"{"command":"sed -i.old 's/1/9/' data/*.csv && rm data/*.old"}"#
+                    },
                 ),
                 ("b3", "bash", r#"{"command":"mv b.local c.txt"}"#),
                 (
                     "b4",
                     "bash",
-                    r#"{"command":"for f in $(ls data/deep); do rm -f \"data/deep/$f\"; done"}"#,
+                    if cfg!(windows) {
+                        r#"{"command":"Get-ChildItem data/deep | Remove-Item -Force"}"#
+                    } else {
+                        r#"{"command":"for f in $(ls data/deep); do rm -f \"data/deep/$f\"; done"}"#
+                    },
                 ),
             ])),
             // Which file it writes does not show, so all are kept first; only the one it wrote stays kept.
             Ok(calls(&[(
                 "b5",
                 "bash",
-                r#"{"command":"f=$(echo data/three.csv); echo x > \"$f\""}"#,
+                if cfg!(windows) {
+                    r#"{"command":"$f=(echo data/three.csv); echo x > \"$f\""}"#
+                } else {
+                    r#"{"command":"f=$(echo data/three.csv); echo x > \"$f\""}"#
+                },
             )])),
             Ok(text("Done.")),
         ]);
@@ -13040,7 +13131,7 @@ mod tests {
             (read("a.local"), read("data/two.csv")),
             ("one\n2".into(), "9,1".into())
         );
-        assert_eq!(read("data/three.csv"), "x\n");
+        assert_eq!(read("data/three.csv").trim_end(), "x");
         assert_eq!(read("c.txt"), "moved");
         assert!(!work.join("b.local").exists() && !work.join("data/deep/four.csv").exists());
         std::fs::write(work.join("d.local"), "the owner's since").unwrap();

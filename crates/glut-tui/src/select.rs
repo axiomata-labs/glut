@@ -2,7 +2,9 @@
 //! stream's first line, at the width it was laid out for — and a column of cells, so a selection stays on its text
 //! while the stream scrolls; a new width lays the stream out anew and lets the selection go.
 
+#[cfg(not(windows))]
 use std::io::Write as _;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
 pub(crate) use crate::finder::lower;
@@ -153,20 +155,20 @@ pub fn matches(query: &str, lines: &[String]) -> Vec<(usize, usize, usize)> {
 /// How the text reached the clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Copied {
-    /// macOS's own clipboard, through `pbcopy`.
-    Pbcopy,
-    /// The terminal's, through OSC 52 (over SSH, in tmux, where there is no `pbcopy`).
+    /// The system's own clipboard: macOS's through `pbcopy`, or Windows'.
+    System,
+    /// The terminal's, through OSC 52 (over SSH, in tmux, on Linux).
     Terminal,
 }
 
-/// Puts `text` on the clipboard: `pbcopy` where it is, else the terminal's (OSC 52).
+/// Puts `text` on the clipboard: the system's where it is reached, else the terminal's (OSC 52).
 ///
 /// # Errors
 ///
 /// A message when neither took it.
 pub fn copy(text: &str) -> Result<Copied, String> {
-    if pbcopy(text).is_ok() {
-        return Ok(Copied::Pbcopy);
+    if to_system(text).is_ok() {
+        return Ok(Copied::System);
     }
     crossterm::execute!(
         std::io::stdout(),
@@ -176,8 +178,22 @@ pub fn copy(text: &str) -> Result<Copied, String> {
     .map_err(|err| format!("no clipboard took it: {err}"))
 }
 
+/// Puts `text` on Windows' clipboard alone, never through the terminal (an editor's session has its protocol there).
+#[cfg(windows)]
+pub(crate) fn to_system(text: &str) -> std::io::Result<()> {
+    // A test's copy never takes the owner's clipboard, and over SSH it is another machine's.
+    if cfg!(test) {
+        return Ok(());
+    }
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    glut::desktop::copy(text)
+}
+
 /// Puts `text` on macOS's clipboard alone, never through the terminal (an editor's session has its protocol there).
-pub(crate) fn pbcopy(text: &str) -> std::io::Result<()> {
+#[cfg(not(windows))]
+pub(crate) fn to_system(text: &str) -> std::io::Result<()> {
     // A test's copy never takes the owner's clipboard.
     if cfg!(test) {
         return Ok(());

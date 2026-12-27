@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 
 use super::command::{base, is_wrapper, strip_wrappers};
+use super::powershell::{self, Arg, Call, Language, Whence};
 
 mod values;
 
@@ -122,6 +123,8 @@ pub struct Seen {
     /// The reading itself came to no end it knows (a quote or a here-document left open), or git was pointed at
     /// another repository: what stands in the text may be more than its commands, or mean something else.
     pub lost: bool,
+    /// Something in it stands where PowerShell's reader knows no such thing: what follows may be meant otherwise.
+    pub garbled: bool,
     /// A redirection writes or may write a `.gitignore`.
     pub names_ignores: bool,
     /// The files redirections write.
@@ -139,6 +142,8 @@ pub struct Seen {
     traps: Vec<Word>,
     /// The top of the repository the text runs in, where that is known.
     top: Option<PathBuf>,
+    /// Its commands as the text writes them, where [`Self::commands`] says them in other words.
+    typed: Vec<Vec<String>>,
 }
 
 impl Seen {
@@ -151,6 +156,17 @@ impl Seen {
     fn suspect(&mut self, words: Option<&[String]>) {
         self.unread = true;
         self.suspects.push(words.map(|words| words.join(" ")));
+    }
+
+    /// The command at `at` as the text writes it, which is what an allow rule names; `None` where it is handed what it
+    /// changes, which no rule was given for.
+    pub fn typed(&self, at: usize) -> Option<Vec<String>> {
+        let words = self.commands.get(at)?;
+        let Some(typed) = self.typed.get(at) else {
+            return Some(texts(words));
+        };
+        let handed = words.first().is_some_and(|first| is_wrapper(&first.text));
+        (!handed).then(|| typed.clone())
     }
 
     /// The command whose output the one at `at` reads from a pipe, by the places of all its forms.
@@ -190,13 +206,26 @@ pub fn texts(words: &[Word]) -> Vec<String> {
     words.iter().map(|word| word.text.clone()).collect()
 }
 
-/// Reads `text`.
+/// Reads `text` as the shell does that would run it: on Windows that is PowerShell.
 pub fn read(text: &str) -> Seen {
     read_in(text, None)
 }
 
 /// [`read`] of a text that runs in the repository whose files begin at `top`: `$(git rev-parse --show-toplevel)`.
 pub fn read_in(text: &str, top: Option<PathBuf>) -> Seen {
+    if powershell::is_the_shell() {
+        read_powershell(text, 0)
+    } else {
+        read_posix_in(text, top)
+    }
+}
+
+/// Reads `text` as a POSIX shell does, whatever the system: what stands behind `sh -c`.
+pub fn read_posix(text: &str) -> Seen {
+    read_posix_in(text, None)
+}
+
+fn read_posix_in(text: &str, top: Option<PathBuf>) -> Seen {
     let mut seen = Seen {
         top,
         ..Seen::default()
@@ -223,6 +252,129 @@ fn read_into(text: &str, seen: &mut Seen, depth: usize) {
     // A here-document named on the last line: nothing of its body is here.
     if !reader.bodies.is_empty() {
         seen.lose();
+    }
+}
+
+/// What a text for PowerShell runs, each command in the words of a POSIX system.
+fn read_powershell(text: &str, depth: usize) -> Seen {
+    if depth > MAX_DEPTH {
+        let mut seen = Seen::default();
+        seen.lose();
+        seen.garbled = true;
+        return seen;
+    }
+    of_script(powershell::read(text), depth)
+}
+
+fn of_script(script: powershell::Script, depth: usize) -> Seen {
+    let mut seen = Seen {
+        unread: script.lost || !script.suspects.is_empty(),
+        lost: script.lost,
+        garbled: script.garbled,
+        suspects: script.suspects,
+        ..Seen::default()
+    };
+    seen.take_in(&script.calls);
+    for (shell, text) in script.nested {
+        let nested = match shell {
+            Language::PowerShell => read_powershell(&text, depth + 1),
+            Language::Posix => read_posix(&text),
+            // `cmd /c "cmd /c …"`: as deep as a text of PowerShell's own.
+            Language::Cmd if depth >= MAX_DEPTH => {
+                let mut nested = Seen::default();
+                nested.lose();
+                nested.garbled = true;
+                nested
+            }
+            Language::Cmd => of_script(powershell::of_cmd(&text), depth + 1),
+        };
+        seen.append(nested);
+    }
+    seen
+}
+
+impl Seen {
+    /// Takes in what PowerShell's reader found, each command at its place.
+    fn take_in(&mut self, calls: &[Call]) {
+        for (at, call) in calls.iter().enumerate() {
+            let files = call.over.iter().map(|(file, adds)| Over {
+                at,
+                file: Word::of(file),
+                adds: *adds,
+            });
+            self.over.extend(files);
+            self.names_ignores |= call.over.iter().any(|(file, _)| {
+                file.unknown || file.is_pattern() || file.text.contains(".gitignore")
+            });
+            if let Some(by) = call.fed {
+                self.piped.push((at, by));
+            }
+            let mut words: Vec<Word> = call.means.iter().map(Word::of).collect();
+            // A pattern of `find` is no name the shell puts in.
+            for at in 1..words.len() {
+                words[at].glob &= !["-name", "-iname"].contains(&words[at - 1].text.as_str());
+            }
+            if words.is_empty() {
+                words.push(Word::plain("true"));
+            }
+            self.typed
+                .push(call.words.iter().map(|word| word.text.clone()).collect());
+            self.commands.push(words);
+        }
+    }
+
+    /// Takes in what a text handed to another shell runs, behind everything else.
+    fn append(&mut self, nested: Seen) {
+        let typed = (0..nested.commands.len()).map(|at| nested.typed(at).unwrap_or_default());
+        self.typed.extend(typed);
+        let before = self.commands.len();
+        let own = |forms: &[usize], count: usize| -> Vec<usize> {
+            (0..count)
+                .map(|at| forms.get(at).copied().unwrap_or(at))
+                .collect()
+        };
+        self.forms = own(&self.forms, before);
+        // Behind every place of the text so far.
+        let places = self.forms.iter().max().map_or(0, |last| last + 1);
+        let forms = own(&nested.forms, nested.commands.len());
+        self.forms.extend(forms.iter().map(|of| of + places));
+        for (reads, by) in nested.piped {
+            self.piped.push((reads + before, by + places));
+        }
+        for over in nested.over {
+            self.over.push(Over {
+                at: over.at + before,
+                ..over
+            });
+        }
+        for mut words in nested.commands {
+            for word in &mut words {
+                word.written_by = word.written_by.map(|by| by + places);
+            }
+            self.commands.push(words);
+        }
+        self.unread |= nested.unread;
+        self.lost |= nested.lost;
+        self.garbled |= nested.garbled;
+        self.names_ignores |= nested.names_ignores;
+        self.suspects.extend(nested.suspects);
+    }
+}
+
+impl Word {
+    /// A word of a command for PowerShell.
+    fn of(arg: &Arg) -> Self {
+        Word {
+            text: arg.text.clone(),
+            expands: arg.unknown,
+            glob: arg.is_pattern(),
+            opaque: arg.unknown,
+            written_by: match arg.from {
+                Some(Whence::Output(by)) => Some(by),
+                _ => None,
+            },
+            ..Word::default()
+        }
     }
 }
 
@@ -948,7 +1100,7 @@ pub fn handed_script(words: &[Word]) -> Option<Seen> {
         .first()
         .filter(|first| is_shell(first))
         .and(given_with_c(core))?;
-    Some(read(&with_unknown(&script.text, place)))
+    Some(read_posix(&with_unknown(&script.text, place)))
 }
 
 /// Whether a word calls a shell.
@@ -1139,7 +1291,7 @@ mod tests {
         );
         assert!(words[4].glob && !words[4].expands);
         // What the text itself says they become.
-        assert!(words[5].text.ends_with("/y") && words[5].text.starts_with('/'));
+        assert!(words[5].text.ends_with("/y") && crate::paths::is_full(&words[5].text));
         assert_eq!(texts(&words[6..8]), ["c", "d"]);
     }
 

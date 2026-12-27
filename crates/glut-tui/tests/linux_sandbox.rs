@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use glut::paths::Real as _;
 use glut::sandbox::Policy;
 use glut::sandbox::scan::{Watch, search};
 
@@ -44,8 +45,8 @@ impl Place {
         std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::write(root.join("app/.env.local"), "TOKEN=deeper").unwrap();
         Some(Place {
-            root: root.canonicalize().unwrap(),
-            home: home.canonicalize().unwrap(),
+            root: root.real().unwrap(),
+            home: home.real().unwrap(),
             top,
         })
     }
@@ -327,6 +328,7 @@ async fn the_network_is_the_proxy_through_the_relay_and_nothing_else() {
     // A Unix socket's path is at most 107 bytes, which a CI checkout's `target/` folder passes: beside the project in
     // the temporary folder, as Glut's own lies in its short scratch folder there.
     let sockets = std::env::temp_dir().join(format!("glut-lsb-{}", std::process::id()));
+    glut::own::goes_with_the_test(&sockets);
     std::fs::create_dir_all(&sockets).unwrap();
     let socket = sockets.join("proxy.sock");
     let _bridge = glut::sandbox::proxy::Bridge::start(&socket, proxy.port()).unwrap();

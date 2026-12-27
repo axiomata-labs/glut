@@ -177,6 +177,7 @@ mod tests {
     use chrono::FixedOffset;
 
     use super::*;
+    use glut::paths::Real as _;
 
     #[test]
     fn a_day_begins_at_the_owners_midnight() {
@@ -226,6 +227,7 @@ mod tests {
     #[test]
     fn a_session_stays_with_its_project_when_its_folder_is_gone() {
         let home = std::env::temp_dir().join(format!("glut-roster-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         let inner = repo.join("inner");
@@ -239,8 +241,8 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        let repo = repo.canonicalize().unwrap();
-        let inner = inner.canonicalize().unwrap();
+        let repo = repo.real().unwrap();
+        let inner = inner.real().unwrap();
         for (cwd, title) in [(&repo, "a"), (&inner, "b"), (&home.join("other"), "c")] {
             let mut session = Session::new(cwd, "p", "m");
             session.title = title.into();

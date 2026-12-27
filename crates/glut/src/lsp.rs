@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::model::ToolSpec;
+use crate::paths::Real as _;
 
 /// The most files a rename shows as the editor's diffs (T91); past them only Glut's own card asks.
 pub const RENAME_DIFFS: usize = 10;
@@ -141,11 +142,10 @@ pub(crate) fn short(name: &str) -> String {
 /// `path` relative to `root` where it really is — links followed, `..` resolved —, `None` where that is outside
 /// `root` or nowhere.
 pub(crate) fn inside(root: &Path, path: &Path) -> Option<String> {
-    let root = root.canonicalize().ok()?;
-    let real = path.canonicalize().ok()?;
-    real.strip_prefix(&root)
-        .ok()
-        .map(|rel| rel.to_string_lossy().into_owned())
+    let root = root.real().ok()?;
+    let path = crate::paths::named_in(&root, path.to_str()?)?;
+    let real = path.real().ok()?;
+    real.strip_prefix(&root).ok().map(crate::paths::text)
 }
 
 /// The one name a `grep` pattern looks for — `Letter`, `\.send\(`, `fn send|async fn send` —, for the hint that
@@ -409,12 +409,7 @@ pub(crate) fn show_places(
 
 /// A path outside the working folder as the owner writes it: the home folder as `~`.
 fn home_short(path: &Path) -> String {
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if path.starts_with(&home) => {
-            format!("~/{}", path.strip_prefix(&home).unwrap_or(path).display())
-        }
-        _ => path.display().to_string(),
-    }
+    crate::paths::short(path, crate::ambient::home().as_deref())
 }
 
 /// One line of a file as shown: its indentation dropped, cut to [`MAX_LINE_CHARS`].
@@ -570,6 +565,7 @@ fn offset(text: &str, (line, column): (u32, u32)) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::testing::full;
 
     #[test]
     fn a_symbol_is_found_by_its_line_and_name_as_a_whole_word_first() {
@@ -659,6 +655,7 @@ mod tests {
     #[test]
     fn places_show_inside_with_their_lines_and_outside_or_held_back_by_path_alone() {
         let root = std::env::temp_dir().join(format!("glut-code-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
             root.join("src/a.rs"),
@@ -671,14 +668,17 @@ mod tests {
             { "uri": uri(&root.join("src/a.rs")), "range": { "start": { "line": 3, "character": 4 } } },
             { "uri": uri(&root.join("src/a.rs")), "range": { "start": { "line": 0, "character": 7 } } },
             { "uri": uri(&root.join("secret.rs")), "range": { "start": { "line": 0, "character": 0 } } },
-            { "uri": "file:///elsewhere/lib.rs", "range": { "start": { "line": 9, "character": 0 } } }
+            { "uri": uri(Path::new(&full("/elsewhere/lib.rs"))), "range": { "start": { "line": 9, "character": 0 } } }
         ]);
         let found = places(&answer);
         assert_eq!(found.len(), 4);
         let shown = show_places(&found, &root, 0, &|rel| rel != "secret.rs");
         assert_eq!(
             shown,
-            "src/a.rs\n  1: struct Letter;\n  4: Letter\nsecret.rs:1\n/elsewhere/lib.rs:10"
+            format!(
+                "src/a.rs\n  1: struct Letter;\n  4: Letter\nsecret.rs:1\n{}:10",
+                full("/elsewhere/lib.rs")
+            )
         );
         // A definition shows the lines after it, and a link's target counts.
         let link = json!([{ "targetUri": uri(&root.join("src/a.rs")),
@@ -707,14 +707,16 @@ mod tests {
     #[test]
     fn a_path_is_inside_where_it_really_is() {
         let root = std::env::temp_dir().join(format!("glut-code-inside-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         let outside =
             std::env::temp_dir().join(format!("glut-code-outside-{}", std::process::id()));
+        crate::own::goes_with_the_test(&outside);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(root.join("src/a.rs"), "").unwrap();
         std::fs::write(outside.join("b.rs"), "").unwrap();
-        std::os::unix::fs::symlink(root.join("src/a.rs"), root.join("link.rs")).unwrap();
-        std::os::unix::fs::symlink(outside.join("b.rs"), root.join("away.rs")).unwrap();
+        crate::own::link(root.join("src/a.rs"), root.join("link.rs")).unwrap();
+        crate::own::link(outside.join("b.rs"), root.join("away.rs")).unwrap();
         assert_eq!(
             inside(&root, &root.join("src/a.rs")).as_deref(),
             Some("src/a.rs")
@@ -769,13 +771,13 @@ mod tests {
     #[test]
     fn a_rename_edits_documents_only_and_applies_from_the_end() {
         let answer = json!({ "documentChanges": [
-            { "textDocument": { "uri": "file:///p/a.rs", "version": 1 }, "edits": [
+            { "textDocument": { "uri": crate::diagnostics::uri_of(Path::new(&full("/p/a.rs"))), "version": 1 }, "edits": [
                 { "range": { "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 13 } }, "newText": "Note" },
                 { "range": { "start": { "line": 1, "character": 4 }, "end": { "line": 1, "character": 10 } }, "newText": "Note" }
             ] }
         ] });
         let files = workspace_edits(&answer).unwrap();
-        let edits = &files[Path::new("/p/a.rs")];
+        let edits = &files[Path::new(&full("/p/a.rs"))];
         assert_eq!(
             apply("struct Letter;\n    Letter\n", edits, Some("Letter")).unwrap(),
             "struct Note;\n    Note\n"

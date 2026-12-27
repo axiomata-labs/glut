@@ -243,6 +243,7 @@ mod tests {
     #[test]
     fn a_layout_comes_back_as_kept_and_says_what_it_holds() {
         let home = std::env::temp_dir().join(format!("glut-layout-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let cwd = Path::new("/projects/glut");
         let mut layout = pair();
         layout.panes[1].branch = Some("glut/pane-2".into());

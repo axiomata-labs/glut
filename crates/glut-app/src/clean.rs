@@ -561,7 +561,7 @@ fn locked<T>(home: &Path, pass: impl FnOnce() -> T) -> Result<T, String> {
         .write(true)
         .open(&path)
         .map_err(|err| format!("{}: {err}", path.display()))?;
-    match file.try_lock() {
+    match glut::lock::take(&file) {
         Ok(()) => Ok(pass()),
         Err(std::fs::TryLockError::WouldBlock) => Err(tr!(clean_busy).to_owned()),
         Err(std::fs::TryLockError::Error(err)) => Err(format!("{}: {err}", path.display())),
@@ -778,8 +778,6 @@ pub fn keep_command(home: &Path, kind: Option<&str>, term: Option<&str>) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-
     use super::*;
 
     #[test]
@@ -795,13 +793,12 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(bench.join("old/f"), "x").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, bench.join("linked")).unwrap();
+        glut::own::link(&elsewhere, bench.join("linked")).unwrap();
         // The folder itself a link: what it leads to is never the bench's.
         let checks = crate::bench::checks_dir(&home);
-        std::os::unix::fs::symlink(&elsewhere, &checks).unwrap();
+        glut::own::link(&elsewhere, &checks).unwrap();
         let later = SystemTime::now() + BENCH_GRACE + Duration::from_secs(60);
-        let young = std::fs::File::open(bench.join("young")).unwrap();
-        young.set_modified(later).unwrap();
+        glut::own::set_modified(bench.join("young"), later).unwrap();
         let dry = arena(&home, true, later);
         assert_eq!(dry.freeable_count, 1);
         assert!(bench.join("old").exists(), "a dry run removes nothing");
@@ -844,6 +841,7 @@ mod tests {
 
     fn home(label: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("glut-clean-{label}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         home
@@ -851,12 +849,7 @@ mod tests {
 
     fn aged(path: &Path, days: u64) {
         let past = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-        File::options()
-            .read(true)
-            .open(path)
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
+        glut::own::set_modified(path, past).unwrap();
     }
 
     fn session_with_image(home: &Path, image: &Path) -> Session {

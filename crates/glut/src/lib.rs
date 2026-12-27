@@ -8,6 +8,7 @@
 //! access goes through `axiomata-files`' guarded [`axiomata_files::Root`], never through a raw path.
 
 pub mod agents;
+pub mod ambient;
 pub mod anthropic;
 pub mod background;
 pub mod classifier;
@@ -17,32 +18,45 @@ pub mod codemode;
 pub mod commands;
 pub mod compact;
 pub mod config;
+#[cfg(windows)]
+pub mod desktop;
 pub(crate) mod diagnostics;
 pub mod editor;
+pub mod edits;
 pub mod error;
 pub mod event;
+mod folder;
 pub mod folders;
+pub mod group;
 pub mod guide;
 pub mod hooks;
 pub mod images;
 pub mod inside;
 pub mod journal;
+pub mod junctions;
 pub mod keychain;
 pub mod lang;
 pub mod lean;
+pub mod lock;
 mod lsp;
 pub mod masks;
 pub mod mcp;
 pub mod model;
 pub mod oauth;
+pub mod own;
+pub mod paths;
 pub mod permissions;
 pub mod planning;
 pub mod plugins;
+#[cfg(windows)]
+pub mod powershell;
+pub mod processes;
 pub mod programs;
 pub mod project;
 pub mod prompt;
 pub mod providers;
 mod refusals;
+pub mod repository;
 pub mod responses;
 pub mod results;
 pub mod run;
@@ -55,6 +69,9 @@ pub mod subscription;
 mod task;
 pub mod team;
 pub mod tools;
+#[cfg(windows)]
+mod win;
+pub mod wire;
 
 pub use background::{Background, OwnCopy, Subagent, SubagentHost, Worked};
 pub use config::{

@@ -202,6 +202,7 @@ mod tests {
     /// A home of its own whose keys lie in a file: no test reads the Keychain.
     fn home(name: &str) -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!("glut-change-{name}-{}", std::process::id()));
+        crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         std::fs::write(

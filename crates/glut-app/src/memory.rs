@@ -74,6 +74,7 @@ mod tests {
     #[test]
     fn the_facts_come_with_their_description_the_index_first_and_no_link_is_read() {
         let dir = std::env::temp_dir().join(format!("glut-app-memory-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("german.md"),
@@ -82,7 +83,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("MEMORY.md"), "- [german](german.md)\n").unwrap();
         std::fs::write(dir.join("notes.txt"), "not a fact").unwrap();
-        std::os::unix::fs::symlink(dir.join("german.md"), dir.join("linked.md")).unwrap();
+        glut::own::link(dir.join("german.md"), dir.join("linked.md")).unwrap();
         let facts = facts(&dir);
         assert_eq!(
             facts,

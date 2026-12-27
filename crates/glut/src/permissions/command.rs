@@ -13,6 +13,8 @@ use std::path::Path;
 
 use globset::GlobBuilder;
 
+use super::powershell;
+
 /// Path components a command must not touch without the owner's say: version-control stores, the configuration a later
 /// session would obey, and files that run code when the owner next builds or enters the folder. Compared without case:
 /// macOS volumes do not tell `.git` from `.GIT`.
@@ -113,7 +115,7 @@ const GIT_GLOBAL_WITH_VALUE: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree"
 const MAX_NESTING: usize = 3;
 
 /// Command names compare without case where the file system does: on macOS `RM` finds `/bin/rm`.
-pub const CASE_INSENSITIVE_COMMANDS: bool = cfg!(target_os = "macos");
+pub const CASE_INSENSITIVE_COMMANDS: bool = cfg!(any(target_os = "macos", windows));
 
 /// Whether two command names are the same command.
 pub fn same_command(a: &str, b: &str) -> bool {
@@ -129,6 +131,23 @@ pub fn same_command(a: &str, b: &str) -> bool {
 pub struct Part {
     pub assignments: Vec<String>,
     pub words: Vec<String>,
+    /// The same command in other words: first in those of a POSIX system, where its own are PowerShell's
+    /// (`Remove-Item -Recurse build` is `rm -r build`), then by its full name. A deny rule holds for each of them.
+    pub forms: Vec<Vec<String>>,
+}
+
+impl Part {
+    /// What it does, in the words of a POSIX system: its own ones, unless they are PowerShell's.
+    pub fn means(&self) -> &[String] {
+        self.forms.first().unwrap_or(&self.words)
+    }
+
+    /// Whether PowerShell hands it through a pipe what it changes (`… | Remove-Item`): its words do not say what that
+    /// is, so no allow rule for the command was given for it.
+    pub(super) fn is_handed(&self) -> bool {
+        let means = self.forms.first().and_then(|form| form.first());
+        means.is_some_and(|first| is_wrapper(first))
+    }
 }
 
 /// What the lexer found.
@@ -139,6 +158,9 @@ pub struct Analysis {
     pub opaque: Vec<&'static str>,
     /// Targets of output redirections (`>`, `>>`, `&>`, `>|`, `<>`), `/dev/null` left out.
     pub writes: Vec<String>,
+    /// Files a command writes by its own words, where the shell itself is meant by them (PowerShell's `Set-Content
+    /// file`): held against the rules like [`Self::writes`], but allowed with the command.
+    pub writes_by_name: Vec<String>,
     /// Files read by an input redirection (`< file`).
     pub reads: Vec<String>,
     /// A word or redirection names a protected path component, literally or through a glob.
@@ -180,7 +202,7 @@ impl Analysis {
             || self
                 .parts
                 .iter()
-                .all(|part| part.assignments.is_empty() && super::kinds::reader(&part.words));
+                .all(|part| part.assignments.is_empty() && super::kinds::reader(part.means()));
         if self.changes_folder()
             || !others_read
             || !self.writes.is_empty()
@@ -197,7 +219,7 @@ impl Analysis {
     /// relative paths are read in.
     fn changes_folder(&self) -> bool {
         self.parts.iter().any(|part| {
-            part.words.iter().any(|word| {
+            part.words.iter().chain(part.means()).any(|word| {
                 ["cd", "pushd", "popd", "chdir"]
                     .iter()
                     .any(|c| same_command(c, word))
@@ -219,18 +241,20 @@ impl Analysis {
             if part.words.is_empty() {
                 continue;
             }
-            add(part.words.clone());
-            add(with_base(part.words.clone()));
-            if is_wrapper(&part.words[0]) {
-                for start in 1..part.words.len() {
-                    add(with_base(part.words[start..].to_vec()));
+            for words in std::iter::once(&part.words).chain(&part.forms) {
+                add(words.clone());
+                add(with_base(words.clone()));
+                if words.first().is_some_and(|first| is_wrapper(first)) {
+                    for start in 1..words.len() {
+                        add(with_base(words[start..].to_vec()));
+                    }
                 }
+                let core = strip_wrappers(words);
+                if let Some(git) = without_git_globals(&core) {
+                    add(git);
+                }
+                add(core);
             }
-            let core = strip_wrappers(&part.words);
-            if let Some(git) = without_git_globals(&core) {
-                add(git);
-            }
-            add(core);
         }
         for nested in &self.nested {
             for words in nested.deny_candidates() {
@@ -241,8 +265,17 @@ impl Analysis {
     }
 }
 
-/// Reads `command`.
+/// Reads `command` as the shell does that would run it: on Windows that is PowerShell.
 pub fn analyze(command: &str) -> Analysis {
+    if powershell::is_the_shell() {
+        powershell::analyze(command)
+    } else {
+        analyze_posix(command)
+    }
+}
+
+/// Reads `command` as a POSIX shell does.
+pub(super) fn analyze_posix(command: &str) -> Analysis {
     analyze_at(command, 0)
 }
 
@@ -333,6 +366,31 @@ fn analyze_at(command: &str, depth: usize) -> Analysis {
 pub fn names_protected(path: &str) -> bool {
     path.split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-')))
         .any(|component| PROTECTED_NAMES.contains(&crate::sandbox::folded(component).as_str()))
+        || cfg!(windows) && names_short(path)
+}
+
+/// Whether `path` names a protected name by the short one Windows gives it beside its own (`GIT~1` for `.git`): the
+/// first letters of the name, or two of them and four signs made of the whole.
+fn names_short(path: &str) -> bool {
+    path.match_indices('~').any(|(at, _)| {
+        if !path[at + 1..].starts_with(|c: char| c.is_ascii_digit()) {
+            return false;
+        }
+        let of_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        let before = path[..at].trim_end_matches(of_a_name).len();
+        let short = path[before..at].to_ascii_lowercase();
+        PROTECTED_NAMES.iter().any(|name| {
+            let stem = name
+                .trim_start_matches('.')
+                .split('.')
+                .next()
+                .unwrap_or(name);
+            let made = |short: &str| {
+                short.len() == 6 && short[2..].bytes().all(|sign| sign.is_ascii_hexdigit())
+            };
+            short == stem[..stem.len().min(6)] || made(&short) && short[..2] == stem[..2]
+        })
+    })
 }
 
 /// What a glob may expand to, as far as protected names go.
@@ -421,11 +479,7 @@ fn may_glob_dots(analysis: &Analysis, globbed: &[String]) -> bool {
 
 /// Whether `word`'s glob, read in `folder`, matches a protected name that lies there now ([`GlobRisk::IfPresent`]).
 fn glob_hits_protected(folder: &Path, word: &str) -> bool {
-    let (dir, pattern) = match word.rsplit_once('/') {
-        Some(("", pattern)) => ("/", pattern),
-        Some((dir, pattern)) => (dir, pattern),
-        None => (".", word),
-    };
+    let (dir, pattern) = crate::paths::split_name(word);
     let Ok(matcher) = GlobBuilder::new(pattern)
         .case_insensitive(true)
         .build()
@@ -433,7 +487,11 @@ fn glob_hits_protected(folder: &Path, word: &str) -> bool {
     else {
         return false;
     };
-    let entries = match std::fs::read_dir(folder.join(dir)) {
+    // Nobody said yes to looking there.
+    let Some(dir) = crate::paths::named_in(folder, dir) else {
+        return true;
+    };
+    let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         // Nothing there: the glob expands to no protected name.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
@@ -659,8 +717,8 @@ impl<'a> Lexer<'a> {
         self.part_redirected = false;
         if !words.is_empty() {
             self.analysis.parts.push(Part {
-                assignments: Vec::new(),
                 words,
+                ..Part::default()
             });
         }
     }
@@ -1041,6 +1099,25 @@ mod tests {
     }
 
     #[test]
+    fn a_protected_name_is_known_by_the_short_one_windows_gives_it() {
+        for short in [
+            "GIT~1",
+            "src/git~2/config",
+            "GITMOD/../GIT~1",
+            "OPENCO~1.JSO",
+            "GI7EBA~1",
+            "MCP~1.JSO",
+        ] {
+            assert!(names_short(short), "{short}");
+        }
+        for other in [
+            "HEAD~1", "PROGRA~1", "~/a", "a~", "GIT~", "GITHUB~1", "gi~1", "~1", "ä~1", "RUNNER~1",
+        ] {
+            assert!(!names_short(other), "{other}");
+        }
+    }
+
+    #[test]
     fn protected_names_are_found_in_any_case_any_word_and_behind_a_glob() {
         for command in [
             "cat .GIT/config",
@@ -1103,6 +1180,7 @@ mod tests {
     #[test]
     fn a_glob_names_a_protected_file_only_where_one_lies() {
         let dir = std::env::temp_dir().join(format!("glut-glob-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data/a.csv"), "").unwrap();
         assert!(!analyze("wc -l data/*").protected_in(&dir));

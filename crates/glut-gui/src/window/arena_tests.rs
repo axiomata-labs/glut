@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use glut::paths::Real as _;
 use glut::{FinishReason, Message, Mode, RunOutcome, Usage};
 use glut_app::arena::{Arena, Asked, Benched, Contender, State};
 use glut_app::prefs::Prefs;
@@ -13,7 +14,7 @@ use glut_app::worktree::{self, testing::repo};
 use gpui_kit::TestAppContext;
 use tokio::sync::mpsc;
 
-use super::card_tests::{Opened, settle};
+use super::card_tests::{LOOKS, Opened, settle};
 use super::commands::Question;
 use super::team_tests::live_in;
 use super::{ENDING_LOOK, GlutWindow, PageKind, Stage};
@@ -66,8 +67,8 @@ impl<'a> Ring<'a> {
     fn of(name: &str, cx: &'a mut TestAppContext) -> Self {
         let (home, project) = repo(&format!("ring-{name}"));
         std::fs::create_dir_all(&home).expect("a home");
-        let home = home.canonicalize().expect("a real folder");
-        let project = project.canonicalize().expect("a real folder");
+        let home = home.real().expect("a real folder");
+        let project = project.real().expect("a real folder");
         let mut ring = Self {
             opened: Opened::with(home.clone(), cx),
             home: home.clone(),
@@ -96,7 +97,7 @@ impl<'a> Ring<'a> {
 
     /// Lets what runs beside the window come to its end, until `there`.
     fn until(&mut self, what: &str, there: impl Fn(&GlutWindow) -> bool) {
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if self.view(|view, _| there(view)) {
                 return;
             }

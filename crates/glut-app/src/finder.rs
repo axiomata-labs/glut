@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use glut::Message;
 use glut::model::{Role, ToolCall};
+use glut::paths::Real as _;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_normalizer::properties::CanonicalCompositionBorrowed;
 use serde_json::Value;
@@ -324,7 +325,7 @@ pub fn headless(words: &[String], all: bool, cwd: &Path) -> std::process::ExitCo
         }
     };
     // Sessions are kept by their folder's full path, as a session started here names it.
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = cwd.real().unwrap_or_else(|_| cwd.to_path_buf());
     let hits =
         Corpus::read(&home).find(&words.join(" "), (!all).then_some(cwd.as_path()), &[], &[]);
     let mut out = std::io::stdout().lock();
@@ -404,6 +405,7 @@ mod tests {
     #[test]
     fn titles_first_then_conversations_every_word_a_fork_only_after_it_forked_never_a_result() {
         let home = std::env::temp_dir().join(format!("glut-finder-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let early = vec![
             said(Role::System, "You are Glut; the sandbox is Seatbelt."),
@@ -509,6 +511,7 @@ mod tests {
     #[test]
     fn a_letter_and_its_marks_are_one_however_they_are_written_and_a_chinese_character_is_a_word() {
         let home = std::env::temp_dir().join(format!("glut-finder-marks-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         let says = |text: &str| vec![said(Role::User, text)];
         kept(

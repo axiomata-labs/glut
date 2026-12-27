@@ -3,7 +3,6 @@
 //! starts the editor its own way: the terminal hands itself over, the window has another program for it.
 
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -243,14 +242,19 @@ impl Drop for Page {
 
 /// Where Neovim keeps what is typed and not saved yet.
 fn swap_folder() -> Option<PathBuf> {
-    let own = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-    let state = own.or_else(|| Some(std::env::home_dir()?.join(".local/state")))?;
-    Some(state.join("nvim/swap"))
+    let (state, own_folder) = if cfg!(windows) {
+        ("AppData/Local", "nvim-data/swap")
+    } else {
+        (".local/state", "nvim/swap")
+    };
+    let named = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+    let state = named.or_else(|| Some(std::env::home_dir()?.join(state)))?;
+    Some(state.join(own_folder))
 }
 
 fn write_new(path: &Path, text: &str, mode: u32) -> Result<(), String> {
-    let mut options = std::fs::OpenOptions::new();
-    let made = options.write(true).create_new(true).mode(mode).open(path);
+    let mut options = glut::own::options_of(mode);
+    let made = glut::own::open(path, options.write(true).create_new(true));
     made.and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|err| tr!(cannot_write, path = path.display(), reason = err).to_string())
 }
@@ -282,9 +286,23 @@ pub fn old(dir: &Path, now: SystemTime) -> Vec<PathBuf> {
 
 /// The name of the program `template` starts, as the owner knows it.
 pub fn name(template: &str) -> String {
-    let program = Path::new(template.split_whitespace().next().unwrap_or_default());
-    let name = program.file_name().unwrap_or_default();
-    name.to_string_lossy().into_owned()
+    let program = prefs::words(template)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let program = Path::new(&program);
+    let name = if cfg!(windows) {
+        // `Code.exe` and `code.cmd` are `code`.
+        program.file_stem()
+    } else {
+        program.file_name()
+    };
+    let name = name.unwrap_or_default().to_string_lossy();
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.into_owned()
+    }
 }
 
 /// What [`WINDOWED`] knows of it.
@@ -322,20 +340,21 @@ fn waits(template: &str) -> String {
         return template.to_owned();
     }
     let template = template.trim();
-    let (program, rest) = template
-        .split_once(char::is_whitespace)
-        .unwrap_or((template, ""));
-    format!("{program} {flag} {rest}").trim_end().to_owned()
+    let program_ends = match template.strip_prefix('"') {
+        Some(rest) => rest.find('"').map(|at| at + 2),
+        None => template.find(char::is_whitespace),
+    };
+    let (program, rest) = template.split_at(program_ends.unwrap_or(template.len()));
+    format!("{program} {flag}{rest}").trim_end().to_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     fn home(tag: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("glut-editing-{tag}-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         home
@@ -346,10 +365,11 @@ mod tests {
         let home = home("page");
         let mut page = Page::new(&home, "one\ntwo\n").unwrap();
         let script = page.beside("command", "#!/bin/sh\n", true).unwrap();
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!((mode(&page.file), mode(&script)), (0o600, 0o700));
         let dir = page.file.parent().unwrap().to_owned();
-        assert_eq!(mode(&dir), 0o700);
+        assert!(glut::own::is_closed(&page.file) && glut::own::is_closed(&dir));
+        if cfg!(unix) {
+            assert_eq!(glut::own::mode_of(&script.metadata().unwrap()), 0o700);
+        }
 
         let (program, args) = page.command("nvim +{line} {file}").unwrap();
         let file = page.file.display().to_string();
@@ -500,6 +520,12 @@ mod tests {
             assert_eq!(waits(template), told);
         }
         assert!(has_window("cursor -g {file}") && !has_window("nvim {file}"));
+        assert!(has_window("\"/My Apps/code\" {file}"));
+        assert_eq!(
+            waits("\"/My Apps/code\" {file}"),
+            "\"/My Apps/code\" --wait {file}"
+        );
+        assert_eq!(has_window(r"C:\x\Code.exe {file}"), cfg!(windows));
         // Every one offered that has a window says so, or it would come up in a terminal.
         for (program, template) in prefs::EDITORS {
             assert_eq!(

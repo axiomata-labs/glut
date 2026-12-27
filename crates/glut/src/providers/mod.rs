@@ -182,26 +182,17 @@ impl Providers {
 
 /// Opens `path` for reading without following a link in its last component.
 pub fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)
+    crate::own::open(path, crate::own::options().read(true))
 }
 
 /// `~/.glut` as only the owner may list it — the folder of the keys file and the providers.
 pub fn make_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    crate::own::make_dir_all(dir)
 }
 
 /// Writes `bytes` to `path` whole: into a new file of `mode` beside it (never an existing one, never through a
-/// link), synced, then renamed into place.
+/// link), synced, then renamed into place. Windows knows no mode: there the folder says who may read it.
 pub fn write_replacing(dir: &Path, path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -212,12 +203,8 @@ pub fn write_replacing(dir: &Path, path: &Path, bytes: &[u8], mode: u32) -> std:
     let temp = dir.join(format!(".{name}.{}.{nth}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&temp);
     let written = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(&temp)?;
+        let mut options = crate::own::options_of(mode);
+        let mut file = crate::own::open(&temp, options.write(true).create_new(true))?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&temp, path)
@@ -1166,6 +1153,7 @@ mod tests {
             std::process::id(),
             crate::oauth::random_text().unwrap()
         ));
+        crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();
         let file = Providers {
             credential_store: StoreChoice::File,
@@ -1285,6 +1273,7 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&home);
         assert!(Providers::load(&home).unwrap().providers.is_empty());
         let mut list = providers(&[("openrouter", entry("openrouter"))]);
         list.default = Some("openrouter".into());
@@ -1292,13 +1281,10 @@ mod tests {
         let back = Providers::load(&home).unwrap();
         assert_eq!(back.default.as_deref(), Some("openrouter"));
         assert_eq!(back.providers["openrouter"], entry("openrouter"));
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(home.join(DIR))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o700, "~/.glut is the owner's alone");
+        assert!(
+            crate::own::is_closed(home.join(DIR)),
+            "~/.glut is the owner's alone"
+        );
         for bad in [
             r#"{"providers":{"Bad":{"kind":"openrouter"}}}"#,
             r#"{"providers":{"x":{"kind":"openrouter","signIn":"chatgpt"}}}"#,

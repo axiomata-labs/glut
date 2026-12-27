@@ -30,6 +30,71 @@ const COUNT_ROOM: f32 = 64.;
 /// The least room for the bar and some lines of the conversation under it, px.
 const LEAST_HISTORY: f32 = 120.;
 
+/// A search's bar: its field, how many places there are, and the keys that go from one to the next and end it.
+pub(super) struct Bar<'a> {
+    /// What its parts are called for the window: each search has its own.
+    pub(super) name: &'static str,
+    pub(super) field: &'a Entity<InputState>,
+    pub(super) title: &'static str,
+    /// The place and how many there are, as it is shown, and the least room for it, px.
+    pub(super) count: String,
+    pub(super) room: f32,
+    /// The same as a screen reader says it.
+    pub(super) says: String,
+    pub(super) none: bool,
+}
+
+impl Bar<'_> {
+    /// The bar, whose keys go `up` and `down` and `close` it.
+    pub(super) fn draw(
+        self,
+        up: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        down: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Div {
+        let (texts, name) = (t(), self.name);
+        let id = |part: &str| SharedString::from(format!("{name}-{part}"));
+        let key = |part, icon, says| Key::icon_only(id(part), icon, says).quiet().small();
+        h_flex()
+            .debug_selector(move || name.to_owned())
+            .w_full()
+            .gap(grown(GAP))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(SearchField::new(self.field, self.title)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(grown(self.room))
+                    .text_sm()
+                    .text_right()
+                    .text_color(Palette::of(cx).quiet)
+                    .child(words(id("count"), self.count)),
+            )
+            .child(
+                key("older", IconName::ChevronUp, texts.find_older)
+                    .disabled(self.none)
+                    .on_click(up),
+            )
+            .child(
+                key("newer", IconName::ChevronDown, texts.find_newer)
+                    .disabled(self.none)
+                    .on_click(down),
+            )
+            .child(key("close", IconName::Close, texts.find_close).on_click(close))
+            .child(
+                LiveRegion::new(id("said"), self.says)
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
+    }
+}
+
 /// The search under way.
 pub(super) struct Finding {
     /// The session it looks through.
@@ -86,8 +151,12 @@ impl Finding {
 }
 
 impl GlutWindow {
-    /// ⌘F: the search in the conversation, its field ready to be written in.
+    /// ⌘F: the search in the conversation — in the file beside it, where that has the keys —, its field ready to be
+    /// written in.
     pub(crate) fn find(&mut self, cx: &mut Context<Self>) {
+        if self.file_has_keys(cx) && !self.behind_dialog(cx) {
+            return self.seek(cx);
+        }
         self.find_words(None, cx);
     }
 
@@ -261,6 +330,10 @@ impl GlutWindow {
     pub(crate) fn find_on(&mut self, older: bool, cx: &mut Context<Self>) {
         if self.behind_dialog(cx) {
             return;
+        }
+        if self.file_has_keys(cx) {
+            // From the top on: what is newest does not stand at a file's end.
+            return self.seek_on(!older, cx);
         }
         if self.finding.is_none() {
             return self.find(cx);
@@ -457,50 +530,20 @@ impl GlutWindow {
         } else {
             (says.clone(), COUNT_ROOM)
         };
-        let step = |id: &'static str, icon, name, older: bool| {
-            Key::icon_only(id, icon, name)
-                .quiet()
-                .small()
-                .disabled(none)
-                .on_click(cx.listener(move |view, _, _, cx| view.find_on(older, cx)))
+        let bar = Bar {
+            name: "find",
+            field: &finding.field,
+            title: texts.find_title,
+            count,
+            room,
+            says,
+            none,
         };
-        let (older, newer) = (
-            step("find-older", IconName::ChevronUp, texts.find_older, true),
-            step("find-newer", IconName::ChevronDown, texts.find_newer, false),
-        );
-        let close = Key::icon_only("find-close", IconName::Close, texts.find_close)
-            .quiet()
-            .small()
-            .on_click(cx.listener(|view, _, _, cx| view.close_find(cx)));
-        let bar = h_flex()
-            .debug_selector(|| "find".into())
-            .w_full()
-            .max_w(grown(READING_WIDTH))
-            .gap(grown(GAP))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(SearchField::new(&finding.field, texts.find_title)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .min_w(grown(room))
-                    .text_sm()
-                    .text_right()
-                    .text_color(Palette::of(cx).quiet)
-                    .child(words("find-count", count)),
-            )
-            .child(older)
-            .child(newer)
-            .child(close)
-            .child(
-                LiveRegion::new("find-said", says)
-                    .absolute()
-                    .size_0()
-                    .overflow_hidden(),
-            );
+        let step = |older| cx.listener(move |view, _, _, cx| view.find_on(older, cx));
+        let close = cx.listener(|view, _, _, cx| view.close_find(cx));
+        let bar = bar
+            .draw(step(true), step(false), close, cx)
+            .max_w(grown(READING_WIDTH));
         // As wide as the conversation under it, whose scrollbar stands beside it.
         let bar = h_flex()
             .flex_none()

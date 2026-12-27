@@ -3,11 +3,12 @@
 
 use std::time::Duration;
 
+use glut::paths::slashed;
 use glut_app::prefs;
 use gpui_kit::{Focusable as _, TestAppContext, point, px};
 
 use super::PageKind;
-use super::card_tests::Opened;
+use super::card_tests::{LOOKS, Opened};
 use super::writing::LOOK;
 use crate::editors::tests::runnable;
 use crate::panel::Asked;
@@ -41,7 +42,7 @@ impl Opened<'_> {
     /// The owner closes the editor; the window hears of it.
     fn closes_editor(&mut self) {
         std::fs::write(self.home_of().join("go"), "").expect("written");
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             std::thread::sleep(Duration::from_millis(10));
             self.visual.executor().advance_clock(LOOK);
             self.visual.run_until_parked();
@@ -62,7 +63,7 @@ impl Opened<'_> {
         prefs::set_editor(&home, &path.display().to_string()).expect("kept");
         self.writes(given);
         self.strikes(WRITE);
-        for _ in 0..500 {
+        for _ in 0..LOOKS {
             if saved.exists() {
                 return;
             }
@@ -222,7 +223,7 @@ fn what_is_saved_once_the_program_returned_is_the_message_too(cx: &mut TestAppCo
     opened.writes("written on");
     opened.saves_late("saved too late");
     assert_eq!(opened.typed(), "written on");
-    assert!(opened.told().contains(".glut/tmp/message-"));
+    assert!(slashed(&opened.told()).contains(".glut/tmp/message-"));
     assert_eq!(opened.pages(), 1);
 }
 
@@ -319,7 +320,7 @@ fn the_owner_may_go_on_here_and_what_the_editor_says_is_not_taken(cx: &mut TestA
     opened.closes_editor();
     // Saved once more after the owner went on here: not between their words, and not lost.
     assert_eq!((opened.typed().as_str(), opened.pages()), ("before", 1));
-    assert!(opened.told().contains(".glut/tmp/message-"));
+    assert!(slashed(&opened.told()).contains(".glut/tmp/message-"));
 }
 
 #[gpui_kit::test]

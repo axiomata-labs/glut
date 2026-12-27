@@ -115,7 +115,7 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   picked under Settings → *Writing* or with `/editor` — nvim and the like in the terminal you pick there — and stands in
   the field again once you save and close it, in the session it was for, wherever the window is by then. Until then a
   line over the field says where it is, with a key to go on without it. What you save there counts, however the editor
-  ends — its terminal closed, an error —, in the terminal too; before, only a clean end did. What you typed there and
+  ends — its terminal closed, an error. What you typed there and
   did not save stays where Vim or Neovim laid it, and Glut says how to have it back. An editor that returns at once
   instead of waiting is said to be one, and its file stays for a week; one saved a little after its program returned
   comes into the field all the same.
@@ -205,10 +205,91 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **What 0.4.0 brought to the terminal, in the window too**: the line of subagents at work stands over the field and
   leads to the overview's Agents tab, which stops one or all, and a session you leave meanwhile goes on with what comes
   back; `/spending`, `/suggest` and `/cache compact on` work there too, the last also as a switch in the settings.
+- **`/copy` and `/budget` in the window**, as in the terminal: the pill at its foot shows what is spent of the session's
+  limit, the overview's Usage tab names it, and a message at a spent budget stays in the field. Where Glut ended a turn
+  before the model was done — at the step limit, at the budget, or for a model that repeated itself — a line over the
+  field says so, with *Go on*, or *Raise the limit* first; ⏎ in the empty field goes on too.
+- **A file beside the conversation, in the window**: click the path in a step, or a link of the model's that names a
+  file (`src/upload.rs:42`, `#L10-L20`), and it stands at the right with its line numbers and colours, at the lines that
+  are meant — for an edit, where it wrote. It follows what an agent or you change in it; Escape closes it again. A key
+  copies it, another opens it in your own editor at the line you are at, as ⏎ on a line does; ⌘F searches in it. A file
+  an answer names in code (`src/upload.rs`) is there to click too. Only files in the session's folders are shown, up to
+  2 MB, and nothing the system would start.
+- **Pictures large in the window**: a click on one fills the window with it; ← and → go through all of the session, and
+  it zooms in, out, and to its own size.
 
 ### Fixed
 
 - **No hint over an open menu in the window**, and a long hint wraps inside its box (Schimmer 0.4.1).
+
+## [0.5.0] — 2026-12-27
+
+Glut runs on Windows 11, as a preview.
+
+### Added
+
+- **Glut on Windows 11**, as a preview: the terminal and `glut run`, on x86_64 and arm64. Every command runs in the
+  sandbox Windows itself has since 24H2 and its updates of September 2026, with the same rules as on macOS and Linux: it
+  writes your project and the usual caches, reads no `.env` and none of your keys, and goes online through Glut's proxy
+  alone. Commands run in PowerShell, which Glut reads as closely as a POSIX shell: what only reads runs unasked, and in
+  `auto` a question comes only for what leaves the machine or could not be brought back. Provider keys lie in the
+  Credential Manager, plans in the Task Scheduler, and undo, subagents with a copy of their own, the arena, language
+  servers and MCP work as elsewhere. `irm https://glut-ai.com/install.ps1 | iex` installs it, with no administrator, or
+  [Scoop](docs/install.md#scoop). Windows 10 and Windows Server have no such sandbox: use WSL2 there. See
+  [what it holds and what it does not](docs/security.md#on-windows).
+- **Page through the pictures in the terminal**: where one is shown large (a click on it, or ⏎ while reading), ← and →
+  go to the one before and the next, and the frame says which of how many it is.
+- **What you save in your own editor counts, however it ends** — its terminal closed, an error. Before, only a clean end
+  did.
+
+### Security
+
+- **A language server changes nothing in your project.** It runs for a whole session, and nobody looked at what it left
+  there: on Linux, one that a project brings along itself (`.venv/bin`) could have made a repository whose settings your
+  own git runs. It never had to write: now it only reads.
+
+### Fixed
+
+- **The first error in a Rust file is told.** rust-analyzer says "no errors" while it still loads a project and often
+  never takes that back, so the model heard nothing of what its first edits broke. Glut now asks it for the errors once
+  the project is loaded, and tells those of files edited before that with the next edit.
+- **Go and .NET work inside the sandbox.** `go get` and `dotnet add package` could not write where they keep what they
+  fetch, and a `dotnet` that was new on the machine, or just updated, did not start at all. Commands now fill
+  `~/go/pkg/mod` and `~/.nuget/packages` like the other package caches — not `~/go/bin` or `~/.dotnet`, whose programs
+  you run yourself. See [what a command may write](docs/security.md#the-os-sandbox). A .NET build of several projects
+  runs with `-m:1`, as Glut says where one hangs, and on macOS .NET fetches packages only with the Keychain open
+  (`/keychain open`) or by your own `!dotnet restore`.
+- **The first `npm install` on a fresh machine goes on Linux too.** Commands write the package caches, but no command
+  could make one that was not there yet. Glut makes the empty folder for the package managers you have.
+- **An edit over several lines finds its place in a file with Windows' line ends** (`\r\n`), where it never did, and
+  neither an edit nor a file written anew changes how the lines of a file end.
+- **A subagent's, a helper's or an arena's copy has the line ends of your folder.** Where git turns them for you
+  (`core.autocrlf`, `core.eol` — Git for Windows sets the first), a copy had others: every line of a file you had
+  changed stood as another, and what was done there did not go back in.
+- **A path stuck to an option is a path too**: `rg -f/etc/x` or `git diff -O../x` counted as a read in the project
+  folder, and `grep -f.env x` got past a `Read(.env)` rule. Now they are asked about, or refused, as
+  `--file=/etc/x` was.
+- **rust-analyzer starts from no toolchain a project brings along.** Under rustup, a `rust-toolchain.toml` that names a
+  folder decides which program runs in its place: Glut reads the file first, does not start the server then, and says
+  so where the model asks it.
+
+### For hosts that build on the library
+
+- `permissions::command::Part` has `forms` (and `means()`), `Analysis` has `writes_by_name`: what a command does where
+  its words say it otherwise, and the files it writes by naming them. Both are empty for a POSIX shell's commands.
+- `glut::edits` holds the one rule by which an edit is made, for a surface that shows the change before.
+- `glut::paths` writes and compares paths in one form on every system: `text`, `slashed`, `short`, `leads_away`,
+  `is_same_name`, `is_within`, `folder` in place of a `Root`'s own `path`, and the trait `Real` for what lies in a
+  project: `real` in place of `canonicalize`, `look` in place of `exists`, `is_dir` and `is_file` — neither follows a
+  link to another machine on Windows; `opened` does, for a folder the owner named. `is_remote`, `is_elsewhere`,
+  `named_in`, `stays_here` and `leads_elsewhere` tell a path or a link to another machine (`\\server\share`) before
+  anything touches it, `is_read_otherwise` a name Windows opens as another (`GIT~1`, `.git::…`).
+- `glut::inside::path` makes a full path into a run's folder relative, as a call's arguments are made.
+- `glut::repository` reads a repository's folders, and its small files (`small`), from git's own files.
+- What the systems do each in their own way has one place each: `ambient` (the owner's home and temporary folder), `own`
+  (files and folders of the owner alone), `lock`, `group` (a command with all it started), `processes`, `wire` (the
+  socket or pipe between Glut's windows) and, on Windows alone, `desktop` and `powershell`. A provider's key lies in
+  Windows' Credential Manager there (`providers::secrets`).
 
 ## [0.4.1] — 2026-12-26
 
@@ -820,6 +901,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.5.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.5.0
 [0.4.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.1
 [0.4.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.0
 [0.3.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.3.0

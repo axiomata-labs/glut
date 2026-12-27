@@ -567,7 +567,7 @@ know are kept as they are.
 
 | Key | Type | Default | Meaning | Command |
 |---|---|---|---|---|
-| `editor` | string | none | How a file, or the message, opens: `nvim +{line} {file}` | `/editor` |
+| `editor` | string | none | How a file, or the message, opens: `nvim +{line} {file}`; a path with blanks in it in `"…"` | `/editor` |
 | `thinking` | string | `folded` | `off`, `folded` or `open` | `/thinking`, Ctrl+T |
 | `panel` | boolean | — | Side panel shown | `/panel`, Ctrl+B |
 | `vi` | boolean | `false` | Edit the input the vi way | `/vim` |
@@ -601,7 +601,8 @@ declined moving `CLAUDE.md` into `AGENTS.md`), `guideChecked` and `arena` (the l
 
 Plans run a task while Glut is closed, at a time of day or every so often. `~/.glut/schedules.json` holds them; each
 plan becomes a LaunchAgent (`~/Library/LaunchAgents/local.glut.schedule.<name>.plist`) on macOS or a systemd user
-timer (in `$XDG_CONFIG_HOME/systemd/user`, else `~/.config/systemd/user`) on Linux. Each plan's runs are recorded in
+timer (in `$XDG_CONFIG_HOME/systemd/user`, else `~/.config/systemd/user`) on Linux; on Windows a task of the Task
+Scheduler's, in its folder `Glut`. Each plan's runs are recorded in
 `~/.glut/schedules/<name>.jsonl`. Make and change plans with `glut schedule add` or `/schedule add`, not by hand.
 
 ```json

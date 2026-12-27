@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use glut::paths::Real as _;
+
 /// The image files a paste names, when it names nothing else: a terminal's drop of files is their paths, spaces
 /// escaped or quoted. `None`: the paste is text.
 pub fn image_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
@@ -17,8 +19,11 @@ pub fn image_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
                 (Some(rest), Some(home)) => home.join(rest),
                 _ => PathBuf::from(word),
             };
+            // What is pasted may come from anywhere: a picture on another machine stays the text it is, since only to
+            // look at it would sign the user in there.
             let image = path.is_absolute()
-                && path.is_file()
+                && !glut::paths::is_remote(&path.to_string_lossy())
+                && path.look().is_some_and(|meta| meta.is_file())
                 && path
                     .extension()
                     .and_then(|extension| extension.to_str())
@@ -33,8 +38,8 @@ pub fn image_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
         .collect()
 }
 
-/// `text` split as a shell would split a line of paths: spaces part them, a backslash escapes the next character,
-/// quotes hold spaces. `None` for a line that is no such list (an open quote, a line break).
+/// `text` split as a shell would split a line of paths: spaces part them, a backslash escapes the next character — on
+/// Windows it is part of a path —, quotes hold spaces. `None` for a line that is no such list (an open quote, a line break).
 fn shell_words(text: &str) -> Option<Vec<String>> {
     if text.contains('\n') {
         return None;
@@ -47,7 +52,7 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
         match (quote, c) {
             (Some(open), c) if c == open => quote = None,
             (Some(_), c) => word.push(c),
-            (None, '\\') => word.push(chars.next()?),
+            (None, '\\') if !cfg!(windows) => word.push(chars.next()?),
             (None, '\'' | '"') => quote = Some(c),
             (None, ' ') => {
                 if !word.is_empty() {
@@ -70,19 +75,36 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
 mod tests {
     use super::image_paths;
 
+    /// Quickly at that: nobody asks the network for the machine.
+    #[cfg(windows)]
+    #[test]
+    fn a_picture_on_another_machine_stays_text() {
+        for path in [
+            r"\\server.invalid\share\a.png",
+            "//server.invalid/share/a.png",
+        ] {
+            assert_eq!(image_paths(path, None), None, "{path}");
+        }
+    }
+
     #[test]
     fn a_paste_of_image_paths_is_images_and_anything_else_text() {
         let dir = std::env::temp_dir().join(format!("glut-pasted-{}", std::process::id()));
+        glut::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let one = dir.join("a shot.png");
         let two = dir.join("b.JPG");
         std::fs::write(&one, b"x").unwrap();
         std::fs::write(&two, b"x").unwrap();
-        let escaped = format!(
-            "{} {}",
-            one.display().to_string().replace(' ', "\\ "),
-            two.display()
-        );
+        let escaped = if cfg!(windows) {
+            format!("\"{}\" {}", one.display(), two.display())
+        } else {
+            format!(
+                "{} {}",
+                one.display().to_string().replace(' ', "\\ "),
+                two.display()
+            )
+        };
         assert_eq!(
             image_paths(&escaped, None),
             Some(vec![one.clone(), two.clone()])

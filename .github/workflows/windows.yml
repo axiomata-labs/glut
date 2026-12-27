@@ -1,0 +1,176 @@
+# Glut on Windows, in the terminal and in its window: clippy and the tests on the kind of Windows most people have (11,
+# on ARM the only one GitHub offers), whose sandbox is required to be there, and on x86-64, where Glut has none (Windows
+# Server). Beside ci.yml, whose gate is done in half the time.
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/install.ps1", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/install.ps1", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+        part: [terminal, window]
+        include:
+          - part: terminal
+            crates: -p glut -p glut-app -p glut-tui
+          - part: window
+            crates: -p glut-gui
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: glut
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/Axiomata-Foundation
+          path: Axiomata-Foundation
+          persist-credentials: false
+      - name: Foundation from the checkout beside
+        run: |
+          mkdir -p glut/.cargo
+          printf '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]\naxiomata-files = { path = "../Axiomata-Foundation/crates/axiomata-files" }\n' \
+            > glut/.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: glut
+          cache-on-failure: true
+          key: ${{ matrix.part }}
+      - name: clippy
+        working-directory: glut
+        run: cargo clippy ${{ matrix.crates }} --all-targets --locked -- -D warnings
+      - if: ${{ !cancelled() }}
+        name: tests
+        # They take five minutes, and the window's build twenty; a test that hangs is named in the log.
+        timeout-minutes: 45
+        working-directory: glut
+        env:
+          GLUT_EXPECT_SANDBOX: ${{ matrix.os == 'windows-11-arm' && '1' || '' }}
+        run: |
+          # A helper of its own, for the tests' build of `glut` is written anew while they run.
+          cargo build -p glut-tui --locked
+          mkdir -p "$RUNNER_TEMP/helper" && cp target/debug/glut.exe "$RUNNER_TEMP/helper/"
+          [ -n "$GLUT_EXPECT_SANDBOX" ] || unset GLUT_EXPECT_SANDBOX
+          GLUT_TEST_HELPER="$RUNNER_TEMP/helper/glut.exe" \
+            cargo test ${{ matrix.crates }} --locked --no-fail-fast
+      # What a release will hold, made from the tests' own build; the script is tried in both PowerShells, a second
+      # time while the program runs.
+      - if: matrix.part == 'terminal' && !cancelled()
+        name: install.ps1
+        timeout-minutes: 15
+        working-directory: glut
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked -p glut-tui
+          if ($LASTEXITCODE) { throw 'no build' }
+          $target = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          New-Item -ItemType Directory "$dist/glut-$target", "$dist/glut-window-$target" | Out-Null
+          Copy-Item target/debug/glut.exe "$dist/glut-$target/"
+          # The window's own package is made elsewhere (window-packages.yml): another program stands for it here.
+          Copy-Item target/debug/glut.exe "$dist/glut-window-$target/glut-gui.exe"
+          '0000  another.zip' | Set-Content "$dist/SHA256SUMS"
+          foreach ($name in "glut-$target", "glut-window-$target") {
+            Compress-Archive "$dist/$name" "$dist/$name.zip"
+            "$((Get-FileHash "$dist/$name.zip").Hash.ToLower())  $name.zip" | Add-Content "$dist/SHA256SUMS"
+          }
+          $path = { (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+          Set-ItemProperty HKCU:\Environment Path '%USERPROFILE%\mine;C:\other' -Type ExpandString
+          foreach ($shell in 'powershell', 'pwsh') {
+            $to = Join-Path $env:RUNNER_TEMP "In stall $shell"
+            $text = "& ([scriptblock]::Create((Get-Content -Raw scripts/install.ps1))) -From '$dist' -To '$to'; glut --version"
+            & $shell -NoProfile -Command $text
+            if ($LASTEXITCODE) { throw "$shell failed" }
+            $running = Start-Process "$to/glut.exe" 'watch' -PassThru -WindowStyle Hidden
+            if (Test-Path "$to/glut-gui.exe") { throw 'the window came unasked' }
+            $menu = [Environment]::GetFolderPath('Programs')
+            Remove-Item "$menu/Glut.lnk" -ErrorAction SilentlyContinue
+            & $shell -NoProfile -File scripts/install.ps1 -From $dist -To $to -Window
+            if ($LASTEXITCODE) { throw "$shell failed over a program that runs" }
+            "still running: $(-not $running.HasExited)"
+            $entry = (New-Object -ComObject Shell.Application).NameSpace($menu).ParseName('Glut.lnk')
+            $leads = $entry.GetLink.Path
+            $named = $entry.ExtendedProperty('System.AppUserModel.ID')
+            "the Start menu: $leads as $named"
+            if ($leads -ne (Get-Item "$to/glut-gui.exe").FullName) { throw 'the entry leads elsewhere' }
+            if ($named -ne 'com.glut-ai.glut-gui') { throw 'the entry has another name' }
+            Stop-Process $running -ErrorAction SilentlyContinue
+            Get-ChildItem $to | ForEach-Object Name
+          }
+          $now = & $path
+          $now
+          $expected = '%USERPROFILE%\mine;C:\other;' +
+            "$env:RUNNER_TEMP\In stall powershell;$env:RUNNER_TEMP\In stall pwsh"
+          if ($now -ne $expected) { throw 'the PATH is another' }
+          '1111  glut-x86_64-pc-windows-msvc.zip', '1111  glut-aarch64-pc-windows-msvc.zip' | Set-Content "$dist/SHA256SUMS"
+          pwsh -NoProfile -File scripts/install.ps1 -From $dist -To "$env:RUNNER_TEMP/never" 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or (Test-Path "$env:RUNNER_TEMP/never")) { throw 'a wrong sum was taken' }
+          exit 0
+      # The window itself, on the machine's own desktop, as nothing draws it without a screen on Windows: that it opens,
+      # stays, and that nothing else does (a console).
+      - if: matrix.part == 'window' && !cancelled()
+        name: the window
+        timeout-minutes: 40
+        working-directory: glut
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked -p glut-gui
+          if ($LASTEXITCODE) { throw 'no build' }
+          $shots = New-Item -ItemType Directory "$env:RUNNER_TEMP/shots"
+          $env:GLUT_HOME = "$(New-Item -ItemType Directory "$env:RUNNER_TEMP/home")"
+          $work = New-Item -ItemType Directory "$env:RUNNER_TEMP/work"
+          git -C $work init -q
+          $before = (Get-Process | Where-Object MainWindowTitle).Id
+          $said = "$env:RUNNER_TEMP/said.txt"
+          $window = Start-Process target/debug/glut-gui.exe "`"$work`"" -PassThru -RedirectStandardError $said
+          Start-Sleep 20
+          Get-Content $said
+          $opened = Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -notin $before }
+          $opened | Format-Table Id, Name, MainWindowTitle | Out-String
+          Get-CimInstance Win32_Process -Filter "ParentProcessId=$($window.Id)" | Format-Table Name, CommandLine | Out-String
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $picture = [System.Drawing.Bitmap]::new($size.Width, $size.Height)
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($size.Location, [System.Drawing.Point]::Empty, $size.Size)
+          $picture.Save("$shots/desktop.png")
+          if ($window.HasExited) { throw "it ended: $($window.ExitCode)" }
+          $window.Refresh()
+          if (-not $window.MainWindowHandle) { throw 'no window' }
+          # GitHub's own machine opens one of WSL's now and then, which Glut never starts.
+          if ($opened | Where-Object { $_.Id -ne $window.Id -and $_.Name -ne 'wsl' }) { throw 'something else opened a window' }
+          Stop-Process $window
+      - if: matrix.part == 'window' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore

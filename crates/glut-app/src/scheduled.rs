@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
+use glut::paths::Real as _;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, GateOptions};
 use glut::{Event, Mode};
 use tokio::sync::mpsc;
@@ -55,6 +56,13 @@ pub enum Command {
     /// Stop the run of a plan that goes on now; what it did until then is kept.
     Stop {
         /// The plan's name.
+        name: String,
+    },
+    /// What Windows' Task Scheduler starts at a plan's times.
+    #[command(hide = true)]
+    Begin {
+        #[arg(long)]
+        glut_home: Option<PathBuf>,
         name: String,
     },
     /// Hold a plan: it does not run until resume.
@@ -144,6 +152,10 @@ pub async fn headless(command: Command) -> ExitCode {
             scheduled,
             by_hand,
         } => return run(&home, &name, scheduled, by_hand).await,
+        Command::Begin { name, glut_home } => {
+            return begin(&home, &name, glut_home.as_deref())
+                .unwrap_or_else(|reason| failed(&reason));
+        }
         Command::Stop { name } => stop(&home, &name),
         Command::Pause { name } => hold(&home, &name, true, schedule::system()),
         Command::Resume { name } => hold(&home, &name, false, schedule::system()),
@@ -167,7 +179,7 @@ fn failed(reason: &str) -> ExitCode {
 /// The program a plan's LaunchAgent starts: this one, by its full path.
 fn program() -> Result<PathBuf, String> {
     std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+        .and_then(|path| path.real())
         .map_err(|err| err.to_string())
 }
 
@@ -207,7 +219,7 @@ fn reached(path: &Path, places: &[PathBuf]) -> bool {
         .ancestors()
         .find_map(|above| {
             let rest = path.strip_prefix(above).ok()?;
-            above.canonicalize().ok().map(|real| real.join(rest))
+            above.real().ok().map(|real| real.join(rest))
         })
         .unwrap_or_else(|| path.to_path_buf());
     places.iter().any(|place| real.starts_with(place))
@@ -371,9 +383,14 @@ pub fn unknown(name: &str) -> String {
 
 /// Whether the system starts `plan` already just as it is to be: `kept`'s files say the same, and lie there.
 fn standing(home: &Path, kept: &Plan, plan: &Plan, program: &Path, agents: &dyn Agents) -> bool {
+    // A task of Windows' names the first time it is due, which counts from there.
+    let plan = Plan {
+        changed: kept.changed,
+        ..plan.clone()
+    };
     kept.when == plan.when
         && agents
-            .files(home, plan, program)
+            .files(home, &plan, program)
             .iter()
             .all(|(file, text)| std::fs::read_to_string(file).is_ok_and(|written| written == *text))
 }
@@ -481,30 +498,59 @@ fn split(line: &str) -> Result<Vec<String>, String> {
 ///
 /// Why it did not start.
 pub fn run_beside(name: &str) -> Result<(), String> {
-    use std::os::unix::process::CommandExt as _;
     let home = glut::permissions::settings::home_dir().map_err(|err| err.to_string())?;
     let plan = Schedules::load(&home)?
         .get(name)
         .cloned()
         .ok_or_else(|| unknown(name))?;
-    let mut command = std::process::Command::new(program()?);
-    if !plan.path.is_empty() {
-        // The plan's own, as at its times: this program's may reach a folder its commands write, and the run would
-        // not begin.
-        command.env("PATH", &plan.path);
-    }
-    let mut child = command
-        .args(["schedule", "run", "--scheduled", "--by-hand", name])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        // A group of its own: the terminal's ⌃C and its closing are Glut's, never the run's.
-        .process_group(0)
+    let mut child = run_of(&plan)?
+        .args(["--by-hand", name])
         .spawn()
         .map_err(|err| err.to_string())?;
     // Waited for beside the screen, so its end leaves no zombie behind while Glut is open.
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// `glut schedule run --scheduled` for `plan`, whose name is still to be said, with the plan's own `PATH`, as at its
+/// times: this program's may reach a folder its commands write, and the run would not begin.
+fn run_of(plan: &Plan) -> Result<std::process::Command, String> {
+    let mut command = std::process::Command::new(program()?);
+    if !plan.path.is_empty() {
+        command.env("PATH", &plan.path);
+    }
+    // The terminal's ⌃C and its closing are Glut's, never the run's.
+    glut::group::apart(&mut command);
+    command
+        .args(["schedule", "run", "--scheduled"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    Ok(command)
+}
+
+/// `glut schedule begin` ([`schedule::tasks`]): the plan's run started as launchd starts one, waited for. `glut_home`:
+/// the home it was made in, where that is no usual one — the Task Scheduler hands on no variable.
+fn begin(home: &Path, name: &str, glut_home: Option<&Path>) -> Result<ExitCode, String> {
+    let home = glut_home.unwrap_or(home);
+    let plan = Schedules::load(home)?;
+    let plan = plan.get(name).ok_or_else(|| unknown(name))?;
+    schedule::check_name(name)?;
+    let log = schedule::dir(home).join(format!("{name}.log"));
+    let log = glut::own::open(&log, glut::own::options().append(true).create(true));
+    let log = log.map_err(|err| err.to_string())?;
+    let mut run = run_of(plan)?;
+    if let Some(glut_home) = glut_home {
+        run.env("GLUT_HOME", glut_home);
+    }
+    let ended = run
+        .arg(name)
+        .stdout(log.try_clone().map_err(|err| err.to_string())?)
+        .stderr(log)
+        .status()
+        .map_err(|err| err.to_string())?;
+    let code = ended.code().and_then(|code| u8::try_from(code).ok());
+    Ok(ExitCode::from(code.unwrap_or(1)))
 }
 
 /// The plan `args` make of `kept` (none for a new one), a new one in the folder `here` unless `--cwd` names one.
@@ -812,6 +858,19 @@ pub fn run_asked(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<C
     let rest = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["schedule", "run", "--scheduled", name] => (name.to_owned(), false),
         ["schedule", "run", "--scheduled", "--by-hand", name] => (name.to_owned(), true),
+        ["schedule", "begin", name] => {
+            let name = name.to_owned();
+            return Some(Command::Begin {
+                name,
+                glut_home: None,
+            });
+        }
+        ["schedule", "begin", "--glut-home", glut_home, name] => {
+            return Some(Command::Begin {
+                name: name.to_owned(),
+                glut_home: Some(glut_home.into()),
+            });
+        }
         _ => return None,
     };
     let (name, by_hand) = rest;
@@ -912,16 +971,10 @@ async fn watched(home: &Path, plan: &Plan) -> Attempt {
     let work = attempt(home, plan, cancel.clone());
     tokio::pin!(work);
     let limit = Duration::from_secs(u64::from(plan.max_minutes) * 60) + GRACE;
-    let ended = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(mut terminate) => tokio::select! {
-            done = &mut work => return done,
-            () = tokio::time::sleep(limit) => Outcome::Timeout,
-            _ = terminate.recv() => Outcome::Stopped,
-        },
-        Err(_) => match tokio::time::timeout(limit, &mut work).await {
-            Ok(done) => return done,
-            Err(_) => Outcome::Timeout,
-        },
+    let ended = tokio::select! {
+        done = &mut work => return done,
+        () = tokio::time::sleep(limit) => Outcome::Timeout,
+        () = glut::processes::asked_to_end() => Outcome::Stopped,
     };
     cancel.cancel();
     match tokio::time::timeout(STOP_WAIT, &mut work).await {
@@ -1035,16 +1088,27 @@ impl Host for Unattended {
     }
 }
 
-/// Whether `target`, a file as the gate names it — a whole path without its first `/` —, lies beside `places`.
+/// Whether `target`, a file as the gate names it — a whole path without its first `/`, on Windows with its drive —, lies
+/// beside `places`.
 fn outside(target: &str, places: &[PathBuf]) -> bool {
+    // Who looked there would be signed in at whoever the path names.
+    if glut::paths::is_remote(target) {
+        return false;
+    }
     let whole = Path::new("/").join(target);
     let begins = Path::new(target).components().next();
     let (Some(first), Some(above)) = (begins, whole.parent()) else {
         return false;
     };
-    // One that begins with a folder of the plan's is named from there.
-    let known = places.iter().any(|place| place.join(first).exists());
-    !known && above.is_dir() && above != Path::new("/") && !reached(&whole, places)
+    // One that begins with a folder of the plan's is named from there; a drive, which is there always, is none.
+    let known = matches!(first, std::path::Component::Normal(_))
+        && places
+            .iter()
+            .any(|place| place.join(first).look().is_some());
+    !known
+        && above.look().is_some_and(|meta| meta.is_dir())
+        && !glut::paths::is_top(above)
+        && !reached(&whole, places)
 }
 
 /// Whether `rule` lets something run that is asked about even in the `auto` mode: it deletes, publishes or changes the
@@ -1169,12 +1233,7 @@ async fn attempt(home: &Path, plan: &Plan, cancel: glut::Cancel) -> Attempt {
     if let Err(reason) = glut::folders::still(&plan.folder) {
         return Attempt::ended(Outcome::Unstarted, crate::reasons::told(&reason));
     }
-    let Some(folder) = plan
-        .folder
-        .canonicalize()
-        .ok()
-        .filter(|folder| folder.is_dir())
-    else {
+    let Some(folder) = plan.folder.opened().ok().filter(|folder| folder.is_dir()) else {
         return Attempt::ended(
             Outcome::Unstarted,
             tr!(schedule_folder_gone, folder = plan.folder.display()),
@@ -1453,6 +1512,7 @@ mod tests {
             std::process::id(),
             MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        glut::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("project")).unwrap();
         std::fs::create_dir_all(home.join(".glut")).unwrap();
@@ -1509,7 +1569,7 @@ mod tests {
             Mode::Default,
             "asks without a mode named, never auto"
         );
-        assert_eq!(plan.folder, project.canonicalize().unwrap());
+        assert_eq!(plan.folder, project.real().unwrap());
         assert_eq!((plan.max_usd, plan.max_minutes), (1.0, 30));
         // Changed: a new time, the days, the task, the rules kept.
         add_here(
@@ -1640,7 +1700,7 @@ mod tests {
         );
         // The program and the PATH: nothing where the plan's commands write.
         let plan = Plan {
-            folder: project.canonicalize().unwrap(),
+            folder: project.real().unwrap(),
             ..crate::schedule::sample("p")
         };
         let places = writable_places(&plan, &home, &[], &[]);
@@ -1662,10 +1722,7 @@ mod tests {
                 )]
             }
         }
-        let inside = Inside(
-            project.canonicalize().unwrap().join("units"),
-            Seen::default(),
-        );
+        let inside = Inside(project.real().unwrap().join("units"), Seen::default());
         let refused = add_here(
             &home,
             add_args(&[
@@ -1683,13 +1740,23 @@ mod tests {
             "{refused:?}"
         );
         assert!(inside.1.0.borrow().is_empty(), "nothing installed");
-        let tmp = std::env::temp_dir();
-        let path = format!(
-            "/usr/bin:{}:bin:{}:/bin",
-            plan.folder.join(".venv/bin").display(),
-            tmp.join("x").display()
-        );
-        assert_eq!(path_outside(&path, &places), "/usr/bin:/bin");
+        let tools = ["/usr/bin", "/bin"].map(|dir| {
+            if cfg!(windows) {
+                PathBuf::from(format!("C:{dir}"))
+            } else {
+                dir.into()
+            }
+        });
+        let path = std::env::join_paths([
+            &tools[0],
+            &plan.folder.join(".venv/bin"),
+            Path::new("bin"),
+            &std::env::temp_dir().join("x"),
+            &tools[1],
+        ])
+        .unwrap();
+        let outside = path_outside(&path.to_string_lossy(), &places);
+        assert_eq!(std::env::split_paths(&outside).collect::<Vec<_>>(), tools);
         // Given again, rules join the plan's; --replace takes their place.
         add_here(
             &home,
@@ -1936,13 +2003,30 @@ mod tests {
             .skip(2)
             .map(|arg| arg.split('<').next().unwrap());
         assert!(run_asked(args.map(Into::into)).is_some());
+        for home in [None, Some(Path::new("D:/glut"))] {
+            let (plan, folder) = (schedule::sample("tests"), Path::new("/s"));
+            let text = schedule::tasks::task_text(&plan, Path::new("g"), home, folder);
+            let words = text
+                .split_once("\"g\" ")
+                .unwrap()
+                .1
+                .split('<')
+                .next()
+                .unwrap();
+            let begun = asked(&words.replace('"', ""));
+            assert!(
+                matches!(begun, Some(Command::Begin { ref name, ref glut_home })
+                    if name == "tests" && glut_home.as_deref() == home),
+                "{words}"
+            );
+        }
     }
 
     #[tokio::test]
     async fn a_refusal_is_kept_whole_and_lets_nothing_that_lies_elsewhere() {
         let home = home();
         std::fs::create_dir_all(home.join("project/src")).unwrap();
-        let home = home.canonicalize().unwrap();
+        let home = home.real().unwrap();
         let folder = home.join("project");
         let host = Unattended {
             places: vec![folder.clone()],
@@ -1950,8 +2034,8 @@ mod tests {
         };
         let long = format!("cargo test {}", "a".repeat(200));
         let too_long = format!("cargo test {}", "a".repeat(MOST_ASKED));
-        let beside = home.join("beside.md").display().to_string();
-        let within = folder.join("notes.md").display().to_string();
+        let beside = glut::paths::text(&home.join("beside.md"));
+        let within = glut::paths::text(&folder.join("notes.md"));
         for (tool, target) in [
             ("bash", format!("{long} && git push --force origin main")),
             ("bash", format!("{long} && ls")),
@@ -2148,7 +2232,7 @@ mod tests {
     /// would write what the link names.
     #[tokio::test]
     async fn a_plan_whose_folder_became_a_link_does_not_start() {
-        let home = home().canonicalize().unwrap();
+        let home = home().real().unwrap();
         for made in ["project", "notes", "Documents"] {
             std::fs::create_dir_all(home.join(made)).unwrap();
         }
@@ -2159,7 +2243,7 @@ mod tests {
         assert_eq!(plan_places(&plan, &home, &[]), [plan.folder.clone(), notes]);
         for folder in ["project", "notes"] {
             std::fs::remove_dir_all(home.join(folder)).unwrap();
-            std::os::unix::fs::symlink(home.join("Documents"), home.join(folder)).unwrap();
+            glut::own::link(home.join("Documents"), home.join(folder)).unwrap();
         }
         assert_eq!(plan_places(&plan, &home, &[]), [plan.folder.clone()]);
         let ended = attempt(&home, &plan, glut::Cancel::default()).await;
@@ -2171,7 +2255,7 @@ mod tests {
     /// Nor does a change of anything else of it take the link's folder for the plan's.
     #[test]
     fn a_changed_plan_keeps_its_folder_or_is_refused() {
-        let home = home().canonicalize().unwrap();
+        let home = home().real().unwrap();
         let (project, seen) = (home.join("project"), Seen::default());
         for made in [&project, &home.join("notes"), &home.join("Documents")] {
             std::fs::create_dir_all(made).unwrap();
@@ -2191,11 +2275,17 @@ mod tests {
         assert_eq!(kept.get("tests").unwrap().folders.len(), 1);
         for (at, back) in [(&project, true), (&home.join("notes"), false)] {
             std::fs::remove_dir_all(at).unwrap();
-            std::os::unix::fs::symlink(home.join("Documents"), at).unwrap();
+            glut::own::link(home.join("Documents"), at).unwrap();
             let why = cheaper().unwrap_err();
             assert!(why.contains("Documents"), "{why}");
             if back {
-                std::fs::remove_file(at).unwrap();
+                // There a link to a folder is one itself.
+                let gone = if cfg!(windows) {
+                    std::fs::remove_dir(at)
+                } else {
+                    std::fs::remove_file(at)
+                };
+                gone.unwrap();
                 std::fs::create_dir_all(at).unwrap();
             }
         }

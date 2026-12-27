@@ -4,9 +4,10 @@
 //! `objects`, `refs` and `config`), and git started outside the sandbox does what such a `config` says (security audit
 //! 2026-12-23). What is not read here with certainty is `None`, and the caller asks.
 
-use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+
+use crate::folder::{number, times_for_git};
+use crate::paths::Real as _;
 
 /// An index larger than this is not read.
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
@@ -31,11 +32,7 @@ pub struct Tracked {
 /// neither is waited for or read.
 fn plain(path: &Path) -> std::io::Result<(std::fs::Metadata, Vec<u8>)> {
     use std::io::Read as _;
-    let flags = rustix::fs::OFlags::RDONLY
-        | rustix::fs::OFlags::CLOEXEC
-        | rustix::fs::OFlags::NONBLOCK
-        | rustix::fs::OFlags::NOCTTY;
-    let file = std::fs::File::from(rustix::fs::open(path, flags, rustix::fs::Mode::empty())?);
+    let file = crate::own::open_to_look(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MOST_BYTES {
         return Err(std::io::Error::other("no file to read"));
@@ -64,18 +61,14 @@ impl Tracked {
             std::fs::symlink_metadata(&git).ok()?;
             Some((top, git))
         })?;
-        let git = if git.is_dir() {
-            git
-        } else {
-            let named = String::from_utf8(plain(&git).ok()?.1).ok()?;
-            top.join(named.trim_end().strip_prefix("gitdir: ")?)
-        };
+        let git = crate::repository::git_folder(&git)?;
         let index = git.join("index");
         let (meta, bytes) = match plain(&index) {
             Ok(read) => read,
             // Nothing added yet.
             Err(err)
-                if err.kind() == std::io::ErrorKind::NotFound && git.join("HEAD").is_file() =>
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && git.join("HEAD").look().is_some_and(|head| head.is_file()) =>
             {
                 return Some(Tracked {
                     top: top.to_path_buf(),
@@ -89,7 +82,7 @@ impl Tracked {
         Some(Tracked {
             top: top.to_path_buf(),
             files,
-            written: (meta.mtime(), meta.mtime_nsec()),
+            written: times_for_git(&meta).0,
         })
     }
 
@@ -102,11 +95,14 @@ impl Tracked {
             let now = std::fs::symlink_metadata(&path).ok()?;
             let time = |(secs, nanos): (u32, u32)| (i64::from(secs), i64::from(nanos));
             let known = time(file.changed);
+            // Windows' index does not say when a file changed at all, and a program sets the other times as it likes.
+            let untouched = !cfg!(windows)
+                || number(&path, &now).is_ok_and(|(_, changed)| changed <= self.written);
             let same = file.mode != LINK
                 && !now.is_dir()
                 && u32::try_from(now.len()).is_ok_and(|size| size == file.size)
-                && (now.mtime(), now.mtime_nsec()) == known
-                && (now.ctime(), now.ctime_nsec()) == time(file.entry)
+                && times_for_git(&now) == (known, time(file.entry))
+                && untouched
                 && known < self.written;
             (!same).then_some(path)
         })
@@ -129,17 +125,8 @@ pub fn branch_is_held(folder: &Path, name: &str) -> bool {
             .map(|top| top.join(".git"))
             .find(|git| std::fs::symlink_metadata(git).is_ok())?;
         // A worktree's folder names the repository's own, where the branches lie.
-        let own = if git.is_dir() {
-            git
-        } else {
-            let named = read(&git)?;
-            git.parent()?
-                .join(named.trim_end().strip_prefix("gitdir: ")?)
-        };
-        let common = match read(&own.join("commondir")) {
-            Some(named) => own.join(named.trim_end()),
-            None => own.clone(),
-        };
+        let own = crate::repository::git_folder(&git)?;
+        let common = crate::repository::common_folder(&own)?;
         if name
             .split('/')
             .any(|part| part.is_empty() || part.starts_with('.'))
@@ -218,7 +205,7 @@ fn parse(bytes: &[u8], hash: usize) -> Option<Vec<File>> {
             return None;
         }
         files.push(File {
-            path: PathBuf::from(std::ffi::OsString::from_vec(name.clone())),
+            path: crate::own::path_of(name.clone())?,
             mode,
             size: number(begins + 36)?,
             changed: (number(begins + 8)?, number(begins + 12)?),
@@ -260,9 +247,10 @@ mod tests {
         fn new(name: &str, options: &[&str]) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("glut-tracked-{name}-{}", std::process::id()));
+            crate::own::goes_with_the_test(&dir);
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("src/a very long folder name")).unwrap();
-            let repo = Repo(dir.canonicalize().unwrap());
+            let repo = Repo(dir.real().unwrap());
             for (path, text) in [
                 ("a", "1"),
                 ("b.txt", "22"),
@@ -358,13 +346,16 @@ mod tests {
         // A pipe is not waited for, a device not read.
         let index = repo.0.join("elsewhere/index");
         std::fs::remove_file(&index).unwrap();
-        let piped = std::process::Command::new("mkfifo").arg(&index).status();
-        assert!(piped.unwrap().success());
-        assert!(repo.settled().is_none());
-        std::fs::remove_file(&index).unwrap();
-        std::os::unix::fs::symlink("/dev/zero", &index).unwrap();
-        assert!(repo.settled().is_none());
-        std::fs::remove_file(&index).unwrap();
+        #[cfg(unix)]
+        {
+            let piped = std::process::Command::new("mkfifo").arg(&index).status();
+            assert!(piped.unwrap().success());
+            assert!(repo.settled().is_none());
+            std::fs::remove_file(&index).unwrap();
+            crate::own::link("/dev/zero", &index).unwrap();
+            assert!(repo.settled().is_none());
+            std::fs::remove_file(&index).unwrap();
+        }
         for broken in [&b"DIRC"[..], b"DIRC\0\0\0\x02\0\0\0\x09", b"x"] {
             std::fs::write(repo.0.join("elsewhere/index"), broken).unwrap();
             assert!(repo.settled().is_none());

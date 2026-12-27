@@ -723,7 +723,8 @@ mod tests {
     use super::{Field, Fields, Unit, days_said, when_said};
 
     fn fields() -> Fields {
-        let mut fields = Fields::new(Path::new("/nowhere"), Some("/projects/app".into()));
+        let folder = crate::live::tests::full("/projects/app");
+        let mut fields = Fields::new(Path::new("/nowhere"), Some(folder));
         fields.engine = Some(("local".into(), "qwen".into()));
         fields.task = "run the tests".into();
         fields.name = "tests".into();

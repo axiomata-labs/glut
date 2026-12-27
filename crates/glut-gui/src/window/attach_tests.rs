@@ -97,6 +97,7 @@ fn text_is_pasted_as_ever_and_a_file_goes_in_by_its_path(cx: &mut TestAppContext
 fn a_dropped_picture_that_is_none_says_so(cx: &mut TestAppContext) {
     let mut opened = Opened::talking(cx);
     let folder = std::env::temp_dir().join(format!("glut-gui-drop-{}", std::process::id()));
+    glut::own::goes_with_the_test(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let (good, bad) = (folder.join("good.png"), folder.join("bad.png"));
     std::fs::write(&good, drawn(image::ImageFormat::Png)).unwrap();

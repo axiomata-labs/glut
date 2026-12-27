@@ -13,6 +13,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::model::ToolCall;
+use crate::paths::{self, Real as _};
 use crate::tools::files::SKILL_PREFIX;
 
 /// The field of a tool's arguments that names a place in the working folder; `None` for a tool without one.
@@ -30,21 +31,37 @@ fn field(tool: &str) -> Option<&'static str> {
 /// So is one into a folder really named `~` or `skill:…`: made relative it would name a folder beside the run or a skill's.
 fn below(path: &str, folder: &Path) -> Option<String> {
     let path = path.trim_start();
-    if !path.starts_with('/') || path.split('/').any(|part| part == "..") {
+    if !paths::is_full(path) || path.split('/').any(|part| part == "..") {
         return None;
     }
+    let folder = paths::slashed(folder.to_str()?);
+    let folder = folder.trim_end_matches('/');
     let rest = path
-        .strip_prefix(folder.to_str()?.trim_end_matches('/'))
-        .filter(|rest| rest.is_empty() || rest.starts_with('/'))?
+        .split_at_checked(folder.len())
+        .filter(|(begins, rest)| {
+            paths::is_same_name(begins, folder) && (rest.is_empty() || rest.starts_with('/'))
+        })?
+        .1
         .trim_start_matches('/');
-    if rest.trim_start().starts_with(['~', '/']) || rest.trim_start().starts_with(SKILL_PREFIX) {
+    let named = rest.trim_start();
+    if named.starts_with('~') || paths::is_full(named) || named.starts_with(SKILL_PREFIX) {
         return None;
     }
     Some(if rest.is_empty() { "." } else { rest }.to_owned())
 }
 
+/// `said` as the file tools take a path: with `/` between its parts, and relative to `cwd` where it is a full path into
+/// it — also by the folder's real name.
+pub fn path(said: &str, cwd: &Path) -> String {
+    let said = paths::slashed(said).into_owned();
+    let is_full = paths::is_full(said.trim_start());
+    let inside = is_full.then(|| below(&said, cwd).or_else(|| below(&said, &cwd.real().ok()?)));
+    inside.flatten().unwrap_or(said)
+}
+
 /// `arguments` of a call to `tool` with a full path into `cwd` made relative to it — also by the folder's real name,
-/// which `pwd` tells a model where the run was started through a link.
+/// which `pwd` tells a model where the run was started through a link. On Windows a path comes with `/` between its
+/// parts from here on, however the model wrote it: the one form every rule and guard judges.
 pub fn arguments<'a>(tool: &str, arguments: &'a str, cwd: &Path) -> Cow<'a, str> {
     let as_it_is = Cow::Borrowed(arguments);
     let Some(field) = field(tool) else {
@@ -53,17 +70,14 @@ pub fn arguments<'a>(tool: &str, arguments: &'a str, cwd: &Path) -> Cow<'a, str>
     let Ok(mut parsed) = serde_json::from_str::<Value>(arguments) else {
         return as_it_is;
     };
-    let Some(Value::String(path)) = parsed.get_mut(field) else {
+    let Some(Value::String(said)) = parsed.get_mut(field) else {
         return as_it_is;
     };
-    if !path.trim_start().starts_with('/') {
+    let meant = path(said, cwd);
+    if meant == *said {
         return as_it_is;
     }
-    let inside = below(path, cwd).or_else(|| below(path, &cwd.canonicalize().ok()?));
-    let Some(inside) = inside else {
-        return as_it_is;
-    };
-    *path = inside;
+    *said = meant;
     Cow::Owned(parsed.to_string())
 }
 
@@ -109,6 +123,30 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_path_is_known_by_its_drive_and_in_any_case() {
+        let cwd = Path::new(r"C:\w\App");
+        let said = |given: &str| {
+            let given = serde_json::json!({ "path": given }).to_string();
+            let said: Value = serde_json::from_str(&arguments("read_file", &given, cwd)).unwrap();
+            said["path"].as_str().unwrap().to_owned()
+        };
+        for (given, meant) in [
+            (r"C:\w\App\src\a.rs", "src/a.rs"),
+            ("c:/W/app/src/a.rs", "src/a.rs"),
+            (r"C:\w\App", "."),
+            (r"src\a.rs", "src/a.rs"),
+            // Left for the guard to refuse.
+            (r"D:\w\App\a.rs", "D:/w/App/a.rs"),
+            (r"C:\w\Apple\a.rs", "C:/w/Apple/a.rs"),
+            (r"\\server\share\a.rs", "//server/share/a.rs"),
+            (r"C:\w\App\C:\x", "C:/w/App/C:/x"),
+        ] {
+            assert_eq!(said(given), meant, "{given}");
+        }
+    }
+
     #[test]
     fn only_the_field_that_names_the_place_is_touched() {
         let cwd = Path::new("/w");
@@ -142,12 +180,12 @@ mod tests {
     #[test]
     fn the_folders_real_name_counts_where_the_run_was_started_through_a_link() {
         let dir = crate::plugins::testing::scratch("inside-link")
-            .canonicalize()
+            .real()
             .unwrap();
         std::fs::create_dir(dir.join("real")).unwrap();
-        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        crate::own::link(dir.join("real"), dir.join("link")).unwrap();
         for by in ["real", "link"] {
-            let given = format!(r#"{{"path":"{}/{by}/a.txt"}}"#, dir.display());
+            let given = serde_json::json!({"path": dir.join(by).join("a.txt")}).to_string();
             assert_eq!(
                 arguments("read_file", &given, &dir.join("link")),
                 r#"{"path":"a.txt"}"#,

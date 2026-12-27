@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use glut::paths::Real as _;
 use glut::permissions::{Mode, printable};
 use glut::team::{Note, NoteKind, Profile, State};
 use tokio::sync::{mpsc, oneshot};
@@ -499,7 +500,7 @@ impl Team {
 
     /// Where the other windows' agents work, resolved, as last seen — also those of a window that takes no messages.
     pub fn places_elsewhere(&self) -> Vec<Place> {
-        let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+        let real = |path: PathBuf| path.real().unwrap_or(path);
         let seen = self.link.iter().flat_map(|link| link.seen());
         seen.flat_map(|card| {
             // An older Glut's window says it of its agents alone.
@@ -519,7 +520,7 @@ impl Team {
 
     /// Whether one of them works in `folder` or below it.
     pub fn elsewhere_in(&self, folder: &Path) -> bool {
-        let real = folder.canonicalize();
+        let real = folder.real();
         let folder = real.as_deref().unwrap_or(folder);
         let there = self.places_elsewhere();
         there.iter().any(|place| place.folder.starts_with(folder))

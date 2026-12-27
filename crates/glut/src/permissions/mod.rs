@@ -9,6 +9,7 @@
 pub mod command;
 pub mod kinds;
 pub(crate) mod loss;
+pub(crate) mod powershell;
 mod seen;
 pub mod settings;
 mod tracked;
@@ -27,6 +28,7 @@ use command::{Analysis, analyze, names_protected};
 
 use crate::folders::Folders;
 use crate::keychain::Keychain;
+use crate::paths::{self, Real as _};
 use crate::snapshot::Cover;
 
 /// What a tool call would touch, as the tool itself says.
@@ -116,7 +118,7 @@ const MCP_PREFIX: &str = "mcp__";
 const PLUGIN_PREFIX: &str = "plugin__";
 
 /// Path globs ignore case where the file system does: on macOS `src/A.rs` and `src/a.rs` are one file.
-const CASE_INSENSITIVE_PATHS: bool = cfg!(target_os = "macos");
+const CASE_INSENSITIVE_PATHS: bool = cfg!(any(target_os = "macos", windows));
 
 /// One rule: `Bash`, `Bash(cargo test:*)`, `Read(src/**)`, `Edit(**/*.rs)`, or a tool's own name.
 #[derive(Clone)]
@@ -502,10 +504,30 @@ fn rule_words(text: &str) -> Vec<String> {
     }
 }
 
+/// Whether a word of a command names a place by a path of its own: from the root, the owner's folder, or a drive.
+fn leads_away(word: &str) -> bool {
+    let of_windows = || word.starts_with('\\') || powershell::names_a_drive(word);
+    crate::paths::leads_away(word) || powershell::is_the_shell() && of_windows()
+}
+
+/// The full path `target` as one from the folder `root`, where it lies in it by its name.
+fn below(target: &str, root: &Path) -> Option<String> {
+    let (target, root) = (normal_path(target), normal_path(&crate::paths::text(root)));
+    // Windows tells no two names apart by their case, the drive's letter least of all.
+    let (told, of) = if cfg!(windows) {
+        (target.to_ascii_lowercase(), root.to_ascii_lowercase())
+    } else {
+        (target.clone(), root)
+    };
+    let inside = Path::new(&told).strip_prefix(of).ok()?.to_str()?;
+    Some(target[target.len() - inside.len()..].to_owned())
+}
+
 /// A path as the rules see it: relative, `.` and `..` resolved by their names, doubled `/` gone, `.` for the folder
 /// itself. A path that climbs out of the folder keeps its leading `..` — no rule below the folder matches it, and the
-/// file tools refuse it.
+/// file tools refuse it. A full path on Windows keeps its drive or its share in front.
 pub fn normal_path(path: &str) -> String {
+    let mut drive = None;
     let mut parts: Vec<&str> = Vec::new();
     let mut above = 0usize;
     for component in Path::new(path).components() {
@@ -516,16 +538,67 @@ pub fn normal_path(path: &str) -> String {
                     above += 1;
                 }
             }
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+            Component::Prefix(named) => drive = named.as_os_str().to_str(),
+            Component::CurDir | Component::RootDir => {}
         }
     }
-    let mut out: Vec<&str> = std::iter::repeat_n("..", above).collect();
+    let mut out: Vec<&str> = match drive {
+        // Nothing lies above it.
+        Some(drive) => vec![drive],
+        None => std::iter::repeat_n("..", above).collect(),
+    };
     out.extend(parts);
     if out.is_empty() {
         ".".into()
     } else {
-        out.join("/")
+        crate::paths::slashed(&out.join("/")).into_owned()
     }
+}
+
+/// Whether what is stuck to `option` is what a search looks for: no path, though it may read like one
+/// (`git log -S/v1`).
+fn looks_for(words: &[String], option: &str) -> bool {
+    let letters: &[char] = match words {
+        [first, sub, ..] if first == "git" && ["log", "show", "diff"].contains(&sub.as_str()) => {
+            &['S', 'G']
+        }
+        [first, ..] if first == "rg" => &['e', 'g'],
+        [first, ..] if first.ends_with("grep") => &['e'],
+        _ => &[],
+    };
+    option.starts_with(letters)
+}
+
+/// The paths `option` of a reading command (without its dash) may name: what stands behind its `=` or its `:`, and what
+/// is stuck to it (`-f/etc/x`, `-rnf../x`).
+fn in_option<'a>(words: &[String], option: &'a str) -> Vec<&'a str> {
+    let value = option.split_once('=').map(|(_, value)| value);
+    let mut paths: Vec<&str> = value.into_iter().collect();
+    if option.starts_with('-') || looks_for(words, option) {
+        return paths;
+    }
+    paths.extend(option.rsplit_once(':').map(|(_, value)| value));
+    let ends_name = |c: char| c == '/' || powershell::is_the_shell() && matches!(c, '\\' | ':');
+    let Some(at) = option.find(ends_name) else {
+        return paths;
+    };
+    let before = option[..at].trim_end_matches('.');
+    let begins = match before.find(|c: char| !c.is_ascii_alphanumeric()) {
+        // The value begins there at the latest, with a name of the folder at hand.
+        Some(begins) => begins,
+        // The letter of a drive, behind the option's own.
+        None if option[at..].starts_with(':') => before.len() - usize::from(before.len() > 1),
+        // Each letter before it may be an option of its own.
+        None => before.len(),
+    };
+    let stuck = &option[begins..];
+    if powershell::is_the_shell() && powershell::names_a_drive(stuck) {
+        paths.push(stuck);
+    } else {
+        // `-L1,5:src/a.rs`. A lone separator is what `cut -d/` splits at.
+        paths.extend(stuck.split(':').filter(|path| path.len() > 1));
+    }
+    paths
 }
 
 /// Whether `text` matches `pattern`, where `*` stands for any run of characters (none included).
@@ -799,7 +872,9 @@ impl RuleSet {
         // A file it cannot place is said only once every other was held against the rules: one write out of the folder
         // must not hide the next.
         let (mut asked, mut unplaced) = (None, None);
-        for target in &analysis.writes {
+        let by_name = analysis.writes_by_name.iter().map(|target| (target, true));
+        let targets = analysis.writes.iter().map(|target| (target, false));
+        for (target, by_name) in targets.chain(by_name) {
             if names_protected(target) {
                 return Said::Verdict(
                     Verdict::Deny,
@@ -814,16 +889,10 @@ impl RuleSet {
             // A full path into the working folder is held against its rules too, but allowed by none of them: where
             // it leads, links and all, only the file tools look.
             let by_full_path = root
-                .filter(|_| !inside_beside && target.starts_with('/'))
-                .and_then(|root| Some((normal_path(target), normal_path(root.to_str()?))))
-                .and_then(|(target, root)| {
-                    let inside = std::path::Path::new(&target).strip_prefix(root).ok()?;
-                    Some(inside.to_str()?.to_owned())
-                });
+                .filter(|_| !inside_beside && crate::paths::is_full(target))
+                .and_then(|root| below(target, root));
             let outside = !inside_beside
-                && (target.starts_with(['/', '~'])
-                    || target.contains('$')
-                    || path.starts_with(".."));
+                && (leads_away(target) || target.contains('$') || path.starts_with(".."));
             if outside {
                 unplaced.get_or_insert_with(|| {
                     format!(
@@ -856,7 +925,9 @@ impl RuleSet {
                     format!("rule {} (the command writes {path})", rule.text)
                 });
             }
-            written_inside.push(edit);
+            if !by_name {
+                written_inside.push(edit);
+            }
         }
         if let Some(why) = asked {
             return Said::Verdict(Verdict::Ask, why);
@@ -870,13 +941,13 @@ impl RuleSet {
         }
         // A `cd` in the same command moves where its relative writes land, past what was just checked.
         let moves = analysis.parts.iter().any(|part| {
-            part.words.first().is_some_and(|word| {
+            part.means().first().is_some_and(|word| {
                 ["cd", "pushd", "popd"]
                     .iter()
                     .any(|c| command::same_command(c, word))
             })
         });
-        if moves && !analysis.writes.is_empty() {
+        if moves && !(analysis.writes.is_empty() && analysis.writes_by_name.is_empty()) {
             return Said::Unsure("the command changes folder and writes a file".into());
         }
         if analysis.is_opaque() {
@@ -900,17 +971,17 @@ impl RuleSet {
         }
         let mut by = Vec::new();
         for part in &analysis.parts {
-            match self
-                .allow
-                .iter()
-                .find(|rule| rule.is_command_rule(tool) && rule.matches_words(&part.words))
-            {
+            match self.allow.iter().find(|rule| {
+                rule.is_command_rule(tool)
+                    && (rule.pattern.is_none() || !part.is_handed())
+                    && rule.matches_words(&part.words)
+            }) {
                 Some(rule) => by.push(rule.text.clone()),
                 // A part that only reads needs no rule of its own (`cargo test | head`), as it needs none alone.
                 None if readers_free
-                    && kinds::reader(&part.words)
+                    && kinds::reader(part.means())
                     && self
-                        .reads_beyond(&part.words, &analysis.reads, folder, beside)
+                        .reads_beyond(part.means(), &analysis.reads, folder, beside)
                         .is_none() => {}
                 None => return Said::Silent,
             }
@@ -952,12 +1023,31 @@ impl RuleSet {
         if any_read_rule && words.first().map(String::as_str) == Some("xargs") {
             return Some("the command reads files by names a rule cannot see");
         }
-        let paths = words.iter().skip(1).chain(redirected).filter_map(|word| {
-            match word.strip_prefix('-') {
-                Some(option) => option.split_once('=').map(|(_, value)| value),
-                None => Some(word.as_str()),
-            }
-        });
+        // `grep -f.env x`: a name stuck to an option, wherever in it that begins.
+        let stuck = |word: &String| {
+            let option = word
+                .strip_prefix('-')
+                .filter(|option| !option.starts_with('-') && !looks_for(words, option));
+            option.is_some_and(|option| {
+                let begins = option.char_indices().skip(1);
+                begins
+                    .map(|(at, _)| &option[at..])
+                    .any(|name| self.read_held_back(&normal_path(&format!("{folder}/{name}"))))
+            })
+        };
+        if any_read_rule && words.iter().skip(1).any(stuck) {
+            return Some("the command reads a file a rule holds back");
+        }
+        let opens = words.first().is_some_and(|first| first != "find");
+        let paths =
+            words
+                .iter()
+                .skip(1)
+                .chain(redirected)
+                .flat_map(|word| match word.strip_prefix('-') {
+                    Some(option) => in_option(words, option),
+                    None => vec![word.as_str()],
+                });
         for word in paths {
             // A folder beside the working one (T60c) reads as the working folder does, its rules included.
             if let Some(path) = beside.rule_path(word).filter(|_| !word.contains('$')) {
@@ -966,15 +1056,19 @@ impl RuleSet {
                 }
                 continue;
             }
-            if word.starts_with(['/', '~', '$'])
-                || normal_path(&format!("{folder}/{word}")).starts_with("..")
-            {
+            // Where PowerShell is the shell, `\` separates a path's names as well.
+            let path = if powershell::is_the_shell() {
+                word.replace('\\', "/")
+            } else {
+                word.to_owned()
+            };
+            let path = normal_path(&format!("{folder}/{path}"));
+            if leads_away(word) || word.starts_with('$') || path.starts_with("..") {
                 return Some(READS_OUTSIDE);
             }
-            if any_read_rule
-                && (word.contains(':')
-                    || self.read_held_back(&normal_path(&format!("{folder}/{word}"))))
-            {
+            // PowerShell's readers look for the names themselves: which they find does not show.
+            let finds = powershell::is_the_shell() && opens && word.contains(['*', '?', '[']);
+            if any_read_rule && (word.contains(':') || finds || self.read_held_back(&path)) {
                 return Some("the command reads a file a rule holds back");
             }
         }
@@ -1821,14 +1915,17 @@ impl Gate {
             .unwrap_or_else(|poison| poison.into_inner());
         seen.commands
             .iter()
-            .map(|words| {
+            .enumerate()
+            .map(|(at, words)| {
+                let typed = seen.typed(at).unwrap_or_default();
                 stays
                     && !seen.unread
                     && words.iter().all(seen::Word::is_literal)
                     && !loss::names_any_store(words)
-                    && rules.allow.iter().any(|rule| {
-                        rule.is_command_rule(tool) && rule.matches_words(&seen::texts(words))
-                    })
+                    && rules
+                        .allow
+                        .iter()
+                        .any(|rule| rule.is_command_rule(tool) && rule.matches_words(&typed))
             })
             .collect()
     }
@@ -1845,8 +1942,10 @@ impl Gate {
     async fn nothing_lost(&self, tool: &str, command: &str, folder: &str) -> Result<(), String> {
         let here = self.stands_in();
         let top = here.as_ref().and_then(|here| {
-            let here = here.canonicalize().ok()?;
-            let top = here.ancestors().find(|top| top.join(".git").exists());
+            let here = here.real().ok()?;
+            let top = here
+                .ancestors()
+                .find(|top| top.join(".git").look().is_some());
             top.map(std::path::Path::to_path_buf)
         });
         let seen = seen::read_in(command, top);
@@ -1879,7 +1978,10 @@ impl Gate {
         let beside = self.beside();
         let paths: Vec<_> = paths
             .iter()
-            .map(|path| beside.full_path(path).unwrap_or_else(|| top.join(path)))
+            .filter_map(|path| {
+                let beside = beside.full_path(path);
+                beside.or_else(|| paths::named_in(&top, path))
+            })
             .collect();
         tokio::task::spawn_blocking(move || loss::first_edited(&paths, cover))
             .await
@@ -2333,6 +2435,7 @@ impl Gate {
             } = access
         {
             match self.nothing_lost(tool, command, folder).await {
+                Ok(()) if why == loss::GARBLED => {}
                 Ok(()) => {
                     verdict = Verdict::Allow;
                     reason = match weight {
@@ -2705,7 +2808,10 @@ impl Gate {
         // Plan mode writes nothing, whatever a rule says (P3) — neither with the file tools nor by a redirection.
         let writes = match access {
             Access::Edit { .. } | Access::Memory { .. } | Access::GlutFile { .. } => true,
-            Access::Bash { command, .. } => !analyze(command).writes.is_empty(),
+            Access::Bash { command, .. } => {
+                let analysis = analyze(command);
+                !(analysis.writes.is_empty() && analysis.writes_by_name.is_empty())
+            }
             _ => false,
         };
         if self.mode() == Mode::Plan && writes {
@@ -2840,7 +2946,7 @@ impl Gate {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
                 analysis.parts.iter().find_map(|part| {
-                    rules.reads_beyond(&part.words, &analysis.reads, folder, &beside)
+                    rules.reads_beyond(part.means(), &analysis.reads, folder, &beside)
                 })
             };
             return Some(match beyond {
@@ -2907,11 +3013,27 @@ impl Gate {
             return asked("it changes the repository's own store");
         }
         let weights = || weighed.iter().filter_map(|(_, weight)| *weight);
+        let takes = !seen.over.is_empty() || weights().next().is_some();
+        // To see what it would take there, Glut would have to go there itself, before anybody said yes.
+        let words = seen
+            .commands
+            .iter()
+            .flatten()
+            .map(|word| word.text.as_str());
+        if takes && words.chain([command]).any(paths::may_name_a_machine) {
+            return asked(loss::FAR);
+        }
         let loses = weights()
             .find(|weight| matches!(weight, loss::Weight::Loses(_)))
             .or_else(|| weights().find(|weight| matches!(weight, loss::Weight::Takes(_))))
             .or_else(|| (!seen.over.is_empty()).then_some(loss::Weight::Takes(loss::WRITES_OVER)));
         match loses {
+            // Asked whatever is found, but what it is seen to take is set aside before anybody says yes.
+            Some(_) if seen.garbled => Kind {
+                loses: Some(loss::Weight::Loses(loss::GARBLED)),
+                ..asked(loss::GARBLED)
+            },
+            None if seen.garbled => asked(loss::GARBLED),
             Some(weight @ (loss::Weight::Loses(why) | loss::Weight::Takes(why))) => Kind {
                 loses: Some(weight),
                 ..asked(why)
@@ -3195,7 +3317,7 @@ fn scopes(tool: &str, access: &Access, keychain: bool) -> Vec<Scope> {
             let doing: Vec<_> = analysis
                 .parts
                 .iter()
-                .filter(|part| !kinds::reader(&part.words))
+                .filter(|part| !kinds::reader(part.means()))
                 .collect();
             let parts = if doing.is_empty() {
                 analysis.parts.iter().collect()
@@ -3827,6 +3949,7 @@ mod tests {
         let gate = Gate::new(rules(&[], &[], &[]), Mode::Default, asker.clone());
         // Where the gate keeps plugins' allowances too: a connection is never one of them.
         let root = std::env::temp_dir().join(format!("glut-allowed-net-{}", std::process::id()));
+        crate::own::goes_with_the_test(&root);
         crate::plugins::testing::as_installed(&root, "test");
         gate.with_plugin_allowances(root.clone());
         crate::plugins::keep_allowed(&root, "test", &["Network(example.com)".to_owned()]).unwrap();
@@ -3880,6 +4003,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&root);
         crate::plugins::testing::as_installed(&root, "test");
         let asker = Arc::new(Always(Answer::AllowWithin(1), Mutex::new(0)));
         let gate = Gate::new(
@@ -4616,6 +4740,7 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        crate::own::goes_with_the_test(&base);
         let (home, project) = (base.join("home"), base.join("project"));
         std::fs::create_dir_all(home.join(".glut")).unwrap();
         std::fs::create_dir_all(&project).unwrap();
@@ -4856,6 +4981,16 @@ mod tests {
             Some(Verdict::Deny)
         );
         assert_eq!(normal_path("../x"), "../x");
+        assert_eq!(normal_path("/a/./b//c"), "a/b/c");
+        #[cfg(windows)]
+        for (path, kept) in [
+            (r"C:\a\..\b", "C:/b"),
+            ("C:/../x", "C:/x"),
+            (r"\\server\share\x", "//server/share/x"),
+            (r"src\a.rs", "src/a.rs"),
+        ] {
+            assert_eq!(normal_path(path), kept);
+        }
         assert_eq!(normal_path("./"), ".");
         // Another folder than `docs`, however alike they look: a rule about that one says nothing of it.
         assert_eq!(normal_path("./ docs/x"), " docs/x");
@@ -5246,6 +5381,8 @@ mod tests {
                 "cat .env",
                 "grep x < .env",
                 "grep --file=.env x",
+                "grep -f.env x",
+                "grep -rnf.env x",
                 "git show HEAD:.env",
                 // xargs opens files by names no rule sees (#169).
                 "find . -type f | xargs cat",
@@ -5263,12 +5400,33 @@ mod tests {
                 mode == Mode::Auto,
                 "{mode:?}: the lister's path is judged"
             );
-            let outside = gate.judge("bash", &bash("cat ~/.zshenv")).await;
-            assert_eq!(
-                outside.is_ok(),
-                mode == Mode::Auto,
-                "{mode:?}: outside the folder only auto reads freely"
-            );
+            for outside in [
+                "cat ~/.zshenv",
+                "grep -f/etc/words x",
+                "grep -rnf/etc/words x",
+                "grep -f../words x",
+                "grep -fa/../../words x",
+                "git diff -O/etc/order",
+                "git blame -S=/etc/revs a",
+            ] {
+                assert_eq!(
+                    gate.judge("bash", &bash(outside)).await.is_ok(),
+                    mode == Mode::Auto,
+                    "{mode:?}: outside the folder only auto reads freely: {outside}"
+                );
+            }
+            for inside in [
+                "cut -d/ -f2 a",
+                "sort -t/ -k2 a",
+                "git log -S/v1 -G'^/api' --format=%h -L1,5:src/a.rs",
+                "rg -g'!target/**' -e/v1 src",
+                "grep -f./words x",
+                "stat -f%z/%N a",
+                "git log --since='2 days ago' -n5 -- src/a.rs",
+            ] {
+                let judged = gate.judge("bash", &bash(inside)).await;
+                assert!(judged.is_ok(), "{mode:?}: {inside}: {judged:?}");
+            }
         }
         // Without a read rule xargs over listed names in the folder reads freely (#169).
         let plain = Gate::new(RuleSet::default(), Mode::Default, asker.clone());
@@ -5376,6 +5534,7 @@ mod tests {
     #[tokio::test]
     async fn a_glob_that_may_meet_a_protected_file_is_no_question_in_auto_but_for_an_arena() {
         let dir = std::env::temp_dir().join(format!("glut-gate-glob-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         let shell: Arc<dyn crate::tools::Tool> = Arc::new(Standing(dir.clone()));
         let auto = Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody));

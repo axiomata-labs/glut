@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use glut::paths::Real as _;
 use glut_tui::{Launch, Open, Servers};
 
 #[derive(Parser)]
@@ -162,7 +163,8 @@ const SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(3);
 fn main() -> std::process::ExitCode {
     // The Linux sandbox starts this program again inside it as its helper (T59): before anything else, no thread yet.
     if let Some(code) = glut::sandbox::serve_helper() {
-        return std::process::ExitCode::from(u8::try_from(code).unwrap_or(1));
+        // Whole: Windows says with a large number why a program did not start.
+        std::process::exit(code);
     }
     // The help speaks the language the run will (T48): `--lang` is read before clap reads the rest.
     if let Some(lang) = lang_given(std::env::args()) {
@@ -252,7 +254,7 @@ async fn watch(cwd: &std::path::Path, what: Option<&str>) -> std::process::ExitC
         .map_err(|err| err.to_string())
         .and_then(|home| {
             // Sessions are kept by their folder's full path, as a session started here names it.
-            let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+            let cwd = cwd.opened().unwrap_or_else(|_| cwd.to_path_buf());
             glut_tui::watched_log(&home, &cwd, what).map(|log| (home, log))
         });
     match found {

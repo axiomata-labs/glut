@@ -138,6 +138,7 @@ mod tests {
     #[test]
     fn a_place_is_kept_beside_the_look() {
         let home = std::env::temp_dir().join(format!("glut-gui-place-{}", std::process::id()));
+        glut::own::goes_with_the_test(&home);
         assert_eq!(Place::read(&home), None);
         let left = place(-40., 60., 900., 640.);
         left.save(&home).expect("kept");
