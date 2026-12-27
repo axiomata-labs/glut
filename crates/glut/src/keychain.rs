@@ -465,10 +465,10 @@ pub fn blocked_program(command: &str, output: &str) -> Option<String> {
 
 /// Programs Glut never suggests putting on the list: a shell, an interpreter, a wrapper or a build or package runner
 /// runs whatever it is given — on the list, the Keychain would go to any code the model writes for it.
-const NEVER_SUGGESTED: [&str; 27] = [
+const NEVER_SUGGESTED: [&str; 29] = [
     "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "sudo", "doas", "nohup", "python",
     "python3", "node", "deno", "bun", "ruby", "perl", "php", "make", "cargo", "npm", "npx", "pnpm",
-    "yarn", "go", "swift", "dotnet",
+    "yarn", "go", "swift", "dotnet", "dnx", "msbuild",
 ];
 
 /// Glut's note under the output of a command the Keychain was shut to, for the model and the owner: the program to

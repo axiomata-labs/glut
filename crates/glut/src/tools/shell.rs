@@ -527,7 +527,7 @@ impl Session {
                     env.iter().find(|(name, _)| ambient::is(name, "APPDATA"))
                     && has("dotnet")
                 {
-                    dotnet::make_settings(Path::new(roaming));
+                    dotnet::make_settings(Path::new(roaming), &home);
                 }
                 // Before its first command, which says it again: the owner's profile may run sooner.
                 programs::commands_write(policy.writable.iter().chain([&root]));
@@ -843,7 +843,7 @@ impl Session {
         }
         self.family.hand(&mut process, command, purpose);
         let dotnet = if sandbox.is_some() {
-            self.for_dotnet()
+            self.for_dotnet(purpose)
         } else {
             Vec::new()
         };
@@ -884,13 +884,18 @@ impl Session {
     }
 
     /// What a sandboxed command is told of .NET.
-    fn for_dotnet(&self) -> Vec<(OsString, OsString)> {
+    fn for_dotnet(&self, purpose: Purpose) -> Vec<(OsString, OsString)> {
         let home = self.home();
         let own = self.dotnet.get_or_init(|| {
             // Without one .NET says itself what it could not write.
             DotnetHome::make(&self.scratch, home.as_deref()?).ok()
         });
-        dotnet::environment(own.as_ref(), home.as_deref(), &self.env)
+        let mut told = dotnet::environment(own.as_ref(), home.as_deref(), &self.env);
+        if purpose == Purpose::Hook {
+            // A guard script of the owner's may read there what no command is to have written.
+            told.retain(|(name, _)| !ambient::is(name, dotnet::RUNTIME));
+        }
+        told
     }
 
     /// The owner's home folder, as the cleaned environment names it, else as Glut's own does.
@@ -2347,6 +2352,32 @@ mod tests {
             "{guarded}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hook_is_told_of_no_runtime_folder_commands_write() {
+        let dir =
+            std::env::temp_dir().join(format!("glut-shell-hook-dotnet-{}", std::process::id()));
+        crate::own::goes_with_the_test(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = ShellOptions {
+            shell: PathBuf::from(own_shell()),
+            profile: false,
+            ambient: ambient(),
+            sandbox: None,
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: Default::default(),
+        };
+        let session = Session::new(&dir, options).unwrap();
+        let tells = |purpose| {
+            let told = session.for_dotnet(purpose);
+            let is_told = |name| told.iter().any(|(key, _)| key == name);
+            (is_told("DOTNET_CLI_HOME"), is_told(dotnet::RUNTIME))
+        };
+        assert_eq!(tells(Purpose::Command), (true, cfg!(target_os = "linux")));
+        assert_eq!(tells(Purpose::Hook), (true, false));
     }
 
     #[test]

@@ -181,7 +181,16 @@ fn dotnet_starts_and_fetches_its_packages_on_a_machine_that_never_ran_it() {
     ]);
     let (went, said) = fresh.try_one("dotnet build", 120);
     assert!(went || said.contains("run it with -m:1"), "{said}");
-    fresh.run(&["dotnet build -m:1"]);
+    // To be read: a build that uses threads instead, the next .NET's own way.
+    fresh.try_one(
+        if cfg!(windows) {
+            "$env:MSBUILDENABLEMULTITHREADED = '1'; dotnet build"
+        } else {
+            "MSBUILDENABLEMULTITHREADED=1 dotnet build"
+        },
+        120,
+    );
+    fresh.run(&["dotnet build -m:1 --no-incremental"]);
     // To be read: a test's own processes talk to each other too.
     fresh.keychain.set_session_open(cfg!(target_os = "macos"));
     fresh.try_one("dotnet new xunit -o tests", 120);

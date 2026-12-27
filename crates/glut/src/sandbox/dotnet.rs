@@ -25,7 +25,7 @@ const PACKAGES: &str = "NUGET_PACKAGES";
 pub(super) const PACKAGES_PLACE: &str = ".nuget/packages";
 
 /// The user's folder for what ends with their session, on Linux.
-const RUNTIME: &str = "XDG_RUNTIME_DIR";
+pub(crate) const RUNTIME: &str = "XDG_RUNTIME_DIR";
 
 /// What a `dotnet` that is new somewhere does unasked and no command may do for the owner — greet them, change their
 /// `PATH`, make a certificate, tell its maker of its use before they read that it does —, and the servers a build would
@@ -50,13 +50,14 @@ const FIRST_SETTINGS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 "#;
 
 /// Writes NuGet's first settings into `roaming` (`%APPDATA%`) where the owner has none: NuGet does so before anything
-/// else, and ends where it cannot. Only Windows needs it, elsewhere they lie in [`DotnetHome`].
+/// else, and ends where it cannot. Only Windows needs it, elsewhere they lie in [`DotnetHome`]. A link there or on the
+/// way below `home`, the owner's, is not followed: a command may have made it.
 #[cfg(any(windows, test))]
-pub(crate) fn make_settings(roaming: &Path) {
+pub(crate) fn make_settings(roaming: &Path, home: &Path) {
     let folder = roaming.join("NuGet");
     let file = folder.join("NuGet.Config");
-    // A link there is the owner's to keep, wherever it leads.
-    if file.symlink_metadata().is_err() && std::fs::create_dir_all(&folder).is_ok() {
+    let is_free = super::places::opened(&file, home).is_ok() && file.symlink_metadata().is_err();
+    if is_free && std::fs::create_dir_all(&folder).is_ok() {
         let new = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -158,14 +159,12 @@ pub(crate) fn environment(
 }
 
 /// Glut's note under a failed `command` that said `output`, where a build shared itself out among several processes:
-/// on Unix they talk over sockets the sandbox keeps shut, and an older .NET waits for them without a word.
+/// the sandbox lets none of them talk to another, for which an older .NET waits without a word, and on Windows the
+/// build only fails.
 pub(crate) fn alone_note(command: &str, output: &str) -> Option<&'static str> {
     const BUILDS: [&str; 7] = [
         "build", "clean", "msbuild", "pack", "publish", "run", "test",
     ];
-    if cfg!(windows) {
-        return None;
-    }
     let parts = analyze(command).parts;
     let builds = parts
         .iter()
@@ -183,7 +182,18 @@ pub(crate) fn alone_note(command: &str, output: &str) -> Option<&'static str> {
     let is_lost = ["MSB4166", "MSB4216", "MSB4218"]
         .iter()
         .any(|code| output.contains(code));
-    (is_lost || (builds && output.contains("[timed out after "))).then_some(
+    // The two lines a build ends with, in any language: so many warnings, no error.
+    let failed_for_nothing = || {
+        let counts = |line: &str| {
+            line.starts_with("    ") && line.trim().starts_with(|c: char| c.is_ascii_digit())
+        };
+        let lines: Vec<&str> = output.lines().collect();
+        lines
+            .windows(2)
+            .any(|two| counts(two[0]) && two[1].starts_with("    0 "))
+    };
+    let stuck = || output.contains("[timed out after ") || failed_for_nothing();
+    (is_lost || (builds && stuck())).then_some(
         "[glut: in the sandbox a .NET build cannot share its work among several processes: run it with -m:1]",
     )
 }
@@ -250,7 +260,6 @@ mod tests {
         std::fs::remove_dir_all(top).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_build_that_waited_for_its_other_processes_is_told_to_go_alone() {
         let waited =
@@ -272,18 +281,44 @@ mod tests {
         }
         assert!(alone_note("dotnet build", "error CS1002: ; expected").is_none());
         assert!(alone_note("./build.sh", "error MSB4218: no node").is_some());
+        // What `dotnet` says on Windows, in English and in German.
+        for (counted, is_told) in [
+            (
+                "Build FAILED.\r\n    0 Warning(s)\r\n    0 Error(s)\r\n",
+                true,
+            ),
+            (
+                "Fehler beim Buildvorgang.\n    12 Warnung(en)\n    0 Fehler\n",
+                true,
+            ),
+            ("Build FAILED.\n    0 Warning(s)\n    1 Error(s)\n", false),
+        ] {
+            assert_eq!(
+                alone_note("dotnet build", counted).is_some(),
+                is_told,
+                "{counted}"
+            );
+        }
     }
 
     #[test]
     fn nugets_first_settings_are_written_once_and_never_over_the_owners() {
-        let roaming = temp("dotnet-first");
+        let home = temp("dotnet-first");
+        let roaming = home.join("Roaming");
         let file = roaming.join("NuGet/NuGet.Config");
-        make_settings(&roaming);
+        make_settings(&roaming, &home);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), FIRST_SETTINGS);
         std::fs::write(&file, "the owner's").unwrap();
-        make_settings(&roaming);
+        make_settings(&roaming, &home);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "the owner's");
-        std::fs::remove_dir_all(roaming).unwrap();
+        // Nothing is written where a link leads.
+        let (led, elsewhere) = (home.join("Led"), home.join("elsewhere"));
+        std::fs::create_dir_all(&led).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        own::link(&elsewhere, led.join("NuGet")).unwrap();
+        make_settings(&led, &home);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
