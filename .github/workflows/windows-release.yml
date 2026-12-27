@@ -1,5 +1,5 @@
 # What `release.yml` builds for Windows, tried on the branch `windows` before a tag asks for it: the program as a
-# release holds it (optimised, the C runtime inside), its size, and that it starts. Goes with the branch.
+# release holds it (optimised, the C runtime inside), its size, and that it starts. Goes with the branch. (0.6.0.)
 name: Windows release build
 
 on:
