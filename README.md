@@ -89,7 +89,7 @@ each other, plans that run while you sleep, and your editor at hand.
 **The window: several sessions at work, one of them waiting for you.** What the terminal does, it does too; a session
 begun in one goes on in the other.
 
-![Glut's window in its dark theme: three columns with five sessions side by side, one waiting for an answer, the one in the middle with its steps, its task list and the field to write in](docs/images/window.png)
+![Glut's window in its dark theme: three columns with five sessions side by side, one waiting for an answer, the one in the middle with its steps, its task list and the field to write in](docs/images/window.webp)
 
 **Glut asks before a change.** The model wants to commit; you pick how far the yes reaches: this once, `git add *`
 and `git commit *` for the session, or all of `git`. The `cat .env` above it was refused by the sandbox, and the side
