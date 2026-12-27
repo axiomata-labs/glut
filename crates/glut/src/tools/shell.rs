@@ -842,11 +842,12 @@ impl Session {
             git.push(NO_NEW_LINKS);
         }
         self.family.hand(&mut process, command, purpose);
-        let dotnet = if sandbox.is_some() {
-            self.for_dotnet(purpose)
-        } else {
-            Vec::new()
-        };
+        let mut told = Vec::new();
+        if sandbox.is_some() {
+            told = self.for_dotnet(purpose);
+            #[cfg(windows)]
+            told.extend(crate::sandbox::curl::environment(&self.scratch, &self.env));
+        }
         // PowerShell and `cmd` begin where they are started; the others are told in their script.
         let begins = match self.family {
             Family::PowerShell => cwd,
@@ -855,7 +856,7 @@ impl Session {
         process
             .env_clear()
             .envs(self.env.iter().cloned())
-            .envs(dotnet)
+            .envs(told)
             .envs(self.confinement.environment())
             .envs(proxy_env)
             .env("AXH_COMMAND", command)

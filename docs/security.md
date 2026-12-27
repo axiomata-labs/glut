@@ -547,6 +547,11 @@ an error. On macOS .NET makes no connection without the Keychain, so a command t
 yourself, with a `!` before it; what builds and runs from fetched packages needs neither. `dotnet test` with VSTest
 listens on localhost, which on macOS takes `sandbox.allowLocalBinding`.
 
+**`curl` on Windows may not learn that a certificate was called back.** Windows fetches those lists past every proxy, and
+the sandbox lets nothing past its own. Where Windows has a list, a certificate on it is refused; where it has none, curl
+goes on, as Git for Windows does (`ssl-revoke-best-effort`, in a settings file Glut points `CURL_HOME` to). Everything
+else about the certificate is checked as before. With a `.curlrc` or a `CURL_HOME` of your own, curl reads yours alone.
+
 **Transformed secrets pass the masks.** Masking recognises known values and shapes; any encoding defeats it.
 
 **No sandbox, no `auto`.** Where no sandbox is available and `/sandbox required` is off (the default), commands run
