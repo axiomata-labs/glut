@@ -687,6 +687,9 @@ mod tests {
     use super::*;
     use crate::session::{self, Before, TurnInput};
 
+    /// What only hangs takes: Windows on a busy machine takes a minute for a few commands in the sandbox.
+    const HANGS: Duration = Duration::from_secs(180);
+
     /// A session on `script`.
     pub(super) struct Talk {
         pub(super) parts: Arc<Parts>,
@@ -804,15 +807,11 @@ mod tests {
             }
         }
 
-        /// Until `done`, for a few seconds at most.
+        /// Until `done`, which takes a few seconds; only one that hangs takes [`HANGS`].
         pub(super) async fn until(&mut self, done: impl Fn(&Self) -> bool) {
             let began = Instant::now();
             while !done(self) {
-                assert!(
-                    began.elapsed() < Duration::from_secs(60),
-                    "{:?}",
-                    self.steps
-                );
+                assert!(began.elapsed() < HANGS, "{:?}", self.steps);
                 while let Ok(report) = self.heard.try_recv() {
                     self.hears(report);
                 }
