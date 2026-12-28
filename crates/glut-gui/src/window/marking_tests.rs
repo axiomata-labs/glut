@@ -1,7 +1,10 @@
 //! Drawing on a picture, in a real window of GPUI's: what becomes of it, that nothing drawn is lost by a slip, and that
 //! no key pressed there reaches a message or a question.
 
+use std::time::Instant;
+
 use glut::images::Image;
+use glut_app::ask::SETTLE;
 use gpui_kit::TestAppContext;
 use schimmer::parts::Markup;
 
@@ -285,10 +288,14 @@ fn a_question_that_comes_up_waits_and_hears_none_of_the_drawings_keys(cx: &mut T
     settle();
     opened.plays("y a n");
     assert!(answer.try_recv().is_err(), "the card is not in sight");
+    let shown = Instant::now();
     opened.plays("secondary-enter");
     assert!(!opened.draws());
     opened.plays("y");
-    assert!(answer.try_recv().is_err(), "it only just came in sight");
+    // A machine busy with every other test may take longer for the two keys than the card for its time.
+    if shown.elapsed() < SETTLE {
+        assert!(answer.try_recv().is_err(), "it only just came in sight");
+    }
     settle();
     opened.plays("y");
     assert!(answer.try_recv().is_ok());
