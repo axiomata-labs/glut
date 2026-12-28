@@ -7,7 +7,7 @@ use gpui_kit::{ClipboardEntry, Modifiers, TestAppContext};
 
 use super::card_tests::{Opened, scratch, settle};
 use crate::diagram::tests::{plugins, started, until};
-use crate::diagram::{Dress, Stage, Wanted};
+use crate::diagram::{Stage, Wanted, dress};
 use crate::look;
 use crate::pictures::Picture;
 use crate::pictures::tests::drawn;
@@ -237,7 +237,7 @@ fn a_drawn_code_block_stands_large_by_itself_and_is_copied_as_a_picture(cx: &mut
     assert_eq!(opened.large(), None, "nothing is drawn yet: no empty box");
     let dress = opened
         .visual
-        .update(|_, cx| Dress::of(&schimmer::shell::Palette::of(cx)));
+        .update(|_, cx| dress(&schimmer::shell::Palette::of(cx)));
     let is_drawn = |wanted| {
         let stage = diagrams.stage("boxes", "a box", dress, wanted);
         matches!(stage, Some(Stage::Drawn(_)))
@@ -282,7 +282,7 @@ fn a_code_block_a_plugin_draws_stands_in_the_answer_as_its_picture(cx: &mut Test
     answers(&mut opened, "boxes");
     let dress = opened
         .visual
-        .update(|_, cx| Dress::of(&schimmer::shell::Palette::of(cx)));
+        .update(|_, cx| dress(&schimmer::shell::Palette::of(cx)));
     until(opened.visual, || {
         let stage = diagrams.stage("boxes", "a box", dress, Wanted::Beside);
         matches!(stage, Some(Stage::Drawn(_)))

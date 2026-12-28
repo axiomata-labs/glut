@@ -160,10 +160,18 @@ const CLEAN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long the runtime's last tasks get to end before a switch starts Glut anew (T44).
 const SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The painter's memory has a bound (`glut_app::drawings::painter`); Glut's own has none.
+#[global_allocator]
+static ALLOCATOR: glut_app::drawings::Bounded = glut_app::drawings::Bounded;
+
 fn main() -> std::process::ExitCode {
     // The Linux sandbox starts this program again inside it as its helper (T59): before anything else, no thread yet.
     if let Some(code) = glut::sandbox::serve_helper() {
         // Whole: Windows says with a large number why a program did not start.
+        std::process::exit(code);
+    }
+    // What a plugin drew is painted by this program once more, with nothing of the session in it.
+    if let Some(code) = glut_app::drawings::serve_painter() {
         std::process::exit(code);
     }
     // The help speaks the language the run will (T48): `--lang` is read before clap reads the rest.

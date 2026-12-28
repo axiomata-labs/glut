@@ -1,12 +1,12 @@
 //! The one who paints a stranger's drawing: this program once more, started for nothing else. The libraries that read
 //! an SVG were not made for one that means harm — a few hundred bytes keep them busy for ever, fill the memory or
 //! break the process (security audit 2026-12-27) —, so they work where that costs nothing: a drawing that takes too
-//! long, holds too much or goes too deep ends the painter, never the window, and the next one gets a new painter.
+//! long, holds too much or goes too deep ends the painter, never Glut, and the next one gets a new painter.
 //!
-//! The window writes a drawing to the painter's standard input and reads pixels from its standard output. The painter
-//! is given none of the window's variables but those that lead to the system's typefaces, gives up its rights before
-//! the first drawing (`ready`), and watches itself: a window that is gone leaves none behind. What it answers is a
-//! stranger's word all the same, should a drawing have taken it over: the window measures it and has a clock of its
+//! Glut writes a drawing to the painter's standard input and reads pixels from its standard output. The painter
+//! is given none of its variables but those that lead to the system's typefaces, gives up its rights before
+//! the first drawing (`ready`), and watches itself: a Glut that is gone leaves none behind. What it answers is a
+//! stranger's word all the same, should a drawing have taken it over: Glut measures it and has a clock of its
 //! own.
 
 use std::io::{BufReader, BufWriter, Error, ErrorKind, Read, Result as Io, Write};
@@ -47,7 +47,7 @@ const MOST_HELD: usize = 768 * 1024 * 1024;
 /// How long a painter waits for another drawing before it ends, and how long it may take to be ready for the first.
 const RESTS_AFTER: Duration = Duration::from_secs(60);
 const READY_WITHIN: Duration = Duration::from_secs(60);
-/// How much longer the window waits for a painter to end by itself.
+/// How much longer Glut waits for a painter to end by itself.
 const LATE: Duration = Duration::from_secs(2);
 
 /// The longest side of a picture, px.
@@ -77,7 +77,7 @@ pub struct Room {
 }
 
 /// A drawing as pixels, and how large it says it is.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pixels {
     pub width: u32,
     pub height: u32,
@@ -87,13 +87,53 @@ pub struct Pixels {
     pub own: (f32, f32),
 }
 
-/// The window's side: starts a painter for the first drawing, and another where one ended.
+impl Pixels {
+    /// The drawing on paper of this colour (`0xrrggbb`), with `around` pixels of it left on every side.
+    pub fn on_paper(self, colour: u32, around: u32) -> Self {
+        let [_, red, green, blue] = colour.to_be_bytes();
+        let (width, height) = (self.width + 2 * around, self.height + 2 * around);
+        let mut rgba = [red, green, blue, u8::MAX].repeat(width as usize * height as usize);
+        let row = |width: u32| width as usize * 4;
+        for (at, drawn) in self.rgba.chunks_exact(row(self.width)).enumerate() {
+            let from = (at + around as usize) * row(width) + row(around);
+            let under = &mut rgba[from..from + row(self.width)];
+            let pairs = under.as_chunks_mut::<4>().0.iter_mut();
+            for (under, over) in pairs.zip(drawn.as_chunks::<4>().0) {
+                let through = u32::from(u8::MAX - over[3]);
+                for part in 0..3 {
+                    let shows = u32::from(under[part]) * through / u32::from(u8::MAX);
+                    under[part] = over[part].saturating_add(u8::try_from(shows).unwrap_or(u8::MAX));
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            rgba,
+            own: self.own,
+        }
+    }
+
+    /// The pixels with no colour multiplied by its alpha, as a file or a screen wants them.
+    pub fn unmultiplied(mut self) -> Vec<u8> {
+        for pixel in self.rgba.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            for part in &mut pixel[..3] {
+                let whole = (u32::from(*part) * 255).checked_div(alpha).unwrap_or(0);
+                *part = u8::try_from(whole).unwrap_or(u8::MAX);
+            }
+        }
+        self.rgba
+    }
+}
+
+/// Glut's side: starts a painter for the first drawing, and another where one ended.
 pub struct Painter {
     /// What to start, asked for anew each time: another program may lie there by then.
     program: Box<dyn Fn() -> Result<PathBuf, String> + Send>,
     /// How long one drawing may take.
     longest: Duration,
-    /// How long the window waits for a painter to be ready.
+    /// How long Glut waits for a painter to be ready.
     pub ready_within: Duration,
     at_work: Option<AtWork>,
 }
@@ -102,7 +142,7 @@ struct AtWork {
     process: Arc<Mutex<Child>>,
     asks: ChildStdin,
     answers: BufReader<ChildStdout>,
-    /// The window's clock is told what the painter does ([`stand_by`]).
+    /// Glut's clock is told what the painter does ([`stand_by`]).
     clock: Sender<Watch>,
 }
 
@@ -120,7 +160,7 @@ impl Painter {
         }
     }
 
-    /// The drawing `svg` as pixels. Waits for them: never on the window's thread.
+    /// The drawing `svg` as pixels. Waits for them: never on the thread that draws the screen.
     ///
     /// # Errors
     ///
@@ -224,8 +264,8 @@ impl AtWork {
     }
 }
 
-/// The window's own clock: a painter that did not end itself in time is ended, and one gone to rest is no longer kept
-/// in the system's books. It stands by as long as the window has that painter.
+/// Glut's own clock: a painter that did not end itself in time is ended, and one gone to rest is no longer kept
+/// in the system's books. It stands by as long as Glut has that painter.
 fn stand_by(process: &Mutex<Child>, told: &Receiver<Watch>, ready_within: Duration) {
     let mut waits = ready_within + LATE;
     loop {
@@ -326,7 +366,7 @@ pub fn serve(
             Ok(Watch::Begins(longest)) => (longest, TOO_LONG),
             Ok(Watch::Rests) => (RESTS_AFTER, RESTED),
             Err(RecvTimeoutError::Timeout) => leave(waits.1),
-            // The window is gone, or the thread broke: it is no rest, which would have the window ask again.
+            // Glut is gone, or the thread broke: it is no rest, which would have a painter started again.
             Err(RecvTimeoutError::Disconnected) => return Some(BROKEN),
         };
     }
@@ -440,5 +480,31 @@ fn leave_quietly() {
                 libc::sigaction(signal, &raw const action, std::ptr::null_mut());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pixels;
+
+    #[test]
+    fn on_paper_what_shows_through_is_the_papers() {
+        let drawn = Pixels {
+            width: 2,
+            height: 1,
+            // Half see-through red, its colour multiplied by its alpha, and nothing.
+            rgba: vec![0x80, 0, 0, 0x80, 0, 0, 0, 0],
+            own: (1., 0.5),
+        };
+        assert_eq!(drawn.clone().unmultiplied(), [0xff, 0, 0, 0x80, 0, 0, 0, 0]);
+        let large = drawn.on_paper(0x10_20_30, 3);
+        assert_eq!((large.width, large.height), (8, 7));
+        let at = |x: u32, y: u32| {
+            let from = (y * large.width + x) as usize * 4;
+            large.rgba[from..from + 4].to_vec()
+        };
+        assert_eq!(at(0, 0), [0x10, 0x20, 0x30, 0xff]);
+        assert_eq!(at(3, 3), [0x80 + 0x07, 0x0f, 0x17, 0xff]);
+        assert_eq!(at(4, 3), [0x10, 0x20, 0x30, 0xff]);
     }
 }

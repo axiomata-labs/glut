@@ -37,21 +37,12 @@ markdown = { version = "1.0.0", default-features = false }
 serde_json.workspace = true
 # What some programs copy as a picture (TIFF, BMP) becomes a PNG a model takes; GPUI brings the decoders already.
 image = { workspace = true, features = ["tiff", "bmp"] }
-# What a plugin draws of a code block comes as SVG; GPUI brings the one that draws it already, with all it needs.
-resvg = { version = "0.49.0", default-features = false, features = [
-    "text",
-    "system-fonts",
-    "memmap-fonts",
-    "raster-images",
-] }
 # When a session was last worked in, by the owner's days.
 chrono.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # The login shell of `login_path.rs` ends with all it started.
 rustix = { workspace = true, features = ["process"] }
-# The painter ends itself where its stack is full (`diagram/painter.rs`).
-libc.workspace = true
 
 [build-dependencies]
 # The program's icon and version on Windows (`build.rs`); GPUI brings its manifest by the same crate.

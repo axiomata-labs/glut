@@ -21,6 +21,7 @@ pub mod choices;
 pub mod clean;
 pub mod commands;
 pub mod diff;
+pub mod drawings;
 pub mod editing;
 pub mod export;
 pub mod finder;
