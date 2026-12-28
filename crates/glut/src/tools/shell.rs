@@ -3178,6 +3178,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_past_its_time_goes_on_in_the_background() {
+        crate::permissions::powershell::IS_THE_SHELL.set(cfg!(windows));
         let (dir, tools) = setup(own_shell(), &[]);
         std::fs::create_dir(dir.join("deep")).unwrap();
         // Long enough for the slowest shell to have begun, and to be at work still.

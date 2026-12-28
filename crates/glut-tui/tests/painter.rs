@@ -136,6 +136,11 @@ fn a_drawing_that_means_harm_ends_the_painter_and_never_glut() {
     });
 }
 
+/// What a painter taken over does behind its answer to take the drawing first: one that ended without it breaks the pipe
+/// under whoever writes it.
+#[cfg(unix)]
+const TAKES_IT: &str = "exec cat > /dev/null";
+
 /// A painter a drawing took over: a script that answers with `bytes` and then does as it likes.
 #[cfg(unix)]
 fn taken_over(name: &str, bytes: &[u8], then: &str) -> Painter {
@@ -160,7 +165,7 @@ fn what_a_painter_answers_is_measured_and_one_that_never_answers_is_ended() {
         bytes.extend([0; 16]);
         bytes
     };
-    let whole = taken_over("whole", &picture(2, 2, 1.), "").paint(&svg(""), ROOM);
+    let whole = taken_over("whole", &picture(2, 2, 1.), TAKES_IT).paint(&svg(""), ROOM);
     assert_eq!(whole.expect("four pixels").rgba.len(), 16);
     for (name, bytes) in [
         // Four bytes a pixel, these come to four bytes in all: the product is past what 64 bits hold.
@@ -171,7 +176,9 @@ fn what_a_painter_answers_is_measured_and_one_that_never_answers_is_ended() {
         ("no-size", picture(2, 2, f32::NAN)),
         ("cut", picture(2, 3, 1.)),
     ] {
-        let why = taken_over(name, &bytes, "").paint(&svg(""), ROOM).err();
+        // The rest of a picture cut short is waited for as long as its painter runs.
+        let then = if name == "cut" { "" } else { TAKES_IT };
+        let why = taken_over(name, &bytes, then).paint(&svg(""), ROOM).err();
         assert!(why.is_some(), "{name}");
     }
     let mut painter = taken_over("silent", &[], "exec sleep 600");

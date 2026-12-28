@@ -251,7 +251,8 @@ impl AtWork {
 
     /// Waits for its end, which its closed input brings where it is not there yet, and says how it was.
     fn ended(self) -> Option<i32> {
-        let Self { process, .. } = self;
+        let Self { process, asks, .. } = self;
+        drop(asks);
         let begun = Instant::now();
         while begun.elapsed() < LATE {
             if let Some(ended) = held(&process).try_wait().ok()? {
