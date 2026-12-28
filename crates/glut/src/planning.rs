@@ -75,7 +75,121 @@ pub(crate) fn todo_spec() -> ToolSpec {
     }
 }
 
-pub(crate) fn exit_plan_spec() -> ToolSpec {
+/// The most points of a team's plan that say when it is done, the most commands Glut checks it with, and the most
+/// characters of each.
+const MOST_ACCEPT: usize = 20;
+const MOST_CHECKS: usize = 5;
+const MOST_POINT_CHARS: usize = 600;
+
+/// The plan of a run that plans for a team ([`crate::RunConfig::team_plan`]): what one agent alone would keep in its
+/// head stands in it, for the owner to say yes to and for the team to be held to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamPlan {
+    pub plan: String,
+    /// What has to be true when it is done, a point each.
+    pub accept: Vec<String>,
+    /// The commands Glut runs itself, in the sandbox, to see whether it is: each has to end with success.
+    pub checks: Vec<String>,
+    /// The parts that can be built side by side, where there are several.
+    pub parts: Vec<PlanPart>,
+    /// Large enough for tests written first and a critic's look; a small one takes the short way.
+    pub large: bool,
+}
+
+/// A part of a team's plan one builder builds alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanPart {
+    pub name: String,
+    pub task: String,
+}
+
+impl TeamPlan {
+    /// The plan from an `exit_plan` call for a team of at most `builders`.
+    ///
+    /// # Errors
+    ///
+    /// A text the model reads: what is missing or too much.
+    pub fn of_call(arguments: &str, builders: u8) -> Result<Self, String> {
+        let (plan, _) = plan_of(arguments)?;
+        let sent: Value = serde_json::from_str(arguments).map_err(|err| err.to_string())?;
+        // Some models send a list as the text of one.
+        let sent = crate::tools::unquoted(sent, &exit_plan_spec(Some(builders)).parameters);
+        let list = |key: &str, most: usize| -> Result<Vec<String>, String> {
+            let points: Vec<String> = sent
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|point| point.trim().to_owned())
+                .filter(|point| !point.is_empty())
+                .collect();
+            if points.len() > most {
+                return Err(format!("`{key}` holds at most {most} points"));
+            }
+            if points
+                .iter()
+                .any(|point| point.chars().count() > MOST_POINT_CHARS)
+            {
+                return Err(format!(
+                    "a point of `{key}` holds at most {MOST_POINT_CHARS} characters"
+                ));
+            }
+            Ok(points)
+        };
+        let accept = list("accept", MOST_ACCEPT)?;
+        if accept.is_empty() {
+            return Err(
+                "`accept` is required: what has to be true when the work is done, a point each"
+                    .to_owned(),
+            );
+        }
+        let checks = list("checks", MOST_CHECKS)?;
+        // The owner says yes to each as it stands on a line of its own.
+        if checks
+            .iter()
+            .any(|check| check.chars().any(char::is_control))
+        {
+            return Err("a command of `checks` stands on one line".to_owned());
+        }
+        let named = |part: &Value, key: &str| {
+            let text = part.get(key).and_then(Value::as_str).map(str::trim);
+            text.filter(|text| !text.is_empty()).map(str::to_owned)
+        };
+        let parts: Vec<PlanPart> = sent
+            .get("parts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|part| {
+                Some(PlanPart {
+                    name: named(part, "name")?,
+                    task: named(part, "task")?,
+                })
+            })
+            .collect::<Option<_>>()
+            .ok_or("each of `parts` needs a `name` and a `task`")?;
+        if parts.len() > usize::from(builders.max(1)) {
+            return Err(format!(
+                "`parts` holds at most {builders}: your team has no more builders"
+            ));
+        }
+        Ok(TeamPlan {
+            plan,
+            accept,
+            checks,
+            // One part is the whole.
+            parts: if parts.len() > 1 { parts } else { Vec::new() },
+            large: sent.get("size").and_then(Value::as_str) != Some("small"),
+        })
+    }
+}
+
+/// The `exit_plan` tool; with `team` the most builders of a team the plan is for.
+pub(crate) fn exit_plan_spec(team: Option<u8>) -> ToolSpec {
+    if let Some(builders) = team {
+        return team_plan_spec(builders);
+    }
     ToolSpec {
         name: EXIT_PLAN.into(),
         description: "You are in plan mode: you can read and plan, but not change anything. When your plan is ready, \
@@ -87,6 +201,60 @@ pub(crate) fn exit_plan_spec() -> ToolSpec {
                 "plan": { "type": "string", "description": "The plan, short and concrete: what changes, where, why." }
             },
             "required": ["plan"]
+        }),
+    }
+}
+
+/// What a run that plans for a team sends its plan with.
+fn team_plan_spec(builders: u8) -> ToolSpec {
+    let mut properties = json!({
+        "plan": { "type": "string", "description": "The plan, short and concrete: what changes, where, why." },
+        "accept": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "What has to be true when the work is done, a point each, in plain words the owner can \
+                            check: what someone sees or gets, never how it is built."
+        },
+        "checks": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The project's own commands Glut runs in the sandbox to check the work (tests, lints), each \
+                            on one line; they have no network."
+        },
+        "size": {
+            "type": "string",
+            "enum": ["small", "large"],
+            "description": "small: a few lines, nothing to argue about — built, checked and looked over once. large: \
+                            anything else — tests are written first, and a critic looks at the plan and the work."
+        }
+    });
+    if builders > 1 {
+        properties["parts"] = json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "task": { "type": "string", "description": "Which files are its own, and what to build there." }
+                },
+                "required": ["name", "task"]
+            },
+            "description": format!(
+                "Only where the work falls into parts that share no file: at most {builders}, each built by one \
+                 builder at the same time. Leave it out otherwise — one builder is the rule."
+            )
+        });
+    }
+    ToolSpec {
+        name: EXIT_PLAN.into(),
+        description: "You lead a team the owner started: you read and plan, your team builds. Ask the owner first \
+                      what you cannot find out yourself. When your plan is ready, call this with it — the owner \
+                      decides, and Glut then takes it through the team station by station; you build nothing."
+            .into(),
+        parameters: json!({
+            "type": "object",
+            "properties": properties,
+            "required": ["plan", "accept", "checks", "size"]
         }),
     }
 }
@@ -828,6 +996,61 @@ mod tests {
         assert!(plan_of(r#"{"plan":""}"#).is_err());
         let too_long = "p".repeat(MAX_PLAN_CHARS + 1);
         assert!(plan_of(&json!({ "plan": too_long }).to_string()).is_err());
+    }
+
+    #[test]
+    fn a_teams_plan_says_when_it_is_done_and_is_held_to_its_builders() {
+        let call = |more: Value| {
+            let mut call =
+                json!({"plan": "add /x", "accept": ["/x answers"], "checks": ["cargo test"]});
+            call.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            call.to_string()
+        };
+        let plan = TeamPlan::of_call(&call(json!({})), 1).unwrap();
+        assert_eq!(plan.accept, ["/x answers"]);
+        assert!(
+            plan.large,
+            "what does not say it is small takes the whole way"
+        );
+        assert!(
+            !TeamPlan::of_call(&call(json!({"size": "small"})), 1)
+                .unwrap()
+                .large
+        );
+        // A list sent as its text is read as the list it is.
+        let quoted = TeamPlan::of_call(&call(json!({"accept": "[\"a\", \"b\"]"})), 1).unwrap();
+        assert_eq!(quoted.accept, ["a", "b"]);
+        for (more, why) in [
+            (json!({"accept": []}), "accept"),
+            (json!({"accept": ["  "]}), "accept"),
+            (json!({"checks": ["a\nrm -r b"]}), "one line"),
+            (
+                json!({"checks": ["a", "b", "c", "d", "e", "f"]}),
+                "at most 5",
+            ),
+            (json!({"parts": [{"name": "a"}]}), "`task`"),
+            (json!({"plan": ""}), "plan"),
+        ] {
+            let refused = TeamPlan::of_call(&call(more.clone()), 3).unwrap_err();
+            assert!(refused.contains(why), "{more}: {refused}");
+        }
+        let part = |name: &str| json!({"name": name, "task": "its files"});
+        let two = call(json!({"parts": [part("a"), part("b")]}));
+        assert_eq!(TeamPlan::of_call(&two, 2).unwrap().parts.len(), 2);
+        assert!(
+            TeamPlan::of_call(&two, 1)
+                .unwrap_err()
+                .contains("at most 1")
+        );
+        let one = call(json!({"parts": [part("a")]}));
+        assert!(
+            TeamPlan::of_call(&one, 2).unwrap().parts.is_empty(),
+            "one part is the whole"
+        );
+        let offered = |builders| exit_plan_spec(Some(builders)).parameters["properties"].clone();
+        assert!(offered(1).get("parts").is_none() && offered(2).get("parts").is_some());
     }
 
     #[test]

@@ -368,6 +368,10 @@ pub struct RunConfig {
     /// Whether the run offers [`TEAM_TOOLS`] (#142): the session may lead helpers — the owner started it, and the
     /// screen can hold more agents. Never to a subagent.
     pub team_tools: bool,
+    /// The run plans for a team the owner started, of this many builders at most: its plan says what has to be true
+    /// when it is done and which commands Glut checks it with ([`crate::planning::TeamPlan`]), and the owner's yes
+    /// hands it to the team — the run itself stays in Plan mode.
+    pub team_plan: Option<u8>,
     /// Whether the run offers [`LOOP_TOOL`] (TUI T60a): the session runs as a loop of the owner's. Never to a subagent.
     pub loop_tool: bool,
     /// The images the run's prompt carries (T45): the owner's, pasted or `glut run --image`. Never a subagent's.
@@ -542,6 +546,7 @@ impl RunConfig {
             glut_files: false,
             pane_tools: false,
             team_tools: false,
+            team_plan: None,
             loop_tool: false,
             prompt_images: Vec::new(),
             images_home: None,
