@@ -346,11 +346,12 @@ fn draw_arena_card(frame: &mut Frame, panes: &mut crate::panes::Panes) {
 
 /// The tiles (T69) at the window's top right, over everything but the gate's questions.
 fn draw_tiles(frame: &mut Frame, panes: &mut crate::panes::Panes) {
-    // Only the questions drawn this frame: a pane held as a tab or sent to the background shows none.
+    // Only the questions drawn this frame: a pane held as a tab or sent to the background shows none, but where the
+    // owner looks at it.
     let asks: Vec<Rect> = panes
         .list
         .iter()
-        .filter(|pane| !pane.background && !pane.area.is_empty())
+        .filter(|pane| Some(pane.id) == panes.peek || !pane.background && !pane.area.is_empty())
         .map(|pane| pane.app.ask_area)
         .filter(|area| !area.is_empty())
         .collect();

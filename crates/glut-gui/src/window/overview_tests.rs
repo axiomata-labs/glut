@@ -9,6 +9,7 @@ use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker};
 use glut::talks::{Talk, Talks};
 use glut::{Access, Event, Gate, Message, Mode, RuleSet};
 use glut_app::session::Report;
+use glut_app::store;
 use gpui_kit::{Focusable as _, KeyUpEvent, Keystroke, Modifiers, TestAppContext, px, size};
 use tokio::sync::oneshot::Receiver;
 
@@ -462,6 +463,22 @@ fn an_agent_that_is_done_goes_on_as_a_session(cx: &mut TestAppContext) {
     });
     talks.forget();
     assert!(!offered(&mut opened), "nobody knows what it said");
+    talks.keep(talk.clone());
+    assert!(offered(&mut opened));
+    // Gone back, a call that stays may have the id of one cut off.
+    opened.live(|live| {
+        let conversation = live.kept.conversation.clone();
+        live.kept.marks = vec![store::Mark {
+            at: Some(conversation.len()),
+            prompt: "more".into(),
+            run: None,
+        }];
+        live.kept.conversation.push(Message::user("more"));
+        let shown = std::mem::take(&mut live.talk);
+        live.rewind(0, true, false).expect("back");
+        live.talk = shown;
+    });
+    assert!(!talks.has("a1", None) && !offered(&mut opened));
     talks.keep(talk);
     assert!(offered(&mut opened));
     let of = opened.live(|live| live.kept.id.clone());

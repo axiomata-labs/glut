@@ -238,12 +238,13 @@ pub(super) struct Visit {
 
 /// How the owner has set `live` up, by its id.
 fn set_up(live: &Live) -> (String, Rights) {
-    let rights = Rights::of(&live.parts, live.seat.role.as_deref());
+    let rights = Rights::of(&live.parts, live.seat.role.as_deref(), &live.rules);
     (live.kept.id.clone(), rights)
 }
 
 /// Sets `live` up with `rights`: the same session opened again, or one that goes on from another.
 pub(super) fn set_up_as(live: &mut Live, rights: Rights) {
+    live.rules.clone_from(&rights.rules);
     match rights.give(&live.parts) {
         Ok(role) => live.seat.role = role,
         Err(reason) => live.talk.say(text::clean(&reason), Tone::Fault),

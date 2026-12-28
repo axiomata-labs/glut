@@ -852,6 +852,7 @@ fn a_session_the_window_ended_by_itself_stands_again_as_the_owner_left_it(cx: &m
         let mut plans = live_in(Mode::Plan);
         plans.play(Some("reviewer")).expect("Glut's own role");
         (plans.kept, plans.wrote) = (kept.clone(), wrote);
+        plans.rules = vec!["never push".into()];
         opened.view.update(opened.visual, |view, cx| {
             view.stood.clear();
             view.leave(Stage::Talking(Box::new(plans)), cx);
@@ -873,6 +874,7 @@ fn a_session_the_window_ended_by_itself_stands_again_as_the_owner_left_it(cx: &m
         .update(opened.visual, |view, _| view.stood.remove(&id));
     set_up_as(&mut made, stood.expect("kept in mind"));
     assert_eq!(rules(&mut made), before);
+    assert_eq!(made.rules, ["never push"]);
     // One the owner ended themselves begins anew.
     let id = made.kept.id.clone();
     opened.view.update(opened.visual, |view, cx| {

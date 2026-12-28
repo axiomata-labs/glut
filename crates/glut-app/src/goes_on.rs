@@ -21,7 +21,8 @@ const COPY_GONE: &str = " You worked in a copy of the folder; now you are in the
                          are only if somebody took them over.";
 
 /// What a session may do that another one begins from it with: its mode, what the owner allowed there for good, the
-/// folders they gave it and the role that narrows it. The Keychain opens on a new word only.
+/// folders they gave it, the role that narrows it and the rules they told it. A word that opened the Keychain there
+/// holds there alone; shut there, it is shut here too.
 #[derive(Debug, Clone)]
 pub struct Rights {
     pub mode: Option<Mode>,
@@ -29,21 +30,27 @@ pub struct Rights {
     pub folders: Vec<Folder>,
     /// As that session knows it: another may know no such role, or one of that name that lets it do more.
     pub role: Option<Agent>,
+    /// What the owner told its model to keep to (`/rule`): whoever sets the new session up puts them there.
+    pub rules: Vec<String>,
+    /// The Keychain is shut to its commands, whatever the owner's file says.
+    pub shut: bool,
 }
 
 impl Rights {
-    /// Those of the session of `parts`, which plays `role`.
-    pub fn of(parts: &Parts, role: Option<&str>) -> Self {
+    /// Those of the session of `parts`, which plays `role` and was told `rules`.
+    pub fn of(parts: &Parts, role: Option<&str>, rules: &[String]) -> Self {
         Self {
             mode: parts.tools.gate().map(|gate| gate.mode()),
             granted: tell::granted(parts),
             folders: parts.tools.folders().list(),
             role: role.and_then(|role| parts.config.agents.get(role)).cloned(),
+            rules: rules.to_vec(),
+            shut: !parts.tools.keychain().is_open(),
         }
     }
 
-    /// Sets the session of `parts` up with them, but for what was allowed: that is its gate's from the start
-    /// ([`crate::host::Launch::granted`]). Answers the role it plays.
+    /// Sets the session of `parts` up with them, but for the rules and what was allowed: that is its gate's from the
+    /// start ([`crate::host::Launch::granted`]). Answers the role it plays.
     ///
     /// # Errors
     ///
@@ -53,6 +60,9 @@ impl Rights {
             && !parts.mode_locked
         {
             gate.set_mode(mode);
+        }
+        if self.shut {
+            parts.tools.keychain().set_session_open(false);
         }
         for folder in self.folders {
             // Checked when the owner gave them; the session's tools check each again as they reach it.
@@ -72,8 +82,8 @@ pub struct GoesOn {
 }
 
 /// The session in which the owner goes on with the subagent the call `id` of `of` asked for — `number` where it worked
-/// beside the turns —, on the model it ran on. `of` is the session of `parts` on `engine`, in the pane `pane`, and plays
-/// `role`.
+/// beside the turns —, on the model it ran on and in what is left of the budget. `of` is the session of `parts` on
+/// `engine`, in the pane `pane`; it plays `role` and was told `rules`.
 ///
 /// # Errors
 ///
@@ -83,7 +93,7 @@ pub fn subagent(
     engine: &Engine,
     of: &Session,
     pane: u8,
-    role: Option<&str>,
+    (role, rules): (Option<&str>, &[String]),
     (id, number): (&str, Option<u64>),
 ) -> Result<GoesOn, String> {
     let talk = parts
@@ -92,7 +102,7 @@ pub fn subagent(
         .as_ref()
         .and_then(|talks| talks.of(id, number))
         .ok_or_else(|| tr!(subagent_talk_gone).to_owned())?;
-    let mut rights = Rights::of(parts, role);
+    let mut rights = Rights::of(parts, role, rules);
     if let Some(role) = role {
         // Its file may have gone meanwhile: nothing would narrow what it narrows there.
         roles::known(parts, role)?;
@@ -109,6 +119,7 @@ pub fn subagent(
     let mut session = Session::new(&of.cwd, &provider, model.as_deref().unwrap_or_default());
     session.parent = Some(of.id.clone());
     session.project.clone_from(&of.project);
+    session.budget = of.budget_left();
     session.title = store::title_of(&text::clean(&talk.label));
     session.conversation = freed(talk.messages, &talk.prompt, pane, talk.in_copy);
     // Its session's own role goes before the agent's: what narrows that one narrows whatever it sent out.
@@ -148,6 +159,7 @@ mod tests {
     use glut::talks::{Talk, Talks};
 
     use super::{Rights, freed, subagent};
+    use crate::budget::Budget;
     use crate::session::{self, Engine, Parts};
     use crate::spoken::{Spoken, of};
     use crate::store::Session;
@@ -190,8 +202,10 @@ mod tests {
         gate.hand_on(std::slice::from_ref(&allowed));
         let mut of = Session::new(&parts.config.cwd, "p", "m");
         of.project = Some(PathBuf::from("/project"));
+        of.budget = Some(Budget::Usd(1.5));
+        let rules = ["never push".to_owned()];
         let talks = parts.config.talks.as_ref().expect("a place");
-        let goes_on = |role| subagent(&parts, &engine, &of, 1, role, ("c1", None));
+        let goes_on = |role| subagent(&parts, &engine, &of, 1, (role, &rules), ("c1", None));
 
         assert!(goes_on(None).is_err(), "nothing was kept of it");
         talks.keep(done(Some(agent("reader", "tools: [Read]\nmodel: small\n"))));
@@ -205,6 +219,9 @@ mod tests {
             (on.provider.as_str(), model),
             (&*engine.provider, Some("small"))
         );
+        assert_eq!(on.session.budget, of.budget_left());
+        assert!(on.session.budget.is_some());
+        assert_eq!(on.rights.rules, rules);
         assert_eq!(on.rights.mode, Some(Mode::Default));
         assert_eq!(on.rights.granted, [allowed]);
         assert_eq!(
@@ -214,7 +231,10 @@ mod tests {
 
         // The new session knows no such agent and is as narrow all the same.
         let (new, _) = guarded(Mode::Auto);
+        // Its Keychain would be open: it is shut in the one that sent the agent.
+        new.tools.keychain().set_session_open(true);
         assert_eq!(on.rights.give(&new), Ok(Some("reader".to_owned())));
+        assert!(!new.tools.keychain().is_open());
         let gate = new.tools.gate().expect("a gate");
         assert_eq!(gate.mode(), Mode::Default);
         assert!(gate.role_rules().is_some_and(|rules| rules.len() == 1));
@@ -238,12 +258,18 @@ mod tests {
         let talks = parts.config.talks.as_ref().expect("a place");
         talks.keep(done(Some(agent("free", ""))));
         let of = Session::new(&parts.config.cwd, "p", "m");
-        let on = subagent(&parts, &engine, &of, 1, Some("critic"), ("c1", None)).unwrap();
+        let on = subagent(&parts, &engine, &of, 1, (Some("critic"), &[]), ("c1", None)).unwrap();
         assert_eq!(
             on.rights.role.map(|role| role.name).as_deref(),
             Some("critic")
         );
-        assert!(Rights::of(&parts, None).role.is_none());
+        parts.tools.keychain().set_session_open(true);
+        let open = Rights::of(&parts, None, &[]);
+        assert!(open.role.is_none() && !open.shut);
+        // Open there by a word: here the owner's file counts.
+        let (new, _) = guarded(Mode::Default);
+        open.give(&new).unwrap();
+        assert!(!new.tools.keychain().is_open());
     }
 
     #[test]

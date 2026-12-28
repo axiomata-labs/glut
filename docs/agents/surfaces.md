@@ -13,7 +13,8 @@ its own open card (a subagent's beside it stays); an ask shows the head and the 
 What a hidden session asks may be answered over another pane (`panes.rs` `on_peek_key`, from the Agents tab or `/peek`):
 its keys go to that session's own `App`, whose card judges them as ever, and the look counts as the card shown anew
 (`App::looked_at`). There is no second place that answers; ⌃C leaves the question open, the wheel and a paste answer
-nothing. What another Glut window asks is answered in that window alone.
+nothing, and no tile lies over it (`view.rs` `draw_tiles`). However a look ends, it ends through `close_peek`: what the
+pane under it asks counts as shown from then. What another Glut window asks is answered in that window alone.
 
 The window has no such look: a press on a waiting session in the Agents tab shows that session itself
 (`window/behind.rs` `visit`), its card stands there as for whoever comes any other way, and only what brings the owner

@@ -250,7 +250,7 @@ impl GlutWindow {
         Entry {
             at: Who::Mate(mate),
             stands: stands(state),
-            cost: live.kept.cost,
+            cost: glut_app::crew::cost_of(live.kept.cost, live.unused()),
             under: sent,
         }
     }

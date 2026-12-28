@@ -1645,6 +1645,11 @@ impl App {
         }
     }
 
+    /// Whether the session has used no token yet, as far as anybody knows.
+    pub fn unused(&self) -> bool {
+        self.session.conversation.is_empty() && self.budget_spent_now().tokens == 0
+    }
+
     /// What is left of the session's budget: the limit of a helper or a background agent it starts, whose cost stands
     /// in a session of its own.
     pub fn budget_left(&self) -> Option<glut_app::budget::Budget> {
@@ -5647,6 +5652,10 @@ impl App {
         (self.side, self.last_side) = (None, None);
         let kept = &self.conversation[..at];
         self.beside = self.beside.take().map(|beside| beside.rewound(kept));
+        // A call cut off may have had the id of one that stays: what its subagent said would stand for the other's.
+        if let Some(talks) = &self.parts.config.talks {
+            talks.forget();
+        }
         let (message, images) = rewind::written_at(&self.conversation, at);
         self.conversation.truncate(at);
         // What the turn stopped at is gone with it.
@@ -7261,6 +7270,8 @@ impl App {
             .and_then(|open| open.request.from.as_deref());
         let cost = |agent: &crate::transcript::Agent| match agent.beside {
             Some(number) => self.sub_prices.cost(&crate::beside::key(number)),
+            // Known by its call's id, which a later one may have too: then it is that one's.
+            None if !self.transcript.is_latest(agent) => None,
             None => self.sub_prices.cost(&agent.id),
         };
         crate::agents::subs(
@@ -7425,19 +7436,22 @@ impl App {
             });
         };
         let role = self.role.as_deref();
-        glut_app::goes_on::subagent(
+        let mut on = glut_app::goes_on::subagent(
             &self.parts,
             &self.engine,
             &self.session,
             number,
-            role,
+            (role, &self.rules),
             known,
-        )
+        )?;
+        // The session kept knows what was spent up to its last turn alone.
+        on.session.budget = self.budget_left();
+        Ok(on)
     }
 
-    /// The session of a subagent the owner goes on with, in this new pane.
-    pub fn takes_on(&mut self, session: Session, role: Option<String>) {
-        self.role = role;
+    /// The session of a subagent the owner goes on with, in this new pane: it plays `role` and keeps to `rules`.
+    pub fn takes_on(&mut self, session: Session, role: Option<String>, rules: Vec<String>) {
+        (self.role, self.rules) = (role, rules);
         self.open(session);
         self.keep();
         self.transcript.note(tr!(subagent_goes_on), Tone::Heed);
@@ -7539,7 +7553,7 @@ impl App {
     }
 
     /// A key in a subagent's view: scroll, open one of its own subagents, or go back one level.
-    fn on_agent_key(&mut self, key: KeyEvent) {
+    pub fn on_agent_key(&mut self, key: KeyEvent) {
         let Some(mut view) = self.agent_view.take() else {
             return;
         };
@@ -10242,6 +10256,33 @@ pub(crate) mod tests {
             app.rewind_picker().title.starts_with(tr!(rewind_none)),
             "no way back is offered that leads nowhere"
         );
+    }
+
+    #[tokio::test]
+    async fn what_a_subagent_said_is_forgotten_where_the_owner_goes_back() {
+        let (mut parts, engine) = session::for_tests();
+        let talks = glut::talks::Talks::default();
+        parts.config.talks = Some(talks.clone());
+        let (send, _reports) = mpsc::unbounded_channel();
+        let mut app = App::new(Arc::new(parts), engine, send);
+        app.conversation = vec![glut::Message::user("hello")];
+        app.session.marks = vec![crate::store::Mark {
+            at: Some(0),
+            prompt: "hello".into(),
+            run: None,
+        }];
+        talks.keep(glut::talks::Talk {
+            id: "c1".into(),
+            number: None,
+            label: "the parser".into(),
+            prompt: "Read it.".into(),
+            agent: None,
+            in_copy: false,
+            messages: vec![glut::Message::user("Read it.")],
+        });
+        app.rewind(0, true, false);
+        assert!(app.conversation.is_empty());
+        assert!(!talks.has("c1", None), "a call that stays may have its id");
     }
 
     #[test]

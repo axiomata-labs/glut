@@ -32,6 +32,8 @@ impl Live {
     pub fn sub_cost(&self, call: &Call) -> Option<f64> {
         match call.beside {
             Some(number) => self.sub_prices.cost(&glut_app::beside::key(number)),
+            // Known by its call's id, which a later one may have too: then it is that one's.
+            None if !self.is_latest(call) => None,
             None => self.sub_prices.cost(&call.id),
         }
     }
@@ -41,11 +43,16 @@ impl Live {
     pub fn may_go_on(&self, call: &Call) -> bool {
         let done = matches!(call.state, CallState::Done | CallState::Failed);
         let kept = |talks: &Talks| talks.has(&call.id, call.beside);
-        // The latest of that id: a provider gives one again in a later turn.
+        // Only the session's own are among the calls of its conversation.
+        let own = || self.talk.calls().any(|own| std::ptr::eq(own, call));
+        done && self.parts.config.talks.as_ref().is_some_and(kept) && own() && self.is_latest(call)
+    }
+
+    /// Whether no later call of the conversation has the id of `call`: a provider gives one again.
+    fn is_latest(&self, call: &Call) -> bool {
         let of_it = |other: &&Call| other.id == call.id && other.beside == call.beside;
-        let latest = || self.talk.calls().rev().find(of_it);
-        done && self.parts.config.talks.as_ref().is_some_and(kept)
-            && latest().is_some_and(|latest| std::ptr::eq(latest, call))
+        let latest = self.talk.calls().rev().find(of_it);
+        latest.is_none_or(|latest| std::ptr::eq(latest, call))
     }
 
     /// The session in which the owner goes on with the subagent of the call `id` — `beside` the turns the one of that
@@ -58,8 +65,15 @@ impl Live {
         let role = self.seat.role.as_deref();
         let known = (id, beside);
         let (parts, engine) = (&self.parts, &self.engine);
-        let mut on = goes_on::subagent(parts, engine, &self.kept, self.seat.number, role, known)
-            .map_err(|reason| text::sentence(&text::clean(&reason)))?;
+        let mut on = goes_on::subagent(
+            parts,
+            engine,
+            &self.kept,
+            self.seat.number,
+            (role, &self.rules),
+            known,
+        )
+        .map_err(|reason| text::sentence(&text::clean(&reason)))?;
         on.session
             .save(&parts.home)
             .map_err(|reason| tr!(session_unkept, reason = text::clean(&reason)).to_string())?;
@@ -221,6 +235,10 @@ impl Live {
             .take()
             .map(|beside| beside.rewound(conversation));
         self.beside = cut;
+        // A call cut off may have had the id of one that stays: what its subagent said would stand for the other's.
+        if let Some(talks) = &self.parts.config.talks {
+            talks.forget();
+        }
         self.note_subagents();
         self.sub_prices.clear();
         self.asks.clear();

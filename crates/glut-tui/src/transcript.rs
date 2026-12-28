@@ -833,15 +833,26 @@ impl Transcript {
         let [at] = path else {
             return None;
         };
-        let Kind::Agent(chosen) = &self.blocks.get(*at)?.kind else {
+        let Kind::Agent(agent) = &self.blocks.get(*at)?.kind else {
             return None;
         };
-        let known = (chosen.id.as_str(), chosen.beside);
-        let ended = matches!(chosen.state, ToolState::Done | ToolState::Failed);
-        let later = self.blocks[at + 1..]
+        let ended = matches!(agent.state, ToolState::Done | ToolState::Failed);
+        (ended && self.is_latest(agent)).then_some((agent.id.as_str(), agent.beside))
+    }
+
+    /// Whether no later call of this stream has the id of `agent`: a provider gives one again.
+    pub fn is_latest(&self, agent: &Agent) -> bool {
+        let same = self
+            .blocks
             .iter()
-            .any(|block| matches!(&block.kind, Kind::Agent(agent) if (agent.id.as_str(), agent.beside) == known));
-        (ended && !later).then_some(known)
+            .rev()
+            .find_map(|block| match &block.kind {
+                Kind::Agent(other) if other.id == agent.id && other.beside == agent.beside => {
+                    Some(&**other)
+                }
+                _ => None,
+            });
+        same.is_none_or(|latest| std::ptr::eq(latest, agent))
     }
 
     /// Every subagent of the stream, each under its parent, with its path (one index per level, so its depth is the

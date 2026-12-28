@@ -723,7 +723,7 @@ impl Mate {
         if let Some(looping) = self.looping.as_ref().or(self.looped.as_ref()) {
             stats.push_str(&format!(" · {looping}"));
         }
-        if let Some(cost) = self.cost {
+        if let Some(cost) = self.cost.filter(|cost| *cost > 0.0) {
             stats.push_str(&format!(" · {}", glut::lang::usd(cost, 4)));
         }
         match self.cache {

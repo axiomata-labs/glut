@@ -97,11 +97,18 @@ pub fn rows<At>(entries: &[Entry<At>]) -> Vec<(usize, &Entry<At>)> {
     all
 }
 
-/// What `entries` cost together: a subagent's share is in its session's already. `None` where nothing is known.
+/// What a session cost for [`Entry::cost`]: nothing yet where it has used no token, which is no cost nobody knows.
+pub fn cost_of(cost: Option<f64>, unused: bool) -> Option<f64> {
+    cost.or(unused.then_some(0.0))
+}
+
+/// What `entries` cost together: a subagent's share is in its session's already. `None` where nothing is known, or
+/// nothing was spent.
 pub fn total<At>(entries: &[Entry<At>]) -> Option<Total> {
     let known: Vec<f64> = entries.iter().filter_map(|entry| entry.cost).collect();
-    (!known.is_empty()).then(|| Total {
-        usd: known.iter().sum(),
+    let usd = known.iter().sum();
+    (usd > 0.0).then_some(Total {
+        usd,
         at_least: known.len() < entries.len(),
     })
 }
@@ -206,5 +213,13 @@ mod tests {
             })
         );
         assert_eq!(total(&all[1..]), None);
+        // One nobody wrote to yet cost nothing, and nobody wonders what.
+        all[1].cost = cost_of(None, true);
+        assert_eq!(total(&all), Some(whole));
+        assert_eq!(total(&all[1..]), None);
+        assert_eq!(
+            (cost_of(None, false), cost_of(Some(2.0), true)),
+            (None, Some(2.0))
+        );
     }
 }

@@ -65,13 +65,14 @@ system prompt left out). `goes_on::subagent` makes a session of one: the termina
 window's key (`GlutWindow::go_on_with`) are the only ways to it — no tool, no command a model could send.
 
 - What it may do is `Rights::of` the session that sent it, read at that moment: never what the subagent was held to, nor
-  what an agent's file would allow. That session's role goes before the agent's. Where the role cannot be given
+  what an agent's file would allow. What is left of its budget and its `/rule` lines go along, and a Keychain shut there
+  is shut (`Rights::shut`). That session's role goes before the agent's. Where the role cannot be given
   (`Rights::give`), no session begins. The same `Rights` set a session up again that the window ended by itself.
 - Its task is the words of the model that sent it: they are wrapped as another pane's (`tell::wrapped_marked`), and only
   Glut's own note says that the owner writes from here on.
 - A provider gives a call's id again. A new call of an id takes the old one's talk away before anything is judged
-  (`Talks::asked_anew`), another conversation takes them all (`talk_anew`), and a surface offers it for the latest call
-  of an id alone.
+  (`Talks::asked_anew`), another conversation and a rewind take them all (`talk_anew`, `rewind`, `cut_subagents`), and a
+  surface offers it for the latest call of an id alone.
 - None begins from a copy (a helper's, an arena's), as no other session does.
 
 ## A turn on what subagents brought is no word of the owner's

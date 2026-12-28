@@ -558,7 +558,7 @@ impl Pane {
             },
             doing,
             live: app.live_line(),
-            cost: app.cost,
+            cost: glut_app::crew::cost_of(app.cost, app.unused()),
             cache: app
                 .cache_seen
                 .then(|| app.warm_until.is_some_and(|until| until > Instant::now())),
@@ -1456,10 +1456,10 @@ impl Panes {
         let mut pane = self.list.remove(at);
         drop(pane.app.ends());
         self.grid.remove(pane.id);
-        if self.peek == Some(pane.id) {
-            self.peek = None;
-        }
         self.active = self.at(keys);
+        if self.peek == Some(pane.id) {
+            self.close_peek();
+        }
         self.team.helper_ends(pane.id);
         if let Some(tree) = &pane.tree {
             let _ = crate::worktree::remove(tree, true);
@@ -2490,8 +2490,9 @@ impl Panes {
         }
         let mut takes_on = None;
         if let Some(goes_on) = building.goes_on {
+            let rules = goes_on.rights.rules.clone();
             match goes_on.rights.give(&parts) {
-                Ok(role) => takes_on = Some((goes_on.session, role)),
+                Ok(role) => takes_on = Some((goes_on.session, role, rules)),
                 // Without the role that narrows it, it could do more than the session that sent it.
                 Err(reason) => {
                     let said = tr!(pane_not_started, n = building.number, reason = reason);
@@ -2526,7 +2527,7 @@ impl Panes {
         }
         match (plays, takes_on) {
             (Some(role), _) => app.role = role,
-            (None, Some((session, role))) => app.takes_on(session, role),
+            (None, Some((session, role, rules))) => app.takes_on(session, role, rules),
             (None, None) => app.starts_as(building.role.as_deref()),
         }
         // A background agent stands in no split: it waits for its first message, reached by its name.
@@ -4132,10 +4133,10 @@ impl Panes {
         let mut pane = self.list.remove(at);
         let stopped = pane.app.has_work();
         drop(pane.app.ends());
-        if self.peek == Some(pane.id) {
-            self.peek = None;
-        }
         self.active = self.at(keys);
+        if self.peek == Some(pane.id) {
+            self.close_peek();
+        }
         let kept = if stopped {
             tr!(closed_stopped)
         } else {
@@ -4438,12 +4439,12 @@ impl Panes {
     }
 
     /// The keys while a session is looked at. What it asks takes them as it does in its own pane — its card alone
-    /// judges them —, but for ⌃C, which leaves the question open. Else Esc, q (T71) and ⌃C close it, nothing else goes
-    /// through.
+    /// judges them —, but for ⌃C, which leaves the question open. A subagent of it shown takes its view's own keys. Else
+    /// Esc, q (T71) and ⌃C close it, nothing else goes through.
     fn on_peek_key(&mut self, id: u64, key: crossterm::event::KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
-        let leaves =
-            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        let leaves = matches!(key.code, KeyCode::Char('c' | 'C'))
+            && key.modifiers.contains(KeyModifiers::CONTROL);
         let asked = self
             .list
             .iter_mut()
@@ -4459,6 +4460,24 @@ impl Panes {
                 if self.peek_answers && !pane.app.waits_for_owner() {
                     self.close_peek();
                 }
+            }
+            return;
+        }
+        let shows = self
+            .list
+            .iter_mut()
+            .find(|pane| pane.id == id && pane.app.agent_view.is_some());
+        if let Some(pane) = shows.filter(|_| !leaves) {
+            pane.app.on_agent_key(key);
+            let left = pane.app.agent_view.is_none();
+            // Asked for from here: the session looked at has no place on the screen to ask from.
+            let goes_on = match pane.app.pane_request.take() {
+                Some(Request::GoOn(_, path)) => Some(Request::GoOn(Some(id), path)),
+                _ => None,
+            };
+            if left || goes_on.is_some() {
+                self.close_peek();
+                self.active().pane_request = goes_on;
             }
             return;
         }
@@ -7369,6 +7388,47 @@ mod tests {
         assert_eq!((panes.peek, panes.active), (None, 0), "answered, it goes");
     }
 
+    /// No tile lies over the question of a hidden session the owner looks at: what they say yes to is all there.
+    #[tokio::test]
+    async fn the_tiles_keep_clear_of_a_hidden_agents_question() {
+        let _serial = crate::tiles::serial();
+        let (mut panes, _inlets) = with_background("critic");
+        let behind = panes.list[1].id;
+        let (answer, _answered) = oneshot::channel();
+        let steps: Vec<_> = (1..40).map(|at| format!("make part-{at}")).collect();
+        let request = glut::permissions::AskRequest {
+            tool: "bash".into(),
+            target: steps.join(" && "),
+            scopes: Vec::new(),
+            from: None,
+            plugin: None,
+            keychain: false,
+            unsandboxed: false,
+            note: None,
+        };
+        panes.on_report(behind, Report::Ask(request, answer));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 14)).unwrap();
+        let mut drawn = |panes: &mut Panes| {
+            panes.sync();
+            terminal
+                .draw(|frame| crate::view::draw_panes(frame, panes))
+                .unwrap();
+            let tiles = panes.tiles.list.iter().map(|tile| tile.area);
+            tiles
+                .filter(|area| !area.is_empty())
+                .collect::<Vec<ratatui::layout::Rect>>()
+        };
+        let shown = drawn(&mut panes);
+        assert!(!shown.is_empty(), "it is told of over the pane in front");
+        panes.active().pane_request = Some(Request::Look(behind, None));
+        panes.settle(&(Arc::new(crate::Standalone) as Arc<dyn Host>));
+        let over = drawn(&mut panes);
+        let card = panes.list[1].app.ask_area;
+        assert!(shown[0].intersects(card), "it would lie on the card");
+        assert!(over.iter().all(|tile| !tile.intersects(card)));
+    }
+
     /// Another session's subagents stand under it — the running and the newest that ended — and open over the pane.
     #[tokio::test]
     async fn a_hidden_agents_subagents_are_named_and_opened() {
@@ -7422,9 +7482,21 @@ mod tests {
         press(&mut panes, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(panes.peek, Some(behind));
         assert_eq!(panes.list[1].app.agent_view.as_ref().unwrap().path, path);
+        // Its view's own keys are the view's.
+        press(&mut panes, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(panes.list[1].app.agent_view.as_ref().unwrap().scroll, 1);
         press(&mut panes, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(panes.peek, None);
         assert!(panes.list[1].app.agent_view.is_none());
+        // Going on with one is asked for from the pane in front, and says there why it cannot be.
+        panes
+            .active()
+            .open_agents(crate::agents::Row::Theirs(behind, path));
+        press(&mut panes, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut panes, KeyCode::Char('c'), KeyModifiers::NONE);
+        assert_eq!(panes.peek, None);
+        let said = panes.active().transcript.blocks.last().unwrap();
+        assert!(format!("{:?}", said.kind).contains("still at work"));
     }
 
     /// A `task` call of the pane `id` asked for, and — with `output` — answered.
@@ -7474,6 +7546,8 @@ mod tests {
             panes.active().open_agents(crate::agents::Row::Sub(vec![0]));
             press(panes, KeyCode::Char('c'), KeyModifiers::NONE);
         };
+        panes.active().rules = vec!["never push".into()];
+        panes.active().session.budget = Some(glut_app::budget::Budget::Usd(1.5));
         goes_on(&mut panes);
         assert!(panes.building.is_none(), "it still works");
         assert!(said(&mut panes).last().unwrap().contains("still at work"));
@@ -7506,6 +7580,12 @@ mod tests {
             Some(&panes.list[0].app.session.id)
         );
         assert_eq!(on.session.title, "the parser");
+        assert_eq!(on.rules, ["never push"]);
+        assert_eq!(
+            on.session.budget,
+            Some(glut_app::budget::Budget::Usd(1.5)),
+            "nothing of it was spent"
+        );
         let shown = format!(
             "{:?}",
             on.transcript

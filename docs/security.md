@@ -507,8 +507,9 @@ are cleaned and quoted before the model or you read them.
 
 A subagent that is done can go on as a session of its own, where you ask for it (`c` in the terminal's Agents tab, its
 key in the window) — no model can. That session gets what the one that sent it has at that moment and no more: its mode,
-its "always" answers, its folders, narrowed by the role that session plays, else by the agent's own tools. The Keychain
-opens on a new word of yours only. What the task said stands there as another agent's words, never as yours. From a
+its "always" answers, its folders, what is left of its budget, the rules you told it (`/rule`), narrowed by the role that
+session plays, else by the agent's own tools. Where you shut the Keychain there, it is shut here too, and a word that
+opened it there holds there alone. What the task said stands there as another agent's words, never as yours. From a
 helper's copy or an arena's no session begins.
 
 ## Snapshots and undo

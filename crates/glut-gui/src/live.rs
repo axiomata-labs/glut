@@ -1003,6 +1003,11 @@ impl Live {
         false
     }
 
+    /// Whether the session has used no token yet, as far as anybody knows.
+    pub fn unused(&self) -> bool {
+        self.kept.conversation.is_empty() && self.usage.budgeted_tokens() == 0
+    }
+
     /// What a call beside the turns cost.
     fn spent(&mut self, usage: Usage) {
         self.spent_at(usage, self.engine.prices);
