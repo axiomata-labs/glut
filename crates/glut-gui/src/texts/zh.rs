@@ -546,6 +546,7 @@ pub const TEXTS: Texts = Texts {
     agents_none: "还没有代理。当部分工作可以单独完成时，Glut 会派出一个。",
     agents_all: "所有代理",
     agent_stop: "停止此代理",
+    agent_go_on: "继续与它对话",
     agents_stop: "全部停止",
     subagents_show: "显示",
     ends_subagents: "这会结束 {who}。尚未进入对话或尚未采用的内容将丢失。",

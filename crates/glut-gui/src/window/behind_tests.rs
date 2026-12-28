@@ -13,7 +13,7 @@ use gpui_kit::{
 use tokio::sync::oneshot::Receiver;
 
 use super::Stage;
-use super::behind::MOST_LOOKS;
+use super::behind::{MOST_LOOKS, set_up_as};
 use super::card_tests::{Opened, scratch, settle};
 use super::commands::{How, Question};
 use super::team_tests::live_in;
@@ -871,7 +871,7 @@ fn a_session_the_window_ended_by_itself_stands_again_as_the_owner_left_it(cx: &m
     let stood = opened
         .view
         .update(opened.visual, |view, _| view.stood.remove(&id));
-    stood.expect("kept in mind").back_in(&mut made);
+    set_up_as(&mut made, stood.expect("kept in mind"));
     assert_eq!(rules(&mut made), before);
     // One the owner ended themselves begins anew.
     let id = made.kept.id.clone();

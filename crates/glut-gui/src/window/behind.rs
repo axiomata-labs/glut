@@ -6,16 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use glut::folders::Folder;
 use glut::permissions::{Granted, Mode};
 use glut::{Effort, FinishReason};
 use glut_app::budget::Budget;
+use glut_app::goes_on::Rights;
 use glut_app::looping::Ended as LoopEnded;
 use glut_app::session::{Engine, Parts, Report};
 use glut_app::team::{BACKGROUND_ASKED, Team, Told, told};
 use glut_app::tell;
 use glut_app::text::{self, Tone};
-use glut_app::{projects, roles, said, tr, worktree};
+use glut_app::{projects, said, tr, worktree};
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use schimmer::parts::{Dialog, Key, Notice, NoticeTone, Toast, show_toast};
@@ -236,45 +236,17 @@ pub(super) struct Visit {
     from: String,
 }
 
-/// How the owner had set up a session the window ended by itself: its mode, its role as it knew it, what they allowed
-/// for good and the folders they gave it. The Keychain opens on a new word only.
-pub(super) struct Stood {
-    mode: Option<Mode>,
-    role: Option<glut::agents::Agent>,
-    pub(super) granted: Vec<Granted>,
-    folders: Vec<Folder>,
+/// How the owner has set `live` up, by its id.
+fn set_up(live: &Live) -> (String, Rights) {
+    let rights = Rights::of(&live.parts, live.seat.role.as_deref());
+    (live.kept.id.clone(), rights)
 }
 
-impl Stood {
-    /// How `live` stands, by its id.
-    fn of(live: &Live) -> (String, Self) {
-        let parts = &live.parts;
-        let role = live.seat.role.as_deref();
-        let stood = Self {
-            mode: parts.tools.gate().map(|gate| gate.mode()),
-            role: role.and_then(|role| parts.config.agents.get(role)).cloned(),
-            granted: tell::granted(parts),
-            folders: parts.tools.folders().list(),
-        };
-        (live.kept.id.clone(), stood)
-    }
-
-    /// Sets `live`, the same session opened again, up like that.
-    pub(super) fn back_in(self, live: &mut Live) {
-        let parts = &live.parts;
-        if let (Some(mode), Some(gate)) = (self.mode, parts.tools.gate())
-            && !parts.mode_locked
-        {
-            gate.set_mode(mode);
-        }
-        for folder in self.folders {
-            // Checked when the owner gave them; the session's tools check each again as they reach it.
-            let _ = parts.tools.folders().add(folder);
-        }
-        match roles::play_as(parts, self.role.as_ref()) {
-            Ok(role) => live.seat.role = role,
-            Err(reason) => live.talk.say(text::clean(&reason), Tone::Fault),
-        }
+/// Sets `live` up with `rights`: the same session opened again, or one that goes on from another.
+pub(super) fn set_up_as(live: &mut Live, rights: Rights) {
+    match rights.give(&live.parts) {
+        Ok(role) => live.seat.role = role,
+        Err(reason) => live.talk.say(text::clean(&reason), Tone::Fault),
     }
 }
 
@@ -847,7 +819,7 @@ impl GlutWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let first = self.behind.iter().find(|one| ends(self, one, cx));
-        let Some((id, stood)) = first.map(|one| Stood::of(&one.live)) else {
+        let Some((id, stood)) = first.map(|one| set_up(&one.live)) else {
             return false;
         };
         self.stood.insert(id, stood);
@@ -858,7 +830,7 @@ impl GlutWindow {
     pub(super) fn keep_in_mind(&mut self, live: &Live) {
         // One without a title is on no list to be opened from.
         if !live.kept.title.is_empty() {
-            let (id, stood) = Stood::of(live);
+            let (id, stood) = set_up(live);
             self.stood.insert(id, stood);
         }
     }
@@ -868,7 +840,7 @@ impl GlutWindow {
         let stood = self
             .each_live()
             .find(|live| live.kept.id == id && !live.kept.title.is_empty())
-            .map(Stood::of);
+            .map(set_up);
         self.stood.extend(stood);
     }
 

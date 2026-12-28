@@ -114,6 +114,9 @@ a host most often sets:
   unless your host has a copy of the folder for each that changes files (`SubagentHost::copies`, off by default). Run
   such a `Subagent` with `run_in` and an `OwnCopy` — the copy's folder, its toolbox under `Gate::for_copy`, its
   sandbox settings — and end it with a word on what it left there (`Worked::end`).
+- `talks`: a `talks::Talks` of yours keeps the whole conversation of each subagent once it is done, the last sixteen,
+  for a surface that lets its owner go on with one. Give the turns of one conversation the same, and `forget` it when
+  another takes its place: a provider gives the ids of its calls again.
 - `codemode`, `mcp_behind_code`, `todos`, `diagnostics`, `servers`, `classifier`, `masks`, `inbox`.
 - `pane_tools`, `loop_tool`: offer the screen's own tools (`tell`, `who`, `end_loop`) that the host has added to the toolbox.
 

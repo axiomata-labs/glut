@@ -26,6 +26,8 @@ pub enum Step {
     Back,
     /// The subagent's own subagent with this number (1 the first).
     Open(usize),
+    /// Go on with it as a session of its own.
+    GoOn,
 }
 
 impl View {
@@ -47,6 +49,7 @@ impl View {
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(page),
             KeyCode::Home | KeyCode::Char('g') => self.scroll = usize::MAX,
             KeyCode::End | KeyCode::Char('G') => self.scroll = 0,
+            KeyCode::Char('c') => return Step::GoOn,
             KeyCode::Char(digit @ '1'..='9') => {
                 let at = digit as usize - '0' as usize;
                 if at <= nested {
@@ -121,12 +124,15 @@ pub fn lines(
     let start = end.saturating_sub(room);
     let mut shown: Vec<Line<'static>> = stream[start..end].to_vec();
     shown.resize(room, Line::default());
-    shown.push(footer(agent, usize::from(width)));
+    // One sent by a subagent goes with that one.
+    let own = view.path.len() == 1;
+    shown.push(footer(agent, own, usize::from(width)));
     shown
 }
 
-/// The view's last row: its own subagents by number, then the keys.
-fn footer(agent: &Agent, width: usize) -> Line<'static> {
+/// The view's last row: its own subagents by number, then the keys — for one the session sent itself (`own`), that it
+/// goes on once it is done.
+fn footer(agent: &Agent, own: bool, width: usize) -> Line<'static> {
     let nested: Vec<String> = agent
         .stream
         .agent_blocks()
@@ -146,6 +152,12 @@ fn footer(agent: &Agent, width: usize) -> Line<'static> {
         tr!(subagent_keys).to_owned()
     } else {
         format!("{} · {}", nested.join(" · "), tr!(subagent_keys_nested))
+    };
+    let ended = matches!(agent.state, ToolState::Done | ToolState::Failed);
+    let keys = if own && ended && !agent.stream.blocks.is_empty() {
+        format!("{} · {keys}", tr!(subagent_keys_on))
+    } else {
+        keys
     };
     Line::from(Span::styled(cut(&keys, width), theme::quiet()))
 }

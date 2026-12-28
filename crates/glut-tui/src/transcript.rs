@@ -827,6 +827,23 @@ impl Transcript {
         }
     }
 
+    /// The call and the number of the subagent at `path`, where the owner may go on with it as a session of its own:
+    /// the run sent it itself, it ended, and no later call has its id.
+    pub fn ended_agent(&self, path: &[usize]) -> Option<(&str, Option<u64>)> {
+        let [at] = path else {
+            return None;
+        };
+        let Kind::Agent(chosen) = &self.blocks.get(*at)?.kind else {
+            return None;
+        };
+        let known = (chosen.id.as_str(), chosen.beside);
+        let ended = matches!(chosen.state, ToolState::Done | ToolState::Failed);
+        let later = self.blocks[at + 1..]
+            .iter()
+            .any(|block| matches!(&block.kind, Kind::Agent(agent) if (agent.id.as_str(), agent.beside) == known));
+        (ended && !later).then_some(known)
+    }
+
     /// Every subagent of the stream, each under its parent, with its path (one index per level, so its depth is the
     /// path's length less one).
     pub fn agents(&self) -> Vec<(Vec<usize>, &Agent)> {

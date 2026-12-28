@@ -1944,6 +1944,9 @@ impl App {
 
     /// The subagents of another conversation from here on: those of the one that goes are stopped, unheard.
     fn talk_anew(&mut self, kept: glut::background::Kept) {
+        if let Some(talks) = &self.parts.config.talks {
+            talks.forget();
+        }
         self.sub_prices.clear();
         if let Some(beside) = self.beside.take() {
             drop(beside.close(CLOSING));
@@ -7346,6 +7349,14 @@ impl App {
                 }
                 Row::Theirs(..) | Row::Window(_) => {}
             },
+            KeyCode::Char('c') => {
+                let on = match &rows[chosen] {
+                    Row::Sub(path) => (None, path.clone()),
+                    Row::Theirs(id, path) => (Some(*id), path.clone()),
+                    Row::Mate(_) | Row::Window(_) => return true,
+                };
+                self.pane_request = Some(crate::panes::Request::GoOn(on.0, on.1));
+            }
             KeyCode::Esc => self.agents_list = None,
             _ => {
                 self.agents_list = None;
@@ -7390,6 +7401,46 @@ impl App {
         };
         self.leave_panel();
         self.pane_request = request;
+    }
+
+    /// The subagent at `path` as a session of its own (`c` in the Agents tab), with what this one may do; this pane is
+    /// `number`.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none, for the owner.
+    pub fn goes_on_with(
+        &mut self,
+        path: &[usize],
+        number: u8,
+    ) -> Result<glut_app::goes_on::GoesOn, String> {
+        let Some(known) = self.transcript.ended_agent(path) else {
+            let runs = self.transcript.agent(path);
+            let runs =
+                runs.is_some_and(|agent| agent.state == crate::transcript::ToolState::Running);
+            return Err(if runs {
+                tr!(subagent_runs_still).to_owned()
+            } else {
+                tr!(subagent_talk_gone).to_owned()
+            });
+        };
+        let role = self.role.as_deref();
+        glut_app::goes_on::subagent(
+            &self.parts,
+            &self.engine,
+            &self.session,
+            number,
+            role,
+            known,
+        )
+    }
+
+    /// The session of a subagent the owner goes on with, in this new pane.
+    pub fn takes_on(&mut self, session: Session, role: Option<String>) {
+        self.role = role;
+        self.open(session);
+        self.keep();
+        self.transcript.note(tr!(subagent_goes_on), Tone::Heed);
     }
 
     /// Another pane shows this session over itself (T36e): what it asks counts as shown from now, and nothing the owner
@@ -7504,6 +7555,10 @@ impl App {
                 if !view.path.is_empty() {
                     self.agent_view = Some(crate::agents::View::new(view.path));
                 }
+            }
+            crate::agents::Step::GoOn => {
+                self.pane_request = Some(crate::panes::Request::GoOn(None, view.path.clone()));
+                self.agent_view = Some(view);
             }
             crate::agents::Step::Open(number) => {
                 let mut path = view.path.clone();

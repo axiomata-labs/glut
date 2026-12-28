@@ -722,6 +722,8 @@ glut::catalog! {
         agents_none: &'static str,
         agents_all: &'static str,
         agent_stop: &'static str,
+        /// A key on the page of a subagent that is done: it goes on as a session of its own.
+        agent_go_on: &'static str,
         /// Over the agents while some work beside the turns: stops every one of them.
         agents_stop: &'static str,
         /// Behind how many agents work beside the turns, over the field: turns to them.

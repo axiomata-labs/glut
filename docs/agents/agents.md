@@ -56,6 +56,24 @@ through `close` or `rewound`. File names it chose reach the model through `plain
 A copy is held by a lock (`worktree::hold`); one nobody holds was left by a Glut that ended at once, and `glut clean`
 removes it after a week — a helper's has no such file and is never removed so.
 
+## A subagent goes on as a session only where the owner says so
+
+*`crates/glut/src/talks.rs`, `crates/glut-app/src/goes_on.rs`*
+
+A run keeps what each of its subagents said once it is done (`RunConfig::talks`, the last sixteen, in memory alone, the
+system prompt left out). `goes_on::subagent` makes a session of one: the terminal's `c` (`Panes::go_on`) and the
+window's key (`GlutWindow::go_on_with`) are the only ways to it — no tool, no command a model could send.
+
+- What it may do is `Rights::of` the session that sent it, read at that moment: never what the subagent was held to, nor
+  what an agent's file would allow. That session's role goes before the agent's. Where the role cannot be given
+  (`Rights::give`), no session begins. The same `Rights` set a session up again that the window ended by itself.
+- Its task is the words of the model that sent it: they are wrapped as another pane's (`tell::wrapped_marked`), and only
+  Glut's own note says that the owner writes from here on.
+- A provider gives a call's id again. A new call of an id takes the old one's talk away before anything is judged
+  (`Talks::asked_anew`), another conversation takes them all (`talk_anew`), and a surface offers it for the latest call
+  of an id alone.
+- None begins from a copy (a helper's, an arena's), as no other session does.
+
 ## A turn on what subagents brought is no word of the owner's
 
 *#135, `crates/glut-app/src/beside.rs`, `TurnInput::Returned`*

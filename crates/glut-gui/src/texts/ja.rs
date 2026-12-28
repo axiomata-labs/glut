@@ -546,6 +546,7 @@ pub const TEXTS: Texts = Texts {
     agents_none: "まだエージェントはいません。作業の一部を単独で進められるとき、Glut が送り出します。",
     agents_all: "すべてのエージェント",
     agent_stop: "このエージェントを停止",
+    agent_go_on: "続きをする",
     agents_stop: "すべて停止",
     subagents_show: "表示",
     ends_subagents: "{who} が終了します。まだ会話に入っていないもの、取り込んでいないものは失われます。",

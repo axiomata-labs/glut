@@ -4552,6 +4552,9 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         sink: &mut dyn EventSink,
     ) -> Result<Order, (bool, String, Vec<Refusal>)> {
         let config = self.config;
+        if let Some(talks) = &config.talks {
+            talks.asked_anew(&call.id);
+        }
         // Beside the turns (#135) a run a subagent's answer began starts no more than what the owner's left.
         let started = self
             .background
@@ -4989,8 +4992,10 @@ async fn run_order<M: ChatModel>(
         earlier: Vec::new(),
         prompt: &prompt,
     };
+    let number = sibling.apart.map(Apart::number);
+    let in_copy = sibling.apart.is_some_and(|apart| apart.copy_of().is_some());
     let sibling = Some(sibling);
-    let (outcome, _) = match &order.model {
+    let (outcome, messages) = match &order.model {
         Some(own) => {
             let own = own.as_ref();
             Box::pin(run_inner(
@@ -5005,6 +5010,21 @@ async fn run_order<M: ChatModel>(
             .await
         }
     };
+    if let Some(talks) = &config.talks {
+        // The system prompt says it is a subagent: whoever goes on with the conversation is none.
+        let messages = messages
+            .into_iter()
+            .skip_while(|message| message.role == Role::System);
+        talks.keep(crate::talks::Talk {
+            id: order.id.clone(),
+            number,
+            label: order.label.clone(),
+            prompt: order.prompt.clone(),
+            agent: order.agent.clone(),
+            in_copy,
+            messages: messages.collect(),
+        });
+    }
     // What the subagent judged but did not get to report (it was cancelled mid-call) still belongs to its stream
     // (D2.4).
     if let Some(gate) = tools.gate() {
@@ -9798,6 +9818,8 @@ mod tests {
         ]);
         let mut config = RunConfig::new("/w");
         config.instructions = Some("parent's instructions".into());
+        let talks = crate::talks::Talks::default();
+        config.talks = Some(talks.clone());
         let mut events = Vec::new();
         let outcome = run(
             &config,
@@ -9825,6 +9847,22 @@ mod tests {
                 output_tokens: 5
             }
         );
+
+        // Its conversation stays with whoever gave the run a place for it, without the system prompt.
+        let talk = talks.of("c1", None).expect("kept");
+        let said: Vec<_> = talk
+            .messages
+            .iter()
+            .map(|m| (m.role, m.content.as_deref()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (Role::User, Some("Look up the thing.")),
+                (Role::Assistant, Some("found it"))
+            ]
+        );
+        assert_eq!((talk.label.as_str(), talk.in_copy), ("find it", false));
 
         let seen = model.seen.lock().unwrap();
         // The parent's tool result is the subagent's answer.

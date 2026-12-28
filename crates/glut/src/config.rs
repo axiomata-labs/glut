@@ -452,6 +452,9 @@ pub struct RunConfig {
     /// within the turn, unless the host has a copy of the folder for it
     /// ([`SubagentHost::copies`](crate::background::SubagentHost::copies)): then it works there, beside the turn.
     pub background: Option<crate::background::Background>,
+    /// Where the conversations of the run's subagents are kept as each ends, for a host that lets the owner go on with
+    /// one; `None`: they go with their runs. A host keeps one for a whole conversation, as [`Self::background`].
+    pub talks: Option<crate::talks::Talks>,
 }
 
 /// Messages for a run under way, from whoever started it (the TUI's Enter while Glut works). Shared: the sender keeps
@@ -564,6 +567,7 @@ impl RunConfig {
             inbox: None,
             notes: None,
             background: None,
+            talks: None,
         }
     }
 }

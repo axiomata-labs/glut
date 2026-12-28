@@ -27,6 +27,7 @@ pub mod editing;
 pub mod export;
 pub mod finder;
 pub mod forms;
+pub mod goes_on;
 pub mod guides;
 pub mod held;
 pub mod helpers;

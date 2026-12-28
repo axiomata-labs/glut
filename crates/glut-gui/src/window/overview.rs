@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use glut_app::held::{By, Held};
 use glut_app::prefs::Prefs;
 use glut_app::text::{self, Tone};
 use glut_app::todos::Failure;
@@ -16,6 +17,7 @@ use schimmer::shell::{Ground, SLAB_PADDING, Slab, text_scale};
 
 use super::commands::Question;
 use super::{DETAILS_MIN, GAPS, GlutWindow, PAGE_MIN, PageKind, RAIL, SIDES, Stage};
+use crate::live::Wanted;
 use crate::look;
 use crate::overview::{Crew, Overview, Sheet, Tab};
 use crate::scroll::scrolled_by;
@@ -537,6 +539,33 @@ impl GlutWindow {
         }
         self.pressed_overview(cx);
         cx.notify();
+    }
+
+    /// The owner goes on with the agent of the call `id` — `beside` the turns the one of that number — in a session of
+    /// its own, with what the one that sent it may do; that one goes on behind the window.
+    pub(crate) fn go_on_with(&mut self, id: &str, beside: Option<u64>, cx: &mut Context<Self>) {
+        let Stage::Talking(live) = &self.stage else {
+            return;
+        };
+        let on = if self.team.in_copy(live.seat.id) {
+            // Free of what closes the copy, it would work in a folder that goes under it.
+            Err(text::sentence(tr!(copy_begins_none)))
+        } else {
+            live.goes_on_with(id, beside)
+        };
+        let on = match on {
+            Ok(on) => on,
+            Err(reason) => return self.say(reason, Tone::Fault),
+        };
+        let held = Held::take(&self.home, &on.session.id, By::Window)
+            .ok()
+            .flatten();
+        self.stood.insert(on.session.id.clone(), on.rights);
+        let mut wanted = Wanted::kept(on.session, held);
+        // A provider alone: the model the owner last had there.
+        wanted.on = on.model.is_none().then_some(on.provider);
+        wanted.talk.say(tr!(subagent_goes_on), Tone::Heed);
+        self.open(wanted, cx);
     }
 
     /// Takes back what the owner allowed from now on: the next such call is asked about again.

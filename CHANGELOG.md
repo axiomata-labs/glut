@@ -19,6 +19,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   question, and your answer takes you back to where you were. A subagent leads to its steps, an agent of another Glut
   window to a message to it. What passed between them stands below. The terminal's Team tab is part of it now; ⌃X T
   still opens it.
+- **Go on with a subagent yourself.** One that is done can go on as a session of its own, with everything it read and
+  said: `c` on it in the terminal's Agents tab, or the key on its page in the window. You write to it directly from
+  there, on the model it ran on. It may do what the session that sent it may do and never more: the same mode, the same
+  "always" answers, narrowed by its agent's tools or by the role that session plays. Glut knows what the last sixteen of
+  a session said, for as long as the session is open.
 - **A command that takes longer than its time goes on in the background** instead of being stopped: a long build or test
   run is no longer lost after two minutes. The model reads on with `bash_output`, which can wait for the end now
   (`wait_secs`), and is told when it ends. Stopped as before is a command you let out of the sandbox or at the Keychain,
@@ -26,7 +31,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   sandbox, and one for which eight others already run in the background.
 - **For those who build on the library**: `glut::images::png` and `part_of_png` make a PNG of pixels and of a part of
   one; what draws a code block is `glut_app::drawings` now, shared by every surface, and `Screen::DrawingTerminal` is a
-  terminal in which drawings stand.
+  terminal in which drawings stand. `RunConfig::talks` keeps what a run's subagents said, once each is done
+  (`glut::talks`).
 
 ### Fixed
 

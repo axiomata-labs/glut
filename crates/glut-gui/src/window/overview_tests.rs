@@ -6,15 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker};
-use glut::{Access, Event, Gate, Mode, RuleSet};
+use glut::talks::{Talk, Talks};
+use glut::{Access, Event, Gate, Message, Mode, RuleSet};
 use glut_app::session::Report;
 use gpui_kit::{Focusable as _, KeyUpEvent, Keystroke, Modifiers, TestAppContext, px, size};
 use tokio::sync::oneshot::Receiver;
 
-use super::PageKind;
 use super::card_tests::{Opened, scratch, settle};
 use super::commands::Question;
 use super::overview::Stands;
+use super::{PageKind, Stage};
 use crate::live::tests::asked;
 use crate::look;
 use crate::overview::{Tab, Who};
@@ -422,6 +423,60 @@ fn an_agent_is_looked_into_and_left_again(cx: &mut TestAppContext) {
     opened.view.update(opened.visual, |_, cx| cx.notify());
     opened.visual.run_until_parked();
     assert!(!looks(&mut opened));
+}
+
+/// An agent that is done goes on as a session of its own, with what the one that sent it may do.
+#[gpui_kit::test]
+fn an_agent_that_is_done_goes_on_as_a_session(cx: &mut TestAppContext) {
+    let (mut opened, _work) = opened("goes-on", None, cx);
+    let gate = Gate::new(RuleSet::default(), Mode::AcceptEdits, Arc::new(Always));
+    let talks = Talks::default();
+    let known = talks.clone();
+    opened.live(|live| {
+        let parts = live.parts_alone();
+        parts.tools.set_gate(Arc::new(gate));
+        parts.config.talks = Some(known);
+    });
+    opened.sends_an_agent();
+    opened.sends("/agents");
+    opened.clicks("agent-0");
+    let offered = |opened: &mut Opened| {
+        opened.view.update(opened.visual, |_, cx| cx.notify());
+        opened.visual.run_until_parked();
+        opened.visual.debug_bounds("agent-go-on").is_some()
+    };
+    let talk = Talk {
+        id: "a1".into(),
+        number: None,
+        label: "Look at the tests".into(),
+        prompt: "Which are slow?".into(),
+        agent: None,
+        in_copy: false,
+        messages: vec![Message::user("Which are slow?")],
+    };
+    talks.keep(talk.clone());
+    assert!(!offered(&mut opened), "it still works");
+    opened.live(|live| {
+        let ended = Event::tool_result(1, "a1", "task", true, "The first.");
+        live.talk.event(&ended);
+    });
+    talks.forget();
+    assert!(!offered(&mut opened), "nobody knows what it said");
+    talks.keep(talk);
+    assert!(offered(&mut opened));
+    let of = opened.live(|live| live.kept.id.clone());
+    opened.clicks("agent-go-on");
+    opened.view.read_with(opened.visual, |view, _| {
+        let Stage::Starting(wanted) = &view.stage else {
+            panic!("its session begins");
+        };
+        let kept = wanted.kept.as_ref().expect("with what it said");
+        assert_eq!(kept.parent.as_deref(), Some(of.as_str()));
+        assert_eq!(kept.title, "Look at the tests");
+        assert!(wanted.held.is_some() && wanted.on.is_none());
+        let rights = view.stood.get(&kept.id).expect("what it may do");
+        assert_eq!(rights.mode, Some(Mode::AcceptEdits));
+    });
 }
 
 #[gpui_kit::test]

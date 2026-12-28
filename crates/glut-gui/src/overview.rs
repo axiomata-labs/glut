@@ -727,6 +727,14 @@ impl Sheet<'_> {
                 .small()
                 .on_click(cx.listener(move |view, _, _, cx| view.stop_agent(&id, beside, cx)))
         });
+        let goes_on = self.live.may_go_on(call).then(|| {
+            let (id, beside) = (call.id.clone(), call.beside);
+            Key::new("agent-go-on", texts.agent_go_on)
+                .quiet()
+                .small()
+                .icon(IconName::MessageSquare)
+                .on_click(cx.listener(move |view, _, _, cx| view.go_on_with(&id, beside, cx)))
+        });
         let read = call.inner.as_ref().map_or(0, |inner| inner.read());
         let read = (read > 0).then(|| {
             let wrote = call.inner.as_ref().map_or(0, |inner| inner.tokens());
@@ -746,7 +754,10 @@ impl Sheet<'_> {
                     .w_full()
                     .justify_between()
                     .child(beside_rows(back))
-                    .children(stop),
+                    .children(stop)
+                    .children(
+                        goes_on.map(|key| div().debug_selector(|| "agent-go-on".into()).child(key)),
+                    ),
             )
             .child(
                 div()

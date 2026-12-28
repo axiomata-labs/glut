@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use crate::app::App;
 use crate::arena::Seat;
 use crate::beside;
-use crate::host::{Host, Launch, Servers};
+use crate::host::{EngineChoice, Host, Launch, Servers};
 pub use crate::layout::{MOST, SHARE, SHARE_LEAST, SHARE_MOST, SHARE_STEP, is_name};
 use crate::mail::{Delivered, Mail, Stands, Why};
 use crate::session::{self, Report};
@@ -351,6 +351,8 @@ pub enum Request {
     Look(u64, Option<Vec<usize>>),
     /// The pane of this session's id gets the keys, showing its subagent at a path.
     Front(u64, Option<Vec<usize>>),
+    /// The subagent at a path of the session of this id — or of the asking pane's — goes on as a session of its own.
+    GoOn(Option<u64>, Vec<usize>),
     /// A background agent ended where it is, its turn stopped (`/close <name>`).
     End(String),
     /// Glut goes on in another project's folder (T44, `/projects`): asked first while it works.
@@ -756,6 +758,8 @@ struct Building {
     task: Option<String>,
     /// The limit it may spend (`/budget`): what is left of the session's that starts it, as its cost stands apart.
     budget: Option<glut_app::budget::Budget>,
+    /// The subagent it goes on with, and what it may do.
+    goes_on: Option<glut_app::goes_on::GoesOn>,
     reports: mpsc::UnboundedSender<Report>,
 }
 
@@ -1382,6 +1386,7 @@ impl Panes {
         let budget = self.list[self.at(helper.queued.lead)].app.budget_left();
         let asked = &helper.queued.asked;
         self.building = Some(Building {
+            goes_on: None,
             budget,
             id,
             number,
@@ -1821,6 +1826,7 @@ impl Panes {
                         }
                     }
                 }
+                Request::GoOn(of, path) => self.go_on(of, &path, host),
                 Request::End(word) => self.close_named(&word),
                 Request::Restore => self.restore(),
                 Request::LoopStart(asked) => self.start_loop(asked, host),
@@ -2189,27 +2195,8 @@ impl Panes {
         looping: Option<crate::looping::Asked>,
         host: &Arc<dyn Host>,
     ) {
-        if !self.may_split {
-            return self.active().tell(tr!(host_one_pane));
-        }
-        // Begun in a helper's copy or an arena's, it would be free of what closes the copy, and the copy goes under it.
-        let copy = |tree: &crate::worktree::Tree| tree.cloned;
-        if self.list[self.active].tree.as_ref().is_some_and(copy) {
-            return self.active().tell(tr!(copy_begins_none));
-        }
-        if background.is_none() && self.visible() >= MOST {
-            return self.active().tell(tr!(most_panes_bg, n = MOST));
-        }
-        if background.is_none() && !self.room_for_one_more() {
-            let said = if self.grid.share > SHARE {
-                tr!(no_room_narrower)
-            } else {
-                tr!(no_room)
-            };
-            return self.active().tell(said);
-        }
-        if self.building.is_some() {
-            return self.active().tell(tr!(pane_starting));
+        if let Some(reason) = self.begins_none(self.active, background.is_some()) {
+            return self.active().tell(reason);
         }
         // A role named wrong ends the split here, rather than open a pane with every tool.
         if let Some(role) = &role
@@ -2221,9 +2208,7 @@ impl Panes {
                 .transcript
                 .note(tr!(no_role, name = role, known = known), Tone::Fault);
         }
-        let number = (1..=u8::MAX)
-            .find(|number| self.list.iter().all(|pane| pane.number != *number))
-            .unwrap_or(u8::MAX);
+        let number = self.free_number();
         let cwd = self.active().parts.config.cwd.clone();
         let repo = match &place {
             Place::Here | Place::Kept(_) => Ok(None),
@@ -2263,8 +2248,6 @@ impl Panes {
                 }
             }
         };
-        let id = self.next_id;
-        self.next_id += 1;
         let servers = self.servers.clone();
         let app = self.active();
         let mut launch = launch_beside(app, servers);
@@ -2282,13 +2265,13 @@ impl Panes {
             (asked, app.parts.tools.folders().list())
         });
         app.tell(tr!(pane_starts, n = number));
-        let (reports, inlet) = mpsc::unbounded_channel();
-        forward(id, inlet, self.reports.clone());
+        let (id, reports) = self.reports_of_one_more();
         // A pane the owner splits off is a session of its own; an agent in the background works for this one.
         let budget = background
             .as_ref()
             .and_then(|_| self.list[self.active].app.budget_left());
         self.building = Some(Building {
+            goes_on: None,
             budget,
             id,
             number,
@@ -2302,12 +2285,117 @@ impl Panes {
             arena: None,
             task: None,
         });
+        self.build(launch, reports, host);
+    }
+
+    /// Why no session begins from the pane at `at`: none beside it, or — `behind` — none in the background.
+    fn begins_none(&self, at: usize, behind: bool) -> Option<String> {
+        if !self.may_split {
+            return Some(tr!(host_one_pane).to_owned());
+        }
+        // Begun in a helper's copy or an arena's, it would be free of what closes the copy, and the copy goes under it.
+        let copy = |tree: &crate::worktree::Tree| tree.cloned;
+        if self.list[at].tree.as_ref().is_some_and(copy) {
+            return Some(tr!(copy_begins_none).to_owned());
+        }
+        if !behind && self.visible() >= MOST {
+            return Some(tr!(most_panes_bg, n = MOST));
+        }
+        if !behind && !self.room_for_one_more() {
+            let narrower = self.grid.share > SHARE;
+            let said = if narrower {
+                tr!(no_room_narrower)
+            } else {
+                tr!(no_room)
+            };
+            return Some(said.to_owned());
+        }
+        let starting = self.building.is_some();
+        starting.then(|| tr!(pane_starting).to_owned())
+    }
+
+    /// The first number no pane has.
+    fn free_number(&self) -> u8 {
+        (1..=u8::MAX)
+            .find(|number| self.list.iter().all(|pane| pane.number != *number))
+            .unwrap_or(u8::MAX)
+    }
+
+    /// The id of one more session, and where it reports to.
+    fn reports_of_one_more(&mut self) -> (u64, mpsc::UnboundedSender<Report>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let (reports, inlet) = mpsc::unbounded_channel();
+        forward(id, inlet, self.reports.clone());
+        (id, reports)
+    }
+
+    /// Builds the session `launch` beside the screen; [`Self::on_built`] takes it.
+    fn build(
+        &self,
+        mut launch: Launch,
+        reports: mpsc::UnboundedSender<Report>,
+        host: &Arc<dyn Host>,
+    ) {
         let built = self.built.clone();
         let host = Arc::clone(host);
         launch.screen = crate::diagrams::screen(launch.screen);
         tokio::spawn(async move {
             let _ = built.send(session::build(launch, host, reports).await);
         });
+    }
+
+    /// The owner goes on with the subagent at `path` of the session `of`, or of the active pane's: a session of its own
+    /// beside this one, or in the background where the screen has no room for it.
+    fn go_on(&mut self, of: Option<u64>, path: &[usize], host: &Arc<dyn Host>) {
+        let at = match of {
+            Some(id) => self.list.iter().position(|pane| pane.id == id),
+            None => Some(self.active),
+        };
+        let Some(at) = at else {
+            return;
+        };
+        let few = self.background_sure || self.agents_coming() < BACKGROUND_ASKED;
+        let behind = few && (self.visible() >= MOST || !self.room_for_one_more());
+        if let Some(reason) = self.begins_none(at, behind) {
+            return self.active().tell(reason);
+        }
+        let pane = &mut self.list[at];
+        let goes_on = match pane.app.goes_on_with(path, pane.number) {
+            Ok(goes_on) => goes_on,
+            Err(reason) => return self.active().tell(reason),
+        };
+        let mut launch = launch_beside(&pane.app, self.servers.clone());
+        launch.engine = EngineChoice::Providers {
+            provider: Some(goes_on.provider.clone()),
+            model: goes_on.model.clone(),
+        };
+        launch.gate.mode = goes_on.rights.mode;
+        launch.granted.clone_from(&goes_on.rights.granted);
+        let name = behind.then(|| {
+            let role = goes_on.rights.role.as_ref().map(|role| role.name.clone());
+            let named = role.filter(|name| is_name(name));
+            self.free_name(named.unwrap_or_else(|| "agent".to_owned()))
+        });
+        let number = self.free_number();
+        self.active().tell(tr!(pane_starts, n = number));
+        let (id, reports) = self.reports_of_one_more();
+        self.building = Some(Building {
+            budget: None,
+            goes_on: Some(goes_on),
+            id,
+            number,
+            resume: false,
+            tree: None,
+            role: None,
+            background: name,
+            restore: None,
+            reports: reports.clone(),
+            looping: None,
+            arena: None,
+            task: None,
+        });
+        self.build(launch, reports, host);
     }
 
     /// Every pane's answers that show something else after `fresh` laid out anew.
@@ -2400,6 +2488,17 @@ impl Panes {
             }
             self.helper_building = Some(helper);
         }
+        let mut takes_on = None;
+        if let Some(goes_on) = building.goes_on {
+            match goes_on.rights.give(&parts) {
+                Ok(role) => takes_on = Some((goes_on.session, role)),
+                // Without the role that narrows it, it could do more than the session that sent it.
+                Err(reason) => {
+                    let said = tr!(pane_not_started, n = building.number, reason = reason);
+                    return self.active().transcript.note(said, Tone::Fault);
+                }
+            }
+        }
         let disguise = match (building.arena, &self.arena) {
             (Some(at), Some(arena)) => arena.disguises(at, &mut parts),
             _ => None,
@@ -2425,11 +2524,10 @@ impl Panes {
         {
             restoring.ids[at] = Some(building.id);
         }
-        match plays {
-            Some(role) => app.role = role,
-            None => {
-                app.starts_as(building.role.as_deref());
-            }
+        match (plays, takes_on) {
+            (Some(role), _) => app.role = role,
+            (None, Some((session, role))) => app.takes_on(session, role),
+            (None, None) => app.starts_as(building.role.as_deref()),
         }
         // A background agent stands in no split: it waits for its first message, reached by its name.
         if let Some(name) = building.background {
@@ -3031,6 +3129,7 @@ impl Panes {
         let (reports, inlet) = mpsc::unbounded_channel();
         forward(id, inlet, self.reports.clone());
         self.building = Some(Building {
+            goes_on: None,
             budget: self.list[from].app.budget_left(),
             id,
             number,
@@ -4680,6 +4779,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 2,
@@ -4788,6 +4888,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 2,
@@ -4853,6 +4954,7 @@ mod tests {
     fn add(panes: &mut Panes, number: u8) {
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: u64::from(number),
@@ -4941,6 +5043,7 @@ mod tests {
         // it is not.
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -5413,6 +5516,7 @@ mod tests {
         press(&mut panes, KeyCode::Char('0'), KeyModifiers::NONE);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 7,
@@ -5444,6 +5548,7 @@ mod tests {
         panes.active().input.insert_text("half a thought");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 2,
@@ -6531,6 +6636,7 @@ mod tests {
         assert_eq!(launch.gate.mode, Some(Mode::AcceptEdits), "its lead's");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 9,
@@ -6625,6 +6731,7 @@ mod tests {
             let id = panes.next_id;
             panes.next_id += 1;
             panes.building = Some(Building {
+                goes_on: None,
                 budget: None,
                 looping: None,
                 id,
@@ -7320,6 +7427,107 @@ mod tests {
         assert!(panes.list[1].app.agent_view.is_none());
     }
 
+    /// A `task` call of the pane `id` asked for, and — with `output` — answered.
+    fn sent_out(panes: &mut Panes, id: u64, call: &str, output: Option<&str>) {
+        let asked = glut::Event::ToolCall {
+            turn: 1,
+            id: call.to_owned(),
+            name: "task".into(),
+            arguments: r#"{"description":"the parser","prompt":"Read it."}"#.into(),
+        };
+        panes.on_report(id, Report::Event(asked));
+        let Some(output) = output else { return };
+        let result = glut::Event::ToolResult {
+            turn: 1,
+            id: call.to_owned(),
+            name: "task".into(),
+            ok: true,
+            output: output.into(),
+            truncated: false,
+        };
+        panes.on_report(id, Report::Event(result));
+    }
+
+    /// A subagent that is done goes on as a session of its own: what it said is there, its task no word of the
+    /// owner's, and what waited for it is still the other's.
+    #[tokio::test]
+    async fn a_subagent_that_is_done_goes_on_in_a_pane_of_its_own() {
+        let (mut parts, engine) = session::for_tests();
+        let talks = glut::talks::Talks::default();
+        parts.config.talks = Some(talks.clone());
+        let (send, reports) = mpsc::unbounded_channel();
+        let first = App::new(Arc::new(parts), engine, send);
+        let (mut panes, _inlets) = Panes::new(first, reports, true, Servers::Owner);
+        let lead = panes.list[0].id;
+        let said = |panes: &mut Panes| -> Vec<String> {
+            let blocks = &panes.active().transcript.blocks;
+            blocks
+                .iter()
+                .map(|block| format!("{:?}", block.kind))
+                .collect()
+        };
+        sent_out(&mut panes, lead, "c1", None);
+        let host = Arc::new(crate::Standalone) as Arc<dyn Host>;
+        let goes_on = |panes: &mut Panes| {
+            panes.active().panel = Some(true);
+            panes.active().panel_drawn = true;
+            panes.active().open_agents(crate::agents::Row::Sub(vec![0]));
+            press(panes, KeyCode::Char('c'), KeyModifiers::NONE);
+        };
+        goes_on(&mut panes);
+        assert!(panes.building.is_none(), "it still works");
+        assert!(said(&mut panes).last().unwrap().contains("still at work"));
+
+        sent_out(&mut panes, lead, "c1", Some("Done."));
+        goes_on(&mut panes);
+        assert!(panes.building.is_none(), "nothing is kept of it");
+        let mut answer = glut::Message::user("It parses.");
+        answer.role = glut::model::Role::Assistant;
+        talks.keep(glut::talks::Talk {
+            id: "c1".into(),
+            number: None,
+            label: "the parser".into(),
+            prompt: "Read it.".into(),
+            agent: None,
+            in_copy: false,
+            messages: vec![glut::Message::user("Read it."), answer],
+        });
+        // The two calls of that id: only the later one's subagent is known.
+        assert!(panes.active().transcript.ended_agent(&[0]).is_none());
+        let newest = *panes.active().transcript.agent_blocks().last().unwrap();
+        panes.active().pane_request = Some(Request::GoOn(None, vec![newest]));
+        panes.settle(&host);
+        assert!(panes.building.is_some());
+        panes.on_built(Ok(session::for_tests()));
+        assert_eq!((panes.visible(), panes.list.len()), (2, 2));
+        let on = &panes.list[1].app;
+        assert_eq!(
+            on.session.parent.as_ref(),
+            Some(&panes.list[0].app.session.id)
+        );
+        assert_eq!(on.session.title, "the parser");
+        let shown = format!(
+            "{:?}",
+            on.transcript
+                .blocks
+                .iter()
+                .map(|b| &b.kind)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            shown.contains("It parses.") && !shown.contains("Owner("),
+            "{shown}"
+        );
+        assert!(shown.contains(tr!(subagent_goes_on)), "{shown}");
+        // Another conversation in the first pane: its calls may have the same ids.
+        panes.list[0].app.open(crate::store::Session::new(
+            std::path::Path::new("/tmp"),
+            "p",
+            "m",
+        ));
+        assert!(!talks.has("c1", None));
+    }
+
     #[tokio::test]
     async fn an_agent_in_the_background_has_no_room_is_reached_by_name_and_comes_forward() {
         let host = Arc::new(crate::Standalone) as Arc<dyn Host>;
@@ -7384,6 +7592,7 @@ mod tests {
         for n in 2..=BACKGROUND_ASKED {
             let (sender, _) = mpsc::unbounded_channel();
             panes.building = Some(Building {
+                goes_on: None,
                 budget: None,
                 looping: None,
                 id: 10 + n as u64,
@@ -7451,6 +7660,7 @@ mod tests {
         let (mut panes, _inlets) = with_background("critic");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -7514,6 +7724,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: Some((asked, Vec::new())),
             id: 2,
@@ -7805,6 +8016,7 @@ mod tests {
         let (mut panes, _inlets) = with_background("critic");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: Some(Budget::Usd(1.5)),
             looping: None,
             id: 9,
@@ -7844,6 +8056,7 @@ mod tests {
         let (mut panes, _inlets) = split();
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -7887,6 +8100,7 @@ mod tests {
         panes.cwd = dir.clone();
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -7902,6 +8116,7 @@ mod tests {
         });
         panes.on_built(Ok(session::for_tests()));
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 4,
@@ -7937,6 +8152,7 @@ mod tests {
             let kept = back.restoring.as_ref().unwrap().layout.panes[at].clone();
             back.restoring.as_mut().unwrap().building = Some(at);
             back.building = Some(Building {
+                goes_on: None,
                 budget: None,
                 looping: None,
                 id: next_id,

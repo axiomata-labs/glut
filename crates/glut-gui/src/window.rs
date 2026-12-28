@@ -115,6 +115,7 @@ use glut::permissions::settings::Trust;
 use glut_app::ask::Settle;
 use glut_app::branch::Branch;
 use glut_app::budget::Budget;
+use glut_app::goes_on::Rights;
 use glut_app::held::{By, Held, Taken};
 use glut_app::host::{Host, Launch, Screen};
 use glut_app::meter::{self, Near};
@@ -378,7 +379,7 @@ pub struct GlutWindow {
     /// A worktree is being made for a new session.
     treeing: Option<u64>,
     /// How the sessions stood that the window ended by itself, by their ids.
-    stood: HashMap<String, behind::Stood>,
+    stood: HashMap<String, Rights>,
     /// Wakes for the round of a loop that is due next.
     loop_watch: Option<Task<()>>,
     /// Wakes for the turn that begins on what subagents answered, and when that is.
@@ -1099,7 +1100,7 @@ impl GlutWindow {
         }
         self.ended.remove(&live.kept.id);
         if let Some(stood) = self.stood.remove(&live.kept.id) {
-            stood.back_in(&mut live);
+            behind::set_up_as(&mut live, stood);
         }
         Ok(live)
     }

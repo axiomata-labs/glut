@@ -546,6 +546,7 @@ pub const TEXTS: Texts = Texts {
     agents_none: "Ainda sem agentes. O Glut envia um quando uma parte do trabalho pode ser feita à parte.",
     agents_all: "Todos os agentes",
     agent_stop: "Parar este agente",
+    agent_go_on: "Continuar com ele",
     agents_stop: "Parar todos",
     subagents_show: "Mostrar",
     ends_subagents: "Isto encerra {who}. O que ainda não está na conversa ou não foi incorporado se perde.",

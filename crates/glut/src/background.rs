@@ -1160,6 +1160,11 @@ impl Apart {
         self.ended.load(Ordering::SeqCst)
     }
 
+    /// Its number in the conversation.
+    pub(crate) fn number(&self) -> u64 {
+        self.started.number
+    }
+
     /// The run's folder, where it works in a copy of it.
     pub(crate) fn copy_of(&self) -> Option<&Path> {
         self.copy_of.get().map(PathBuf::as_path)

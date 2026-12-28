@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use glut::permissions::settings::SandboxSettings;
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker};
+use glut::talks::{Talk, Talks};
 use glut::{Access, Gate, Mode, Rule, RuleSet};
 use glut_app::plan::{Plan, State};
 use glut_app::reading::Spot;
@@ -13,6 +14,7 @@ use glut_app::reading::Spot;
 use super::*;
 use crate::file::{OpenFile, Read};
 use crate::overview::Tab;
+use crate::talk::{Call, CallState};
 
 const PLAN: &str = "## Retry the upload\n\nA dropped connection and a refusal end the same way today. I tell them \
 apart and retry only the first.\n\n1. **`src/upload.rs`** — send in a loop, at most three times, the pause doubling \
@@ -77,7 +79,7 @@ impl Asker for Always {
 /// The tab `page` is about.
 fn tab(page: &str) -> Option<Tab> {
     match page.strip_prefix("overview-")? {
-        "agent" => Some(Tab::Agents),
+        "agent" | "agent-done" => Some(Tab::Agents),
         "empty" | "file" | "file-find" => Some(Tab::Plan),
         name => Tab::kept_as(name),
     }
@@ -127,6 +129,7 @@ pub fn prepare(live: &mut Live, page: &str, project: &Path) {
     let parts = live.parts_alone();
     parts.config.cwd = project.to_owned();
     parts.config.sandbox = Some(SandboxSettings::default());
+    parts.config.talks = Some(Talks::default());
     if let Some(gate) = gate() {
         parts.tools.set_gate(gate);
     }
@@ -147,6 +150,7 @@ pub fn pose(view: &mut GlutWindow, page: &str, cx: &mut Context<GlutWindow>) {
         });
         used(live);
         agents(live);
+        known(live);
         judged(live);
     }
     view.show_overview(tab, cx);
@@ -163,11 +167,33 @@ pub fn pose(view: &mut GlutWindow, page: &str, cx: &mut Context<GlutWindow>) {
     if page == "overview-file-find" {
         view.seek_for("retries", cx);
     }
-    if page == "overview-agent"
-        && let Stage::Talking(live) = &view.stage
-        && let Some((path, _)) = live.talk.agents().into_iter().next()
+    let at = match page {
+        "overview-agent" => |_: &Call| true,
+        "overview-agent-done" => |call: &Call| call.state == CallState::Done,
+        _ => return,
+    };
+    if let Stage::Talking(live) = &view.stage
+        && let Some((path, _)) = live.talk.agents().into_iter().find(|(_, call)| at(call))
     {
         view.show_agent(None, path, cx);
+    }
+}
+
+/// What the agents that are done said is still known: the owner may go on with one.
+fn known(live: &Live) {
+    let talks = live.parts.config.talks.iter();
+    for (talks, (_, call)) in
+        talks.flat_map(|talks| live.talk.agents().into_iter().map(move |it| (talks, it)))
+    {
+        talks.keep(Talk {
+            id: call.id.clone(),
+            number: call.beside,
+            label: call.target.clone(),
+            prompt: String::new(),
+            agent: None,
+            in_copy: false,
+            messages: Vec::new(),
+        });
     }
 }
 

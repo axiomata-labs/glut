@@ -5,15 +5,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glut::background::Kept;
+use glut::talks::Talks;
 use glut::{Event, FinishReason};
 use glut_app::beside::{self, Beside, Step};
+use glut_app::goes_on::{self, GoesOn};
 use glut_app::session::{self, TurnInput};
 use glut_app::text::{self, Tone};
 use glut_app::tr;
 use tokio::runtime::Handle;
 
 use super::{After, Hold, Live, Turn};
-use crate::talk::Call;
+use crate::talk::{Call, CallState};
 
 impl Live {
     /// How many work beside the turns, or wait for a place.
@@ -32,6 +34,36 @@ impl Live {
             Some(number) => self.sub_prices.cost(&glut_app::beside::key(number)),
             None => self.sub_prices.cost(&call.id),
         }
+    }
+
+    /// Whether the owner may go on with the subagent of `call` as a session of its own: the session sent it itself, it
+    /// is done, and what it said is still known.
+    pub fn may_go_on(&self, call: &Call) -> bool {
+        let done = matches!(call.state, CallState::Done | CallState::Failed);
+        let kept = |talks: &Talks| talks.has(&call.id, call.beside);
+        // The latest of that id: a provider gives one again in a later turn.
+        let of_it = |other: &&Call| other.id == call.id && other.beside == call.beside;
+        let latest = || self.talk.calls().rev().find(of_it);
+        done && self.parts.config.talks.as_ref().is_some_and(kept)
+            && latest().is_some_and(|latest| std::ptr::eq(latest, call))
+    }
+
+    /// The session in which the owner goes on with the subagent of the call `id` — `beside` the turns the one of that
+    /// number —, kept from here on.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none.
+    pub fn goes_on_with(&self, id: &str, beside: Option<u64>) -> Result<GoesOn, String> {
+        let role = self.seat.role.as_deref();
+        let known = (id, beside);
+        let (parts, engine) = (&self.parts, &self.engine);
+        let mut on = goes_on::subagent(parts, engine, &self.kept, self.seat.number, role, known)
+            .map_err(|reason| text::sentence(&text::clean(&reason)))?;
+        on.session
+            .save(&parts.home)
+            .map_err(|reason| tr!(session_unkept, reason = text::clean(&reason)).to_string())?;
+        Ok(on)
     }
 
     /// What the owner reads of the copy subagent `number` works in, or left work in ([`Beside::copy_said`]).

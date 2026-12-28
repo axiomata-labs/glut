@@ -349,6 +349,8 @@ glut::catalog! {
         subagent_keys: &'static str,
         /// A subagent's view's keys, after its own subagents by number.
         subagent_keys_nested: &'static str,
+        /// Before them, for one that is done: it goes on as a session of its own.
+        subagent_keys_on: &'static str,
         /// What a subagent spent: `{calls}`, `{tokens}`, `{model}` its model or nothing.
         agent_spent: &'static str,
         /// The plan waits for the owner.
@@ -1042,6 +1044,11 @@ glut::catalog! {
         draft_stays: &'static str,
         /// `x` on a subagent that has ended.
         subagent_ended: &'static str,
+        /// Going on with a subagent as a session of its own: what it said is gone, it still works, and what the owner
+        /// reads there first.
+        subagent_talk_gone: &'static str,
+        subagent_runs_still: &'static str,
+        subagent_goes_on: &'static str,
         /// A subagent stopped: `{task}`.
         subagent_stopping: &'static str,
         /// A subagent that cannot be stopped on its own.
