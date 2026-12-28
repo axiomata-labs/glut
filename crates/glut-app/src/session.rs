@@ -441,7 +441,7 @@ pub async fn build(
     let mut guide_chars = 0;
     let mut guide_paths = Vec::new();
     let note = match launch.screen {
-        crate::host::Screen::Terminal => SESSION_NOTE,
+        crate::host::Screen::Terminal | crate::host::Screen::DrawingTerminal => SESSION_NOTE,
         crate::host::Screen::Editor => EDITOR_NOTE,
         crate::host::Screen::Window => WINDOW_NOTE,
     };
@@ -600,7 +600,10 @@ pub async fn build(
     if launch.plugins {
         // What was left out is kept in the plugins' log (`/plugins` shows it), never printed over the screen.
         let owners = setup::owner_plugins().await;
-        if launch.screen == crate::host::Screen::Window {
+        if matches!(
+            launch.screen,
+            crate::host::Screen::Window | crate::host::Screen::DrawingTerminal
+        ) {
             let drawn = setup::drawn_languages(owners.clone()).await;
             say_what_is_drawn(&mut config, note, &drawn);
         }
@@ -1464,7 +1467,7 @@ const WINDOW_NOTE: &str = "You run in Glut's desktop window: the owner reads you
     Glut's own folder, which is not yours to read: if the owner asks about a handoff and none is in this conversation, \
     do not search for it — tell them it has to be loaded into the conversation first.";
 
-/// Puts behind the window's `note` which `languages` its plugins draw, where they draw any: the model is told nothing
+/// Puts behind the surface's `note` which `languages` its plugins draw, where they draw any: the model is told nothing
 /// of what the owner could not see.
 fn say_what_is_drawn(config: &mut RunConfig, note: &str, languages: &[String]) {
     if let Some(instructions) = &mut config.instructions
@@ -2030,21 +2033,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_model_is_told_what_the_window_draws_where_a_plugin_draws() {
-        let told = |languages: &[&str]| {
-            let mut config = RunConfig::new("/w");
-            config.instructions = Some(format!("{WINDOW_NOTE}\n\nThe guides."));
-            let languages: Vec<String> = languages.iter().map(|&name| name.into()).collect();
-            say_what_is_drawn(&mut config, WINDOW_NOTE, &languages);
-            config.instructions.expect("instructions")
-        };
-        assert_eq!(told(&[]), format!("{WINDOW_NOTE}\n\nThe guides."));
-        let two = told(&["dot", "mermaid"]);
-        assert!(
-            two.contains("the picture it describes: dot, mermaid. Use one"),
-            "{two}"
-        );
-        assert!(two.starts_with(WINDOW_NOTE) && two.ends_with("\n\nThe guides."));
+    fn the_model_is_told_what_is_drawn_where_a_plugin_draws() {
+        for note in [WINDOW_NOTE, SESSION_NOTE] {
+            let told = |languages: &[&str]| {
+                let mut config = RunConfig::new("/w");
+                config.instructions = Some(format!("{note}\n\nThe guides."));
+                let languages: Vec<String> = languages.iter().map(|&name| name.into()).collect();
+                say_what_is_drawn(&mut config, note, &languages);
+                config.instructions.expect("instructions")
+            };
+            assert_eq!(told(&[]), format!("{note}\n\nThe guides."));
+            let two = told(&["dot", "mermaid"]);
+            assert!(
+                two.contains("the picture it describes: dot, mermaid. Use one"),
+                "{two}"
+            );
+            assert!(two.starts_with(note) && two.ends_with("\n\nThe guides."));
+        }
     }
 
     #[test]

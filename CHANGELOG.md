@@ -5,6 +5,17 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+### Added
+
+- **Diagrams in the terminal too**: a plugin that draws code blocks, as Mermaid's does, draws them in the terminal as it
+  does in the window, in the theme's colours, light and dark. It takes a terminal that draws images: Ghostty, kitty,
+  WezTerm or iTerm2. A click on the drawing shows its source and back, and so does ⏎ in the reading view. Elsewhere, in
+  tmux and with `/images off` the source stands as before. The picture is painted in a process of its own with the same
+  bounds as the window's.
+- **For those who build on the library**: `glut::images::png` and `part_of_png` make a PNG of pixels and of a part of
+  one; what draws a code block is `glut_app::drawings` now, shared by every surface, and `Screen::DrawingTerminal` is a
+  terminal in which drawings stand.
+
 ### Fixed
 
 - **The sandbox keeps a `.env` closed in what a tool fills.** `target/`, `node_modules/` and a virtualenv are hardly
@@ -14,6 +25,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   on Linux and Windows, and move it out to read it on macOS.
 - **The terminal names the files git ignores before a worktree goes**, and asks once more before it discards one that
   holds nothing else, as the window does.
+- **A plugin installed, switched or removed in a shell** changes what Glut's window draws as soon as you come back to
+  it, not first in the next session.
 
 ## [0.6.0] — 2026-12-28
 

@@ -1310,6 +1310,18 @@ fn draw_welcome(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Paragraph::new(lines).centered(), place);
 }
 
+/// The keys of the reading mode, as they act on the block it is at.
+fn reading_hint(app: &App) -> &'static str {
+    let block = app
+        .reading
+        .and_then(|reading| app.transcript.blocks.get(reading.block));
+    if block.is_some_and(crate::transcript::Block::has_drawings) {
+        tr!(hint_reading_drawing)
+    } else {
+        tr!(hint_reading)
+    }
+}
+
 fn draw_stream(frame: &mut Frame, app: &mut App, area: Rect) {
     let width = area.width.saturating_sub(1).max(8);
     let height = usize::from(area.height);
@@ -2108,7 +2120,7 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
     } else if app.plan_asks() {
         tr!(hint_plan).to_owned()
     } else if app.ask.is_some() && app.reads_on() {
-        tr!(hint_reading).to_owned()
+        reading_hint(app).to_owned()
     } else if app.ask.is_some() && scopes > 0 {
         // `a` is the first scope's other key (T71): named, as it works.
         let keys = if scopes == 1 {
@@ -2120,7 +2132,7 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
     } else if app.ask.is_some() {
         tr!(hint_ask).to_owned()
     } else if app.reading.is_some() {
-        tr!(hint_reading).to_owned()
+        reading_hint(app).to_owned()
     } else if app.plan_view.is_some() || app.keys_sheet.is_some() {
         tr!(hint_scroll).to_owned()
     } else if app.agent_view.is_some() {

@@ -66,7 +66,7 @@ and write there what you learn; a line here only where a rule is new.
 | `run.rs`, `planning.rs`, `results.rs`, `tools/output`, `masks.rs`, `codemode.rs`, `suggest.rs`, compaction | [`conversation.md`](docs/agents/conversation.md) |
 | `background.rs`, `beside`, `team`, `sessions.rs`, `mail.rs`, `requests.rs`, `looping.rs`, `schedule`, `arena`, copies and worktrees | [`agents.md`](docs/agents/agents.md) |
 | `providers/`, `subscription/`, `anthropic.rs`, `spending.rs` | [`providers.md`](docs/agents/providers.md) |
-| `plugins`, `wit/`, `diagram/`, `mcp/` | [`plugins.md`](docs/agents/plugins.md) |
+| `plugins`, `wit/`, `drawings/`, `diagram(s).rs`, `mcp/` | [`plugins.md`](docs/agents/plugins.md) |
 | cards, keys, dialogs, `acp/`, `ide`, `version.rs`, `projects.rs`, `held.rs`, `clean.rs` | [`surfaces.md`](docs/agents/surfaces.md) |
 
 ## Rules that keep Glut safe

@@ -1,6 +1,6 @@
 //! Code blocks a plugin draws, as the window shows them (glut-notes/plans/glut-mermaid.md): a Mermaid diagram stands
-//! in an answer as a picture, in the window's own colours. Whoever shows an answer asks [`Diagrams`] at every frame what
-//! stands for a block; who draws it, and how, is `glut_app::drawings`.
+//! in an answer as a picture, in the window's own colours. Whoever shows an answer asks [`Diagrams`] at every frame
+//! what stands for a block; who draws it, and how, is `glut_app::drawings`.
 
 use std::cell::RefCell;
 use std::io::Cursor;
@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use glut_app::drawings::{self, Drawings, Dress, News, Pixels, Room, Surface};
-use glut_app::plugins::Plugins;
 use glut_app::text;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
@@ -159,7 +158,12 @@ impl Diagrams {
     /// frame. A picture is taken by a clock of its own, which waits for no other thread, and by a program out of a
     /// build folder, which starts no painter: it paints here.
     #[cfg(feature = "shots")]
-    pub fn pose(plugins: Arc<Plugins>, language: &str, source: &str, cx: &mut App) {
+    pub fn pose(
+        plugins: Arc<glut_app::plugins::Plugins>,
+        language: &str,
+        source: &str,
+        cx: &mut App,
+    ) {
         let (drawings, mut news) =
             Drawings::begun(move || Some(Arc::clone(&plugins)), drawings::pixels);
         let diagrams = Self(Rc::new(RefCell::new(drawings)));
@@ -258,9 +262,10 @@ pub mod tests {
     use std::time::{Duration, Instant};
 
     use glut_app::drawings::{Drawings, SERIES, pixels};
+    use glut_app::plugins::Plugins;
     use gpui_kit::TestAppContext;
 
-    use super::{Arc, Diagrams, Dress, Pixels, Plugins, Stage, Wanted};
+    use super::{Arc, Diagrams, Dress, Pixels, Stage, Wanted};
 
     const DRESS: Dress = Dress {
         dark: true,

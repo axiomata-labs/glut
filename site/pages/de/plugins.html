@@ -3,19 +3,19 @@
   Diagramme in einer Antwort. Du entscheidest, welches du willst und was es darf.</p>
 
 <h2 id="mermaid">Mermaid: Diagramme in der Antwort</h2>
-<p>Frag, wie etwas funktioniert, und die Antwort zeigt es dir. Wo das Modell einen Mermaid-Block schreibt, steht im
-  Fenster von Glut das fertige Diagramm, in den Farben des Fensters, hell und dunkel. Eine Taste zeigt den Quelltext,
-  ein Klick öffnet das Diagramm groß.</p>
+<p>Frag, wie etwas funktioniert, und die Antwort zeigt es dir. Wo das Modell einen Mermaid-Block schreibt, steht
+  das fertige Diagramm, in den Farben von Glut, hell und dunkel. Eine Taste zeigt den Quelltext. Ein Klick
+  öffnet das Diagramm im Fenster groß, im Terminal zeigt er den Quelltext.</p>
 <figure class="shot">
   <img src="{{root}}static/plugin-mermaid-de.webp" width="1180" height="760" alt="Das Fenster von Glut mit einer Antwort über einen Upload: Zwischen zwei Sätzen steht ein Ablaufdiagramm mit sechs Schritten, gezeichnet vom Mermaid-Plugin">
 </figure>
 <p>Es zeichnet Ablauf-, Sequenz-, Klassen- und Zustandsdiagramme, Datenmodelle, Gantt-Diagramme, Mindmaps,
-  Tortendiagramme, Git-Graphen und mehr. Das Plugin bekommt den Text des Blocks und die Farben des Fensters, sonst
+  Tortendiagramme, Git-Graphen und mehr. Das Plugin bekommt den Text des Blocks und die Farben von Glut, sonst
   nichts aus dem Gespräch.</p>
 <pre>glut plugin add axiomata-labs/glut-mermaid</pre>
 <ul>
-  <li>Braucht Glut 0.6.0 und dessen <a href="{{root}}docs/install.html#the-window">Fenster</a>. Im Terminal steht wie
-    bisher der Quelltext.</li>
+  <li>Läuft im <a href="{{root}}docs/install.html#the-window">Fenster</a> ab Glut 0.6.0, im Terminal ab 0.7.0: in
+    Ghostty, kitty, WezTerm und iTerm2. Andere Terminals zeigen den Quelltext.</li>
   <li>Sein einziges Recht: <code>draw</code>.</li>
   <li><a href="https://github.com/axiomata-labs/glut-mermaid">Quelltext auf GitHub</a></li>
 </ul>
@@ -58,7 +58,7 @@ Failing tests:
   <tr><td><code>tool</code></td><td>Dem Modell Werkzeuge anbieten.</td></tr>
   <tr><td><code>files</code></td><td>Dateien des Projekts lesen, soweit deine Regeln Glut das erlauben.</td></tr>
   <tr><td><code>command</code></td><td>Einen Befehl ausführen: in der Sandbox und mit denselben Fragen wie bei einem Befehl des Modells.</td></tr>
-  <tr><td><code>draw</code></td><td>Codeblöcke einer Antwort im Fenster als Bild zeichnen.</td></tr>
+  <tr><td><code>draw</code></td><td>Codeblöcke einer Antwort als Bild zeichnen.</td></tr>
   <tr><td><code>storage</code></td><td>Eigene Daten aufbewahren.</td></tr>
 </table>
 <p>Mehr dazu im <a href="{{root}}docs/security.html#plugins">Sicherheitsmodell</a> und in der

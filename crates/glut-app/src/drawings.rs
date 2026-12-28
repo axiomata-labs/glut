@@ -1,5 +1,5 @@
-//! Code blocks a plugin draws (glut-notes/plans/glut-mermaid.md): a Mermaid diagram stands in an answer as a picture, in
-//! the surface's own colours. Whoever shows an answer asks [`Drawings`] each time what stands for a block; the first
+//! Code blocks a plugin draws (glut-notes/plans/glut-mermaid.md): a Mermaid diagram stands in an answer as a picture,
+//! in the surface's own colours. Whoever shows an answer asks [`Drawings`] each time what stands for a block; the first
 //! time, one thread of its own has the plugin draw it (`glut::plugins::draw`) and another process make pixels of what
 //! it hands back ([`painter`]), and tells the surface once it is there. What a picture is, how large and in which
 //! colours, is the surface's ([`Surface`]).
@@ -12,6 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher as _, Hash, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -66,8 +67,8 @@ pub struct Dress {
 }
 
 impl Dress {
-    /// What the plugin is told of the look: for a drawing beside words of `text_size`, in a column `width` wide, both in
-    /// points.
+    /// What the plugin is told of the look: for a drawing beside words of `text_size`, in a column `width` wide, both
+    /// in points.
     fn look(&self, width: u32, text_size: f32) -> Look {
         let word = |colour: u32| format!("#{colour:06x}");
         Look {
@@ -120,6 +121,11 @@ pub trait Surface: Sized + 'static {
     ) -> Result<Self::Picture, String>;
     /// How much memory `picture` holds.
     fn bytes(picture: &Self::Picture) -> usize;
+    /// Whether `picture` still stands somewhere, though nobody asks for it again: a surface that asks each time it
+    /// shows one needs no other answer.
+    fn stands(_picture: &Self::Picture) -> bool {
+        false
+    }
 }
 
 /// What stands for a code block that is drawn.
@@ -175,6 +181,13 @@ struct Block<S: Surface> {
 /// What the thread that draws tells the surface, for [`Drawings::told`].
 pub struct News<S: Surface>(Told<S>);
 
+impl<S: Surface> News<S> {
+    /// Whether other languages are drawn now, or by others: any block may stand otherwise.
+    pub fn is_who_draws(&self) -> bool {
+        matches!(self.0, Told::Drawers(_))
+    }
+}
+
 enum Told<S: Surface> {
     /// The plugins are others now, and draw these.
     Drawers(Vec<Drawer>),
@@ -223,6 +236,16 @@ impl<S: Surface> Drawings<S> {
         !self.drawers.is_empty()
     }
 
+    /// Whether somebody draws code blocks in `language`.
+    pub fn draws(&self, language: &str) -> bool {
+        self.drawer(language).is_some()
+    }
+
+    fn drawer(&self, language: &str) -> Option<&Drawer> {
+        let mut drawers = self.drawers.iter();
+        drawers.find(|drawer| drawer.language.eq_ignore_ascii_case(language))
+    }
+
     /// What stands for the code block `source` in `language`, to be drawn in `dress`: `None` where nobody draws that
     /// language. The first who asks has it drawn.
     pub fn stage(
@@ -232,10 +255,7 @@ impl<S: Surface> Drawings<S> {
         dress: Dress,
         wanted: S::Wanted,
     ) -> Option<Stage<S::Picture>> {
-        let mut drawers = self.drawers.iter();
-        let drawer = drawers
-            .find(|drawer| drawer.language.eq_ignore_ascii_case(language))?
-            .clone();
+        let drawer = self.drawer(language)?.clone();
         let id = self
             .hasher
             .hash_one((&drawer.language, source, dress, wanted));
@@ -330,7 +350,7 @@ impl<S: Surface> Drawings<S> {
         let mut idle: Vec<(Instant, u64, usize)> = self
             .kept
             .iter()
-            .filter(|(_, kept)| kept.looked.elapsed() > LOOKED_AT)
+            .filter(|(_, kept)| kept.looked.elapsed() > LOOKED_AT && !kept.stands())
             .map(|(id, kept)| (kept.looked, *id, kept.bytes()))
             .collect();
         idle.sort_unstable();
@@ -347,6 +367,10 @@ impl<S: Surface> Drawings<S> {
 }
 
 impl<S: Surface> Kept<S> {
+    fn stands(&self) -> bool {
+        matches!(&self.stage, Stage::Drawn(picture) if S::stands(picture))
+    }
+
     fn bytes(&self) -> usize {
         match &self.stage {
             Stage::Drawn(picture) => S::bytes(picture),
@@ -469,6 +493,10 @@ where
 /// This program, to be started as the painter: outside every sandbox and by itself, so only from where no command could
 /// have put another one in its place.
 fn this_program() -> Result<PathBuf, String> {
+    // Another one, Glut shown in it, would be started once more as itself.
+    if !has_a_painter() {
+        return Err("this program paints nothing".into());
+    }
     let program = std::env::current_exe().map_err(|err| err.to_string())?;
     if glut::programs::is_out_of_reach(&program) {
         Ok(program)
@@ -483,9 +511,18 @@ fn in_one_line(why: &str) -> String {
     text::cut(&text::clean(&words.join(" ")), REASON)
 }
 
+/// Whether this program is a painter when it is started as one: it called [`serve_painter`].
+static PAINTS: AtomicBool = AtomicBool::new(false);
+
+/// Whether this program can paint what a plugin draws: one that shows Glut in itself may be no painter.
+pub fn has_a_painter() -> bool {
+    PAINTS.load(Ordering::Relaxed)
+}
+
 /// Paints for another Glut where this process was started for that, and says with what it ends ([`painter`]). A program
 /// with drawings calls it right after `glut::sandbox::serve_helper`, and takes [`Bounded`] for its allocator.
 pub fn serve_painter() -> Option<i32> {
+    PAINTS.store(true, Ordering::Relaxed);
     painter::serve(svg::ready, svg::pixels)
 }
 

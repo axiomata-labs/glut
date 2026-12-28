@@ -244,7 +244,7 @@ impl AtWork {
         asks.write_all(svg.as_bytes())?;
         asks.flush()?;
         drop(asks);
-        let painted = painted(&mut self.answers);
+        let painted = painted(&mut self.answers, room);
         self.clock.send(Watch::Rests).ok();
         painted
     }
@@ -288,8 +288,9 @@ fn held(process: &Mutex<Child>) -> MutexGuard<'_, Child> {
     process.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a painter answers.
-fn painted(from: &mut impl Read) -> Io<Result<Pixels, String>> {
+/// What a painter answers. One that was taken over says anything: no side is longer than `room` has it, but for the
+/// pixel a side is rounded up to.
+fn painted(from: &mut impl Read, room: Room) -> Io<Result<Pixels, String>> {
     let is_painted = number(from)? == 1;
     if !is_painted {
         let size = number(from)? as usize;
@@ -299,9 +300,16 @@ fn painted(from: &mut impl Read) -> Io<Result<Pixels, String>> {
     }
     let (width, height) = (number(from)?, number(from)?);
     let own = (length(from)?, length(from)?);
-    let is_side = |side: u32| (1..=u32::from(LONGEST_SIDE)).contains(&side);
+    let is_side = |side: u32, longest: f32| {
+        let longest = longest.min(LONGEST_SIDE.into()).ceil() + 1.;
+        side > 0 && f64::from(side) <= f64::from(longest)
+    };
     let is_length = |length: f32| length.is_finite() && length > 0.;
-    if !is_side(width) || !is_side(height) || !is_length(own.0) || !is_length(own.1) {
+    if !is_side(width, room.widest)
+        || !is_side(height, room.highest)
+        || !is_length(own.0)
+        || !is_length(own.1)
+    {
         return Err(Error::from(ErrorKind::InvalidData));
     }
     let size = u64::from(width) * u64::from(height) * 4;
@@ -485,7 +493,31 @@ fn leave_quietly() {
 
 #[cfg(test)]
 mod tests {
-    use super::Pixels;
+    use super::{Pixels, Room, painted};
+
+    #[test]
+    fn a_painter_hands_back_no_more_than_the_room_it_was_given() {
+        let room = Room {
+            scale: 2.,
+            widest: 3.,
+            highest: 2.5,
+        };
+        let answers = |width: u32, height: u32| {
+            let own = [2_f32, 1.].map(f32::to_le_bytes);
+            let mut bytes: Vec<u8> = [1, width, height]
+                .iter()
+                .flat_map(|n| n.to_le_bytes())
+                .collect();
+            bytes.extend(own.iter().flatten());
+            bytes.resize(bytes.len() + (width * height * 4) as usize, 0);
+            painted(&mut bytes.as_slice(), room)
+        };
+        let whole = answers(4, 4).unwrap().unwrap();
+        assert_eq!((whole.width, whole.height), (4, 4));
+        for (width, height) in [(5, 1), (1, 5), (0, 1), (1, 0)] {
+            assert!(answers(width, height).is_err(), "{width} × {height}");
+        }
+    }
 
     #[test]
     fn on_paper_what_shows_through_is_the_papers() {

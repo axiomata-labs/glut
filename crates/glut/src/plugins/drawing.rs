@@ -1,5 +1,5 @@
 //! Plugins that draw a code block of an answer (glut-notes/plans/glut-mermaid.md): a Mermaid diagram stands in the
-//! owner's window as a picture. The plugin gets the block's text and the look it should have, and hands back an SVG —
+//! answer as a picture. The plugin gets the block's text and the look it should have, and hands back an SVG —
 //! nothing else of the conversation, no file, and no session it could call into Glut through. What it hands back is a
 //! stranger's text: whoever turns it into pixels follows no address in it and bounds its size.
 
