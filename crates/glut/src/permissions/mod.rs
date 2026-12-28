@@ -1221,6 +1221,21 @@ pub struct OwnersText {
     pub based_on: Option<String>,
 }
 
+/// `path` by its parts, as a disk may read it: no `.`, no `..` that a part before it takes back, folded.
+fn plainly(path: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for part in path.split(['/', std::path::MAIN_SEPARATOR]) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| last != "..") => {
+                parts.pop();
+            }
+            part => parts.push(crate::sandbox::folded(part)),
+        }
+    }
+    parts.join("/")
+}
+
 /// What an open question shows, set for as long as it is open: cleared when it ends, however it ends.
 struct Shown<'a, T>(&'a Mutex<Option<T>>);
 
@@ -1550,6 +1565,8 @@ pub struct Gate {
     /// Its commands write their own folder alone ([`crate::sandbox::Confinement`]): a heavy one that reaches no further
     /// ([`kinds::reaches_out`]) runs.
     confined: std::sync::atomic::AtomicBool,
+    /// Files nobody changes here, whatever the rules and the mode say, and why ([`Gate::keep_shut`]).
+    shut: Mutex<Option<(Vec<String>, String)>>,
     /// The run lies in a container the owner named as the fence ([`Gate::set_in_container`]).
     in_container: std::sync::atomic::AtomicBool,
     /// The run's snapshots taken before the step at hand ([`Gate::set_cover`]): what a deletion in `auto` is held
@@ -1613,6 +1630,7 @@ impl Gate {
             judge_failed: Mutex::new(None),
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
+            shut: Mutex::new(None),
             in_container: std::sync::atomic::AtomicBool::new(false),
             cover: Mutex::new(None),
             last_cover: Mutex::new(None),
@@ -1646,6 +1664,41 @@ impl Gate {
             contained: std::sync::atomic::AtomicBool::new(self.is_contained()),
             ..Gate::new(RuleSet::default(), Mode::default(), Arc::clone(&self.asker))
         }
+    }
+
+    /// This gate as it judges in `mode`: the rules, the "always" answers, the role and the row of questions are the
+    /// session's. The owner said yes to work done elsewhere, in a mode of its own, and it comes into the session's
+    /// folder while the session itself still plans.
+    pub fn in_mode(&self, mode: Mode) -> Self {
+        let gate = Gate {
+            mode: Arc::new(Mutex::new(mode)),
+            copy: self.copy.clone(),
+            ..self.for_copy(std::path::Path::new(""))
+        };
+        gate.set_beside(self.beside());
+        gate
+    }
+
+    /// Refuses every edit of `files`, paths in the working folder, for `why`: what a builder's work is measured by.
+    /// None: each may be changed again as the rules say. What commands write is held by
+    /// [`crate::sandbox::Confinement::keep_shut`].
+    pub(crate) fn keep_shut(&self, files: &[String], why: &str) {
+        let files: Vec<String> = files.iter().map(|file| plainly(file)).collect();
+        *self
+            .shut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            (!files.is_empty()).then(|| (files, why.to_owned()));
+    }
+
+    /// Why `path` is not changed here, where it is one of the files kept shut.
+    fn shut(&self, path: &str) -> Option<String> {
+        let shut = self
+            .shut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (files, why) = shut.as_ref()?;
+        files.contains(&plainly(path)).then(|| why.clone())
     }
 
     /// What the run's snapshots hold ([`Self::set_cover`]). A subagent beside the turn (#135) that only reads only looks
@@ -2682,6 +2735,17 @@ impl Gate {
                 target: target.to_owned(),
                 allowed: false,
                 reason: why.to_owned(),
+            });
+            return Err(format!("not permitted: {why}"));
+        }
+        if let Access::Edit { path } = access
+            && let Some(why) = self.shut(path)
+        {
+            self.record(Judgement {
+                tool: tool.to_owned(),
+                target: target.to_owned(),
+                allowed: false,
+                reason: why.clone(),
             });
             return Err(format!("not permitted: {why}"));
         }
@@ -3760,6 +3824,78 @@ mod tests {
         lead.set_mode(Mode::AcceptEdits);
         assert!(copy.judge("edit_file", &edit("a.txt")).await.is_ok());
         assert!(seen().is_empty());
+    }
+
+    /// Work the owner said yes to in one mode comes into the folder of a session that still plans: by the session's rules
+    /// and questions, in that mode.
+    #[tokio::test]
+    async fn a_gate_judges_in_another_mode_and_leaves_the_sessions_as_it_is() {
+        let asker = Arc::new(SeesCopy::default());
+        let rules = RuleSet {
+            deny: vec![Rule::parse("Edit(secret.txt)").unwrap()],
+            ask: vec![Rule::parse("Edit(asked.txt)").unwrap()],
+            ..RuleSet::default()
+        };
+        let lead = Arc::new(Gate::new(rules, Mode::Plan, asker.clone()));
+        asker.0.set(Arc::downgrade(&lead)).unwrap();
+        let edits = |paths: &[&str]| -> Vec<Access> {
+            let edit = |path: &&str| Access::Edit {
+                path: (*path).to_owned(),
+            };
+            paths.iter().map(edit).collect()
+        };
+        let builds = lead.in_mode(Mode::AcceptEdits);
+        assert!(
+            builds
+                .judge_all("team", &edits(&["a", "b"]), "a, b")
+                .await
+                .is_ok()
+        );
+        assert!(asker.1.lock().unwrap().is_empty(), "nothing to ask");
+        assert!(
+            builds
+                .judge_all("team", &edits(&["a", "secret.txt"]), "")
+                .await
+                .is_err()
+        );
+        assert!(
+            builds
+                .judge_all("team", &edits(&["a", "asked.txt"]), "")
+                .await
+                .is_ok()
+        );
+        assert_eq!(asker.1.lock().unwrap().len(), 1, "asked once, of the owner");
+        assert_eq!(lead.mode(), Mode::Plan);
+        assert!(lead.judge("edit_file", &edits(&["a"])[0]).await.is_err());
+        // A lead whose role edits nothing brings nothing in either.
+        lead.set_role(Some((
+            "the role critic".into(),
+            vec![Rule::parse("Read").unwrap()],
+        )));
+        assert!(builds.judge_all("team", &edits(&["a"]), "").await.is_err());
+    }
+
+    /// What a builder's work is measured by is changed by no tool, however its path is written.
+    #[tokio::test]
+    async fn a_file_kept_shut_is_edited_by_nobody_until_it_is_opened_again() {
+        let gate = Gate::new(rules(&["Edit"], &[], &[]), Mode::Auto, Arc::new(Nobody));
+        gate.keep_shut(&["tests/one.rs".into()], "the reviewer's");
+        let edit = |path: &str| Access::Edit { path: path.into() };
+        for path in [
+            "tests/one.rs",
+            "./tests/one.rs",
+            "tests/../tests//one.rs",
+            "Tests/One.rs",
+        ] {
+            let refused = gate.judge("edit_file", &edit(path)).await.unwrap_err();
+            assert!(refused.contains("the reviewer's"), "{path}: {refused}");
+        }
+        for path in ["tests/two.rs", "one.rs", "../tests/one.rs"] {
+            assert_eq!(gate.shut(path), None, "{path}");
+        }
+        assert!(gate.judge("edit_file", &edit("tests/two.rs")).await.is_ok());
+        gate.keep_shut(&[], "");
+        assert!(gate.judge("edit_file", &edit("tests/one.rs")).await.is_ok());
     }
 
     /// A listed program runs in a subagent's copy as any command does: the Keychain stays shut to it, whatever the

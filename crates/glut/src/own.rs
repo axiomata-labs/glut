@@ -123,6 +123,53 @@ pub fn is_same(one: &Path, other: &Path) -> bool {
     matches!((system::number_at(one), system::number_at(other)), (Ok(one), Ok(other)) if one == other)
 }
 
+/// Writes `bytes` as the file at `path` below the folder `top`, a program where it `runs`: each folder from the one
+/// above it, made where it is missing and none through a link, and what stands in the file's place taken away first —
+/// a link itself, never what it leads to. A file that holds these bytes already is left as it is, whatever its line
+/// ends.
+///
+/// # Errors
+///
+/// What the system says; a folder in the file's place, or a link in a folder's.
+pub fn write_below(top: &Path, path: &str, bytes: &[u8], runs: bool) -> io::Result<()> {
+    let wrong = || io::Error::from(io::ErrorKind::InvalidInput);
+    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut parts = parents.split('/').filter(|part| !part.is_empty());
+    let plain = |part: &str| !part.is_empty() && part != "." && part != "..";
+    if !plain(name) || !parts.clone().all(plain) || crate::paths::is_read_otherwise(path) {
+        return Err(wrong());
+    }
+    let top = Folder::open(&top.real()?)?;
+    let folder = parts.try_fold(top, |at, part| at.made(part.as_ref()))?;
+    let name = std::ffi::OsStr::new(name);
+    if folder.has(name) {
+        match folder.entry(name)? {
+            Entry::File(file, _) => {
+                // Twice as long at the most, a line's end two bytes for one.
+                let most = bytes.len() as u64 * 2 + 1;
+                let mut there = Vec::new();
+                io::Read::read_to_end(&mut io::Read::take(file, most), &mut there)?;
+                if there == bytes || without_returns(&there) == without_returns(bytes) {
+                    return Ok(());
+                }
+            }
+            Entry::Folder(..) => return Err(wrong()),
+            Entry::Link | Entry::None => {}
+        }
+        folder.remove(name)?;
+    }
+    let mut file = folder.new_file(name)?;
+    io::Write::write_all(&mut file, bytes)?;
+    system::readable(&file, runs)
+}
+
+/// `bytes` with every `\r\n` as `\n`.
+fn without_returns(bytes: &[u8]) -> Vec<u8> {
+    let followed = |at: usize| bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n');
+    let kept = (0..bytes.len()).filter(|at| !followed(*at));
+    kept.map(|at| bytes[at]).collect()
+}
+
 /// Opens the file at `path` below the folder `top` for reading, each folder from the one above it and none through a
 /// link: whoever puts a link where one was leads nowhere. `None` where it is no plain file.
 pub fn open_below(top: &Path, path: &str) -> Option<File> {
@@ -337,6 +384,10 @@ mod system {
         meta.mode() & 0o111 != 0
     }
 
+    pub(super) fn readable(file: &File, runs: bool) -> io::Result<()> {
+        file.set_permissions(Permissions::from_mode(if runs { 0o755 } else { 0o644 }))
+    }
+
     pub(super) fn close_to_others(file: &File) -> io::Result<()> {
         if file.metadata()?.mode() & 0o777 != 0o600 {
             file.set_permissions(Permissions::from_mode(0o600))?;
@@ -476,6 +527,11 @@ mod system {
     pub(super) fn close_to_others(_file: &File) -> io::Result<()> {
         Ok(())
     }
+
+    /// Its folder says who reads it, and its name whether it is a program.
+    pub(super) fn readable(_file: &File, _runs: bool) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -514,6 +570,52 @@ mod tests {
         assert!(!is_open_to_others(&deep.metadata().unwrap()));
         assert!(is_closed(&deep) && is_closed(folder.0.join("a")));
         assert!(is_owners_folder(&deep, &folder.0) && !is_owners_folder(&deep.join("no"), &deep));
+    }
+
+    #[test]
+    fn a_file_is_written_below_a_folder_and_through_no_link() {
+        let folder = Own::new("written");
+        let (top, outside) = (folder.0.join("copy"), folder.0.join("outside"));
+        for dir in [&top, &outside] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        write_below(&top, "tests/deep/one", b"one\ntwo\n", false).unwrap();
+        let one = top.join("tests/deep/one");
+        assert_eq!(read(&one), "one\ntwo\n");
+        // What holds the same is left as it is, line ends aside; what does not is written anew.
+        std::fs::write(&one, "one\r\ntwo\r\n").unwrap();
+        write_below(&top, "tests/deep/one", b"one\ntwo\n", false).unwrap();
+        assert_eq!(read(&one), "one\r\ntwo\r\n");
+        std::fs::write(&one, "one\ntwo\nand more").unwrap();
+        write_below(&top, "tests/deep/one", b"one\ntwo\n", true).unwrap();
+        assert_eq!(read(&one), "one\ntwo\n");
+        assert!(!cfg!(unix) || is_program(&one, &one.metadata().unwrap()));
+        // A link in the file's place goes, and what it led to stays; one in a folder's place is not gone through.
+        let theirs = outside.join("theirs");
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::fs::remove_file(&one).unwrap();
+        link(&theirs, &one).unwrap();
+        write_below(&top, "tests/deep/one", b"mine", false).unwrap();
+        assert_eq!(
+            (read(&one).as_str(), read(&theirs).as_str()),
+            ("mine", "theirs")
+        );
+        link(&outside, top.join("led")).unwrap();
+        assert!(write_below(&top, "led/theirs", b"mine", false).is_err());
+        assert_eq!(read(&theirs), "theirs");
+        for path in [
+            "",
+            "tests",
+            "tests/",
+            "../outside/x",
+            "tests/../../outside/x",
+            "/x",
+        ] {
+            let written = write_below(&top, path, b"mine", false);
+            // An absolute path is read below the folder, as every other.
+            assert_eq!(written.is_ok(), path == "/x", "{path}");
+        }
     }
 
     #[test]

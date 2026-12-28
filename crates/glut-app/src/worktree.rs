@@ -1350,30 +1350,39 @@ fn names(list: &str) -> Vec<&str> {
 /// What a change leaves at a path: git's mode and the id of its content, `None` where nothing stands there any more.
 struct Change {
     path: String,
+    /// Nothing stood there before.
+    new: bool,
     now: Option<(String, String)>,
 }
 
 /// What differs between the two sides git's `diff` is told of by `sides`.
 fn differs(pin: &Pin, sides: &[&str]) -> Result<Vec<Change>, String> {
-    let ask = ["diff", "--raw", "-z", "--no-renames", "--no-abbrev"];
-    let ask: Vec<&str> = ask.iter().chain(sides).copied().collect();
-    let said = git(pin, &ask)?;
+    let ask: Vec<&str> = RAW_DIFF.iter().chain(sides).copied().collect();
+    changes_of(&git(pin, &ask)?)
+}
+
+/// Asks for what [`changes_of`] reads.
+const RAW_DIFF: [&str; 5] = ["diff", "--raw", "-z", "--no-renames", "--no-abbrev"];
+
+/// The changes git `said` of, asked by [`RAW_DIFF`].
+fn changes_of(said: &str) -> Result<Vec<Change>, String> {
     // `:<mode> <mode> <id> <id> <letter>`, then its path.
-    let entries = names(&said);
+    let entries = names(said);
     entries
         .chunks(2)
         .map(|entry| {
             let [what, path] = entry else {
-                return Err(format!("git diff: {}", crate::text::clean(&said)));
+                return Err(format!("git diff: {}", crate::text::clean(said)));
             };
-            let mut parts = what.trim_start_matches(':').split(' ').skip(1);
-            let (Some(mode), Some(_), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
+            let parts: Vec<&str> = what.trim_start_matches(':').splitn(5, ' ').collect();
+            let [before, mode, _, id, _] = parts[..] else {
                 return Err(format!("git diff: {}", crate::text::clean(what)));
             };
-            let gone = mode.bytes().all(|digit| digit == b'0');
+            let none = |mode: &str| mode.bytes().all(|digit| digit == b'0');
             Ok(Change {
                 path: (*path).to_owned(),
-                now: (!gone).then(|| (mode.to_owned(), id.to_owned())),
+                new: none(before),
+                now: (!none(mode)).then(|| (mode.to_owned(), id.to_owned())),
             })
         })
         .collect()
@@ -2668,25 +2677,141 @@ pub fn apply_after(
         git_alone_there(&repo, args, Some(patch))
             .map_err(|reason| tr!(arena_conflict, reason = reason))
     };
-    // Git would write through a junction, wherever that is.
-    if cfg!(windows) {
-        // The files of these very bytes, as git writes them and not as they are shown.
-        let named = ["apply", "--numstat", "-z", "-"];
-        let named = git_alone(&repo, &named, Some(patch.clone()))?;
-        let named = String::from_utf8_lossy(&named);
-        let named = named
-            .split('\0')
-            .filter_map(|entry| entry.splitn(3, '\t').nth(2));
-        let ways = glut::junctions::on_the_way(&tree.repo.top, named);
-        if let Some(way) = ways.first() {
-            let reason = format!("{} leads elsewhere", crate::text::clean(way));
-            return Err(tr!(arena_conflict, reason = reason));
-        }
-    }
+    past_no_junction(&repo, &patch).map_err(|reason| tr!(arena_conflict, reason = reason))?;
     goes_in(&["apply", "--check", "--binary", "-"], patch.clone())?;
     before(&taking)?;
     goes_in(&["apply", "--binary", "-"], patch)?;
     Ok(taking)
+}
+
+/// On Windows git writes through a junction, wherever that leads: none may lie on the way of `patch` into the folder
+/// of `pin`.
+fn past_no_junction(pin: &Pin, patch: &[u8]) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    // The files of these very bytes, as git writes them and not as they are shown.
+    let named = ["apply", "--numstat", "-z", "-"];
+    let named = git_alone(pin, &named, Some(patch.to_vec()))?;
+    let named = String::from_utf8_lossy(&named);
+    let named = named
+        .split('\0')
+        .filter_map(|entry| entry.splitn(3, '\t').nth(2));
+    let ways = glut::junctions::on_the_way(pin.work_tree, named);
+    match ways.first() {
+        Some(way) => Err(format!("{} leads elsewhere", crate::text::clean(way))),
+        None => Ok(()),
+    }
+}
+
+/// Lays what was changed in the copy `from` between `start` and `now` over the copy `to` of the same repository, as a
+/// whole or not at all: checked as what comes into the owner's folder is ([`apply`]). How many files it changed.
+///
+/// # Errors
+///
+/// What the check refuses, or what in `to` stands in the way.
+pub fn carry(from: &Tree, start: &str, now: &str, to: &Tree) -> Result<usize, String> {
+    if start == now {
+        return Ok(0);
+    }
+    let (patch, taking) = match arena_patch(from, start, Some(now)) {
+        Err(reason) if reason == tr!(arena_nothing) => return Ok(0),
+        read => read?,
+    };
+    if patch.is_empty() {
+        return Ok(0);
+    }
+    // The other copy's files, over Glut's own store of it: never its git folder, which a model writes.
+    let there = to.pin();
+    checked(&there)?;
+    past_no_junction(&there, &patch)?;
+    let ends = line_ends(&to.repo.pin());
+    for args in [
+        &["apply", "--check", "--binary", "-"][..],
+        &["apply", "--binary", "-"],
+    ] {
+        let (command, limit) = alone_with(&there, &ends, args);
+        run_bytes(command, limit, Some(patch.clone()))?;
+    }
+    Ok(taking.files.len())
+}
+
+/// A file of a copy as it stood in one of its trees, to be put back ([`put_back`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub path: String,
+    /// Git's id of its content.
+    id: String,
+    runs: bool,
+}
+
+/// The tests a copy's tree `now` brought, of what changed since `start`: a new file, or a changed one named as tests
+/// are. Not a changed file of another name: tests may stand in the middle of what a builder has to change.
+///
+/// # Errors
+///
+/// What changed is nothing that may be taken over ([`apply`]).
+pub fn tests_among(tree: &Tree, start: &str, now: &str) -> Result<Vec<Kept>, String> {
+    let taking = match arena_patch(tree, start, Some(now)) {
+        Err(reason) if reason == tr!(arena_nothing) => return Ok(Vec::new()),
+        read => read?.1,
+    };
+    if taking.unclean {
+        return Err("a file's name holds characters the screen would not show as written".into());
+    }
+    let ask: Vec<&str> = RAW_DIFF
+        .into_iter()
+        .chain(["--end-of-options", start, now])
+        .collect();
+    let said = git_alone(&tree.objects_pin(), &ask, None)?;
+    let kept = changes_of(&String::from_utf8_lossy(&said))?
+        .into_iter()
+        .filter_map(|change| {
+            let (mode, id) = change.now?;
+            let brought = change.new || is_test(&change.path);
+            (brought && taking.files.contains(&change.path)).then(|| Kept {
+                path: change.path,
+                id,
+                runs: mode == "100755",
+            })
+        });
+    Ok(kept.collect())
+}
+
+/// Whether a file is called as tests are, by its own name or a folder's: `tests/x.rs`, `x_test.go`, `x.spec.ts`,
+/// `XTests.swift`.
+fn is_test(path: &str) -> bool {
+    let words = |part: &str| {
+        // `XTests` is two words, as `x_tests` is.
+        let mut spaced = String::new();
+        for c in part.chars() {
+            if c.is_uppercase() {
+                spaced.push(' ');
+            }
+            spaced.extend(c.to_lowercase());
+        }
+        spaced
+    };
+    path.split('/').any(|part| {
+        words(part)
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| matches!(word, "test" | "tests" | "spec" | "specs" | "testing"))
+    })
+}
+
+/// Puts `files` back in the copy they are of, whatever became of them there since: no link is followed, and one that
+/// stands in a file's place goes.
+///
+/// # Errors
+///
+/// One cannot be written: which.
+pub fn put_back(tree: &Tree, files: &[Kept]) -> Result<(), String> {
+    let texts = contents(&tree.objects_pin(), files.iter().map(|file| &*file.id))?;
+    for (file, text) in files.iter().zip(texts) {
+        glut::own::write_below(&tree.place, &file.path, &text, file.runs)
+            .map_err(|err| format!("{}: {err}", crate::text::clean(&file.path)))?;
+    }
+    Ok(())
 }
 
 /// Which of `files` the owner's folder holds in another state than its last commit does.
@@ -3161,6 +3286,113 @@ mod tests {
         );
         remove(&tree, true).unwrap();
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// Two copies of one repository, both as its folder stands, and the tree each began with.
+    fn two_copies(name: &str) -> (PathBuf, [(Tree, String); 2]) {
+        let (home, top) = repo(name);
+        std::fs::create_dir_all(&home).unwrap();
+        for (file, text) in [("src/lib.rs", "one\n"), ("tests/old.rs", "old\n")] {
+            commit(&top, file, text);
+        }
+        let repo = repo_of(&top).unwrap().unwrap();
+        let copy = |branch: &str| {
+            let tree = clone_for_arena(&home, &repo, branch).unwrap();
+            let start = mirror(&tree).unwrap().start;
+            (tree, start)
+        };
+        (home.clone(), [copy("glut/one"), copy("glut/two")])
+    }
+
+    #[test]
+    fn a_reviewers_tests_are_told_from_the_code_and_come_back_whatever_became_of_them() {
+        let (home, [(tree, start), _]) = two_copies("squad-tests");
+        assert_eq!(tests_among(&tree, &start, &start).unwrap(), []);
+        let write = |file: &str, text: &str| {
+            let path = tree.place.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("src/lib.rs", "one\n#[cfg(test)] mod tests {}\n");
+        write("tests/old.rs", "old\nand new\n");
+        write("src/check_x.rs", "new\n");
+        std::fs::remove_file(tree.place.join("a.txt")).unwrap();
+        let kept = snapshot(&tree).unwrap();
+        let tests = tests_among(&tree, &start, &kept).unwrap();
+        // The changed library stays the builder's to change, and what went is no test.
+        let named: Vec<&str> = tests.iter().map(|test| &*test.path).collect();
+        assert_eq!(named, ["src/check_x.rs", "tests/old.rs"]);
+
+        std::fs::remove_dir_all(tree.place.join("tests")).unwrap();
+        write("src/check_x.rs", "passes\n");
+        write("src/lib.rs", "built\n");
+        put_back(&tree, &tests).unwrap();
+        let read = |file: &str| std::fs::read_to_string(tree.place.join(file)).unwrap();
+        assert_eq!(read("tests/old.rs"), "old\nand new\n");
+        assert_eq!(read("src/check_x.rs"), "new\n");
+        assert_eq!(read("src/lib.rs"), "built\n", "the builder's work stays");
+        // A folder that leads elsewhere is not written through.
+        let outside = home.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::remove_dir_all(tree.place.join("tests")).unwrap();
+        glut::own::link(&outside, tree.place.join("tests")).unwrap();
+        let refused = put_back(&tree, &tests).unwrap_err();
+        assert!(refused.contains("tests/old.rs"), "{refused}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_is_known_for_a_test_by_its_name() {
+        for test in [
+            "tests/a.rs",
+            "src/__tests__/a.ts",
+            "pkg/a_test.go",
+            "a.spec.ts",
+            "test_a.py",
+            "Sources/AppTests/LoginTests.swift",
+            "src/a_tests.rs",
+        ] {
+            assert!(is_test(test), "{test}");
+        }
+        for code in [
+            "src/latest.rs",
+            "src/attest/a.rs",
+            "contest.py",
+            "Cargo.toml",
+            "inspect.ts",
+        ] {
+            assert!(!is_test(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn what_one_builder_made_is_laid_over_the_others_copy_whole_or_not_at_all() {
+        let (home, [(one, start_one), (two, start_two)]) = two_copies("squad-carry");
+        assert_eq!(start_one, start_two, "both began alike");
+        assert_eq!(carry(&two, &start_two, &start_two, &one).unwrap(), 0);
+        std::fs::write(one.place.join("src/lib.rs"), "one\nof one\n").unwrap();
+        std::fs::write(two.place.join("src/two.rs"), "of two\n").unwrap();
+        std::fs::write(two.place.join("a.txt"), "changed\n").unwrap();
+        let now = snapshot(&two).unwrap();
+        assert_eq!(carry(&two, &start_two, &now, &one).unwrap(), 2);
+        let read = |tree: &Tree, file: &str| std::fs::read_to_string(tree.place.join(file));
+        assert_eq!(read(&one, "src/two.rs").unwrap(), "of two\n");
+        assert_eq!(read(&one, "a.txt").unwrap(), "changed\n");
+        assert_eq!(read(&one, "src/lib.rs").unwrap(), "one\nof one\n");
+        // Where both changed the same, nothing comes over.
+        std::fs::write(two.place.join("src/lib.rs"), "one\nof two\n").unwrap();
+        std::fs::write(two.place.join("src/more.rs"), "more\n").unwrap();
+        let later = snapshot(&two).unwrap();
+        let conflict = carry(&two, &now, &later, &one).unwrap_err();
+        assert!(conflict.contains("src/lib.rs"), "{conflict}");
+        assert!(read(&one, "src/more.rs").is_err());
+        assert_eq!(read(&one, "src/lib.rs").unwrap(), "one\nof one\n");
+        // Nor what may not come into the owner's folder either.
+        std::fs::create_dir_all(two.place.join(".vscode")).unwrap();
+        std::fs::write(two.place.join(".vscode/tasks.json"), "{}").unwrap();
+        let planted = snapshot(&two).unwrap();
+        assert!(carry(&two, &now, &planted, &one).is_err());
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
     /// Git for Windows checks files out with `\r\n` and keeps them with `\n`, by a setting of the whole system.
