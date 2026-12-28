@@ -569,11 +569,11 @@ You are asked every time; read the command.
 **Linux: the watcher's window.** Bubblewrap cannot refuse a name that does not exist yet. A protected name a command
 creates (`.git/hooks/…`, `.cargo/config.toml`) exists until the watch moves it — a short window, not zero. A tool of
 yours that runs then (an editor's git integration, a shell prompt's `git status`, rust-analyzer) runs the command's
-code. `/sandbox git read-only` closes this for git folders the search found. Further Linux gaps: a secret file
-created after a job started stays readable to that job; folders the search skips by their tool's mark (`target/`
-with `CACHEDIR.TAG`, `node_modules/` with a lockfile, a virtualenv) are not searched for `.env` files; past the
-watch's limit of 4,096 folders only the check after the command sees new names. Things that existed at start are
-mounted as they were: a change from outside (your own `git config`) is left alone.
+code. `/sandbox git read-only` closes this for git folders the search found. Further Linux gaps: a secret file created
+after a job started stays readable to that job; folders the search knows by their tool's mark (`target/` with
+`CACHEDIR.TAG`, `node_modules/` with a lockfile, a virtualenv) are hardly searched for `.env` files (below, "Deep in
+what a tool fills"); past the watch's limit of 4,096 folders only the check after the command sees new names. Things
+that existed at start are mounted as they were: a change from outside (your own `git config`) is left alone.
 
 **Windows: the same window, and what is new.** A protected name a command makes stands until the watch has moved it, as
 on Linux, and `/sandbox git read-only` closes that for git folders here too. The sandbox itself is young: Microsoft calls
@@ -592,9 +592,11 @@ is opened again and looked into. That check is best effort, not a wall:
 - **A job's profile is the one it began with.** What is held is found before a command starts. A folder with a `.env` or
   a repository that came after a background job began is not held for that job.
 - **Deep in what a tool fills.** `target/`, `node_modules/` and a virtualenv are searched for repositories all the way
-  down, but for `.env` files only where tools put a repository (`.venv/src/<name>`, `node_modules/@<scope>/<name>`),
-  unless the folder became such a one only through the command. In a `.jj` a folder shaped like a repository is looked
-  for as deep.
+  down, but for `.env` files only two levels down (as deep as `.venv/src/<name>`), and in `node_modules/` not at all:
+  packages ship their own. A `.env` this Glut found before (a template like `.env.example` is none) stays closed when a
+  command moves it in there or makes its folder look like one of these, until Glut is closed: one started later, or one
+  open beside it that never saw the file elsewhere, does not know it. A link named `.env` in there closes nothing. In a
+  `.jj` a folder shaped like a repository is looked for as deep.
 - **Inside a bare repository of the project.** Git makes folders with a `HEAD` in one itself (`worktrees/`, `modules/`),
   so what a command makes there is not looked at: do not run git in a folder below one that you did not make.
 - **A link.** A symbolic link in the project pointing at a prepared folder outside it brings that folder's

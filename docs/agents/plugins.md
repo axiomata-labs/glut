@@ -1,0 +1,107 @@
+# Plugins and MCP servers
+
+For whoever changes this code; the rules in short stand in [`AGENTS.md`](../../AGENTS.md).
+
+## A plugin is a WebAssembly component that reaches Glut only through its gate
+
+*`crates/glut/src/plugins.rs`, `wit/glut.wit`, glut-notes/plans/glut-plugins.md*
+
+The shared host `axiomata-plugin` runs it fresh per call with no file, network or variable of its own; Glut adds tools
+for the model (right `tool`), drawings for the window (`draw`, below) and calls into Glut (`command`, `files`, each
+needing the right named like its interface, checked again at every call). A call into Glut reaches only the session
+whose tool call runs the plugin (`plugins::CALL`, set by `call_tool`, empty for everything else: `Session::nobody`), is
+bounded per tool call (`MAX_CALLS_INTO_GLUT`, `MAX_TIME_IN_GLUT`, sizes in and out — refused whole, never cut) and runs
+off the plugin's clock.
+
+Everything a plugin says — descriptions, every string and key of a schema, results — is its own words: cleaned, quoted
+(T89) after parsing, masked like any tool's result.
+
+Only the owner installs; `~/.glut/plugins` holds machine code Glut loads into its own process, so no command writes it
+(`sandbox::GLUT_STATE`).
+
+A plugin's tool is `Access::Plugin`, allowed in every mode (plan too) unless a rule `plugin__<id>[__<tool>]` denies or
+asks; a plan's run gets the owner's plugins too (P1: every mode) — safe only while everything it does goes through
+Glut's own judgement: never give a plugin a way to act that a `plugins::Host` call does not judge.
+
+The toolbox gets the owner's plugins only through `setup::add_plugins` (`plugins::owners`, one engine for all sessions
+until a plugin changes, opened only where `~/.glut/plugins` exists), never in an arena (the contained gate refuses them
+too) or a helper's copy (`Launch::plugins`). A plugin's log and what was left out go to `plugins::log`, never to the
+terminal the UI owns.
+
+Its calls into Glut go back to the run (`plugins::serving`, `run.rs` `run_plugin`) and run there one by one as the
+model's `bash`/`read_file`/`list_dir` through `perform` — hooks (`"plugin"` in their payload), gate, events under
+`<call>.<n>`, refusals, snapshots, masks — inside `permissions::as_plugin`: the card names the plugin
+(`AskRequest::plugin`; a connection the proxy asks about meanwhile through `Gate::running_plugin`) and its "always" is
+kept for that plugin alone (`plugins::keep_allowed`, `<id>/glut-allowed.json`, read from disk at each of its calls,
+matched only inside `as_plugin` — a connection the proxy judges while a plugin runs is named after it but neither keeps
+nor weighs one, it may be the model's) — never put into the session's rules, where it would hold for the model's calls
+too.
+
+Its scope is never wider than `prog sub *` and never for a heavy command (`plugin_scopes`: the words may be the
+model's); it holds only in a session the owner sits at (`setup::weigh_plugin_allowances`, never `glut run` or a plan:
+without it the card offers no scope), and they are bound to the code they were given for (the manifest's SHA-256 in the
+file: other code, however it came, finds none; `clear_allowed` after an update only tidies) —, no second model judges
+its command, the shell starts it in the run's folder with the time limit the plugin asked for (clamped as the model's
+`timeout_secs`, and to what the call's time in Glut has left) and carries no `cd` over, a read gets the whole text and a
+listing bare names; its rights are read again from the owner's state before each call into Glut.
+
+Never answer a plugin's call anywhere else; outside a serving run (a library's own toolbox call) every one is refused,
+and a call whose future is dropped is ended (`EndsWith`).
+
+Only the owner manages them: `glut plugin` (`cli/plugin.rs`) refuses every change under `GLUT_SANDBOXED` (the sandbox's
+write-deny on `~/.glut` is the barrier, the variable a second word; `wit` only writes the interface's fixed text into
+the folder named, through no link inside it, and runs there too), shows every reason an update asks for more before the
+owner's yes (one from a folder always waits for it: a project's command may have written it) — typed on a terminal or
+`--yes`, never piped input — and runs on a thread of its own (the shared host's client blocks).
+
+Both surfaces look for updates once a day beside Glut's own (`version::plugins_auto`, the same `/update` word) on an
+engine and a thread of its own, the manifest alone until one is newer; one from a folder never updates itself (anything
+may write there). `glut clean` counts `plugins` and never removes one.
+
+A right of Glut's (`tool`, `command`, `files`, `draw`) is read again from disk at every tool call (`Call.granted`), so
+one another Glut took back holds from the next call; a grant and `storage` count from the next session.
+
+The Plugins tab (`crates/glut-tui/src/plugin_tab.rs`, ⌃X P, `/plugins`) and the window's page
+(`crates/glut-gui/src/window/plugins.rs`) manage them through the same functions as `glut plugin` (`cli::plugin`), on
+plugins of their own (never `plugins::owners`, which opens them anew after a change for the next session alone: a
+running session's tools never change, though what the window draws does) and on threads of their own; a plugin's page
+runs with no session (`plugins::page`/`handle`: it reaches nothing through Glut) and is drawn only through
+`text::clean`/`cut` (`glut-app`) — keep both, on both surfaces.
+
+## A plugin's drawing is a stranger's file
+
+*right `draw`, `crates/glut/src/plugins/drawing.rs`, `crates/glut-gui/src/diagram.rs`,
+`diagram/{painter,bounds,svg}.rs`*
+
+The plugin gets a code block's text and the window's colours, always with `Session::nobody()`, and its right is read
+again before each drawing. usvg and resvg were not made for a file that means harm (security audit 2026-12-27: a few
+hundred bytes hang them, fill the memory or abort the process, and no reckoning beforehand finds every way), so never
+call them in the window's process: the painter — this program once more, `diagram::serve_painter` right after
+`serve_helper` in `main` — reads and paints, within its time, its memory (`Bounded`, the program's allocator, a bound
+for the painter alone) and its stack, and shut in before the first drawing (`glut::sandbox::alone`: Seatbelt or a
+seccomp filter for the process itself; a library that needs another call there gets it by name, never a wider rule; **on
+Windows it is not shut in**: there its process, its time and its memory hold it alone).
+
+What it answers is measured as a stranger's (`painted`), the window has a clock of its own (`stand_by`), and the program
+is started only where `programs::is_out_of_reach` says so. Only the elements in `DRAWN` are painted: no picture, no
+entity, no file or address.
+
+The model is told of the languages only in the window and only where a plugin drew them as the session began
+(`say_what_is_drawn`).
+
+## An MCP server counts as the owner last said
+
+*`crates/glut/src/mcp/mod.rs` `Joined::word`, `glut_app::mcp`*
+
+Both surfaces change servers through `mcp::change` with the `Reach` of every open session, so one switched off does not
+come back by a reconnect under way; a yes to a project's server holds for exactly the entry that was shown, and what a
+header or option hides goes back only into an entry for the same host or program. A pasted `claude mcp add` line
+(`mcp::line::copied`) is read, never run: one with a sign only a shell acts on is refused.
+
+## A server's question is the owner's alone
+
+*T67, `crates/glut/src/mcp/elicit.rs`, `client.rs` `Asks`, `glut-tui/src/form.rs`, `glut-gui/src/form.rs`*
+
+An `elicitation/create` goes through the call's `Gate::fill` to the asker — never to the model, declined where nobody is
+there; a form whose message or field reads like a secret is declined unshown. A server's own request is never an answer,
+whatever its id; keep the `method` check first on every transport path.

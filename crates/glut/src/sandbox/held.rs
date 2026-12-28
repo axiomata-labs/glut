@@ -47,7 +47,8 @@ const ONLY_READS: &str = "[the sandbox: you only read in this project, so its fi
 impl Held {
     /// What `policy` holds over folders in which `found` was found.
     pub(crate) fn of(policy: &Policy, found: &scan::Found) -> Self {
-        let secrets = found.env_files.iter().filter(|file| is_secret_env(file));
+        let secrets = found.env_files.iter();
+        let secrets = secrets.filter(|file| is_secret_env(file) || scan::is_known(file));
         Held {
             root: policy.root.clone(),
             reads: policy.reads,
@@ -107,7 +108,8 @@ impl Held {
                     }
                     _ => shown,
                 };
-                let refused = match is_secret_env(path) && scan::is_env(&name_of(path)) {
+                let is_secret = is_secret_env(path) || scan::is_known(path);
+                let refused = match is_secret && scan::is_env(&name_of(path)) {
                     true => "reads, moves or deletes",
                     false => "changes, moves or deletes",
                 };

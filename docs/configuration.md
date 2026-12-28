@@ -689,9 +689,9 @@ more than 64 MiB. Installing grants the rights shown. A plugin may ask for these
 
 `add` and `remove` ask on the terminal, and so does `update` where the new version wants more or comes from a folder;
 `--yes` says yes in the command. Without a terminal and without `--yes` nothing changes: piped input is not taken as
-an answer. A Glut window already open sees an installed, updated,
-switched or removed plugin at its next start. A right of Glut's (`tool`, `command`, `files`, `draw`) taken back holds
-from the plugin's next call, in open windows too; a right given and `storage` count from the next start.
+an answer. A Glut already open sees an installed, updated, switched or removed plugin in its next session; its window
+draws with it at once. A right of Glut's (`tool`, `command`, `files`, `draw`) taken back holds from the plugin's next
+call, in open sessions too; a right given and `storage` count from the next session.
 
 **Updates.** Once a day the terminal UI looks for newer releases of your plugins beside Glut's own; `updateCheck`
 (`/update off`) stops both. An update that asks for no new right installs itself where `glut plugin auto` allowed it;

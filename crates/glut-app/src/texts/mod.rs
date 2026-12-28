@@ -1351,6 +1351,10 @@ glut::catalog! {
         discard_lost: &'static str,
         /// What the discard loses where it cannot be read: `{branch}`, `{reason}`.
         discard_whatever: &'static str,
+        /// What the discard loses where it is only what git ignores: `{files}`.
+        discard_ignored: &'static str,
+        /// `{held}` where git also ignores `{files}`, which go with the worktree.
+        held_and_ignored: &'static str,
         /// The discard question: `{branch}`.
         discard_title: &'static str,
         /// Two or more names: `{rest}` all but the last, joined by commas, `{last}`.

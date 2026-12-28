@@ -90,7 +90,7 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
   [Cursor](https://cursor.com/docs/agent/security/run-modes))
 - **Ecosystem.** Plugins, marketplaces and many hook events in Claude Code, Cursor, opencode and Goose; pi's
   TypeScript extensions, deep enough to add plan mode or subagents; Aider's repo map and leaderboards; Crush's and
-  opencode's breadth of install channels. Glut's WebAssembly plugins are new: one published so far, no marketplace.
+  opencode's breadth of install channels. Glut's WebAssembly plugins are new: two published so far, no marketplace.
 - **A Claude plan.** Claude Code uses a Claude Pro or Max plan; pi offers the sign-in too and warns that it is billed
   as extra usage. Anthropic does not permit third-party tools to offer a Claude.ai login, so Glut uses Anthropic's API
   with a key (and a ChatGPT plan by sign-in).

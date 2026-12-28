@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// Shuts this process in: from here on it reads files in `reads` and its standard input, writes to its standard output,
 /// and does little else. Every other file it has open is closed under whoever holds it: a process calls this that has
-/// none, or needs none of them any more.
+/// none, or needs none of them any more. Its other threads are held as well, but have to run by then: on Linux one that
+/// only just starts may end the process, and none starts afterwards.
 ///
 /// # Errors
 ///
@@ -205,13 +206,17 @@ mod tests {
         let Some(top) = std::env::var_os("GLUT_TEST_SHUT_IN").map(PathBuf::from) else {
             return;
         };
-        // One that waits already is held as well.
+        // One that waits already is held as well. It has to run by then: glibc tells the system of each thread as it
+        // starts (`rseq`), and ends the process where that is refused.
         let (go, told) = std::sync::mpsc::channel::<()>();
+        let (runs, running) = std::sync::mpsc::channel::<()>();
         let file = top.join("by-another-thread");
         let other = std::thread::spawn(move || {
+            runs.send(()).unwrap();
             told.recv().unwrap();
             std::fs::write(file, "x").is_ok()
         });
+        running.recv().unwrap();
         // As one it came by from whoever started it: it is closed under it, so nothing here may close it again.
         let before = std::fs::File::create(top.join("before")).unwrap();
         let before = std::mem::ManuallyDrop::new(before);

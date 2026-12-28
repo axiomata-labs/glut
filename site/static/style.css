@@ -143,6 +143,15 @@ main.doc th, main.doc td { border: 1px solid var(--line); padding: 0.35em 0.7em;
 /* A table wider than the text scrolls sideways; its first column (what a row is about) stays in view. */
 main.doc th:first-child, main.doc td:first-child { position: sticky; left: 0; background: var(--ground); }
 main.doc blockquote { margin: 1.2em 0; padding: 0.2em 1.2em; border-left: 2px solid var(--ember); color: var(--dim); }
+/* A picture in a text, on the ground of the page. */
+main.doc figure.shot { margin: 1.6em 0; }
+main.doc figure.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 1.2%;
+  box-shadow: 0 2em 6em -3em color-mix(in srgb, var(--deep) 45%, transparent);
+}
 .lead { font-size: 1.15em; color: var(--ink); }
 dl.forms dt, dl.commands dt { margin-top: 0.8em; }
 dl.forms dd, dl.commands dd { margin-left: 1.5em; color: var(--dim); }

@@ -135,6 +135,37 @@ fn secrets_and_env_files_read_as_nothing() {
     );
 }
 
+/// A job still running can move a folder between the search and the mounts: under its new name nothing covers its
+/// `.env`, not even where a tool fills the folder and no search takes one for a secret.
+#[test]
+fn a_folder_moved_as_the_command_starts_lets_nothing_run() {
+    let Some(place) = Place::new("moved") else {
+        return;
+    };
+    let policy = place.policy();
+    let packages = place.root.join("node_modules");
+    std::fs::create_dir(&packages).unwrap();
+    std::fs::write(packages.join(".package-lock.json"), "{}").unwrap();
+    let mut app = place.root.join("app");
+    for moved in [place.root.join("b"), packages.join("app")] {
+        let found = search(&policy.root, &policy.beside, &policy.git_dirs);
+        std::fs::rename(&app, &moved).unwrap();
+        let out = policy
+            .command(Path::new("/bin/sh"), &place.root, &found, None)
+            .unwrap()
+            .args(["-c", "echo ran; find . -name .env.local -exec cat {} +"])
+            .current_dir(&place.root)
+            .output()
+            .unwrap();
+        let text = said(&out);
+        assert!(text.contains("the command did not run"), "{text}");
+        assert!(!text.contains("deeper") && !out.status.success(), "{text}");
+        app = moved;
+    }
+    let text = said(&place.run("echo ran; find . -name .env.local -exec cat {} +"));
+    assert!(text.contains("ran") && !text.contains("deeper"), "{text}");
+}
+
 #[test]
 fn git_hooks_and_config_stay_and_the_git_folder_stays_put() {
     let Some(place) = Place::new("git") else {

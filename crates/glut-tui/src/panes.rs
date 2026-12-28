@@ -2012,7 +2012,7 @@ impl Panes {
                 self.active().stop_all();
                 return self.active().tell(tr!(close_stopping));
             }
-            let picker = leaving_picker(&tree, crate::worktree::standing(&tree));
+            let picker = leaving_picker(&tree, &Held::of(&tree));
             self.active().picker = Some(picker);
             return;
         }
@@ -2032,11 +2032,9 @@ impl Panes {
         if self.active().has_work() {
             return self.active().tell(tr!(close_works_again));
         }
-        let standing = crate::worktree::standing(&tree);
+        let held = Held::of(&tree);
         // What cannot be read is taken as work a discard would lose.
-        let loses_work = standing
-            .as_ref()
-            .map_or(true, |standing| standing.loses_work());
+        let loses_work = held.as_ref().map_or(true, Held::loses);
         let done = match leaving {
             Leaving::Keep => Ok(tr!(
                 worktree_kept,
@@ -2045,7 +2043,7 @@ impl Panes {
             )),
             Leaving::TakeOver => crate::worktree::take_over(&tree).map_err(|stopped| stopped.says),
             Leaving::Discard if loses_work => {
-                let picker = discard_picker(&tree, &standing);
+                let picker = discard_picker(&tree, &held);
                 self.active().picker = Some(picker);
                 return;
             }
@@ -4415,21 +4413,62 @@ pub fn tab_spots(area: Rect, names: &[(u64, String)], shown: u64) -> Vec<(u64, R
         .unwrap_or_else(|| laid(0))
 }
 
+/// What a worktree's pane would lose with it.
+struct Held {
+    standing: crate::worktree::Standing,
+    /// What git ignores there and no build makes again: a take-over leaves it behind, too.
+    ignored: Vec<String>,
+}
+
+impl Held {
+    fn of(tree: &crate::worktree::Tree) -> Result<Self, String> {
+        // A folder removed by hand holds nothing git could ignore.
+        if !tree.place.exists() {
+            let standing = crate::worktree::standing(tree)?;
+            return Ok(Self {
+                standing,
+                ignored: Vec::new(),
+            });
+        }
+        let look = crate::worktree::look(tree)?;
+        Ok(Self {
+            standing: look.standing,
+            ignored: look.ignored,
+        })
+    }
+
+    fn loses(&self) -> bool {
+        self.standing.loses_work() || !self.ignored.is_empty()
+    }
+
+    fn said(&self) -> String {
+        if self.ignored.is_empty() {
+            return self.standing.said();
+        }
+        tr!(
+            held_and_ignored,
+            held = self.standing.said(),
+            files = crate::worktree::first_of(&self.ignored)
+        )
+    }
+}
+
 /// How a worktree's pane ends, with what it holds said.
 fn leaving_picker(
     tree: &crate::worktree::Tree,
-    standing: Result<crate::worktree::Standing, String>,
+    held: &Result<Held, String>,
 ) -> crate::picker::Picker {
     use crate::picker::{Item, Pick, Picker};
-    let held = match &standing {
-        Ok(standing) => standing.said(),
-        Err(_) => tr!(holds_unreadable).to_owned(),
-    };
+    let unreadable = |_: &String| tr!(holds_unreadable).to_owned();
+    let stays = held
+        .as_ref()
+        .map_or_else(unreadable, |held| held.standing.said());
+    let held = held.as_ref().map_or_else(unreadable, Held::said);
     let into = tree.into.as_deref().unwrap_or(tr!(no_branch_merge));
     let items = vec![
         Item::plain(
             tr!(leave_keep),
-            tr!(leave_keep_detail, branch = tree.branch, held = held),
+            tr!(leave_keep_detail, branch = tree.branch, held = stays),
             Pick::Pane(Request::CloseAs(Leaving::Keep)),
         ),
         Item::plain(
@@ -4454,15 +4493,19 @@ fn leaving_picker(
 /// The second question before work goes.
 fn discard_picker(
     tree: &crate::worktree::Tree,
-    standing: &Result<crate::worktree::Standing, String>,
+    held: &Result<Held, String>,
 ) -> crate::picker::Picker {
     use crate::picker::{Item, Pick, Picker};
     let items = vec![
         Item::plain(tr!(no), tr!(discard_no_detail), Pick::Shown),
         Item::plain(
             tr!(discard_yes),
-            match standing {
-                Ok(standing) => tr!(discard_lost, branch = tree.branch, held = standing.said()),
+            match held {
+                Ok(held) if !held.standing.loses_work() => tr!(
+                    discard_ignored,
+                    files = crate::worktree::first_of(&held.ignored)
+                ),
+                Ok(held) => tr!(discard_lost, branch = tree.branch, held = held.said()),
                 Err(reason) => tr!(discard_whatever, branch = tree.branch, reason = reason),
             },
             Pick::Pane(Request::CloseAs(Leaving::DiscardSure)),
@@ -5437,6 +5480,36 @@ mod tests {
         panes.active().pane_request = Some(Request::CloseAs(Leaving::DiscardSure));
         panes.settle(&(Arc::new(crate::Standalone) as Arc<dyn Host>));
         assert!(!tree.place.exists() && panes.list.len() == 1);
+        let _ = std::fs::remove_dir_all(repo.top.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_with_files_git_ignores_is_discarded_only_once_they_were_named() {
+        let (home, repo) = crate::worktree::testing::repo("panes-ignored");
+        crate::worktree::testing::commit(&repo, ".gitignore", "data/\n");
+        let repo = crate::worktree::repo_of(&repo).unwrap().unwrap();
+        let tree = crate::worktree::add(&home, &repo, "glut/pane-2").unwrap();
+        std::fs::create_dir(tree.place.join("data")).unwrap();
+        std::fs::write(tree.place.join("data/own.csv"), "1\n").unwrap();
+        let (mut panes, _inlets) = split();
+        panes.list[1].tree = Some(tree.clone());
+        let details = |panes: &mut Panes| -> Vec<String> {
+            let picker = panes.active().picker.take().expect("a question");
+            picker
+                .all()
+                .iter()
+                .map(|item| item.detail.clone())
+                .collect()
+        };
+        press(&mut panes, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press(&mut panes, KeyCode::Char('0'), KeyModifiers::NONE);
+        let ways = details(&mut panes);
+        assert!(!ways[0].contains("data/"), "kept, nothing goes: {ways:?}");
+        assert!(ways[1].contains("data/") && ways[2].contains("data/"));
+        panes.active().pane_request = Some(Request::CloseAs(Leaving::Discard));
+        panes.settle(&(Arc::new(crate::Standalone) as Arc<dyn Host>));
+        assert!(details(&mut panes)[1].contains("data/"));
+        assert!(tree.place.join("data/own.csv").exists() && panes.list.len() == 2);
         let _ = std::fs::remove_dir_all(repo.top.parent().unwrap());
     }
 

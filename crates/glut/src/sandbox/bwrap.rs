@@ -153,6 +153,10 @@ pub fn arguments(
         args.push("--check".into());
         args.push(root.into());
     }
+    for numbers in super::scan::numbers_of(found) {
+        args.push("--known".into());
+        args.push(numbers.into());
+    }
     for file in policy.linked_secrets(found) {
         args.push("--closed".into());
         args.push(file.into());
@@ -217,6 +221,8 @@ fn push(args: &mut Vec<OsString>, flags: &[&str], paths: &[&Path]) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt as _;
+
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
@@ -259,8 +265,11 @@ mod tests {
         let bound = at(format!("--bind {root_text} {root_text}"));
         assert!(bound < at(format!("--ro-bind {root_text}/.vscode")));
         assert!(bound < at(format!("--ro-bind /dev/null {root_text}/.env")));
+        // The helper found no `.env` before: it is told this one by what it is.
+        let meta = std::fs::metadata(root.join(".env")).unwrap();
+        let known = format!("{}:{}", meta.dev(), meta.ino());
         assert!(args.ends_with(&format!(
-            "-- /usr/bin/glut {HELPER_FLAG} --check {root_text} -- /bin/sh"
+            "-- /usr/bin/glut {HELPER_FLAG} --check {root_text} --known {known} -- /bin/sh"
         )));
         assert!(!args.contains("--relay"), "no network, no relay: {args}");
         std::fs::remove_dir_all(root).unwrap();
