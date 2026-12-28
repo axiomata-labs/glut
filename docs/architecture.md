@@ -159,7 +159,8 @@ Below are the parts of the diagram in the order they act.
   `plugin_request` runs it as a `bash`, `read_file` or `list_dir` call through `perform_judged` — hooks, gate, events
   under `<call>.<n>`, refusals, snapshot, masks — inside `permissions::as_plugin`, so the card names the plugin and
   only that plugin's lasting allowances (`<id>/glut-allowed.json`) are weighed. `plugins/drawing.rs` asks a plugin
-  with the right `draw` for a code block as SVG; the window makes the picture of it (`glut-gui`'s `diagram.rs`).
+  with the right `draw` for a code block as SVG; `glut-app`'s `drawings.rs` has a process of its own paint it, for the
+  window (`glut-gui`'s `diagram.rs`) and for a terminal that draws images (`glut-tui`'s `diagrams.rs`).
   `cli::plugin` holds the functions `glut plugin` and the Plugins tab share.
 
 ## The terminal UI
@@ -179,6 +180,7 @@ The program `glut` (`crates/glut-tui`) is a screen over the library. Its layers,
 - **Session** (`session.rs`): `session::build` builds once what `glut run` builds per run (gate, tools, settings)
   into `Parts`. `Engine` is the model, which `/model`, `/provider` and `/effort` replace between turns.
 - **View** (`view.rs`, `transcript.rs`, `markdown.rs`, `highlight.rs`, `live.rs`, `tiles.rs`, `glimm/`): drawing.
+  Pictures and a plugin's drawings go past the rows (`graphics.rs`): cells carry a mark, and the image follows them.
   `transcript::wrap`/`clean` strip control, bidi and zero-width characters from model and tool text before it
   reaches the terminal.
 - **Commands** (`commands.rs`, `said.rs`): slash commands and keys by topic. `said.rs` holds the logic the TUI shares

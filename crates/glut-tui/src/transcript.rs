@@ -11,6 +11,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use crate::diagrams::Fresh;
+use crate::markdown::{Drawings, Drawn};
 use crate::store::Session;
 pub use crate::text::{Thinking, Tone, clean, cut, glut_note, hides, tokens_short, wrap};
 use crate::theme;
@@ -245,6 +247,9 @@ pub struct Block {
     wrapped: Option<(u16, Thinking, Vec<Line<'static>>)>,
     /// Those lines as text, made once for them: what the search looks through (T47).
     texts: Option<Vec<String>>,
+    /// The drawings among those lines, an answer's alone, and how the owner has them stand.
+    drawn: Drawn,
+    drawings: Drawings,
 }
 
 impl Block {
@@ -253,6 +258,8 @@ impl Block {
             kind,
             wrapped: None,
             texts: None,
+            drawn: Drawn::default(),
+            drawings: Drawings::default(),
         }
     }
 
@@ -260,6 +267,74 @@ impl Block {
     fn touch(&mut self) {
         self.wrapped = None;
         self.texts = None;
+    }
+
+    /// Whether a code block in it is drawn, or could be: the owner turns such an answer to its source and back.
+    pub fn has_drawings(&self) -> bool {
+        !self.drawn.rows.is_empty()
+    }
+
+    /// Whether its line `at` belongs to a drawing, or to the source of one.
+    pub fn draws_at(&self, at: usize) -> bool {
+        self.drawn.rows.iter().any(|rows| rows.contains(&at))
+    }
+
+    /// Whether its line `at` is a row of a drawing's picture.
+    pub fn is_blank_at(&self, at: usize) -> bool {
+        self.drawn.blank.iter().any(|rows| rows.contains(&at))
+    }
+
+    /// Where its line `at` stands once its drawings are laid out as they came: what stands below one keeps its
+    /// distance to it, and a line of one stays in it.
+    fn moved(&mut self, at: usize, fresh: &[Fresh], width: u16, thinking: Thinking) -> usize {
+        let before = self.drawn.rows.clone();
+        for fresh in fresh {
+            self.touch_drawings(*fresh);
+        }
+        let last = self.lines(width, thinking).len().saturating_sub(1);
+        let above = before.iter().rposition(|rows| rows.start <= at);
+        let moved = above.and_then(|above| {
+            let (was, is) = (&before[above], self.drawn.rows.get(above)?);
+            Some(if at < was.end {
+                is.start + (at - was.start).min(is.len().saturating_sub(1))
+            } else {
+                is.end + (at - was.end)
+            })
+        });
+        moved.unwrap_or(at).min(last)
+    }
+
+    /// Lays its drawings out anew where `fresh` changes them.
+    fn touch_drawings(&mut self, fresh: Fresh) {
+        let is_touched = match &mut self.kind {
+            Kind::Agent(agent) => {
+                agent.stream.touch_drawings(fresh);
+                false
+            }
+            Kind::Answer { text, .. } => match fresh {
+                Fresh::Drawers => text.contains("```") || text.contains("~~~"),
+                Fresh::Drawing => self.drawn.waits,
+                Fresh::Room => self.has_drawings(),
+            },
+            _ => false,
+        };
+        if is_touched {
+            self.touch();
+        }
+    }
+
+    /// Whether a picture stands in it.
+    pub fn shows_a_picture(&self) -> bool {
+        !self.drawn.sheets.is_empty()
+    }
+
+    /// The block's lines at `width` where no picture can stand among them: in the terminal's scrollback.
+    pub fn lines_in_words(&mut self, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
+        let lines = self.lines(width, thinking).to_vec();
+        if self.shows_a_picture() {
+            return render(&self.kind, width, thinking, Drawings::AsSource).0;
+        }
+        lines
     }
 
     /// Its lines' texts given up: the search that read them closed.
@@ -289,7 +364,8 @@ impl Block {
             .as_ref()
             .is_none_or(|(at, shown, _)| *at != width || *shown != thinking)
         {
-            let lines = render(&self.kind, width, thinking);
+            let (lines, drawn) = render(&self.kind, width, thinking, self.drawings);
+            self.drawn = drawn;
             self.wrapped = Some((width, thinking, lines));
             self.texts = None;
             LAYOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -975,6 +1051,32 @@ impl Transcript {
         }
     }
 
+    /// The answers that show something else after `fresh` laid out anew, in every subagent's stream too.
+    pub fn touch_drawings(&mut self, fresh: Fresh) {
+        for block in &mut self.blocks {
+            block.touch_drawings(fresh);
+        }
+    }
+
+    /// The same, and where its line `at` stands after: what is being read keeps its place while a drawing takes that of
+    /// its source.
+    pub fn touch_drawings_at(&mut self, fresh: &[Fresh], at: usize, width: u16) -> usize {
+        let thinking = self.thinking;
+        let (mut before, mut now) = (0, 0);
+        let mut place = None;
+        for block in &mut self.blocks {
+            let was = block.lines(width, thinking).len();
+            let within = (before..before + was).contains(&at).then(|| at - before);
+            let moved = block.moved(within.unwrap_or(0), fresh, width, thinking);
+            if within.is_some() {
+                place = Some(now + moved);
+            }
+            before += was;
+            now += block.lines(width, thinking).len();
+        }
+        place.unwrap_or(at)
+    }
+
     /// Unfolds every tool line, or — when all are unfolded already — folds them all.
     pub fn unfold_all(&mut self) {
         let open = self.blocks.iter().any(|block| {
@@ -994,12 +1096,18 @@ impl Transcript {
         }
     }
 
-    /// Folds or unfolds block `at`, when it is a tool line.
+    /// Folds or unfolds block `at`, when it is a tool line; an answer's drawings turn to their source, or back.
     pub fn toggle(&mut self, at: usize) {
         if let Some(block) = self.blocks.get_mut(at) {
             match &mut block.kind {
                 Kind::Tool { unfolded, .. } => *unfolded = !*unfolded,
                 Kind::Thinking { flipped, .. } => *flipped = !*flipped,
+                Kind::Answer { .. } if !block.drawn.rows.is_empty() => {
+                    block.drawings = match block.drawings {
+                        Drawings::AsPictures => Drawings::AsSource,
+                        Drawings::AsSource => Drawings::AsPictures,
+                    };
+                }
                 _ => return,
             }
             block.touch();
@@ -1023,8 +1131,14 @@ fn judged(kind: &mut Kind) -> Option<(&mut ToolState, &mut Option<String>)> {
     }
 }
 
-/// A block as lines of the screen's width.
-fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
+/// A block as lines of the screen's width, and the drawings among them.
+fn render(
+    kind: &Kind,
+    width: u16,
+    thinking: Thinking,
+    drawings: Drawings,
+) -> (Vec<Line<'static>>, Drawn) {
+    let mut drawn = Drawn::default();
     let width = usize::from(width.max(8));
     let reading = (width - 2).min(crate::markdown::READING);
     let mut lines = Vec::new();
@@ -1042,12 +1156,15 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
         }
         Kind::Answer { text, streaming } => {
             lines.push(Line::default());
+            let (rows, found) = crate::markdown::answer(text, width - 2, *streaming, drawings);
+            drawn = found;
+            // They stand below the empty line.
+            for rows in drawn.rows.iter_mut().chain(&mut drawn.blank) {
+                *rows = rows.start + lines.len()..rows.end + lines.len();
+            }
             // A dot in the theme's glow marks where the model speaks, its lines kept under the dot's column; the
             // tools' dots below say how each call went (the owner, 2026-10-26).
-            for (at, mut row) in crate::markdown::render(text, width - 2)
-                .into_iter()
-                .enumerate()
-            {
+            for (at, mut row) in rows.into_iter().enumerate() {
                 let mark = if at == 0 {
                     Span::styled("● ", theme::glow())
                 } else {
@@ -1149,7 +1266,7 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
             flipped,
         } => {
             let open = match thinking {
-                Thinking::Off => return lines,
+                Thinking::Off => return (lines, drawn),
                 Thinking::Folded => *flipped,
                 Thinking::Open => !*flipped,
             };
@@ -1232,7 +1349,7 @@ fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
             }
         }
     }
-    lines
+    (lines, drawn)
 }
 
 /// `text` wrapped at `width`, a point of a list (`• …`) with its further rows under its words.
@@ -1373,6 +1490,11 @@ fn tile(agent: &Agent, width: usize, lines: &mut Vec<Line<'static>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The block's lines alone, with nothing drawn in them.
+    fn render(kind: &Kind, width: u16, thinking: Thinking) -> Vec<Line<'static>> {
+        super::render(kind, width, thinking, Drawings::AsSource).0
+    }
 
     #[test]
     fn a_points_further_rows_stand_under_its_words() {

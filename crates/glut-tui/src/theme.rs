@@ -564,7 +564,7 @@ fn distance(a: Color, b: Color) -> f32 {
 /// The theme's hues for kinds and panes (T84), in order: its palette's colours that stand apart from one another and
 /// from what already has a meaning — the accent (what works or asks), the fault colour, the quiet grey and the
 /// background. A theme whose link is its accent (GitHub's) or whose keyword is (Catppuccin's) loses that one here.
-fn hues() -> Vec<Color> {
+pub fn hues() -> Vec<Color> {
     hues_of(&c())
 }
 

@@ -248,6 +248,41 @@ pub fn png_within(image: &Image, width: u32, height: u32) -> Result<Vec<u8>, Str
     .unwrap_or_else(|_| Err("its decoder gave up on it".into()))
 }
 
+/// `rgba`, four bytes for each of `width` × `height` pixels, as a PNG: what a terminal that draws images is sent.
+///
+/// # Errors
+///
+/// A message when there are not as many bytes as pixels.
+pub fn png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
+    let picture =
+        image::RgbaImage::from_raw(width, height, rgba).ok_or("not as many bytes as pixels")?;
+    let mut png = Vec::new();
+    picture
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|err| err.to_string())?;
+    Ok(png)
+}
+
+/// The part of `png` that begins `top` pixels down and is `high` pixels high, as a PNG: for a terminal that draws no
+/// part of an image itself.
+///
+/// # Errors
+///
+/// A message when `png` cannot be read, or has no such part.
+pub fn part_of_png(png: &[u8], top: u32, high: u32) -> Result<Vec<u8>, String> {
+    let whole = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|err| err.to_string())?;
+    if high == 0 || top.saturating_add(high) > whole.height() {
+        return Err("it has no such part".into());
+    }
+    let mut part = Vec::new();
+    whole
+        .crop_imm(0, top, whole.width(), high)
+        .write_to(&mut Cursor::new(&mut part), image::ImageFormat::Png)
+        .map_err(|err| err.to_string())?;
+    Ok(part)
+}
+
 /// The bytes as base64, as a terminal's graphics protocol takes them.
 pub fn to_base64(bytes: &[u8]) -> String {
     base64(bytes)

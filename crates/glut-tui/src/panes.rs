@@ -1339,7 +1339,7 @@ impl Panes {
         let Some(making) = making else {
             return;
         };
-        let (launch, helper) = match making.make() {
+        let (mut launch, helper) = match making.make() {
             Ok(made) => made,
             Err((queued, reason)) => {
                 let mut agents = agents(&mut self.list);
@@ -1372,6 +1372,7 @@ impl Panes {
         self.helper_building = Some(HelperBuilding { id, helper });
         let built = self.built.clone();
         let host = Arc::clone(host);
+        launch.screen = crate::diagrams::screen(launch.screen);
         tokio::spawn(async move {
             let _ = built.send(session::build(launch, host, reports).await);
         });
@@ -1540,6 +1541,10 @@ impl Panes {
         if matches!(event, TermEvent::FocusGained | TermEvent::FocusLost) {
             let front = event == TermEvent::FocusGained;
             self.notifier.focus(front);
+            if front {
+                // The owner may come from a shell where they did something to a plugin.
+                crate::diagrams::plugins_changed();
+            }
             let main = self.grid.main;
             if front && let Some(pane) = self.list.iter_mut().find(|pane| pane.id == main) {
                 pane.app.ide_again();
@@ -2261,14 +2266,24 @@ impl Panes {
         });
         let built = self.built.clone();
         let host = Arc::clone(host);
+        launch.screen = crate::diagrams::screen(launch.screen);
         tokio::spawn(async move {
             let _ = built.send(session::build(launch, host, reports).await);
         });
     }
 
+    /// Every pane's answers that show something else after `fresh` laid out anew.
+    pub fn touch_drawings(&mut self, fresh: &[crate::diagrams::Fresh]) {
+        for pane in &mut self.list {
+            pane.app.touch_drawings(fresh);
+        }
+    }
+
     /// The new pane's session, built — or why not. It takes the keys unless the owner is busy in the active pane
     /// (typing, a question, a list open): a key meant there must not land in the new one.
     pub fn on_built(&mut self, result: Built) {
+        // A plugin installed in a shell meanwhile draws from now on, too.
+        crate::diagrams::plugins_changed();
         // Servers starting may have written to the terminal: the next frame starts from blank.
         self.redraw = true;
         let Some(building) = self.building.take() else {

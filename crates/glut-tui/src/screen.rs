@@ -159,6 +159,16 @@ async fn run_switching(
     if let Ok(real) = launch.cwd.opened() {
         launch.cwd = real;
     }
+    // The session is told what its owner sees, so how pictures are drawn is known before it is built.
+    if let Ok(home) = glut::permissions::settings::home_dir() {
+        let prefs = prefs::Prefs::load(&home);
+        crate::motion::set(
+            prefs.motion.unwrap_or_default(),
+            prefs.reader.unwrap_or(false),
+        );
+        crate::pictures::set_drawing(prefs.images);
+    }
+    launch.screen = crate::diagrams::screen(launch.screen);
     eprintln!("{}", tr!(starting));
     let (parts, engine) = match session::build(launch, Arc::clone(&host), reports.clone()).await {
         Ok((parts, engine)) => (Arc::new(parts), engine),
@@ -402,12 +412,19 @@ async fn run_loop(
     // Pictures are decoded beside the screen (T47): each one ready has the frame drawn anew.
     let (picture_ready, mut pictures_ready) = mpsc::unbounded_channel();
     let _beside = crate::pictures::Beside::begin(picture_ready);
+    // What a plugin draws stands in the answers (`diagrams`), at the size the terminal's cells have now.
+    crate::graphics::measure();
+    let mut drawings = crate::diagrams::begin();
     loop {
         // A session built beside the screen may have written to the terminal: drawn anew from blank.
         if std::mem::take(&mut panes.redraw) {
             execute!(io::stdout(), Clear(ClearType::All))?;
             terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
             graphics.cleared(&mut io::stdout())?;
+            // A new size, or another font.
+            if crate::graphics::measure() {
+                panes.touch_drawings(&[crate::diagrams::Fresh::Room]);
+            }
         }
         let wanted = panes.active().vi.as_ref().is_some_and(vi::Vi::commands);
         if wanted != block_cursor {
@@ -440,7 +457,7 @@ async fn run_loop(
             Ok(_) => crate::links::write(&mut io::stdout(), &spots),
             Err(_) => Ok(()),
         };
-        // The pictures the terminal draws itself, where they stand whole — in the same synchronized frame.
+        // The pictures the terminal draws itself, where they stand — in the same synchronized frame.
         let protocol = crate::graphics::protocol()
             .filter(|_| crate::pictures::drawing() == crate::pictures::Drawing::Inline);
         let shown = match (&drawn, protocol) {
@@ -632,6 +649,20 @@ async fn run_loop(
                 for pane in &mut panes.list {
                     pane.app.transcript.touch_pictures(&fresh);
                 }
+            }
+            Some(news) = async {
+                match drawings.as_mut() {
+                    Some(drawings) => drawings.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let mut fresh = vec![crate::diagrams::told(news)];
+                // Many at once are laid out once, not once per drawing.
+                while let Some(news) = drawings.as_mut().and_then(|news| news.try_recv().ok()) {
+                    fresh.push(crate::diagrams::told(news));
+                }
+                fresh.dedup();
+                panes.touch_drawings(&fresh);
             }
             built = inlets.built.recv() => {
                 if let Some(built) = built {

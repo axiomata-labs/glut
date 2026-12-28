@@ -3,17 +3,18 @@
   answer. You choose which one you want and what it may do.</p>
 
 <h2 id="mermaid">Mermaid: diagrams in the answer</h2>
-<p>Ask how something works, and the answer shows it. Where the model writes a Mermaid block, Glut's window puts the
-  diagram in its place, in its own colours, light and dark. A key shows the source, a click opens the diagram large.</p>
+<p>Ask how something works, and the answer shows it. Where the model writes a Mermaid block, Glut puts the
+  diagram in its place, in its own colours, light and dark. A key takes you to the source. In the window a click
+  opens the diagram large, in the terminal it shows the source.</p>
 <figure class="shot">
   <img src="{{root}}static/plugin-mermaid-en.webp" width="1180" height="760" alt="Glut's window with an answer about an upload: between two sentences stands a flowchart with six steps, drawn by the Mermaid plugin">
 </figure>
 <p>Flowcharts, sequence, class and state diagrams, data models, Gantt charts, mind maps, pies, git graphs and more. The
-  plugin gets the text of the block and the window's colours, and nothing else of the conversation.</p>
+  plugin gets the text of the block and Glut's colours, and nothing else of the conversation.</p>
 <pre>glut plugin add axiomata-labs/glut-mermaid</pre>
 <ul>
-  <li>Needs Glut 0.6.0 and its <a href="{{root}}docs/install.html#the-window">window</a>. The terminal shows the source,
-    as before.</li>
+  <li>Works in the <a href="{{root}}docs/install.html#the-window">window</a> from Glut 0.6.0 on, in the terminal from
+    0.7.0 on: in Ghostty, kitty, WezTerm and iTerm2. Other terminals show the source.</li>
   <li>Its one right: <code>draw</code>.</li>
   <li><a href="https://github.com/axiomata-labs/glut-mermaid">Source on GitHub</a></li>
 </ul>
@@ -55,7 +56,7 @@ Failing tests:
   <tr><td><code>tool</code></td><td>Offer tools to the model.</td></tr>
   <tr><td><code>files</code></td><td>Read files of the project, as far as your rules let Glut read them.</td></tr>
   <tr><td><code>command</code></td><td>Run a command: in the sandbox, and asked like one of the model's own.</td></tr>
-  <tr><td><code>draw</code></td><td>Turn code blocks of an answer into pictures in the window.</td></tr>
+  <tr><td><code>draw</code></td><td>Turn code blocks of an answer into pictures.</td></tr>
   <tr><td><code>storage</code></td><td>Keep data of its own.</td></tr>
 </table>
 <p>More in the <a href="{{root}}docs/security.html#plugins">security model</a> and in the

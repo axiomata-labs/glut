@@ -574,7 +574,7 @@ know are kept as they are.
 | `footer` | string | guessed | `powerline` or `plain` | `/footer` |
 | `cache` | string | `ping` | `ping`, `1h` (Anthropic's hour) or `off` | `/cache` |
 | `cacheCompacts` | boolean | `false` | A long conversation is summarised once its cache ran out | `/cache compact` |
-| `images` | string | `inline` | `inline`, `blocks` or `off` | `/images` |
+| `images` | string | `inline` | `inline`, `blocks` or `off`; a plugin's drawings need `inline` | `/images` |
 | `links` | string | by terminal | `clickable` or `plain` | `/links` |
 | `notify` | string | settings, else `on` | `on`, `asks`, `off` or `system` | `/notify` |
 | `notifyAfter` | integer | settings, else 10 | Seconds before a turn's end is told | `/notify after` |
@@ -672,7 +672,7 @@ more than 64 MiB. Installing grants the rights shown. A plugin may ask for these
 | `tool` | Offer tools to the model, named `plugin__<id>__<tool>` |
 | `command` | Run a command through the gate and the sandbox, in the session's working folder |
 | `files` | Read a file or list a folder of the session's folders, through the guard and the read rules |
-| `draw` | Draw code blocks of an answer as pictures in Glut's window: it gets the block's text and the window's colours |
+| `draw` | Draw code blocks of an answer as pictures: it gets the block's text and Glut's colours |
 | `storage` | Keep data in a folder of its own, `<id>/data/` |
 
 | Command | What it does |
@@ -688,10 +688,16 @@ more than 64 MiB. Installing grants the rights shown. A plugin may ask for these
 | `glut plugin wit <folder>` | Write the interface a plugin is built against (`glut.wit` and the shared base) |
 
 `add` and `remove` ask on the terminal, and so does `update` where the new version wants more or comes from a folder;
-`--yes` says yes in the command. Without a terminal and without `--yes` nothing changes: piped input is not taken as
-an answer. A Glut already open sees an installed, updated, switched or removed plugin in its next session; its window
-draws with it at once. A right of Glut's (`tool`, `command`, `files`, `draw`) taken back holds from the plugin's next
-call, in open sessions too; a right given and `storage` count from the next session.
+`--yes` says yes in the command. Without a terminal and without `--yes` nothing changes: piped input is not taken as an
+answer. A Glut already open sees an installed, updated, switched or removed plugin in its next session; what it draws
+changes in open ones too, at the latest when you come back to Glut. A right of Glut's (`tool`, `command`, `files`,
+`draw`) taken back holds from the plugin's next call, in open sessions too; a right given and `storage` count from the
+next session.
+
+**Drawings in the terminal.** Ghostty, kitty, WezTerm and iTerm2 show what a plugin with the right `draw` makes of a
+code block, in the theme's colours; every other terminal, and tmux, shows the source. A click on the drawing shows the
+source and back, in the reading view (Ctrl+X ↑) `⏎` does. `/images blocks` and `/images off` show the source always.
+Of one answer the first 32 blocks are drawn.
 
 **Updates.** Once a day the terminal UI looks for newer releases of your plugins beside Glut's own; `updateCheck`
 (`/update off`) stops both. An update that asks for no new right installs itself where `glut plugin auto` allowed it;

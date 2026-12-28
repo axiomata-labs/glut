@@ -10,7 +10,7 @@ use schimmer::parts::LightBox;
 use schimmer::shell::Palette;
 
 use super::{GlutWindow, PageKind, Stage, talk_of};
-use crate::diagram::{self, Diagrams, Dress};
+use crate::diagram::{self, Diagrams};
 use crate::pictures;
 use crate::talk::Talk;
 use crate::texts::{fill, t};
@@ -119,7 +119,7 @@ impl Large {
 
 /// The code block `source` drawn to go into, in the window's colours now.
 fn drawn(language: &str, source: &str, cx: &App) -> Option<Arc<RenderImage>> {
-    Diagrams::of(cx)?.large(language, source, Dress::of(&Palette::of(cx)))
+    Diagrams::of(cx)?.large(language, source, diagram::dress(&Palette::of(cx)))
 }
 
 /// What the light box holds. Closed it keeps its pictures, for it fades out.

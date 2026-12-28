@@ -7,7 +7,7 @@ For whoever changes this code; the rules in short stand in [`AGENTS.md`](../../A
 *`crates/glut/src/plugins.rs`, `wit/glut.wit`, glut-notes/plans/glut-plugins.md*
 
 The shared host `axiomata-plugin` runs it fresh per call with no file, network or variable of its own; Glut adds tools
-for the model (right `tool`), drawings for the window (`draw`, below) and calls into Glut (`command`, `files`, each
+for the model (right `tool`), drawings (`draw`, below) and calls into Glut (`command`, `files`, each
 needing the right named like its interface, checked again at every call). A call into Glut reaches only the session
 whose tool call runs the plugin (`plugins::CALL`, set by `call_tool`, empty for everything else: `Session::nobody`), is
 bounded per tool call (`MAX_CALLS_INTO_GLUT`, `MAX_TIME_IN_GLUT`, sizes in and out — refused whole, never cut) and runs
@@ -64,30 +64,40 @@ one another Glut took back holds from the next call; a grant and `storage` count
 The Plugins tab (`crates/glut-tui/src/plugin_tab.rs`, ⌃X P, `/plugins`) and the window's page
 (`crates/glut-gui/src/window/plugins.rs`) manage them through the same functions as `glut plugin` (`cli::plugin`), on
 plugins of their own (never `plugins::owners`, which opens them anew after a change for the next session alone: a
-running session's tools never change, though what the window draws does) and on threads of their own; a plugin's page
+running session's tools never change, though what is drawn does) and on threads of their own; a plugin's page
 runs with no session (`plugins::page`/`handle`: it reaches nothing through Glut) and is drawn only through
 `text::clean`/`cut` (`glut-app`) — keep both, on both surfaces.
 
 ## A plugin's drawing is a stranger's file
 
-*right `draw`, `crates/glut/src/plugins/drawing.rs`, `crates/glut-gui/src/diagram.rs`,
-`diagram/{painter,bounds,svg}.rs`*
+*right `draw`, `crates/glut/src/plugins/drawing.rs`, `crates/glut-app/src/drawings.rs`,
+`drawings/{painter,bounds,svg}.rs`; `crates/glut-gui/src/diagram.rs`, `crates/glut-tui/src/{diagrams,graphics}.rs`*
 
-The plugin gets a code block's text and the window's colours, always with `Session::nobody()`, and its right is read
+The plugin gets a code block's text and the colours around it, always with `Session::nobody()`, and its right is read
 again before each drawing. usvg and resvg were not made for a file that means harm (security audit 2026-12-27: a few
 hundred bytes hang them, fill the memory or abort the process, and no reckoning beforehand finds every way), so never
-call them in the window's process: the painter — this program once more, `diagram::serve_painter` right after
-`serve_helper` in `main` — reads and paints, within its time, its memory (`Bounded`, the program's allocator, a bound
-for the painter alone) and its stack, and shut in before the first drawing (`glut::sandbox::alone`: Seatbelt or a
-seccomp filter for the process itself; a library that needs another call there gets it by name, never a wider rule; **on
-Windows it is not shut in**: there its process, its time and its memory hold it alone).
+call them in Glut's own process: the painter — this program once more, `drawings::serve_painter` right after
+`serve_helper` in `main`, in `glut` as in `glut-gui` — reads and paints, within its time, its memory (`Bounded`, the
+program's allocator, a bound for the painter alone) and its stack, and shut in before the first drawing
+(`glut::sandbox::alone`: Seatbelt or a seccomp filter for the process itself; a library that needs another call there
+gets it by name, never a wider rule; **on Windows it is not shut in**: there its process, its time and its memory hold
+it alone).
 
-What it answers is measured as a stranger's (`painted`), the window has a clock of its own (`stand_by`), and the program
-is started only where `programs::is_out_of_reach` says so. Only the elements in `DRAWN` are painted: no picture, no
+What it answers is measured as a stranger's (`painted`), Glut has a clock of its own (`stand_by`), and the program is
+started only where `programs::is_out_of_reach` says so. Only the elements in `DRAWN` are painted: no picture, no
 entity, no file or address.
 
-The model is told of the languages only in the window and only where a plugin drew them as the session began
-(`say_what_is_drawn`).
+A program whose `main` serves no painter draws nothing (`has_a_painter`): a host that embeds `glut-app` would else be
+started once more as itself.
+
+The model is told of the languages only where a drawing would stand (the window, `Screen::DrawingTerminal`) and only
+where a plugin drew them as the session began (`say_what_is_drawn`).
+
+**In the terminal** a drawing is rows of blank cells that carry a mark — the underline's colour names the picture, the
+foreground's the row —, and `graphics.rs` puts the image where the marks came to stand once the frame is out: what
+scrolls, folds or lies under a list needs no reckoning of its own. Only pixels go there, as a PNG Glut writes itself;
+nothing a plugin wrote reaches the terminal as text but the reason it did not draw, cleaned. A new way rows leave the
+screen (copying, the scrollback at the end) takes them in words (`lines_in_words`), never the marks.
 
 ## An MCP server counts as the owner last said
 

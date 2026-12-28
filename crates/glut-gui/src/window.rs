@@ -806,6 +806,10 @@ impl GlutWindow {
                     // Files may have changed in another program meanwhile, and an editor been opened.
                     view.read_changes(cx);
                     view.meet_editor(cx);
+                    // The owner may come from a shell where they did something to a plugin.
+                    if let Some(diagrams) = Diagrams::of(cx) {
+                        diagrams.plugins_changed();
+                    }
                     // A card stands for the owner from the moment the window is in front.
                     match &mut view.stage {
                         Stage::Talking(live) => {

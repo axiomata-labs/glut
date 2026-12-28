@@ -3,11 +3,15 @@
 //! obeyed by the terminal. An answer still streaming is parsed whole on every frame it changed — an open code fence
 //! reads as code to its end.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::diagrams::{self, Seen, Sheet};
 use crate::highlight::{self, Run};
 use crate::theme;
 use crate::transcript::clean;
@@ -23,21 +27,81 @@ pub const READING: usize = 120;
 
 /// `text` as lines of at most `width` cells.
 pub fn render(text: &str, width: usize) -> Vec<Line<'static>> {
+    laid_out(text, width, None).lines
+}
+
+/// How the code blocks of an answer that a plugin draws stand in it ([`crate::diagrams`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Drawings {
+    #[default]
+    AsPictures,
+    /// The owner turned them to what they are drawn from.
+    AsSource,
+}
+
+/// The drawings of an answer, as it was laid out.
+#[derive(Debug, Clone, Default)]
+pub struct Drawn {
+    /// Where the rows of each stand, whether as a picture or as its source.
+    pub rows: Vec<Range<usize>>,
+    /// Where the rows of those that stand as a picture do: blank to whoever reads them.
+    pub blank: Vec<Range<usize>>,
+    /// The pictures: they are kept as long as they stand here.
+    pub sheets: Vec<Arc<Sheet>>,
+    /// Whether one is still being drawn.
+    pub waits: bool,
+}
+
+/// An answer of Glut's as [`render`] has it, with its drawings; while it is `streaming`, a code block that is not
+/// written to its end is none yet.
+pub fn answer(
+    text: &str,
+    width: usize,
+    streaming: bool,
+    drawings: Drawings,
+) -> (Vec<Line<'static>>, Drawn) {
+    let answer = Answer {
+        streaming,
+        drawings,
+        closed: false,
+        drawn: Drawn::default(),
+    };
+    let out = laid_out(text, width, Some(answer));
+    let drawn = out.answer.map(|answer| answer.drawn);
+    (out.lines, drawn.unwrap_or_default())
+}
+
+fn laid_out(text: &str, width: usize, answer: Option<Answer>) -> Renderer {
     let text = clean(&text.replace('\t', TAB));
-    let mut out = Renderer::new(width.max(8));
+    let mut out = Renderer::new(width.max(8), answer);
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
-    for event in Parser::new_ext(&text, options) {
+    for (event, place) in Parser::new_ext(&text, options).into_offset_iter() {
+        if let (Some(answer), Event::End(TagEnd::CodeBlock)) = (&mut out.answer, &event) {
+            answer.closed = is_closed(&text[place]);
+        }
         out.take(event);
     }
+    out.finish();
     let width = out.width;
     // The last guard: whatever the layout above got wrong (a grapheme measured short), no row passes the width.
-    out.finish()
-        .into_iter()
-        .map(|line| clamp(line, width))
-        .collect()
+    for line in &mut out.lines {
+        *line = clamp(std::mem::take(line), width);
+    }
+    out
+}
+
+/// Whether the code block `written`, as it stands in the text, has its closing fence.
+fn is_closed(written: &str) -> bool {
+    let last = written.trim_end().lines().skip(1).last();
+    // It may stand in a quote, whose marks go before it.
+    let last = last.map(|line| line.trim_start_matches([' ', '>']));
+    last.is_some_and(|last| {
+        let is_fence = |fence| last.chars().all(|c| c == fence);
+        last.len() >= 3 && (is_fence('`') || is_fence('~'))
+    })
 }
 
 /// `line` cut to `width` cells, measured as the terminal will draw it.
@@ -82,8 +146,19 @@ struct Table {
     head: bool,
 }
 
+/// An answer being laid out, whose code blocks may be drawn.
+struct Answer {
+    streaming: bool,
+    drawings: Drawings,
+    /// Whether the code block that ended last has its closing fence.
+    closed: bool,
+    drawn: Drawn,
+}
+
 struct Renderer {
     width: usize,
+    /// None for a text whose code stands as it is written: a plan, a card.
+    answer: Option<Answer>,
     lines: Vec<Line<'static>>,
     /// The paragraph, heading or table cell being gathered.
     inline: Vec<Run>,
@@ -102,9 +177,10 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn new(width: usize) -> Self {
+    fn new(width: usize, answer: Option<Answer>) -> Self {
         Renderer {
             width,
+            answer,
             lines: Vec::new(),
             inline: Vec::new(),
             containers: Vec::new(),
@@ -358,17 +434,19 @@ impl Renderer {
         if in_item || self.lines.is_empty() {
             return;
         }
+        // A picture's rows are blank but for its mark.
+        let is_blank =
+            |span: &Span| span.content.trim().is_empty() && span.style.underline_color.is_none();
         let last_blank = self
             .lines
             .last()
-            .is_some_and(|line| line.spans.iter().all(|span| span.content.trim().is_empty()));
+            .is_some_and(|line| line.spans.iter().all(is_blank));
         if !last_blank {
             let prefix = self.prefix(false);
             self.lines.push(Line::from(prefix));
         }
     }
 
-    /// The prefix of a line: a bar per quote, an item's marker on its first line and its indentation after.
     /// The prefix of a line: a bar per quote, every item's marker on the first line it has (`• • a` for a list
     /// that opens a list) and its indentation after. Deep nesting stops drawing at half the width, so the text
     /// always keeps the other half.
@@ -433,13 +511,81 @@ impl Renderer {
         }
     }
 
-    /// A code block: coloured where Glut knows its language, each line behind a quiet bar, long lines broken.
+    /// A code block: the picture a plugin draws of it, where one does and an answer is laid out, else its source.
     fn code_block(&mut self) {
         let Some((language, code)) = self.code.take() else {
             return;
         };
         let code = code.strip_suffix('\n').unwrap_or(&code);
-        let rows = highlight::lines(code, &language).unwrap_or_else(|| {
+        let room = self.width.saturating_sub(self.prefix_width());
+        let columns = u16::try_from(room).unwrap_or(u16::MAX);
+        let drawn = self.answer.as_ref().filter(|answer| {
+            (answer.closed || !answer.streaming)
+                && answer.drawn.rows.len() < diagrams::MOST_IN_ONE
+                && diagrams::draws(&language, columns)
+        });
+        let Some(drawings) = drawn.map(|answer| answer.drawings) else {
+            return self.source(&language, code);
+        };
+        let from = self.lines.len();
+        let mut drawn = Drawn::default();
+        match drawings {
+            Drawings::AsSource => self.source(&language, code),
+            Drawings::AsPictures => match diagrams::seen(&language, code, columns) {
+                Seen::Drawn { sheet, waits } => {
+                    drawn.waits = waits;
+                    match diagrams::rows(&sheet, columns) {
+                        Some(rows) => {
+                            self.picture(rows);
+                            drawn.sheets.push(sheet);
+                        }
+                        None => self.source(&language, code),
+                    }
+                }
+                Seen::Not(why) => {
+                    self.source(&language, code);
+                    self.not_drawn(&why);
+                }
+                // It takes the place of its source once it is there.
+                Seen::Waits => {
+                    self.source(&language, code);
+                    drawn.waits = true;
+                }
+            },
+        }
+        let to = self.lines.len();
+        if let Some(answer) = &mut self.answer {
+            if !drawn.sheets.is_empty() {
+                answer.drawn.blank.push(from..to);
+            }
+            answer.drawn.rows.push(from..to);
+            answer.drawn.sheets.append(&mut drawn.sheets);
+            answer.drawn.waits |= drawn.waits;
+        }
+    }
+
+    fn picture(&mut self, rows: Vec<Line<'static>>) {
+        for (at, row) in rows.into_iter().enumerate() {
+            let mut spans = self.prefix(at == 0);
+            spans.extend(row.spans);
+            self.lines.push(Line::from(spans));
+        }
+    }
+
+    /// Why the code block above is no picture.
+    fn not_drawn(&mut self, why: &str) {
+        let room = self.width.saturating_sub(self.prefix_width() + 2).max(4);
+        for row in crate::transcript::wrap(&tr!(not_drawn, reason = why), room) {
+            let mut spans = self.prefix(false);
+            spans.push(Span::styled(format!("  {row}"), theme::quiet()));
+            self.lines.push(Line::from(spans));
+        }
+    }
+
+    /// A code block as it is written: coloured where Glut knows its language, each line behind a quiet bar, long lines
+    /// broken.
+    fn source(&mut self, language: &str, code: &str) {
+        let rows = highlight::lines(code, language).unwrap_or_else(|| {
             code.split('\n')
                 .map(|line| vec![(line.to_owned(), Style::default())])
                 .collect()
@@ -567,7 +713,7 @@ impl Renderer {
         }
     }
 
-    fn finish(mut self) -> Vec<Line<'static>> {
+    fn finish(&mut self) {
         if self.code.is_some() {
             self.code_block();
         }
@@ -575,7 +721,6 @@ impl Renderer {
             self.table_block();
         }
         self.flush();
-        self.lines
     }
 }
 

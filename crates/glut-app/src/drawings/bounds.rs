@@ -1,5 +1,5 @@
 //! A bound on the memory of the one process that needs it: the painter ([`super::painter`]). Everything Rust allocates
-//! goes through here, on every system alike; the window sets no bound, and there it costs a look at one number.
+//! goes through here, on every system alike; Glut itself sets no bound, and there it costs a look at one number.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};

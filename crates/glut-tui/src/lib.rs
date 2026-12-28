@@ -19,6 +19,7 @@ use glut_app::choices;
 use glut_app::clean;
 mod cli_help;
 mod commands;
+mod diagrams;
 use glut_app::export;
 use glut_app::finder;
 mod follow;

@@ -177,17 +177,7 @@ pub fn lines(
         && crate::graphics::protocol().is_some()
         && let Some(mark) = crate::graphics::mark(image, columns, rows)
     {
-        let blank = " ".repeat(usize::from(columns));
-        return Some(
-            (0..rows)
-                .map(|_| {
-                    Line::from(Span::styled(
-                        blank.clone(),
-                        Style::default().underline_color(mark),
-                    ))
-                })
-                .collect(),
-        );
+        return Some(mark.cells(columns, rows));
     }
     half_blocks(image, columns, rows)
 }

@@ -412,18 +412,19 @@ it by what it can reach.
   nothing, and what it does through Glut is judged call by call. A `plugin__<id>` or `plugin__<id>__<tool>` rule
   denies or asks.
 - **A drawing is a stranger's file.** With the right `draw` a plugin turns a code block of an answer into an SVG. It
-  gets the block's text and the window's colours, nothing else of the conversation, and no session: a call into Glut is
-  refused meanwhile. The SVG is painted in a process of its own, the window's program started once more with none of
-  your variables but those that lead to the typefaces: a drawing that takes more than 4 seconds or 768 MB there, or
-  breaks it, ends that process and not the window, and the source stays. One that declares entities or holds a picture
-  or a script is not painted. A typeface or a style sheet it names by an address is passed over, and nothing it names
-  is opened or fetched. Nothing in a drawing can be clicked.
+  gets the block's text and Glut's colours, nothing else of the conversation, and no session: a call into Glut is
+  refused meanwhile. The SVG is painted in a process of its own, the same program (`glut` or `glut-gui`) started once
+  more with none of your variables but those that lead to the typefaces: a drawing that takes more than 4 seconds or 768
+  MB there, or breaks it, ends that process and not Glut, and the source stays. One that declares entities or holds a
+  picture or a script is not painted. A typeface or a style sheet it names by an address is passed over, and nothing it
+  names is opened or fetched. Nothing in a drawing can be clicked.
   The libraries that read an SVG are large, so that process gives up its rights before the first drawing: it reaches no
   network, starts no program and writes no file. On macOS it reads the folders of the typefaces and nothing else; on
-  Linux it can still read what you can, and has only the window to tell. **On Windows it keeps its rights**: a drawing
-  that found a fault in those libraries could do there what your own programs can. Glut starts it only from a place it
-  knows no command to write, so a Glut built and run inside a git project draws nothing. What a drawing shows is the
-  plugin's: it can look like a part of Glut.
+  Linux it can still read what you can, and has only Glut to tell. **On Windows it keeps its rights**: a drawing that
+  found a fault in those libraries could do there what your own programs can. Glut starts it only from a place it knows
+  no command to write, so a Glut built and run inside a git project draws nothing. What a drawing shows is the plugin's:
+  it can look like a part of Glut. A terminal is handed pixels alone, as a PNG that Glut writes itself; the one line of
+  words is the reason why a block was not drawn, cleaned as every text of a plugin's.
 - **Lasting allowances.** "Always" on a plugin's card keeps a rule for that plugin alone, in
   `~/.glut/plugins/<id>/glut-allowed.json` — never among the session's rules, where it would let the model's own
   commands through too. Its scope is at most `prog sub *`, and none is offered for a heavy command. It is bound to the

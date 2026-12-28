@@ -81,6 +81,8 @@ pub enum Screen {
     /// Glut's own terminal, or a host's pane of it.
     #[default]
     Terminal,
+    /// The same where it draws images itself: a code block a plugin draws stands there as its picture.
+    DrawingTerminal,
     /// An editor's agent panel (`glut acp`).
     Editor,
     /// Glut's own window (`glut-gui`).

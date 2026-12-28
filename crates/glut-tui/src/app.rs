@@ -4999,6 +4999,8 @@ impl App {
 
     /// What the Plugins tab says in the stream.
     fn plugin_said(&mut self, said: String, fault: bool) {
+        // One that draws may be new, gone or without its right now.
+        crate::diagrams::plugins_changed();
         if fault {
             self.transcript.note(said, Tone::Fault);
         } else {
@@ -8056,7 +8058,7 @@ impl App {
             }
             _ => {
                 self.selection = None;
-                if let Some(&(_, block, _)) = self
+                if let Some(&(_, block, line)) = self
                     .rows
                     .iter()
                     .find(|(at, _, line)| *at == row && *line == press.line)
@@ -8070,12 +8072,26 @@ impl App {
                         self.agent_view = Some(crate::agents::View::new(vec![block]));
                     } else if let Some(image) = self.image_of(block) {
                         self.picture_view = Some(image);
+                    } else if self.is_answers_words(block, line) {
+                        // Only its drawings turn to their source.
                     } else {
                         self.transcript.toggle(block);
                     }
                 }
             }
         }
+    }
+
+    /// Whether `line` of the stream, in `block`, is an answer's own words rather than a drawing in it.
+    fn is_answers_words(&mut self, block: usize, line: usize) -> bool {
+        let (width, thinking) = (self.stream_layout, self.transcript.thinking);
+        let before = self.transcript.blocks.iter_mut().take(block);
+        let first: usize = before.map(|block| block.lines(width, thinking).len()).sum();
+        let Some(block) = self.transcript.blocks.get(block) else {
+            return false;
+        };
+        matches!(block.kind, crate::transcript::Kind::Answer { .. })
+            && !block.draws_at(line.saturating_sub(first))
     }
 
     /// The number the next image gets: on from every image the session and the input hold.
@@ -8586,7 +8602,7 @@ impl App {
                     crate::transcript::Kind::Picture(image) => {
                         lines.push(ratatui::text::Line::from(format!("  {}", image.label())));
                     }
-                    _ => lines.extend_from_slice(block.lines(width, thinking)),
+                    _ => lines.extend(block.lines_in_words(width, thinking)),
                 }
                 lines
             })
@@ -8600,14 +8616,15 @@ impl App {
             .iter_mut()
             .flat_map(|block| {
                 let picture = matches!(block.kind, crate::transcript::Kind::Picture(_));
+                let last = block.lines(width, thinking).len().saturating_sub(1);
+                let draws: Vec<bool> = (0..=last).map(|at| block.is_blank_at(at)).collect();
                 let lines = block.lines(width, thinking);
-                let last = lines.len().saturating_sub(1);
                 lines
                     .iter()
                     .enumerate()
                     // A picture's rows copy as nothing, its line as itself (T46).
                     .map(|(at, line)| {
-                        if picture && at < last {
+                        if (picture && at < last) || draws[at] {
                             String::new()
                         } else {
                             select::text_of(line)
@@ -8978,6 +8995,30 @@ impl App {
                 search.fresh = true;
             }
             _ => {}
+        }
+    }
+
+    /// Drawings came, or who draws is another one: every answer is laid out as it stands now, and whoever scrolled up
+    /// keeps the line they read at the top.
+    pub fn touch_drawings(&mut self, fresh: &[crate::diagrams::Fresh]) {
+        for side in self.side.iter_mut().chain(&mut self.last_side) {
+            for fresh in fresh {
+                side.stream.touch_drawings(*fresh);
+            }
+        }
+        let top = self.rows.first().map(|(_, _, line)| *line);
+        match top.filter(|_| self.scroll > 0) {
+            Some(top) => {
+                let width = self.stream_layout;
+                let top = self.transcript.touch_drawings_at(fresh, top, width);
+                let blocks = self.transcript.blocks.iter_mut();
+                let thinking = self.transcript.thinking;
+                let total: usize = blocks.map(|block| block.lines(width, thinking).len()).sum();
+                self.scroll = total.saturating_sub(top + self.stream_height);
+            }
+            None => fresh
+                .iter()
+                .for_each(|fresh| self.transcript.touch_drawings(*fresh)),
         }
     }
 

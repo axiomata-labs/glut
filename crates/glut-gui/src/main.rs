@@ -122,9 +122,9 @@ impl AssetSource for GlutAssets {
 const EMBER_DARK: u32 = 0xff7a1a;
 const EMBER_LIGHT: u32 = 0xcc5e0b;
 
-/// It counts for the painter alone ([`diagram`]).
+/// The painter's memory has a bound (`glut_app::drawings::painter`); the window's own has none.
 #[global_allocator]
-static ALLOCATOR: diagram::Bounded = diagram::Bounded;
+static ALLOCATOR: glut_app::drawings::Bounded = glut_app::drawings::Bounded;
 
 fn main() -> ExitCode {
     #[cfg(feature = "shots")]
@@ -137,7 +137,7 @@ fn main() -> ExitCode {
         std::process::exit(code);
     }
     // What a plugin drew is painted by this program once more, with nothing of the window in it.
-    if let Some(code) = diagram::serve_painter() {
+    if let Some(code) = glut_app::drawings::serve_painter() {
         std::process::exit(code);
     }
     #[cfg(windows)]

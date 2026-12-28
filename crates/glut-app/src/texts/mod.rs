@@ -95,6 +95,8 @@ glut::catalog! {
         picture_title: &'static str,
         /// An image that cannot be drawn: `{n}` its number.
         picture_gone: &'static str,
+        /// Under a code block a plugin should have drawn: `{reason}` why there is no picture.
+        not_drawn: &'static str,
         /// When a steering message is taken in.
         steer_before: &'static str,
         /// When a queued message goes, while Glut works.
@@ -158,6 +160,8 @@ glut::catalog! {
         hint_ask: &'static str,
         /// The footer in the reading mode.
         hint_reading: &'static str,
+        /// The same on an answer with a drawing: ⏎ turns it to its source and back.
+        hint_reading_drawing: &'static str,
         /// The footer over a view only to read.
         hint_scroll: &'static str,
         /// The footer over a subagent's own stream.
