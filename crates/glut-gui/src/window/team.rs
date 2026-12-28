@@ -307,8 +307,38 @@ impl GlutWindow {
             }
             cx.notify();
         }
+        self.members_go(cx);
+        self.tasks_begin(cx);
         self.start_helper(cx);
         self.watch_team(cx);
+    }
+
+    /// Members of a team go whose place another takes, or whose team is over. Where the window shows one, it goes on
+    /// with the lead; what the owner wrote there that no model got is theirs again, in the lead's field.
+    fn members_go(&mut self, cx: &mut Context<Self>) {
+        for seat in self.team.take_leaving() {
+            let lead = self.team.helper(seat).map(|helper| helper.lead);
+            let named = |view: &Self, seat: u64| {
+                let mut lives = view.each_live();
+                let live = lives.find(|live| live.seat.id == seat);
+                live.map(|live| live.kept.id.clone())
+            };
+            let lead = lead.and_then(|lead| named(self, lead));
+            let Some(id) = named(self, seat) else {
+                continue;
+            };
+            if self.own_id().as_deref() == Some(&id) {
+                match &lead {
+                    // The field goes on to the lead with it, or is kept with the member's name.
+                    Some(lead) => drop(self.bring(lead, cx)),
+                    None => {
+                        self.end_running(&id, cx);
+                        continue;
+                    }
+                }
+            }
+            self.end_member(&id, lead.as_deref(), cx);
+        }
     }
 
     /// A turn began in the running session `id` without the owner.
@@ -533,6 +563,7 @@ impl GlutWindow {
             // Without the role that narrows it, it could do more than its lead: it does not start.
             Err(reason) => {
                 let queued = building.queued.clone();
+                let mut building = building;
                 self.hand_back((parts, engine));
                 drop(self.runtime.spawn_blocking(move || building.drop_copy()));
                 return self.helper_failed(&queued, &reason, cx);
@@ -540,8 +571,16 @@ impl GlutWindow {
         };
         let lead = building.queued.lead;
         let lead = self.each_live().find(|live| live.seat.id == lead);
-        let budget = lead.and_then(|lead| lead.kept.budget_left());
+        let budget = lead.and_then(|lead| lead.budget_left());
         let asked = &building.queued.asked;
+        // Nobody of a team is asked anything yet: what the lead's session is about is what it will be.
+        let title = match &building.queued.sits {
+            Some(sits) => {
+                let about = lead.map_or("", |lead| lead.kept.title.as_str());
+                titled(&sits.part.shown(), about)
+            }
+            None => titled(&asked.name, &asked.task),
+        };
         let folder = parts.config.cwd.clone();
         let mut live = Live::new(
             Wanted::new(folder),
@@ -553,7 +592,7 @@ impl GlutWindow {
         live.seat.role = plays;
         live.seat.name = Some(asked.name.clone());
         live.seat.tree = building.copy.as_ref().map(|copy| copy.tree.clone());
-        live.kept.title = titled(&asked.name, &asked.task);
+        live.kept.title = title;
         live.kept.project = Some(building.project.clone());
         live.kept.budget = budget;
         let (seat, id) = (live.seat.id, live.kept.id.clone());
@@ -636,7 +675,7 @@ impl GlutWindow {
 }
 
 /// The helper of `building` does not come after all: its copy goes.
-async fn gone(building: Building) -> Queued {
+async fn gone(mut building: Building) -> Queued {
     let queued = building.queued.clone();
     let _ = tokio::task::spawn_blocking(move || building.drop_copy()).await;
     queued
@@ -649,6 +688,9 @@ fn said_of_itself(doing: &str) -> String {
 
 /// What a helper's session is called: its name, and what it does.
 fn titled(name: &str, task: &str) -> String {
-    let title = glut_app::store::title_of(task);
-    format!("{} · {title}", text::clean(name))
+    let name = text::clean(name);
+    match glut_app::store::title_of(task) {
+        title if title.is_empty() => name,
+        title => format!("{name} · {title}"),
+    }
 }

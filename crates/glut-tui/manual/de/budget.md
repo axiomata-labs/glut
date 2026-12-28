@@ -10,3 +10,5 @@ Das Budget zählt, was die Session von Anfang an gekostet hat — die Zahl in de
 Es gilt immer das kleinste Limit: das der Session, das einer Schleife und das aus deinen Einstellungen. Unteragenten, `/compact` und `/btw` zählen mit, soweit sie in den Kosten der Session stehen. Auf einem Abo oder einem Modell ohne bekannte Preise wird Geld nicht gezählt: `/budget 2` sagt das und wie man Tokens angibt.
 
 Das Limit gehört zur Session: es wird mit ihr gespeichert und gilt nach `/resume` weiter; `/clear` beginnt ohne Limit. Ein Limit, das während eines Turns gesetzt wird, gilt ab der nächsten Nachricht. Eine Abzweigung der Session (aus `/rewind`) beginnt ohne Limit. Eine Schleife, ein Helfer oder ein Agent im Hintergrund, den die Session startet, hat eigene Kosten: jeder bekommt als eigenes Limit, was in dem Moment vom Limit der Session noch übrig ist.
+
+Ein Team (/team) hat ein Limit für alle zusammen, egal in welcher seiner Sessions du es setzt: Bei 80 % sagt es dir die Leitung, und am Limit halten alle nach ihrem Schritt an.

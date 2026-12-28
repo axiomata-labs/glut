@@ -166,7 +166,7 @@ fn head_and_tail(text: &str) -> String {
 }
 
 /// A few paths as an ask names them, printable, the rest counted.
-fn listed(paths: &[String]) -> String {
+pub(crate) fn listed(paths: &[String]) -> String {
     const SHOWN: usize = 8;
     let mut shown: Vec<String> = paths
         .iter()
@@ -258,7 +258,7 @@ impl Tool for Start {
                                 },
                                 "role": {
                                     "type": "string",
-                                    "description": "A role from the agents' list (docs, reviewer, tester …)."
+                                    "description": "A role from the agents' list (docs, reviewer, critic, tester …)."
                                 },
                                 "place": {"type": "string", "enum": ["here", "worktree"]},
                                 "provider": {"type": "string"},

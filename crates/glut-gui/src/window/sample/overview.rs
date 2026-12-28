@@ -145,8 +145,8 @@ pub fn pose(view: &mut GlutWindow, page: &str, cx: &mut Context<GlutWindow>) {
         && let Stage::Talking(live) = &mut view.stage
     {
         live.plan = Some(Plan {
-            text: PLAN.into(),
             state: State::Approved(session::mode_label(Mode::AcceptEdits).into()),
+            ..Plan::waiting(PLAN)
         });
         used(live);
         agents(live);

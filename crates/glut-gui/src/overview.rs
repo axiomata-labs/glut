@@ -418,7 +418,7 @@ impl Sheet<'_> {
             };
             let copy = CopyKey::new(
                 "overview-plan-copy",
-                plan.text.clone(),
+                plan.shown(),
                 texts.menu_copy,
                 texts.copied,
             );
@@ -440,7 +440,7 @@ impl Sheet<'_> {
                 )
                 .child(
                     self.drawing
-                        .markdown("overview-plan".into(), &text::clean(&plan.text))
+                        .markdown("overview-plan".into(), &text::clean(&plan.shown()))
                         .small(true),
                 )
                 .into_any_element()

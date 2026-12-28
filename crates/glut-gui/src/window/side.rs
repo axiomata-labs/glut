@@ -317,6 +317,21 @@ impl Sides {
         }
     }
 
+    /// What was begun for the session `from` is begun for `to` now, before what is there.
+    pub(super) fn hands_draft(&mut self, from: &str, to: &str) {
+        let Some(draft) = self.drafts.remove(from) else {
+            return;
+        };
+        self.adds_draft(to, "", draft.words);
+        let theirs = self.drafts.entry(to.to_owned()).or_default();
+        theirs.reading.extend(draft.reading);
+        for picture in draft.pictures {
+            self.picture_for(to, Some(picture));
+        }
+        // An empty one stands for nobody.
+        self.picture_for(to, None);
+    }
+
     /// The words begun for the session `id`.
     pub(super) fn draft_of(&self, id: &str) -> &str {
         self.drafts.get(id).map_or("", |draft| draft.words.as_str())

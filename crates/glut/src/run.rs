@@ -1386,7 +1386,7 @@ impl Offer {
             specs.push(planning::todo_spec());
         }
         if depth == 0 && tools.gate().is_some_and(|gate| gate.mode() == Mode::Plan) {
-            specs.push(planning::exit_plan_spec());
+            specs.push(planning::exit_plan_spec(config.team_plan));
         }
         Offer {
             specs,
@@ -1571,6 +1571,10 @@ impl<'a, M: ChatModel> Loop<'a, M> {
     /// Why the run is past its budget, `None` while it is not: beside others by what all of them spent, their money at
     /// each one's own prices (T37a).
     fn over_budget(&self) -> Option<String> {
+        let shared = self.config.shared_budget_spent.as_ref();
+        if shared.is_some_and(|spent| spent.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Some("the budget this run shares with others is spent".to_owned());
+        }
         let budget = self.budget();
         match &self.sibling {
             Some(sibling) => {
@@ -4139,7 +4143,14 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         call: &ToolCall,
         sink: &mut dyn EventSink,
     ) -> (bool, String) {
-        let (_, question) = match planning::plan_of(&call.function.arguments) {
+        let arguments = &call.function.arguments;
+        let (_, question) = match planning::plan_of(arguments) {
+            Ok(plan) => plan,
+            Err(reason) => return (false, format!("error: {reason}")),
+        };
+        let team = self.config.team_plan;
+        let team = team.map(|builders| planning::TeamPlan::of_call(arguments, builders));
+        let team = match team.transpose() {
             Ok(plan) => plan,
             Err(reason) => return (false, format!("error: {reason}")),
         };
@@ -4148,7 +4159,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         let modes = planning::leave_modes(self.config.build_mode);
         let scopes = modes.iter().map(|mode| mode.name().to_owned()).collect();
         let answer = gate
-            .ask_owner_within(planning::EXIT_PLAN, &question, scopes)
+            .ask_plan(planning::EXIT_PLAN, &question, scopes, team.clone())
             .await;
         let chosen = match answer {
             Answer::AllowWithin(at) => modes.get(usize::from(at)).copied(),
@@ -4156,6 +4167,15 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             Answer::Deny => None,
         };
         match answer {
+            // The team builds: whoever led the way to its plan changes nothing meanwhile.
+            Answer::Allow | Answer::AllowAlways | Answer::AllowWithin(_) if team.is_some() => (
+                true,
+                format!(
+                    "The owner approved the plan: your team carries it out now, station by station (mode {}). You \
+                     stay in plan mode and build nothing. Glut tells you how it ends: end your turn with one sentence.",
+                    chosen.unwrap_or(self.config.build_mode).name()
+                ),
+            ),
             Answer::Allow | Answer::AllowAlways | Answer::AllowWithin(_) => {
                 let mode = chosen.unwrap_or(self.config.build_mode);
                 gate.set_mode(mode);
@@ -4175,6 +4195,12 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 false,
                 "Nobody can be asked from here: present the plan in your answer and ask the owner to switch to build \
                  mode to carry it out. Until then you stay in plan mode."
+                    .to_owned(),
+            ),
+            Answer::Deny if team.is_some() => (
+                false,
+                "The plan is not approved yet: stay in plan mode. Where a note says what to change, change it and \
+                 call this again; else answer with your questions."
                     .to_owned(),
             ),
             Answer::Deny => (
@@ -8356,6 +8382,47 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_teams_plan_is_handed_to_the_team_and_its_lead_stays_in_plan_mode() {
+        use crate::permissions::{Gate, Mode, RuleSet};
+        let plan = r#"{"plan":"change f","accept":["f says 2"],"checks":["make test"]}"#;
+        let mut tools = toolbox();
+        tools.extend([Box::new(Write) as Box<dyn Tool>]);
+        let gate = Arc::new(Gate::new(RuleSet::default(), Mode::Plan, Arc::new(Yes)));
+        tools.set_gate(Arc::clone(&gate));
+        let bare = r#"{"plan":"change f"}"#;
+        let model = Script::new(vec![
+            Ok(calls(&[("c1", crate::planning::EXIT_PLAN, bare)])),
+            Ok(calls(&[("c2", crate::planning::EXIT_PLAN, plan)])),
+            Ok(text("the team builds it")),
+        ]);
+        let mut events = Vec::new();
+        let config = RunConfig {
+            build_mode: Mode::Auto,
+            team_plan: Some(1),
+            ..RunConfig::new("/w")
+        };
+        run(&config, &model, &tools, "go", &mut events, &Cancel::new()).await;
+        let answers: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::ToolResult { output, .. } => Some(output.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(answers[0].contains("`accept` is required"), "{answers:?}");
+        assert!(
+            answers[1].contains("your team carries it out now")
+                && answers[1].contains("(mode auto)")
+        );
+        assert_eq!(gate.mode(), Mode::Plan);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::ModeChanged { .. }))
+        );
+    }
+
     /// Picks the second mode the `exit_plan` ask offers, and keeps what it was offered.
     struct SecondMode(std::sync::Mutex<Vec<String>>);
 
@@ -11829,6 +11896,27 @@ mod tests {
             };
             assert_eq!(member.spent(Some(prices)).1, cost);
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_ends_after_its_step_once_what_it_shares_with_others_is_spent() {
+        let echo = calls(&[("e", "echo", r#"{"text":"x"}"#)]);
+        let mut talk = Talk::new(vec![("go", vec![(300, echo), (0, text("never asked"))])]);
+        let spent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        talk.config.shared_budget_spent = Some(Arc::clone(&spent));
+        // Another run spends the rest while this one waits for its model.
+        let other = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            spent.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let outcome = talk.turn("go").await;
+        other.await.unwrap();
+        assert_eq!((outcome.reason, outcome.turns), (FinishReason::Budget, 1));
+        let errors = error_events(&talk.events);
+        assert!(errors[0].contains("shares with others"), "{errors:?}");
+        // Spent before it began, it asks its model nothing.
+        let outcome = talk.turn("go").await;
+        assert_eq!((outcome.reason, outcome.turns), (FinishReason::Budget, 0));
     }
 
     #[tokio::test]

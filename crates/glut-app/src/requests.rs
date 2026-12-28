@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use glut::FinishReason;
 use tokio::sync::mpsc;
 
+use crate::squad::line::Part;
+
 /// The most answers a window owes at once, and the most requests its panes wait on in other windows: past them a
 /// request is refused, not forgotten.
 const MOST_OPEN: usize = 64;
@@ -72,6 +74,8 @@ pub enum Back {
     Pane { id: u64, request: u32 },
     /// A pane of another window, by its address, and the request's random number on the way.
     Window { address: String, nonce: u64 },
+    /// Glut itself, which takes a task through the owner's team with that mark: what `part` of it says.
+    Squad { squad: u64, part: Part },
 }
 
 /// An answer this window owes: the pane whose turn gives it, and where it goes.
@@ -201,6 +205,12 @@ impl Requests {
         self.asked.retain(|asked| open.contains(&asked.pane));
     }
 
+    /// The team with the mark `squad` is over: nobody waits for what its members say.
+    pub fn forget_squad(&mut self, squad: u64) {
+        self.owed
+            .retain(|owed| !matches!(owed.back, Back::Squad { squad: of, .. } if of == squad));
+    }
+
     /// Pane `pane` asked `address` in another window, as its request `request`: the random number it travels by.
     pub fn asked(&mut self, request: u32, pane: u64, address: String) -> u64 {
         let nonce = nonce();
@@ -256,11 +266,15 @@ impl Requests {
             .collect()
     }
 
-    /// What stayed open past [`LIFE`] by `now`, taken off the books: answers owed, and requests to other windows.
+    /// What stayed open past [`LIFE`] by `now`, taken off the books: answers owed, and requests to other windows. What
+    /// a member of the owner's team was asked stays: it may build for hours, and the owner sees it at work.
     pub fn expired(&mut self, now: Instant) -> (Vec<Owed>, Vec<Unheard>) {
         let (old, kept): (Vec<Owed>, Vec<Owed>) = std::mem::take(&mut self.owed)
             .into_iter()
-            .partition(|owed| now.saturating_duration_since(owed.at) >= LIFE);
+            .partition(|owed| {
+                let of_squad = matches!(owed.back, Back::Squad { .. });
+                !of_squad && now.saturating_duration_since(owed.at) >= LIFE
+            });
         self.owed = kept;
         let (stale, kept): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.asked)
             .into_iter()

@@ -593,6 +593,10 @@ know are kept as they are.
 | `language` | string | system's | `en`, `de`, `fr`, `it`, `es`, `zh`, `ja` or `pt` | `/language`, `--lang` |
 | `arenaBlind` | boolean | `true` | Arena hides model names until you pick | `/arena blind on\|off` |
 | `arenaChecks` | object | `{}` | Repository folder → arena check command | `/arena check` |
+| `team` | object | one builder, guided | The last team's choice, see below | `/team` |
+
+`team` holds `way` (`guided` or `free`), `builders` (1 to 3), `critic` (`never`, `large` or `always`) and, where a member
+has a model of its own, `builderOn`, `reviewerOn` and `criticOn`, each with `provider` and `model`.
 
 Glut also keeps state here that no command sets directly: `welcomed`, `runsSeen`, `keepClaude` (folders where you
 declined moving `CLAUDE.md` into `AGENTS.md`), `guideChecked` and `arena` (the last arena's models).
@@ -770,7 +774,9 @@ prompt. The `task` tool lists agents and runs one as a subagent; `/role`, `/spli
 pane or background session play one.
 
 Agents are read from `~/.glut/agents/` and, in a trusted folder, `<project>/.glut/agents/`; the project's file wins a
-name. Glut's own roles `docs`, `reviewer` and `tester` are used where no file has their name.
+name. Glut's own roles `critic`, `docs`, `reviewer` and `tester` are used where no file has
+their name: the reviewer says whether something is built right, the critic whether it is the right thing and good
+enough. A file of yours named `tester`, `reviewer` or `critic` plays that part in a team (`/team`) too.
 
 ```markdown
 ---
@@ -863,7 +869,7 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 | `layouts/` | Pane layouts per project folder, offered by `glut -c` |
 | `projects.json` | Projects pinned or hidden in `/projects` |
 | `models/` | Model lists of the providers (`glut models refresh`) |
-| `worktrees/` | Git worktrees Glut made for panes, and the copies helpers and subagents work in |
+| `worktrees/` | Git worktrees Glut made for panes, and the copies helpers, subagents and teams work in |
 | `arena/` | Arena results, task sets, the models' copies and the folders a bench starts from |
 | `quarantine/` | Files the Linux sandbox moved out of a project; counted, never removed |
 | `sandbox/` | Placeholders that cover secret files for commands |

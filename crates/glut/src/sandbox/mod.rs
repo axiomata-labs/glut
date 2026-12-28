@@ -359,7 +359,8 @@ pub struct Confinement(
     /// Places no command reads, without the rest of a confinement (#142: a helper's copy hides its lead's repository —
     /// the copy lies outside it, so the repository's `.env` and keys are no secrets of the copy's folder).
     std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
-    /// Places nothing of the owner's that runs here changes ([`Confinement::for_hooks`]).
+    /// Places nothing that runs here changes: for the owner's own programs ([`Confinement::for_hooks`]), and for files
+    /// a command's work is measured by ([`Confinement::keep_shut`]).
     std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
 );
 
@@ -434,6 +435,12 @@ impl Confinement {
             .extend(hidden);
     }
 
+    /// Keeps `places` from being changed by every later command, which still reads them. In place of the last ones.
+    pub fn keep_shut(&self, places: Vec<PathBuf>) {
+        let places = places.into_iter().map(|path| path.opened().unwrap_or(path));
+        *self.2.lock().unwrap_or_else(|poison| poison.into_inner()) = places.collect();
+    }
+
     /// What every command may neither read nor change beside its sandbox's own rules.
     pub fn hidden(&self) -> Vec<PathBuf> {
         self.1
@@ -448,6 +455,7 @@ impl Confinement {
     /// that cannot start lets every call pass.
     pub(crate) fn for_hooks(&self) -> Self {
         let mut shut = self.hidden();
+        shut.extend(self.shut());
         shut.extend(self.get().into_iter().flat_map(|confined| confined.hidden));
         let hooks = Self::default();
         *hooks.2.lock().unwrap_or_else(|poison| poison.into_inner()) = shut;
@@ -462,7 +470,9 @@ impl Confinement {
             shut.iter()
                 .any(|other| other != place && place.starts_with(other))
         };
-        let mut tops: Vec<&PathBuf> = shut.iter().filter(|place| !inside(place)).collect();
+        // A single file kept shut is read as it was: the search is for folders, and would close what it cannot walk.
+        let folder = |place: &&PathBuf| !inside(place) && !place.is_file();
+        let mut tops: Vec<&PathBuf> = shut.iter().filter(folder).collect();
         tops.sort();
         tops.dedup();
         tops.into_iter()

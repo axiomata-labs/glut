@@ -91,6 +91,8 @@ pub enum Report {
         start: Option<String>,
         reply: oneshot::Sender<Result<String, String>>,
     },
+    /// What Glut did beside the surface for the owner's team (`/team`) with that mark, come to its end.
+    Squad(u64, Box<crate::squad::Did>),
     /// The owner's `!cmd` (for the model, `to_model`) or `!!cmd` (for the owner alone) ended.
     Shell {
         /// The stream's block of it.
@@ -330,6 +332,17 @@ impl Engine {
     /// Whether what it uses has a price, so money counts: not on a subscription.
     pub fn priced(&self) -> bool {
         self.plan.is_none() && self.prices.is_some()
+    }
+
+    /// Whether a session on this engine is past its `limit`, having `spent` so much itself and `purse` beside it.
+    pub fn past(
+        &self,
+        limit: Budget,
+        spent: crate::budget::Spent,
+        purse: Option<&crate::budget::Purse>,
+    ) -> bool {
+        purse.is_some_and(crate::budget::Purse::is_spent)
+            || crate::budget::reached(limit, spent, self.priced())
     }
 
     /// The run's settings for a turn on this engine.
@@ -1011,6 +1024,7 @@ pub fn turn(
         config.hand_on_prepared = true;
         config.pane_tools = parts.pane_link.offered();
         config.team_tools = parts.pane_link.may_lead();
+        config.team_plan = parts.pane_link.team_plan();
         config.notes = Some(parts.glut_notes.clone());
         config.loop_tool = parts.loop_link.on();
         // A loop's round ends as its loop says, never asked to go on (T73); nor is a turn while an answer it asked
@@ -1033,6 +1047,8 @@ pub fn turn(
             parts.loop_link.left(),
             engine.prices,
         );
+        // What others of its team spend meanwhile counts too: the turn ends when all together are at the limit.
+        config.shared_budget_spent = parts.pane_link.purse().map(|purse| purse.spent);
         // The whole texts of long results stay with the session (T54): a later turn reads them on, `/export full`
         // writes them out. A host that keeps them elsewhere (an Axiomata chat) has set its own folder already.
         if config.results.is_none() {

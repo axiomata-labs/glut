@@ -986,7 +986,12 @@ fn a_helpers_copy_and_one_nobody_wrote_in_are_offered_never(cx: &mut TestAppCont
         };
         let (start, head) = (String::new(), String::new());
         let copy = Some(Copy { tree, start, head });
-        view.team.helpers.push(Helper { id, lead: 0, copy });
+        view.team.helpers.push(Helper {
+            id,
+            lead: 0,
+            copy,
+            sits: None,
+        });
     });
     assert_eq!(count(&mut opened), None, "one alone is no company");
 }

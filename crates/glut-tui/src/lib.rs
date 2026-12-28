@@ -75,6 +75,7 @@ use glut_app::suggest;
 use glut_app::team;
 use glut_app::tell;
 use glut_app::text;
+mod squad;
 mod theme;
 mod tiles;
 mod todos;

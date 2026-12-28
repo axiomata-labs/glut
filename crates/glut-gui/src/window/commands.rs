@@ -98,6 +98,8 @@ pub(super) enum Question {
     EndArena,
     /// Whether sessions go for good: by a pass, or by a shorter term.
     Clears(super::house::Clears),
+    /// Whether a team ends that has something to lose.
+    EndsTeam(super::squad::Ending),
 }
 
 /// Whether pictures go with `words`: with a message and with a skill's, not with a command of Glut's or the owner's.
@@ -545,6 +547,7 @@ impl GlutWindow {
             "todo" => self.todo(rest, cx),
             "btw" => self.btw(rest, cx),
             "arena" => self.arena_command(rest, cx),
+            "team" => self.team_command(rest, cx),
             "bg" => self.begin_behind(rest, false, cx),
             "loop" => self.loop_command(rest, cx),
             "schedule" => self.schedule_command(rest, cx),
@@ -1814,6 +1817,7 @@ impl GlutWindow {
             Some(Question::PutBackArena) => self.put_back_answer(false, cx),
             Some(Question::EndArena) => self.end_answer(false, cx),
             Some(Question::Clears(_)) => self.clears_answer(false, cx),
+            Some(Question::EndsTeam(_)) => self.ends_team_answer(false, cx),
             None => {}
         }
     }
@@ -1958,6 +1962,13 @@ impl GlutWindow {
                 dialog.open(true).on_close(move |_, cx| {
                     view.update(cx, |view, cx| view.wave_away(cx)).ok();
                 })
+            }
+            Question::EndsTeam(_) => {
+                Self::ends_team_dialog(cx)
+                    .open(true)
+                    .on_close(move |_, cx| {
+                        view.update(cx, |view, cx| view.wave_away(cx)).ok();
+                    })
             }
             Question::PutBackArena => self.put_back_dialog(cx).open(true).on_close(move |_, cx| {
                 view.update(cx, |view, cx| view.wave_away(cx)).ok();

@@ -229,6 +229,7 @@ impl Letter {
         let Told { from, mark, text } = tell::read(message)?;
         let (from, by, text) = match from {
             From::Pane(number) => (another(number), By::Model, text),
+            From::Team => ("Glut".to_owned(), By::Notice, text),
             // Glut's word about another names it as the models do.
             From::Window(from, By::Notice) => {
                 let named = |text: &str| {

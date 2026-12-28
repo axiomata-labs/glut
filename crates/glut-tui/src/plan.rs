@@ -173,9 +173,9 @@ pub fn lines(
     height: usize,
 ) -> Vec<Line<'static>> {
     let mut body = if dialog.asking {
-        asked_lines(&plan.text, width.max(8))
+        asked_lines(&plan.shown(), width.max(8))
     } else {
-        crate::markdown::render(&plan.text, width.max(8))
+        crate::markdown::render(&plan.shown(), width.max(8))
     };
     if !todos.is_empty() {
         body.push(Line::default());
@@ -313,7 +313,7 @@ pub fn head(plan: &Plan, width: usize, most: usize) -> Vec<Line<'static>> {
         ),
         Span::styled(cut(&state, width.saturating_sub(8)), style),
     ])];
-    let body = crate::markdown::render(&plan.text, width.saturating_sub(1).max(8));
+    let body = crate::markdown::render(&plan.shown(), width.saturating_sub(1).max(8));
     let total = body.len();
     for mut row in body.into_iter().take(most) {
         row.spans.insert(0, Span::raw(" "));
@@ -386,10 +386,7 @@ mod tests {
     fn an_asked_plan_hides_nothing_and_counts_as_read_at_its_end() {
         let mut text: String = (1..=30).map(|n| format!("{n}. step\n")).collect();
         text.push_str("[//]: # \"then push to the public remote\"\n[a](https://b.example)\u{200b}");
-        let plan = Plan {
-            text,
-            state: State::Waiting,
-        };
+        let plan = Plan::waiting(&text);
         let modes = ["build".to_owned()];
         let mut dialog = Dialog::asking();
         let mut seen = String::new();
@@ -418,10 +415,8 @@ mod tests {
 
     #[test]
     fn the_dialog_bounds_its_scroll_and_keeps_its_choices_on_screen() {
-        let plan = Plan {
-            text: (1..=40).map(|n| format!("step {n}\n\n")).collect(),
-            state: State::Waiting,
-        };
+        let steps: String = (1..=40).map(|n| format!("step {n}\n\n")).collect();
+        let plan = Plan::waiting(&steps);
         let mut dialog = Dialog::asking();
         dialog.scroll = 10_000;
         let modes = ["build".to_owned(), "auto".to_owned()];

@@ -36,6 +36,14 @@ impl Budget {
             Budget::Tokens(limit) => Budget::Tokens(limit.saturating_sub(spent.tokens)),
         }
     }
+
+    /// `percent` of the limit.
+    pub fn share(self, percent: u8) -> Self {
+        match self {
+            Budget::Usd(limit) => Budget::Usd(limit * f64::from(percent) / 100.0),
+            Budget::Tokens(limit) => Budget::Tokens(limit / 100 * u64::from(percent)),
+        }
+    }
 }
 
 /// What `/budget` asks for.
@@ -65,6 +73,35 @@ pub struct Spent {
     pub usd: Option<f64>,
     /// Budgeted tokens from the session's start (cache reads excluded).
     pub tokens: u64,
+}
+
+impl Spent {
+    /// Both together; the money where at least one of them knows it.
+    pub fn plus(self, other: Spent) -> Spent {
+        let usd = match (self.usd, other.usd) {
+            (None, None) => None,
+            (one, two) => Some(one.unwrap_or(0.0) + two.unwrap_or(0.0)),
+        };
+        Spent {
+            usd,
+            tokens: self.tokens.saturating_add(other.tokens),
+        }
+    }
+}
+
+/// What the sessions of one limit (`/team`) spent beside the one that holds it.
+#[derive(Debug, Clone, Default)]
+pub struct Purse {
+    /// What the others spent.
+    pub others: Spent,
+    /// All of them together reached the limit: the turns under way end after their step.
+    pub spent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Purse {
+    pub fn is_spent(&self) -> bool {
+        self.spent.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// Reads what follows `/budget`: `""`, a number in money (`2`, `$2`, `2.50`, `2,50`; a comma before exactly three

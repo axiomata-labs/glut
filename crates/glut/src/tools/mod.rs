@@ -163,6 +163,8 @@ pub trait Tool: Send + Sync {
     }
     /// The model knows that job `id` ended.
     fn job_told(&self, _id: &str) {}
+    /// Ends every background job of the tool's, without a word to the model.
+    fn end_jobs(&self) {}
     /// Whom to tell when one ends by itself ([`Toolbox::on_job_end`]).
     fn on_job_end(&self, _listener: &OnJobEnd) {}
 }
@@ -244,6 +246,16 @@ impl Toolbox {
         self.confinement.hide(hidden);
     }
 
+    /// Keeps `files`, paths in the folder `root` the box works in, from being changed: no file tool does, for `why`,
+    /// and no command. In place of the last ones; none opens them again.
+    pub fn keep_shut(&self, root: &std::path::Path, files: &[String], why: &str) {
+        let places = files.iter().map(|file| root.join(file)).collect();
+        self.confinement.keep_shut(places);
+        if let Some(gate) = &self.gate {
+            gate.keep_shut(files, why);
+        }
+    }
+
     /// Puts every call under `gate` (HS3a).
     pub fn set_gate(&mut self, gate: Arc<Gate>) {
         gate.set_beside(self.folders.clone());
@@ -311,6 +323,12 @@ impl Toolbox {
             .iter()
             .flat_map(|tool| tool.ended_jobs())
             .collect()
+    }
+
+    /// Ends every background job its commands left running: Glut is about to write into the folder, or to run there
+    /// what the work is measured by, and nothing of the model's runs beside that.
+    pub fn end_jobs(&self) {
+        self.tools.iter().for_each(|tool| tool.end_jobs());
     }
 
     /// The model was told that job `id` ended.

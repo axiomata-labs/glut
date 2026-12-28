@@ -58,6 +58,8 @@ pub enum Supplying {
     SignOutOfServer(String),
     /// A plugin: where one comes from, whether it is installed, set back or removed.
     Plugin(Handling),
+    /// The team to start (`/team`), which the window keeps while a model is picked for it.
+    Team,
 }
 
 /// What is asked about a plugin.
@@ -461,6 +463,8 @@ pub enum Target {
     Plan,
     /// It takes part in the arena.
     Arena,
+    /// This part of the team being chosen runs on it.
+    Part(glut_app::squad::Part),
 }
 
 /// A model to pick.

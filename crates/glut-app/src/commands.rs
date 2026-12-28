@@ -97,7 +97,7 @@ const fn command(
 }
 
 /// Every command, grouped by topic in [`Topic::ALL`]'s order, the most used first inside a topic.
-pub const COMMANDS: [Command; 76] = [
+pub const COMMANDS: [Command; 77] = [
     command(Topic::Session, "clear", "", "start a new session"),
     command(
         Topic::Session,
@@ -254,6 +254,13 @@ pub const COMMANDS: [Command; 76] = [
     ),
     command(
         Topic::Panes,
+        "team",
+        "[<task>|again|take|drop|stop]",
+        "a team on your tasks: this session leads and plans, others build, review and doubt — guided by Glut from plan \
+         to review, or free; /team alone chooses, /team stop ends it",
+    ),
+    command(
+        Topic::Panes,
         "arena",
         "[<model>, <model>: <task>|tasks [<set> [<xN>] [--background]]|results|say <text>|take <n>|judge|\
          check [command]|card|blind [on|off]|end]",
@@ -283,7 +290,8 @@ pub const COMMANDS: [Command; 76] = [
         Topic::Panes,
         "role",
         "[name|none]",
-        "the role this pane plays: a named agent's prompt and tools, not its model — reviewer, tester, docs or yours",
+        "the role this pane plays: a named agent's prompt and tools, not its model — reviewer, critic, tester, docs \
+         or yours",
     ),
     command(
         Topic::Panes,
@@ -1300,6 +1308,7 @@ mod tests {
                 "1h",
                 "add",
                 "after",
+                "again",
                 "allow",
                 "as",
                 "asks",
@@ -1315,6 +1324,7 @@ mod tests {
                 "close",
                 "compact",
                 "copy",
+                "drop",
                 "end",
                 "folded",
                 "fresh",

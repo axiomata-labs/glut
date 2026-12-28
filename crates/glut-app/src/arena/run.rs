@@ -64,7 +64,7 @@ pub struct Copied {
 }
 
 /// What a take did to the owner's folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Took {
     /// How many files it wrote, and how many it deleted.
     pub files: usize,
@@ -89,7 +89,11 @@ impl Took {
 /// # Errors
 ///
 /// It cannot be kept, or a snapshot leaves out a file that goes and stands in no commit.
-fn keep_what_goes(home: &Path, tree: &Tree, taking: &Taking) -> Result<Option<String>, String> {
+pub(crate) fn keep_what_goes(
+    home: &Path,
+    tree: &Tree,
+    taking: &Taking,
+) -> Result<Option<String>, String> {
     let repo = &tree.repo;
     let own = worktree::uncommitted(repo, &taking.files)?;
     let store = home.join(".glut").join("snapshots");

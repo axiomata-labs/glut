@@ -1653,6 +1653,18 @@ impl Session {
         Ok(format!("{id} was stopped"))
     }
 
+    /// Ends every job with its children.
+    fn end_jobs(&self) {
+        let jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for job in jobs.iter().filter(|job| job.is_running()) {
+            job.known.store(true, Ordering::SeqCst);
+            job.group.kill();
+        }
+    }
+
     /// The jobs whose end is news to the model, the first first: the turn's, never a subagent's beside it.
     fn ended_jobs(&self) -> Vec<EndedJob> {
         let jobs = self
@@ -2166,6 +2178,10 @@ impl Tool for Bash {
 
     fn job_told(&self, id: &str) {
         self.0.job_told(id);
+    }
+
+    fn end_jobs(&self) {
+        self.0.end_jobs();
     }
 
     fn on_job_end(&self, listener: &OnJobEnd) {
@@ -2802,6 +2818,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A file kept shut in the working folder is read by a command and changed by none; the rest of the folder is.
+    #[tokio::test]
+    async fn a_file_kept_shut_is_read_and_not_changed() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let name = format!("glut-shell-shut-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        crate::own::goes_with_the_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        let dir = dir.real().unwrap();
+        std::fs::write(dir.join("tests/one.txt"), "the reviewer's").unwrap();
+        let confinement = crate::sandbox::Confinement::default();
+        let options = ShellOptions {
+            shell: PathBuf::from(own_shell()),
+            profile: false,
+            ambient: ambient(),
+            sandbox: Some(Default::default()),
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: confinement.clone(),
+        };
+        let mut tools = Toolbox::new();
+        tools.extend(shell_tools(&dir, options).unwrap());
+        confinement.keep_shut(vec![dir.join("tests/one.txt")]);
+        let text = either(
+            "cat tests/one.txt; echo x > tests/one.txt || echo WRITE-REFUSED; \
+             rm -f tests/one.txt || echo REMOVE-REFUSED; echo mine > tests/two.txt && cat tests/two.txt",
+            "$ErrorActionPreference = 'Stop'; cat tests/one.txt; \
+             try { echo x > tests/one.txt } catch { 'WRITE-REFUSED' }; \
+             try { rm -Force tests/one.txt } catch { 'REMOVE-REFUSED' }; echo mine > tests/two.txt; cat tests/two.txt",
+        );
+        let (_, said) = bash(&tools, &text).await;
+        for part in ["the reviewer's", "WRITE-REFUSED", "REMOVE-REFUSED", "mine"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        let kept = std::fs::read_to_string(dir.join("tests/one.txt")).unwrap();
+        assert_eq!(kept, "the reviewer's");
+        confinement.keep_shut(Vec::new());
+        let (ok, _) = bash(&tools, "echo x > tests/one.txt").await;
+        assert!(ok, "opened again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_sandboxed_command_cannot_plant_code_in_the_scratch_folder_but_its_folder_carries_over()
      {
@@ -3328,6 +3390,32 @@ mod tests {
         assert!(text.contains(&format!("bg2 ended: {how}")), "{text}");
         let (ok, _) = tools.call("bash_output", r#"{"id":"bg9"}"#).await;
         assert!(!ok);
+    }
+
+    #[tokio::test]
+    async fn every_job_is_ended_at_once_and_none_is_news() {
+        let (_dir, tools) = setup(own_shell(), &[]);
+        for _ in 0..2 {
+            let job = json!({"command": "sleep 300", "run_in_background": true}).to_string();
+            tools.call("bash", &job).await;
+        }
+        assert_eq!(tools.running_jobs(), 2);
+        tools.end_jobs();
+        for _ in 0..100 {
+            if tools.running_jobs() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(tools.running_jobs(), 0);
+        assert!(tools.ended_jobs().is_empty());
+        // The shell itself goes on.
+        assert!(
+            bash(&tools, "echo still here")
+                .await
+                .1
+                .contains("still here")
+        );
     }
 
     #[tokio::test]

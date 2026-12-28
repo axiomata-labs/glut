@@ -73,6 +73,7 @@ pub mod shell;
 pub mod source;
 pub mod spending;
 pub mod spoken;
+pub mod squad;
 pub mod store;
 pub mod suggest;
 pub mod team;

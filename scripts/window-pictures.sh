@@ -28,3 +28,4 @@ for lang in en de; do
   fi
 done
 cp site/static/window-en-dark.webp docs/images/window.webp
+picture docs/images/team team-guided --dark --lang en

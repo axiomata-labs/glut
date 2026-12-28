@@ -368,6 +368,10 @@ pub struct RunConfig {
     /// Whether the run offers [`TEAM_TOOLS`] (#142): the session may lead helpers — the owner started it, and the
     /// screen can hold more agents. Never to a subagent.
     pub team_tools: bool,
+    /// The run plans for a team the owner started, of this many builders at most: its plan says what has to be true
+    /// when it is done and which commands Glut checks it with ([`crate::planning::TeamPlan`]), and the owner's yes
+    /// hands it to the team — the run itself stays in Plan mode.
+    pub team_plan: Option<u8>,
     /// Whether the run offers [`LOOP_TOOL`] (TUI T60a): the session runs as a loop of the owner's. Never to a subagent.
     pub loop_tool: bool,
     /// The images the run's prompt carries (T45): the owner's, pasted or `glut run --image`. Never a subagent's.
@@ -428,6 +432,10 @@ pub struct RunConfig {
     pub hand_on_prepared: bool,
     /// What the run may spend (C6); none by default.
     pub budget: Budget,
+    /// Set once what the run spends together with others — sessions of a host that share one limit — reached that
+    /// limit: the run and its subagents then end as at a budget of their own, before their next model call. The host
+    /// counts and sets it; `None`: the run shares none.
+    pub shared_budget_spent: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What the owner sends while the run works (T10, steering): taken before the run's
     /// next model call, never between a reply and its results, and only by the run itself, never a subagent.
     pub inbox: Option<Inbox>,
@@ -542,6 +550,7 @@ impl RunConfig {
             glut_files: false,
             pane_tools: false,
             team_tools: false,
+            team_plan: None,
             loop_tool: false,
             prompt_images: Vec::new(),
             images_home: None,
@@ -563,6 +572,7 @@ impl RunConfig {
             compaction: Compaction::default(),
             hand_on_prepared: false,
             budget: Budget::default(),
+            shared_budget_spent: None,
             masks: Some(crate::masks::Masks::default()),
             inbox: None,
             notes: None,

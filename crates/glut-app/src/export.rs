@@ -685,6 +685,7 @@ fn who_said(message: &Message) -> (String, Cow<'_, str>) {
     };
     let who = match told.from {
         From::Pane(pane) => tr!(export_other, who = pane),
+        From::Team => tr!(export_glut).to_owned(),
         From::Window(window, By::Model) => tr!(export_other, who = window),
         From::Window(window, By::Owner) => tr!(export_passed, who = window),
         From::Window(_, By::Notice) => tr!(export_glut).to_owned(),

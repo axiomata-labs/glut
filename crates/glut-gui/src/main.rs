@@ -94,6 +94,7 @@ gpui_kit::assets::icon_assets!(
         Footprints,
         MessageCircle,
         SearchX,
+        Users,
     ]
 );
 

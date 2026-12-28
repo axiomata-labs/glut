@@ -26,7 +26,7 @@ use crate::row::ROW_GAP;
 use crate::shelf;
 use crate::steps::Outline;
 use crate::texts::{fill, t};
-use crate::window::{GAP, GlutWindow, PAD, PILL_ROOM, foot_room};
+use crate::window::{GAP, GlutWindow, PAD, PILL_ROOM, abreast, foot_room};
 
 /// The widest the page gets, px: a label and what stands by it are read together.
 pub(super) const PAGE_WIDTH: f32 = 720.;
@@ -361,11 +361,7 @@ impl GlutWindow {
     fn cards_beside(&self, count: usize, cx: &App) -> u16 {
         let scale = text_scale(cx);
         let room = (self.page_width - 2. * PAD - BAR_ROOM).min(COMPARE_WIDTH * scale);
-        let fits = ((room + GAP) / (CARD_MIN * scale + GAP)) as usize;
-        match fits.clamp(1, count.max(1)) {
-            3 if count == 4 => 2,
-            beside => beside as u16,
-        }
+        abreast(count, room, CARD_MIN * scale, GAP)
     }
 
     /// What can be done with all of them.

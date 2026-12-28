@@ -29,7 +29,7 @@ use glut::permissions::{Answer, AskRequest};
 use glut::{Ahead, Cancel, Effort, Event, FinishReason, Message, RunOutcome, Usage};
 use glut_app::ask::{self, Renamed};
 use glut_app::beside::{Beside, CLOSING};
-use glut_app::budget::Budget;
+use glut_app::budget::{Budget, Spent};
 use glut_app::held::{By, Held};
 use glut_app::host::Signal;
 use glut_app::ide::{Link, Outcome, Word};
@@ -491,13 +491,11 @@ impl Live {
         let is_plan = request.tool == glut::planning::EXIT_PLAN;
         let bare_auto = is_plan && !session::sandboxed(&self.parts);
         if is_plan {
-            self.plan = Some(Plan {
-                text: match &details {
-                    Some(Details::Plan(whole)) => whole.trim().to_owned(),
-                    _ => request.target.clone(),
-                },
-                state: plan::State::Waiting,
-            });
+            let teams = Plan::of_team(&self.parts, &request);
+            self.plan = Some(teams.unwrap_or_else(|| match &details {
+                Some(Details::Plan(whole)) => Plan::waiting(whole.trim()),
+                _ => Plan::waiting(&request.target),
+            }));
             self.plan_note = None;
         }
         self.asked += 1;
@@ -551,6 +549,9 @@ impl Live {
     /// whole, Glut's own file whole — or nothing.
     fn details_of(&self, request: &AskRequest) -> Option<Details> {
         if request.tool == glut::planning::EXIT_PLAN {
+            if let Some(plan) = Plan::of_team(&self.parts, request) {
+                return Some(Details::Plan(plan.shown()));
+            }
             // The plan asked about, known by its head: two plans alike in that are told apart by nothing here.
             let mut asked = self.offered_plans.iter().filter(|plan| {
                 request
@@ -733,7 +734,24 @@ impl Live {
 
     /// The session's budget, once it is spent: nothing more is paid in it.
     fn budget_over(&self) -> Option<Budget> {
-        self.kept.budget_over(self.engine.priced())
+        self.kept.budget.filter(|limit| self.past(*limit))
+    }
+
+    /// Whether what counts now is past `limit`.
+    fn past(&self, limit: Budget) -> bool {
+        let purse = self.parts.pane_link.purse();
+        self.engine.past(limit, self.counts(), purse.as_ref())
+    }
+
+    /// What counts against its budget: what it spent, and the others of its team with it.
+    fn counts(&self) -> Spent {
+        let others = self.parts.pane_link.purse().map(|purse| purse.others);
+        self.kept.spent().plus(others.unwrap_or_default())
+    }
+
+    /// What is left of its budget: the budget of a session it starts.
+    pub fn budget_left(&self) -> Option<Budget> {
+        self.kept.budget.map(|limit| limit.left(self.counts()))
     }
 
     /// That the session's budget is spent, where it is: no paid call is made then.
@@ -1606,7 +1624,7 @@ impl Live {
             lsp: said::lsp_on(&self.parts),
             // Set in the terminal, it holds here as well.
             budget: self.kept.budget,
-            spent: self.kept.spent(),
+            spent: self.counts(),
             beside: self.beside.clone(),
         };
         self.works_on = Some((prompt.clone(), images.clone()));
@@ -1757,6 +1775,7 @@ fn without_panes(report: Report) -> Option<Report> {
             let _ = reply.send(Err(NO_PANES.to_owned()));
             None
         }
+        Report::Squad(..) => None,
         other => Some(other),
     }
 }

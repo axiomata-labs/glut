@@ -171,6 +171,11 @@ impl GlutWindow {
     pub(super) fn drop_supply(&mut self, cx: &mut Context<Self>) {
         match self.supplying.take() {
             None => return,
+            // Back to the team it was picked for.
+            Some(Supplying::Models(choosing)) if matches!(choosing.target, Target::Part(_)) => {
+                return self.supply(Supplying::Team, cx);
+            }
+            Some(Supplying::Team) => self.teaming = None,
             Some(Supplying::SignIn(sign_in)) if sign_in.whose != Whose::Provider => {
                 self.list_servers(cx);
             }
@@ -927,8 +932,12 @@ impl GlutWindow {
 
     /// `/model`, the pill, the settings: every model there is, to pick by typing.
     pub(super) fn choose_model_for(&mut self, target: Target, cx: &mut Context<Self>) {
+        let chosen = match &target {
+            Target::Part(part) => self.part_runs(*part),
+            _ => None,
+        };
         let at_hand = match (&target, self.live()) {
-            (Target::Session | Target::Arena, Some(live)) => {
+            (Target::Session | Target::Arena | Target::Part(_), Some(live)) => {
                 let engine = live.engine.clone();
                 let own = (engine.provider.clone(), engine.model_name().to_owned());
                 let others = models::at_hand(&self.home, &engine)
@@ -936,10 +945,14 @@ impl GlutWindow {
                     .flat_map(|(id, names)| names.into_iter().map(move |name| (id.clone(), name)))
                     .filter(|model| *model != own)
                     .collect::<Vec<_>>();
-                [vec![own], others].concat()
+                let others = others
+                    .into_iter()
+                    .filter(|model| Some(model) != chosen.as_ref());
+                let chosen = chosen.iter().filter(|chosen| **chosen != own).cloned();
+                chosen.chain([own.clone()]).chain(others).collect()
             }
             (Target::Session, None) => return,
-            (Target::Arena, None) => Vec::new(),
+            (Target::Arena | Target::Part(_), None) => Vec::new(),
             (Target::Plan, _) => {
                 let form = self.plans.form();
                 let engine = form.and_then(|form| form.fields.engine.clone());
@@ -1052,6 +1065,7 @@ impl GlutWindow {
             }
             Target::Plan => self.take_plan_model((model.provider, model.model), cx),
             Target::Arena => self.take_contender((model.provider, model.model), cx),
+            Target::Part(part) => self.take_part_model(part, (model.provider, model.model), cx),
             Target::Provider(id) => {
                 let done = change::keep_model(&self.home, &id, &model.model);
                 let fine = done.is_ok();
@@ -1195,6 +1209,7 @@ impl GlutWindow {
             Some(Supplying::Server(_)) => self.take_server(cx),
             Some(Supplying::Secret(_)) => self.take_secret(cx),
             Some(Supplying::Allow(_)) => self.take_allowed(cx),
+            Some(Supplying::Team) => self.begin_team(cx),
             Some(Supplying::Plugin(_)) => self.take_plugin(cx),
             Some(Supplying::RemoveServer(name)) => self.remove_server(name.clone(), cx),
             Some(Supplying::SignOutOfServer(name)) => self.sign_out_of_server(name.clone(), cx),
