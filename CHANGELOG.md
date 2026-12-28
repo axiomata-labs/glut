@@ -23,6 +23,15 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Fixed
 
+- **A plugin installed, switched or removed in a shell** changes what Glut's window draws as soon as you come back to
+  it, not first in the next session.
+
+## [0.6.1] — 2026-12-28
+
+A security release: two ways past the sandbox to a `.env` are closed.
+
+### Fixed
+
 - **The sandbox keeps a `.env` closed in what a tool fills.** `target/`, `node_modules/` and a virtualenv are hardly
   searched for such files, so a command could move one in there, or make the folder it lies in look like one of these,
   and the next command could read it. Glut now knows such a file again for as long as it runs. And one in a repository
@@ -30,8 +39,6 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   on Linux and Windows, and move it out to read it on macOS.
 - **The terminal names the files git ignores before a worktree goes**, and asks once more before it discards one that
   holds nothing else, as the window does.
-- **A plugin installed, switched or removed in a shell** changes what Glut's window draws as soon as you come back to
-  it, not first in the next session.
 
 ## [0.6.0] — 2026-12-28
 
@@ -772,6 +779,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.6.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.1
 [0.6.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.0
 [0.5.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.5.0
 [0.4.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.1
