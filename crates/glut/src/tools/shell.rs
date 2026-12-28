@@ -3183,7 +3183,8 @@ mod tests {
         std::fs::create_dir(dir.join("deep")).unwrap();
         // Long enough for the slowest shell to have begun, and to be at work still.
         let sleeps = BEGINS_WITHIN + 2;
-        let command = format!("cd deep; echo one; sleep {sleeps}; echo two; ls; exit 3");
+        // A chain is marked where a part of it is a command Glut knows; there is no repository.
+        let command = format!("cd deep; echo one; sleep {sleeps}; echo two; git log -1");
         assert!(super::super::output::chain(&command).is_some(), "marked");
         let (ok, text) = tools
             .call(
@@ -3208,7 +3209,12 @@ mod tests {
         let (_, text) = tools
             .call("bash_output", r#"{"id":"bg1","wait_secs":60}"#)
             .await;
-        assert_eq!(text, "two\n\n[bg1 ended: exit code 3]");
+        // What git says of that is in the system's language.
+        assert!(
+            text.starts_with("two\n") && !text.contains("glut-mark"),
+            "{text}"
+        );
+        assert!(text.contains("[bg1 ended: exit code "), "{text}");
         assert!(tools.ended_jobs().is_empty(), "it read the end");
         // Where it ended is nobody's folder any more.
         let (_, text) = bash(&tools, &either("pwd", "(pwd).Path")).await;

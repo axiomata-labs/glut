@@ -136,8 +136,8 @@ fn a_drawing_that_means_harm_ends_the_painter_and_never_glut() {
     });
 }
 
-/// What a painter taken over does behind its answer to take the drawing first: one that ended without it breaks the pipe
-/// under whoever writes it.
+/// What a painter taken over does behind its answer to take the drawing first: one that ended without it breaks the
+/// pipe under whoever writes it.
 #[cfg(unix)]
 const TAKES_IT: &str = "exec cat > /dev/null";
 
@@ -151,7 +151,14 @@ fn taken_over(name: &str, bytes: &[u8], then: &str) -> Painter {
     glut::own::goes_with_the_test(&folder);
     let bytes: String = bytes.iter().map(|byte| format!("\\{byte:03o}")).collect();
     let program = folder.join("painter");
-    std::fs::write(&program, format!("#!/bin/sh\nprintf '{bytes}'\n{then}\n")).unwrap();
+    // Written by another program: a painter another test starts meanwhile would inherit the file as this one writes it,
+    // and Linux starts none that is still open so (`Text file busy`).
+    let written = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
+        .arg(format!("#!/bin/sh\nprintf '{bytes}'\n{then}\n"))
+        .arg(&program)
+        .status();
+    assert!(written.unwrap().success());
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     painter_of(program)
 }
