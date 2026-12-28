@@ -4382,7 +4382,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             kind: "function".into(),
             function: crate::model::FunctionCall { name, arguments },
         };
-        let mut text = self.perform(&call, sink).await?;
+        let mut text = codemode::as_script(Box::pin(self.perform(&call, sink))).await?;
         // A script gets text: an image a call of it read is not shown to the model (T45).
         if self.shown.remove(&call.id).is_some() {
             text.push_str(" — not shown from a script: read it with read_file to see it");

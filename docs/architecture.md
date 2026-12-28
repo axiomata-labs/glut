@@ -119,8 +119,8 @@ Below are the parts of the diagram in the order they act.
   bubblewrap plus Glut's own seccomp filter on Linux (`sandbox/{bwrap,linux,seccomp,scan,watcher}.rs`). Network
   access goes through the run's proxy (`sandbox/proxy.rs`), which asks the gate per host (`Access::Network`). A chain
   (`a && b`) is split with random marks (`output::marked`/`unmark`) so that the output of each part can be filtered.
-  The end of a background job is told to the model before its next call (`Toolbox::ended_jobs`), and to the host
-  (`on_job_end`), which may begin a turn for it.
+  A command still at work when its time is up becomes a background job (`Session::keep`). The end of one is told to the
+  model before its next call (`Toolbox::ended_jobs`), and to the host (`on_job_end`), which may begin a turn for it.
 - What an answer cost is written down by the `Model` itself (`Model::set_books`, `glut::spending`): one line per answer
   in `~/.glut/spending/<month>.jsonl`, appended to by every Glut process. `/spending` and its warning only read it.
 - **Code mode.** `codemode.rs` runs a model-written JavaScript in QuickJS, without regular expressions. Every

@@ -67,7 +67,11 @@ impl Fresh {
     fn run(&self, commands: &[&str]) {
         for command in commands {
             let (went, said) = self.try_one(command, 300);
-            assert!(went && !said.contains("[exit code"), "{command}: {said}");
+            let ended = !said.contains("[still running after ");
+            assert!(
+                went && ended && !said.contains("[exit code"),
+                "{command}: {said}"
+            );
         }
     }
 

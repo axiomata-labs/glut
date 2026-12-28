@@ -78,6 +78,13 @@ pub(crate) const STOPPED: u32 =
 /// Finishes its group when dropped, whichever way the code holding it ends.
 pub struct Guard(pub Group);
 
+impl Guard {
+    /// Hands the group on, for a program that outlives the code that started it: whoever takes it finishes it.
+    pub fn hand_on(mut self) -> Group {
+        std::mem::replace(&mut self.0, Group::of(None))
+    }
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
         self.0.finish();

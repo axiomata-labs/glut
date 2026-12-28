@@ -79,6 +79,11 @@ and its end alone — what it wrote the model reads with `bash_output`, never pu
 sandbox says of it: both hold names the command chose —, only in the conversation that started it (`jobs_after`), at
 most `MOST_BY_JOBS` turns in a row, and none in an arena or for a loop's.
 
+A command past its time limit becomes such a job (`shell.rs` `Session::keep`): the same process in the same sandbox, the
+rest of its output its own. Where nobody would look after it, or its caller would take it for done, it is stopped as
+before (`Bash::call`, `ends`: a plugin's, a script's, an arena's, one of a subagent beside the turn, one outside the
+sandbox or with the Keychain, a .NET build that hangs in the sandbox); a direct program and one past `MAX_JOBS` too.
+
 Never two books: a surface counts what they use from their `Event::Usage`, at the prices `paid::SubPrices` tells. A
 subagent is known by its number, never its call's id, which a provider gives again; what `Report::Beside` tells of a
 closed conversation (`Beside::talk`) is dropped.

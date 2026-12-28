@@ -37,6 +37,21 @@ use crate::results::ResultStore;
 /// The tool's name.
 pub(crate) const NAME: &str = "codemode";
 
+tokio::task_local! {
+    /// The current future runs a call of a script's ([`as_script`]).
+    static SCRIPT: ();
+}
+
+/// Runs `future` as a call a script waits for.
+pub(crate) async fn as_script<F: Future>(future: F) -> F::Output {
+    SCRIPT.scope((), future).await
+}
+
+/// Whether the current future runs a call of a script's: its next line takes what a call answers for done.
+pub(crate) fn is_script() -> bool {
+    SCRIPT.try_with(|()| ()).is_ok()
+}
+
 /// Memory one script may use (G9, as Pi).
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 /// What a script's memory limit grows by with each interrupt ([`Engine::end`]).
