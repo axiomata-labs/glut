@@ -429,7 +429,7 @@ fn an_agent_is_looked_into_and_left_again(cx: &mut TestAppContext) {
 /// An agent that is done goes on as a session of its own, with what the one that sent it may do.
 #[gpui_kit::test]
 fn an_agent_that_is_done_goes_on_as_a_session(cx: &mut TestAppContext) {
-    let (mut opened, _work) = opened("goes-on", None, cx);
+    let (mut opened, work) = opened("goes-on", None, cx);
     let gate = Gate::new(RuleSet::default(), Mode::AcceptEdits, Arc::new(Always));
     let talks = Talks::default();
     let known = talks.clone();
@@ -437,6 +437,7 @@ fn an_agent_that_is_done_goes_on_as_a_session(cx: &mut TestAppContext) {
         let parts = live.parts_alone();
         parts.tools.set_gate(Arc::new(gate));
         parts.config.talks = Some(known);
+        live.kept.cwd.clone_from(&work.project);
     });
     opened.sends_an_agent();
     opened.sends("/agents");
