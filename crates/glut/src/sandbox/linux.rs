@@ -215,7 +215,7 @@ fn filter() -> Result<Vec<super::seccomp::Instruction>, String> {
 }
 
 /// The helper inside the sandbox:
-/// `[--check <root>]… [--closed <file>]… [--relay <port> <socket>] -- <program> <args…>`.
+/// `[--check <root>]… [--known <numbers>]… [--closed <file>]… [--relay <port> <socket>] -- <program> <args…>`.
 fn helper(args: &[OsString]) -> i32 {
     match start(args) {
         Ok(status) => status
@@ -236,6 +236,11 @@ fn start(mut args: &[OsString]) -> Result<std::process::ExitStatus, String> {
         match args {
             [flag, root, more @ ..] if flag == "--check" => {
                 checked.push(PathBuf::from(root));
+                args = more;
+            }
+            [flag, numbers, more @ ..] if flag == "--known" => {
+                let numbers = numbers.to_str().and_then(super::scan::know);
+                numbers.ok_or("the numbers of the secret files are none")?;
                 args = more;
             }
             [flag, file, more @ ..] if flag == "--closed" => {

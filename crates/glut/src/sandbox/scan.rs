@@ -3,10 +3,10 @@
 //! before every command the roots are searched for what to cover, and right after it for what it made that a pattern
 //! would have refused — moved to a quarantine below `~/.glut`, never deleted.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use super::built::{IN_PACKAGES, is_built};
 use super::links::{self, Hop, Link, Search, UnderWay};
@@ -15,9 +15,9 @@ use crate::folder::{self, Folder, Number};
 use crate::paths::{self, Real as _};
 
 /// Folders searched for git's folders alone where they carry their tool's mark: what a build or a package manager
-/// fills, where a project keeps no `.env` of its own. One of such a name without its mark is searched like any other —
-/// a command could name a folder so to hide an `.env` in it — and one that carries it only since the command ran is
-/// searched for `.env` files whole too ([`Filled`]). Git folders are searched on their own ([`guard_git_dir`]).
+/// fills, where a project keeps no `.env` of its own. One of such a name without its mark is searched like any other.
+/// A command could hide an `.env` in one, or put the mark in a folder that holds one: what was found before is known
+/// there again ([`SECRETS`]). Git folders are searched on their own ([`guard_git_dir`]).
 const SKIPPED: [(&str, &[&str]); 5] = [
     ("target", &["CACHEDIR.TAG"]),
     (
@@ -44,6 +44,8 @@ pub const MAX_ENTRIES: usize = 500_000;
 pub struct Found {
     /// The `.env` files (`.env`, `.env.*`, `*.env`, `.envrc`, `.envrc.*`) no command reads.
     pub env_files: Vec<PathBuf>,
+    /// The secret ones among them, by what they are.
+    pub(super) secrets: Vec<Number>,
     /// The links among the secret `.env` files and the protected names ([`links`]), but those to a file closed by its
     /// own name.
     pub links: Vec<Link>,
@@ -70,8 +72,6 @@ pub struct Found {
     pub folders: Vec<PathBuf>,
     /// The folders a build fills ([`super::built`]): what a command that only reads may write.
     pub built: Vec<PathBuf>,
-    /// The folders a tool fills that were not searched ([`SKIPPED`]), each by its device and inode.
-    pub(super) filled: Filled,
     /// Whether the search saw everything ([`MAX_ENTRIES`]).
     pub complete: bool,
     /// Where it did not, the indexes it could not ask what they name, each with why ([`named_in`]).
@@ -81,8 +81,62 @@ pub struct Found {
     pub unreadable: Vec<PathBuf>,
 }
 
-/// The folders a tool fills, told by what they are, not by their name.
-type Filled = std::collections::HashSet<Number>;
+/// The secret `.env` files the searches of this program found: moved into a folder a tool fills, or left in one that
+/// got its tool's mark since, each stays as closed as it was (security audit 2026-12-28). Another Glut knows its own
+/// alone.
+#[derive(Default)]
+struct Secrets {
+    /// By what they are, wherever a command moves them.
+    numbers: HashSet<Number>,
+    /// By where they were: an editor that saves one puts another file in its place.
+    paths: HashSet<PathBuf>,
+}
+
+static SECRETS: LazyLock<Mutex<Secrets>> = LazyLock::new(Mutex::default);
+
+fn secrets() -> MutexGuard<'static, Secrets> {
+    SECRETS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the file at `path` is a secret one some search of this program found, here or elsewhere.
+pub(super) fn is_known(path: &Path) -> bool {
+    let number = number_at(path);
+    let secrets = secrets();
+    secrets.paths.contains(path) || number.is_some_and(|number| secrets.numbers.contains(&number))
+}
+
+/// The secret files of `found` for the helper inside the sandbox, a program of its own that found none before: what
+/// moved between the search and the mounts it finds by these.
+#[cfg(unix)]
+pub(super) fn numbers_of(found: &Found) -> impl Iterator<Item = String> + '_ {
+    /// So many to an argument: the system takes 128 KiB in one.
+    const AT_ONCE: usize = 1000;
+    found.secrets.chunks(AT_ONCE).map(|numbers| {
+        let numbers = numbers.iter();
+        let numbers = numbers.map(|number| format!("{}:{}", number.device, number.file));
+        numbers.collect::<Vec<_>>().join(",")
+    })
+}
+
+/// Takes in what [`numbers_of`] said; `None` where it is none of its words.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub(super) fn know(numbers: &str) -> Option<()> {
+    for number in numbers.split(',') {
+        let (device, file) = number.split_once(':')?;
+        let number = Number {
+            device: device.parse().ok()?,
+            file: file.parse().ok()?,
+        };
+        secrets().numbers.insert(number);
+    }
+    Some(())
+}
+
+/// What the file at `path` is, whatever its name.
+fn number_at(path: &Path) -> Option<Number> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    folder::number(path, &meta).ok().map(|(number, _)| number)
+}
 
 /// One guarded path as the search saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,8 +278,8 @@ fn named_in(tops: &BTreeSet<PathBuf>) -> Vec<(&PathBuf, Result<Vec<PathBuf>, Str
     named
 }
 
-/// [`search`] after a command, `before` what it found before it: a folder that only now looks like one a tool fills may
-/// have been made so to hide a repository in it. At `most` so many entries, and folders in those tools fill.
+/// [`search`] after a command, `before` what it found before it. At `most` so many entries, and folders in those tools
+/// fill.
 fn search_since(
     root: &Path,
     beside: &[PathBuf],
@@ -248,10 +302,9 @@ fn search_since(
     for name in PROTECTED_IN_ROOT {
         guard(&mut found, root.join(name), false);
     }
-    let known = before.map(|before| &before.filled);
-    walk(root, false, known, &mut found, &mut left);
+    walk(root, false, &mut found, &mut left);
     for folder in beside {
-        walk(folder, true, known, &mut found, &mut left);
+        walk(folder, true, &mut found, &mut left);
     }
     // The command itself filled them: what it hides behind so much is none git would go into.
     if let Some(before) = before.filter(|before| before.complete && !found.complete) {
@@ -274,6 +327,16 @@ fn search_since(
     }
     found.env_files.sort();
     found.env_files.dedup();
+    // Not what a package ships: known while an install still runs, it would be in the way of the next one.
+    let secret = found.env_files.iter();
+    let secret = secret.filter(|file| super::is_secret_env(file) || is_known(file));
+    let secret: Vec<PathBuf> = secret.cloned().collect();
+    found.secrets = secret.iter().filter_map(|file| number_at(file)).collect();
+    {
+        let mut known = secrets();
+        known.numbers.extend(found.secrets.iter().copied());
+        known.paths.extend(secret);
+    }
     let closed: std::collections::HashSet<&PathBuf> = found.env_files.iter().collect();
     let (passed, links) = std::mem::take(&mut found.links)
         .into_iter()
@@ -852,7 +915,7 @@ fn linked_env(top: &Path, path: &Path, found: &mut Found) {
 
 /// Searches `top` without following a link. A protected name counts at any depth and in any case — in the working
 /// folder but a package's `.vscode` where packages are unpacked ([`PACKAGED`]), in a folder `beside` it everywhere.
-fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, left: &mut Left) {
+fn walk(top: &Path, beside: bool, found: &mut Found, left: &mut Left) {
     // Breadth first: past the limit, what is left uncovered lies deepest. Each folder with whether it lies where
     // packages are unpacked.
     let mut pending = std::collections::VecDeque::from([(top.to_path_buf(), false)]);
@@ -934,12 +997,7 @@ fn walk(top: &Path, beside: bool, known: Option<&Filled>, found: &mut Found, lef
                 }));
             }
             if kind.is_dir() && skipped(&name, &path) {
-                if let Ok(meta) = std::fs::symlink_metadata(&path) {
-                    let id = folder::number(&path, &meta).ok().map(|(id, _)| id);
-                    found.filled.extend(id);
-                    let new = known.is_some_and(|known| id.is_none_or(|id| !known.contains(&id)));
-                    look_for_repositories(&path, new, found, left);
-                }
+                look_for_repositories(&path, found, left);
             } else if kind.is_dir() {
                 let filled = filled || lower == PACKAGES;
                 pending.push_back((path, filled));
@@ -962,12 +1020,16 @@ fn holds_repository(found: &mut Found, dir: PathBuf, head: PathBuf) {
     found.unnamed_git_dirs.push(dir);
 }
 
+/// How far below a folder a tool fills it puts a repository: pip's `.venv/src/<name>`.
+const REPOSITORY_DEPTH: u8 = 2;
+
 /// Looks for git's folders and `.env` files in `top`, which a tool fills. Git's all the way down: one moved in whole
 /// passes every path rule, and named in the index as a submodule is, it runs what its `config` names at the owner's
-/// next `git status` in the folder above (security audit 2026-12-25). `.env` files where the tools put a repository
-/// (`.venv/src/<name>`, `node_modules/@<scope>/<name>`), and all the way down where the command itself made it one
-/// (`whole`). There may be thousands of folders and every command asks, so what each holds is kept ([`Kept`]).
-fn look_for_repositories(top: &Path, whole: bool, found: &mut Found, left: &mut Left) {
+/// next `git status` in the folder above (security audit 2026-12-25). `.env` files as deep as a tool puts a repository
+/// ([`REPOSITORY_DEPTH`]) — but none in `node_modules`, where a package ships its own — and at any depth those known
+/// from before ([`SECRETS`]). There may be thousands of folders and every command asks, so what each holds is kept
+/// ([`Kept`]).
+fn look_for_repositories(top: &Path, found: &mut Found, left: &mut Left) {
     let named = |dir: &Path| {
         dir.file_name()
             .map(|name| super::folded(&name.to_string_lossy()))
@@ -1000,11 +1062,11 @@ fn look_for_repositories(top: &Path, whole: bool, found: &mut Found, left: &mut 
         if holds.head && !(jj && depth > 2) && is_git_folder(&dir) {
             holds_repository(found, dir.clone(), dir.join("HEAD"));
         }
-        if !packages && (whole || depth < 2) {
-            found
-                .env_files
-                .extend(holds.env.iter().map(|name| dir.join(name)));
-        }
+        let searched = !packages && depth <= REPOSITORY_DEPTH;
+        let files = holds.env.iter().map(|name| dir.join(name));
+        found
+            .env_files
+            .extend(files.filter(|file| searched || is_known(file)));
         let below = holds.folders.iter();
         pending.extend(below.map(|name| (dir.join(name), depth.saturating_add(1))));
     }
@@ -1602,8 +1664,16 @@ mod tests {
         // There before: the owner's, and none of a command's.
         std::fs::create_dir_all(root.join("a/venv/src/own/.git")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/@of/one/.git")).unwrap();
+        std::fs::create_dir_all(root.join("a/venv/src/own/deeper")).unwrap();
         let mark = "node_modules/.package-lock.json";
-        for file in [mark, "a/venv/.env", "node_modules/@of/.env"] {
+        for file in [
+            mark,
+            "a/venv/.env",
+            "a/venv/src/own/.env",
+            "a/venv/src/own/deeper/.env",
+            "node_modules/@of/.env",
+            "node_modules/@of/one/.env",
+        ] {
             std::fs::write(root.join(file), "").unwrap();
         }
         make("a/venv/own.git");
@@ -1611,7 +1681,11 @@ mod tests {
         for known in ["a/venv/src/own/.git", "node_modules/@of/one/.git"] {
             assert!(before.git_dirs.contains(&root.join(known)), "{known}");
         }
-        assert_eq!(before.env_files, [root.join("a/venv/.env")]);
+        assert_eq!(
+            before.env_files,
+            ["a/venv/.env", "a/venv/src/own/.env"].map(|path| root.join(path)),
+            "as deep as pip puts a repository, and none a package ships"
+        );
         let since = || search_since(&root, &[], &[], Some(&before), MAX_ENTRIES);
         assert_eq!(appeared(&before, &since()), Vec::<PathBuf>::new());
         marked("b/venv");
@@ -1628,6 +1702,46 @@ mod tests {
         ];
         assert_eq!(new, expected.map(|path| root.join(path)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_secret_moved_into_what_a_tool_fills_is_known_there_and_a_packages_own_is_not() {
+        let root = folder();
+        let deep = "venv/a/b/c/.env";
+        for file in ["web/.env", deep, "node_modules/some/.env"] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        assert_eq!(search(&root, &[], &[]).env_files.len(), 3, "no mark yet");
+        std::fs::write(root.join("node_modules/.package-lock.json"), "").unwrap();
+        std::fs::write(root.join("venv/pyvenv.cfg"), "").unwrap();
+        std::fs::rename(root.join("web"), root.join("node_modules/web")).unwrap();
+        let found = search(&root, &[], &[]).env_files;
+        assert_eq!(
+            found,
+            ["node_modules/web/.env", deep].map(|path| root.join(path))
+        );
+        // Saved by an editor: another file, where one was.
+        std::fs::write(root.join("new"), "").unwrap();
+        std::fs::rename(root.join("new"), root.join(deep)).unwrap();
+        assert!(search(&root, &[], &[]).env_files.contains(&root.join(deep)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_helper_is_told_the_secret_files_by_their_numbers() {
+        let some = |file| Number { device: 7, file };
+        let found = Found {
+            secrets: (1..=1001).map(some).collect(),
+            ..Found::default()
+        };
+        let told: Vec<String> = numbers_of(&found).collect();
+        assert_eq!(told.len(), 2);
+        assert!(told[0].starts_with("7:1,7:2,") && told[1] == "7:1001");
+        assert!(told.iter().all(|numbers| know(numbers).is_some()));
+        assert!(secrets().numbers.contains(&some(1001)));
+        assert_eq!(know("7"), None);
     }
 
     /// On Linux a command may remove a held link before Glut puts it back, and the number that frees goes to what it

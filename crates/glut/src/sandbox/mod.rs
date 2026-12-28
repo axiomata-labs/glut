@@ -983,7 +983,8 @@ impl Policy {
             .collect();
         // What lies in no writable place is moved by nobody as it is.
         let movable = |path: &Path| writable.iter().any(|place| path.starts_with(place));
-        let secrets = found.env_files.iter().filter(|file| is_secret_env(file));
+        let secrets = found.env_files.iter();
+        let secrets = secrets.filter(|file| is_secret_env(file) || scan::is_known(file));
         let hops = found.held_links().flat_map(|link| &link.hops);
         let hops = hops.map(|hop| &hop.path);
         let whole = self
@@ -2890,6 +2891,36 @@ pub(crate) mod tests {
         ] {
             let out = sandboxed(&policy, &format!("{script} || echo REFUSED"));
             assert!(refused(&out), "{what}: {out}");
+        }
+    }
+
+    /// What a tool fills is not searched for `.env` files in its depth: a command must not hide one there, or mark the
+    /// folder one lies in, for the next command to read (security audit 2026-12-28).
+    #[test]
+    fn a_secret_put_where_no_search_looks_stays_closed_to_the_next_command() {
+        if !tried() {
+            return;
+        }
+        let (home, root) = (temp("hidden-home"), temp("hidden"));
+        for secret in ["web/.env", "venv/a/b/c/.env"] {
+            let secret = root.join(secret);
+            std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+            std::fs::write(secret, "SECRET").unwrap();
+        }
+        let policy = Policy::new(&root, &home, &[], &[]);
+        sandboxed(
+            &policy,
+            "mkdir -p x/node_modules; touch x/node_modules/.package-lock.json venv/pyvenv.cfg; mv web x/node_modules/",
+        );
+        assert!(root.join("venv/pyvenv.cfg").exists(), "the command ran");
+        let said = sandboxed(
+            &policy,
+            "find . -name .env -exec cat {} +; find . -name .env -exec mv {} \"$TMPDIR/plain\" \\; \
+             -exec cat \"$TMPDIR/plain\" \\;; echo ran",
+        );
+        assert!(said.contains("ran") && !said.contains("SECRET"), "{said}");
+        for dir in [&home, &root] {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
