@@ -651,6 +651,10 @@ impl Agent for Pane {
         self.app.role.as_deref()
     }
 
+    fn plays(&mut self, role: Option<String>) {
+        self.app.role = role;
+    }
+
     fn parts(&self) -> &Arc<session::Parts> {
         &self.app.parts
     }
@@ -1450,19 +1454,43 @@ impl Panes {
         said
     }
 
-    /// Ends the helper at `at` (#142): its session stopped, its copy removed — the keys staying where they are.
+    /// Ends the helper at `at` (#142): its session stopped, its copy removed — the keys staying where they are, or
+    /// going to its lead where they were in it. What the owner wrote there that no model got is theirs again, in the
+    /// lead's input.
     fn close_helper(&mut self, at: usize) {
         let keys = self.list[self.active].id;
+        let lead = self.team.helper(self.list[at].id).map(|helper| helper.lead);
         let mut pane = self.list.remove(at);
         drop(pane.app.ends());
         self.grid.remove(pane.id);
-        self.active = self.at(keys);
+        self.reorder();
+        if keys == pane.id {
+            // Never to an agent in the background: the main pane is on the screen whatever comes.
+            let lead = self
+                .list
+                .iter()
+                .position(|pane| Some(pane.id) == lead && !pane.background);
+            self.focus(lead.unwrap_or(self.at(self.grid.main)));
+        } else {
+            self.active = self.at(keys);
+        }
         if self.peek == Some(pane.id) {
             self.close_peek();
         }
-        self.team.helper_ends(pane.id);
-        if let Some(tree) = &pane.tree {
-            let _ = crate::worktree::remove(tree, true);
+        let mut begun = std::mem::take(&mut pane.app.queue);
+        begun.push(pane.app.input.expanded());
+        begun.retain(|words| !words.trim().is_empty());
+        if let Some(lead) = lead.and_then(|lead| self.list.iter_mut().find(|pane| pane.id == lead))
+            && !begun.is_empty()
+        {
+            if !lead.app.input.is_empty() {
+                begun.insert(0, String::new());
+            }
+            lead.app.input.insert_text(&begun.join("\n"));
+        }
+        // Once its session wrote its last.
+        if let Some(left) = self.team.helper_ends(pane.id) {
+            let _ = left.go();
         }
     }
 
@@ -1706,6 +1734,12 @@ impl Panes {
         self.step_loops(Instant::now());
         self.step_beside(Instant::now());
         self.step_arena(host);
+        // Members of a team whose place another takes, or whose team is over.
+        for id in self.team.take_leaving() {
+            if let Some(at) = self.list.iter().position(|pane| pane.id == id) {
+                self.close_helper(at);
+            }
+        }
         // A lead's helpers, one built at a time (#142).
         if self.building.is_none() && self.restoring.is_none() && !self.team.queue.is_empty() {
             self.start_helper(host);
@@ -2295,7 +2329,8 @@ impl Panes {
         }
         // Begun in a helper's copy or an arena's, it would be free of what closes the copy, and the copy goes under it.
         let copy = |tree: &crate::worktree::Tree| tree.cloned;
-        if self.list[at].tree.as_ref().is_some_and(copy) {
+        let pane = &self.list[at];
+        if pane.tree.as_ref().is_some_and(copy) || self.team.in_copy(pane.id) {
             return Some(tr!(copy_begins_none).to_owned());
         }
         if !behind && self.visible() >= MOST {
@@ -2480,6 +2515,7 @@ impl Panes {
                 Ok(role) => plays = Some(role),
                 // Without the role that narrows it, it could do more than its lead: it does not start.
                 Err(reason) => {
+                    let mut helper = helper;
                     helper.helper.drop_copy();
                     let mut agents = agents(&mut self.list);
                     let queued = &helper.helper.queued;
@@ -4129,14 +4165,8 @@ impl Panes {
             self.close_armed = Some((number, Instant::now()));
             return self.active().tell(tr!(close_beside, who = who));
         }
-        let keys = self.list[self.active].id;
-        let mut pane = self.list.remove(at);
-        let stopped = pane.app.has_work();
-        drop(pane.app.ends());
-        self.active = self.at(keys);
-        if self.peek == Some(pane.id) {
-            self.close_peek();
-        }
+        let stopped = self.list[at].app.has_work();
+        self.close_helper(at);
         let kept = if stopped {
             tr!(closed_stopped)
         } else {
@@ -6740,7 +6770,8 @@ mod tests {
                     copy: false,
                     task: "write the docs".into(),
                 },
-                request: 1,
+                request: Some(1),
+                sits: None,
             });
             let making = {
                 let agents = agents(&mut panes.list);
@@ -6824,6 +6855,7 @@ mod tests {
                 start,
                 head: crate::worktree::head(&repo).unwrap(),
             }),
+            sits: None,
         });
         let preview = panes.take_preview(lead, "tests").unwrap();
         assert!(preview.files.is_empty());

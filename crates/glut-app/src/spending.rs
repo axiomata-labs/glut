@@ -29,12 +29,6 @@ pub struct Told {
     pub percent: u32,
 }
 
-/// What was told as the file has it: one a hand spoiled is as none, and spoils no other preference.
-pub(crate) fn lenient<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Told>, D::Error> {
-    let told = serde_json::Value::deserialize(from)?;
-    Ok(serde_json::from_value(told).ok())
-}
-
 /// `/spending`: alone this month, with a month that one; `warn <usd>` and `warn off` keep when the owner is told.
 pub fn command(home: &Path, rest: &str) -> Said {
     let words: Vec<&str> = rest.split_whitespace().collect();

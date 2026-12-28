@@ -166,7 +166,7 @@ fn head_and_tail(text: &str) -> String {
 }
 
 /// A few paths as an ask names them, printable, the rest counted.
-fn listed(paths: &[String]) -> String {
+pub(crate) fn listed(paths: &[String]) -> String {
     const SHOWN: usize = 8;
     let mut shown: Vec<String> = paths
         .iter()

@@ -2121,6 +2121,38 @@ impl Gate {
         }
     }
 
+    /// Allows exactly `command` from now on, as an "always" of the owner's does: the plan they said yes to names it.
+    /// `false`: a heavy one, or one no rule can name exactly, is asked about as ever.
+    pub fn allow_exactly(&self, command: &str) -> bool {
+        let analysis = analyze(command);
+        let mut doing = analysis
+            .parts
+            .iter()
+            .filter(|part| !kinds::reader(part.means()));
+        let exact = doing.all(|part| {
+            let mut reaches = kinds::reaches(part).into_iter();
+            reaches.any(|reach| reach.tier() == 0)
+        });
+        let access = Access::Bash {
+            command: command.to_owned(),
+            folder: String::new(),
+            unsandboxed: false,
+            sandboxed: true,
+        };
+        let narrowest = plugin_scopes("bash", &access).into_iter().next();
+        let Some(Scope { label, rules }) = narrowest.filter(|_| exact) else {
+            return false;
+        };
+        let granted = Granted {
+            label,
+            rules: rules.iter().map(|rule| rule.text.clone()).collect(),
+        };
+        if !self.granted().contains(&granted) {
+            self.hand_on(&[granted]);
+        }
+        true
+    }
+
     /// Takes back the allowance an "always" answer gave as `rules` ([`Granted::rules`]: a label alone can stand for
     /// two, reading and editing one path): they leave the allow list — the last copy of each, the one the answer
     /// added, so the same rule in a settings file stays. `false` when no answer gave these rules.
@@ -4699,6 +4731,25 @@ mod tests {
             *asker.0.lock().unwrap(),
             [Some("find the callers".to_owned())]
         );
+    }
+
+    #[tokio::test]
+    async fn a_command_of_an_approved_plan_is_allowed_exactly_and_nothing_beside_it() {
+        let gate = Gate::new(RuleSet::default(), Mode::DontAsk, Arc::new(Nobody));
+        assert!(gate.allow_exactly("make build && cargo test --lib"));
+        assert!(gate.allow_exactly("make build && cargo test --lib"));
+        assert_eq!(gate.granted().len(), 1, "named twice, given once");
+        for command in ["make build", "cargo test --lib"] {
+            assert!(gate.judge("bash", &bash(command)).await.is_ok());
+        }
+        for command in ["cargo test", "make install", "cargo test --lib --all"] {
+            assert!(gate.judge("bash", &bash(command)).await.is_err());
+        }
+        // One that no rule names exactly gives nothing wider, and a heavy one is asked about each time.
+        for command in ["cargo test 'a b'", "rm -rf build", "$(cat run)"] {
+            assert!(!gate.allow_exactly(command), "{command}");
+        }
+        assert_eq!(gate.granted().len(), 1);
     }
 
     #[tokio::test]

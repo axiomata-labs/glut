@@ -3,6 +3,7 @@
 //! taken from — is handed out as a value to run beside the surface.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use glut::agents::Agent as Role;
 use glut::folders::Folder;
@@ -20,18 +21,22 @@ use crate::own_copy::{Copy, Look};
 use crate::requests::Back;
 use crate::roles;
 use crate::session::{self, Parts};
+use crate::squad::{self, Own, Sits};
 use crate::tell::{self, Mark, WAIT_FOR_ANSWER};
 use crate::worktree::{self, Tree};
 
 /// The most helpers one window holds, whatever the owner said yes to for agents in the background.
-const MOST_HELPERS: usize = 12;
+pub(super) const MOST_HELPERS: usize = 12;
 
-/// A helper a lead asked for, waiting to be made: its lead, what it asked, and the request its first task is.
+/// A helper a lead asked for, or a member of the owner's team, waiting to be made: its lead, what is asked, and the
+/// request its first task is — a member has none.
 #[derive(Debug, Clone)]
 pub struct Queued {
     pub lead: u64,
     pub asked: Asked,
-    pub request: u32,
+    pub request: Option<u32>,
+    /// Its place in the owner's team.
+    pub sits: Option<Sits>,
 }
 
 /// A helper there is: its session, its lead's, and — in a copy of its own — the tree id its work is measured from,
@@ -41,6 +46,40 @@ pub struct Helper {
     pub id: u64,
     pub lead: u64,
     pub copy: Option<Copy>,
+    /// Its place in the owner's team.
+    pub sits: Option<Sits>,
+}
+
+impl Helper {
+    /// The copy of a guided team it works in: what is done there is Glut's to bring over.
+    fn shares(&self) -> Option<&Arc<Own>> {
+        self.sits.as_ref()?.own.as_ref()
+    }
+}
+
+/// What stays of a helper that ended, to be let go of ([`Leaves::go`]) once its session wrote its last.
+pub enum Leaves {
+    /// Its own copy.
+    Copy(Tree),
+    /// Its hold of a team's: the folder goes with the last who has one.
+    Team(Arc<Own>),
+}
+
+impl Leaves {
+    /// Blocks: git runs, and a folder is removed.
+    ///
+    /// # Errors
+    ///
+    /// The copy could not be removed.
+    pub fn go(self) -> Result<(), String> {
+        match self {
+            Leaves::Copy(tree) => worktree::remove(&tree, true),
+            Leaves::Team(own) => {
+                drop(own);
+                Ok(())
+            }
+        }
+    }
 }
 
 /// A helper to be made, all read from its lead: [`Making::make`] does the slow part.
@@ -88,6 +127,11 @@ impl Making {
             let reason = "its lead knows the role it was to play no more".to_owned();
             return Err((Box::new(self.queued), reason));
         }
+        // A guided team's copies are there already.
+        let shared = self.queued.sits.as_ref().and_then(|sits| sits.own.clone());
+        if let Some(own) = &shared {
+            self.launch.cwd.clone_from(&own.cwd);
+        }
         let made = if self.queued.asked.copy {
             let branch = format!("glut/helper-{}", self.queued.asked.name);
             Copy::make(&self.home, &self.cwd, &branch).map(Some)
@@ -96,7 +140,10 @@ impl Making {
         };
         let (copy, hidden, left_out) = match made {
             Ok(Some(made)) => (Some(made.copy), made.hidden, made.left_out),
-            Ok(None) => (None, Vec::new(), Vec::new()),
+            Ok(None) => {
+                let hidden = shared.map_or(Vec::new(), |own| own.hidden.clone());
+                (None, hidden, Vec::new())
+            }
             Err(reason) => return Err((Box::new(self.queued), reason)),
         };
         if let Some(copy) = &copy {
@@ -136,10 +183,19 @@ impl Building {
     }
 
     /// The helper does not come after all: its copy goes.
-    pub fn drop_copy(&self) {
-        if let Some(copy) = &self.copy {
+    pub fn drop_copy(&mut self) {
+        if let Some(copy) = self.copy.take() {
             let _ = worktree::remove(&copy.tree, true);
         }
+        let shared = self.queued.sits.as_mut().and_then(|sits| sits.own.take());
+        squad::let_go(shared.into_iter().collect());
+    }
+
+    /// The working tree it works in, where that is a copy.
+    pub fn tree(&self) -> Option<&Tree> {
+        let shared = self.queued.sits.as_ref().and_then(|sits| sits.own.as_ref());
+        let own = self.copy.as_ref().or(shared.map(|own| &own.copy));
+        own.map(|copy| &copy.tree)
     }
 }
 
@@ -249,7 +305,8 @@ impl Team {
     /// Whether session `id` is a helper in a copy of its own. No other session is begun there: it would be free of what
     /// closes the copy, and the copy goes with its helper.
     pub fn in_copy(&self, id: u64) -> bool {
-        self.helper(id).is_some_and(|helper| helper.copy.is_some())
+        let helper = self.helper(id);
+        helper.is_some_and(|helper| helper.copy.is_some() || helper.shares().is_some())
     }
 
     /// The sessions of the helpers `lead` has.
@@ -261,7 +318,8 @@ impl Team {
 
     /// Whether a helper works in a copy of its own: what was not taken from it goes with it.
     pub fn has_copies(&self) -> bool {
-        self.helpers.iter().any(|helper| helper.copy.is_some())
+        let mut helpers = self.helpers.iter();
+        helpers.any(|helper| helper.copy.is_some() || helper.shares().is_some())
     }
 
     /// A lead's `start_helpers` (Q2, Q14, Q16): judged here past the gate — only a session the owner started leads, not
@@ -387,7 +445,8 @@ impl Team {
             self.queue.push_back(Queued {
                 lead,
                 asked: helper,
-                request,
+                request: Some(request),
+                sits: None,
             });
         }
         Ok(format!(
@@ -404,7 +463,8 @@ impl Team {
         let queued = self.queue.pop_front()?;
         let lead = &agents[at(agents, queued.lead)?];
         let (parts, engine) = (lead.parts(), lead.engine());
-        let copy = queued.asked.copy;
+        let sits = queued.sits.as_ref();
+        let copy = queued.asked.copy || sits.is_some_and(|sits| sits.own.is_some());
         let cwd = parts.config.cwd.clone();
         let mut launch = Launch::owner(
             cwd.clone(),
@@ -416,7 +476,7 @@ impl Team {
         // on the copy's word, outside the lead's view.
         launch.servers = if copy { Servers::None } else { servers.clone() };
         launch.plugins = !copy;
-        launch.gate.mode = Some(lead.mode());
+        launch.gate.mode = Some(sits.map_or(lead.mode(), |sits| sits.mode));
         launch.granted = tell::granted(parts);
         if queued.asked.model.is_some() || queued.asked.provider.is_some() {
             let provider = queued.asked.provider.clone();
@@ -442,17 +502,23 @@ impl Team {
 
     /// A helper that never came: its lead hears so, as the answer to its first task.
     pub fn helper_failed(&mut self, agents: &mut Agents, queued: &Queued, reason: &str) {
+        if let Some(sits) = &queued.sits {
+            return self.not_seated(agents, sits, reason);
+        }
         let name = &queued.asked.name;
         let why = Silence {
             model: format!("helper {name} could not start: {reason}"),
             owner: tr!(helper_not_started, name = name, reason = reason),
         };
-        self.notice_asker(agents, queued.lead, queued.request, &why);
+        if let Some(request) = queued.request {
+            self.notice_asker(agents, queued.lead, request, &why);
+        }
     }
 
     /// The helper `building` stands as session `id`: its first task goes in as its lead's request, its answer owed to
-    /// the lead. `false`: the lead went meanwhile — the helper goes again, its copy with it ([`Building::drop_copy`]).
-    pub fn helper_ready(&mut self, agents: &mut Agents, id: u64, building: Building) -> bool {
+    /// the lead; a member of the owner's team takes its place. `false`: the lead went meanwhile, or the place — the
+    /// helper goes again, its copy with it ([`Building::drop_copy`]).
+    pub fn helper_ready(&mut self, agents: &mut Agents, id: u64, mut building: Building) -> bool {
         let queued = &building.queued;
         let (Some(here), Some(lead)) = (at(agents, id), at(agents, queued.lead)) else {
             building.drop_copy();
@@ -468,8 +534,20 @@ impl Team {
             id,
             lead: queued.lead,
             copy: building.copy.clone(),
+            sits: queued.sits.clone(),
         });
-        let mark = Mark::Request(queued.request);
+        if let Some(sits) = queued.sits.clone() {
+            let seated = self.seated(agents, id, &sits);
+            if !seated {
+                self.helpers.retain(|helper| helper.id != id);
+                building.drop_copy();
+            }
+            return seated;
+        }
+        let Some(request) = queued.request else {
+            return true;
+        };
+        let mark = Mark::Request(request);
         let message = tell::wrapped_marked(agents[lead].number(), &queued.asked.task, mark);
         let sender = agents[lead].sender();
         let (label, shown) = (agents[here].label(), agents[here].shown());
@@ -477,16 +555,16 @@ impl Team {
             Ok(_) => {
                 let back = Back::Pane {
                     id: queued.lead,
-                    request: queued.request,
+                    request,
                 };
-                self.requests.owe(queued.request, id, label, shown, back);
+                self.requests.owe(request, id, label, shown, back);
             }
             Err(reason) => {
                 let why = Silence {
                     model: format!("helper {name} could not take its task: {reason}"),
                     owner: tr!(helper_no_task, name = name, reason = reason),
                 };
-                self.notice_asker(agents, queued.lead, queued.request, &why);
+                self.notice_asker(agents, queued.lead, request, &why);
             }
         }
         true
@@ -500,6 +578,11 @@ impl Team {
             .helper(agent.id())
             .filter(|helper| helper.lead == lead)
             .ok_or_else(|| format!("{name} is no helper of yours"))?;
+        if helper.shares().is_some() {
+            return Err(format!(
+                "{name} sits in the owner's team: Glut brings its work over once it passed"
+            ));
+        }
         if agent.stands().works || agent.goes_on() {
             return Err(format!(
                 "{name} is still working: take its work once it has answered"
@@ -621,7 +704,11 @@ impl Team {
         if !close {
             return (Ok(said), None);
         }
+        let sits = self.helper(id).is_some_and(|helper| helper.sits.is_some());
         let stays = |why: &str| (Err(format!("{said}; {name} stays open: {why}")), None);
+        if sits {
+            return stays("it sits in the owner's team");
+        }
         if more {
             return stays("it changed more since — take that first");
         }
@@ -640,9 +727,12 @@ impl Team {
         }
     }
 
-    /// Helper `id` ended: it is nobody's any more. Its copy comes back, to be removed beside the surface.
-    pub fn helper_ends(&mut self, id: u64) -> Option<Tree> {
+    /// Helper `id` ended: it is nobody's any more. What it leaves comes back, to be let go of beside the surface.
+    pub fn helper_ends(&mut self, id: u64) -> Option<Leaves> {
         let at = self.helpers.iter().position(|helper| helper.id == id)?;
-        self.helpers.remove(at).copy.map(|copy| copy.tree)
+        let helper = self.helpers.remove(at);
+        let shared = helper.sits.and_then(|sits| sits.own);
+        let copy = helper.copy.map(|copy| Leaves::Copy(copy.tree));
+        copy.or(shared.map(Leaves::Team))
     }
 }

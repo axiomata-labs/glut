@@ -21,6 +21,9 @@ const CLOSE: &str = "</pane_message>";
 /// The same for a message from another Glut window (T83), its sender by its address.
 const OPEN_SESSION: &str = "<session_message from=\"";
 const CLOSE_SESSION: &str = "</session_message>";
+/// How what Glut asks a member of the owner's team (`/team`) is wrapped.
+const OPEN_TEAM: &str = "<team_task ";
+const CLOSE_TEAM: &str = "</team_task>";
 /// The most of a message's text, in bytes: a note between panes, not a file.
 pub const MOST_BYTES: usize = 16_000;
 /// The most of its head and of its tail an ask shows.
@@ -78,7 +81,8 @@ pub fn from_window(message: &str) -> Option<&str> {
 /// A wrapping's opening tag, up to its `>`: only Glut writes it, and nothing of the sender's text stands in it (a
 /// pane's number, a window's address without `"`, `<` or `>`).
 fn opening(message: &str) -> Option<&str> {
-    if !message.starts_with(OPEN) && !message.starts_with(OPEN_SESSION) {
+    let opens = [OPEN, OPEN_SESSION, OPEN_TEAM];
+    if !opens.iter().any(|open| message.starts_with(open)) {
         return None;
     }
     message.split_once('>').map(|(open, _)| open)
@@ -152,9 +156,18 @@ pub fn wrapped_session_marked(
     )
 }
 
+/// What Glut asks a member of the owner's team, as `request`: its last reply answers it. `text` is Glut's own and
+/// stands as it is — what a model wrote in it is quoted there already, with no `<` of its own.
+pub fn asked_in_team(text: &str, request: u32) -> String {
+    let mark = Mark::Request(request).attribute();
+    format!("{}{mark}>\n{text}\n{CLOSE_TEAM}", OPEN_TEAM.trim_end())
+}
+
 /// Whom a message came from that is no word of the owner's here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum From<'a> {
+    /// Glut, which takes a task through the owner's team.
+    Team,
     /// The model of another session of this window, by its number.
     Pane(u8),
     /// Another Glut window, by its address, and who spoke there — or Glut itself, about a request.
@@ -172,7 +185,9 @@ pub struct Told<'a> {
 /// Reads a wrapped message; `None` for any other.
 pub fn read(message: &str) -> Option<Told<'_>> {
     use crate::sessions::By;
-    let (from, rest, close) = if let Some(rest) = message.strip_prefix(OPEN_SESSION) {
+    let (from, rest, close) = if let Some(rest) = message.strip_prefix(OPEN_TEAM) {
+        (From::Team, rest, CLOSE_TEAM)
+    } else if let Some(rest) = message.strip_prefix(OPEN_SESSION) {
         let (from, rest) = rest.split_once('"')?;
         let sender = rest.split_once("sender=\"").map(|(_, rest)| rest);
         let by = match sender.and_then(|rest| rest.split_once('"')) {
@@ -247,10 +262,13 @@ pub fn shown(message: &str) -> Option<String> {
     // A request or an answer says so before its text (#142).
     let text = match mark {
         Mark::Plain => text,
+        // What Glut asks is said to be Glut's.
+        Mark::Request(_) if from == From::Team => text,
         Mark::Request(_) => tr!(told_request, text = text),
         Mark::Answer(request) => tr!(told_answer, request = format!("r{request}"), text = text),
     };
     Some(match from {
+        From::Team => tr!(from_team, text = text),
         From::Pane(pane) => tr!(from_pane_model, pane = pane, text = text),
         From::Window(from, By::Owner) => tr!(from_session_owner, session = from, text = text),
         From::Window(from, By::Notice) => tr!(from_session_notice, session = from, text = text),
@@ -291,6 +309,8 @@ struct LinkState {
     contained: bool,
     /// The session may lead helpers (#142): the owner started it, and the screen holds more agents.
     lead: bool,
+    /// The session plans for the owner's guided team (`/team`), of so many builders at most.
+    team_plan: Option<u8>,
     /// An answer to a request of this session's is still to come (#142): it starts a turn by itself, so a turn is
     /// not urged on by its open list meanwhile.
     awaits: bool,
@@ -362,6 +382,19 @@ impl Link {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .lead = lead;
+    }
+
+    /// Whether the session plans for the owner's guided team, of so many builders at most: read before each turn.
+    pub fn set_team_plan(&self, builders: Option<u8>) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .team_plan = builders;
+    }
+
+    /// The most builders of the guided team the session plans for ([`glut::RunConfig::team_plan`]).
+    pub fn team_plan(&self) -> Option<u8> {
+        self.state().team_plan
     }
 
     /// An answer to a request of this session's is still to come, or none is any more (#142).

@@ -307,8 +307,37 @@ impl GlutWindow {
             }
             cx.notify();
         }
+        self.members_go(cx);
         self.start_helper(cx);
         self.watch_team(cx);
+    }
+
+    /// Members of a team go whose place another takes, or whose team is over. Where the window shows one, it goes on
+    /// with the lead; what the owner wrote there that no model got is theirs again, in the lead's field.
+    fn members_go(&mut self, cx: &mut Context<Self>) {
+        for seat in self.team.take_leaving() {
+            let lead = self.team.helper(seat).map(|helper| helper.lead);
+            let named = |view: &Self, seat: u64| {
+                let mut lives = view.each_live();
+                let live = lives.find(|live| live.seat.id == seat);
+                live.map(|live| live.kept.id.clone())
+            };
+            let lead = lead.and_then(|lead| named(self, lead));
+            let Some(id) = named(self, seat) else {
+                continue;
+            };
+            if self.own_id().as_deref() == Some(&id) {
+                match &lead {
+                    // The field goes on to the lead with it, or is kept with the member's name.
+                    Some(lead) => drop(self.bring(lead, cx)),
+                    None => {
+                        self.end_running(&id, cx);
+                        continue;
+                    }
+                }
+            }
+            self.end_member(&id, lead.as_deref(), cx);
+        }
     }
 
     /// A turn began in the running session `id` without the owner.
@@ -533,6 +562,7 @@ impl GlutWindow {
             // Without the role that narrows it, it could do more than its lead: it does not start.
             Err(reason) => {
                 let queued = building.queued.clone();
+                let mut building = building;
                 self.hand_back((parts, engine));
                 drop(self.runtime.spawn_blocking(move || building.drop_copy()));
                 return self.helper_failed(&queued, &reason, cx);
@@ -636,7 +666,7 @@ impl GlutWindow {
 }
 
 /// The helper of `building` does not come after all: its copy goes.
-async fn gone(building: Building) -> Queued {
+async fn gone(mut building: Building) -> Queued {
     let queued = building.queued.clone();
     let _ = tokio::task::spawn_blocking(move || building.drop_copy()).await;
     queued

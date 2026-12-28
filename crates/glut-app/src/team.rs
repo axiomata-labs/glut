@@ -8,6 +8,7 @@
 mod begin;
 mod helpers;
 mod send;
+mod squads;
 mod windows;
 
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use glut::team::{Note, NoteKind, Profile, State};
 use tokio::sync::mpsc;
 
 pub use begin::{Background, Place, Told, apart, parse_background, told};
-pub use helpers::{Building, Helper, Making, Queued, Take, Taken};
+pub use helpers::{Building, Helper, Leaves, Making, Queued, Take, Taken};
 pub use send::{Send, To, Unsent, parse_send};
 
 use crate::beside;
@@ -28,6 +29,7 @@ use crate::mail::{Delivered, Mail, Stands, Step, Why};
 use crate::requests::{self, Back, Owed, Requests, Unanswered};
 use crate::session::{self, Engine, Parts, Report};
 use crate::sessions::{By, Letter, Link, Seat};
+use crate::squad::Squad;
 use crate::tell::{self, Beyond, MOST_BYTES, Mark, Sender, WAIT_FOR_ANSWER};
 use crate::text::{self, Tone};
 use crate::who;
@@ -62,6 +64,8 @@ pub trait Agent {
     fn shown(&self) -> String;
     /// The role it plays.
     fn role(&self) -> Option<&str>;
+    /// It plays `role` from now on, its model told already: the surface shows it.
+    fn plays(&mut self, role: Option<String>);
     fn parts(&self) -> &Arc<Parts>;
     fn engine(&self) -> &Engine;
     /// Its folder as the owner reads it.
@@ -198,6 +202,10 @@ pub struct Team {
     /// Helpers asked for and not started yet, one built at a time, and those there are.
     pub queue: std::collections::VecDeque<Queued>,
     pub helpers: Vec<Helper>,
+    /// The teams the owner started (`/team`), how many there were, and the sessions of theirs that have to end.
+    squads: Vec<Squad>,
+    squads_made: u64,
+    leaving: Vec<u64>,
     /// What passed between the agents, newest last.
     pub log: Arc<Vec<Note>>,
     /// The agents known at the last look, by id, and how they are named: who came and went.
@@ -229,6 +237,9 @@ impl Team {
             requests: Requests::default(),
             queue: std::collections::VecDeque::new(),
             helpers: Vec::new(),
+            squads: Vec::new(),
+            squads_made: 0,
+            leaving: Vec::new(),
             log: Arc::default(),
             known: Vec::new(),
             late: mpsc::unbounded_channel(),
@@ -378,6 +389,7 @@ impl Team {
         self.helpers
             .retain(|helper| agents.iter().any(|agent| agent.id() == helper.id));
         self.settle_requests(agents);
+        self.settles_squads(agents);
         self.tell_overlaps(agents, &places);
         let described: Vec<String> = agents.iter().map(|agent| described(&**agent)).collect();
         for (at, agent) in agents.iter().enumerate() {
@@ -406,9 +418,7 @@ impl Team {
                 && !self.is_helper(id)
                 && !standing.leads_none.contains(&id);
             link.set_lead(leads);
-            link.set_awaits(
-                self.requests.awaits(id) || self.queue.iter().any(|queued| queued.lead == id),
-            );
+            link.set_awaits(self.requests.awaits(id) || self.asked_first(id));
         }
         here.into_iter().chain(self.elsewhere()).collect()
     }
@@ -418,10 +428,17 @@ impl Team {
     pub fn needs(&self, id: u64) -> bool {
         self.requests.awaits(id)
             || self.queue.iter().any(|queued| queued.lead == id)
+            || self.squad_of(id).is_some()
             || self
                 .helpers
                 .iter()
                 .any(|helper| helper.id == id || helper.lead == id)
+    }
+
+    /// Whether a helper is still to come that answers session `id` with its first task.
+    fn asked_first(&self, id: u64) -> bool {
+        let mut queue = self.queue.iter();
+        queue.any(|queued| queued.lead == id && queued.request.is_some())
     }
 
     /// The owner spoke: what the models wrote to each other counts anew.
@@ -470,6 +487,11 @@ impl Team {
                 }
                 None
             }
+            Report::Ask(request, reply) => self.squad_asked(agents, id, request, reply),
+            Report::Squad(mark, did) => {
+                self.squad_did(agents, mark, *did);
+                None
+            }
             Report::Done(outcome, conversation) => {
                 self.ended(agents, id, &outcome);
                 Some(Report::Done(outcome, conversation))
@@ -507,6 +529,9 @@ impl Team {
         let Some(owed) = token.and_then(|token| self.requests.take(token, id)) else {
             return;
         };
+        if matches!(owed.back, Back::Squad { .. }) {
+            return self.squad_answered(agents, &owed, outcome);
+        }
         // Named as the asker reads it now: one closed since may have renumbered this one.
         let label = agents[at].label();
         let reply = outcome.answer.as_deref();
@@ -640,6 +665,8 @@ impl Team {
                 self.note(&by, &address, NoteKind::Answer(0), text);
                 self.send_answer(agents[0].reports(), address, letter);
             }
+            // The line reads how the turn ended too ([`Team::squad_answered`]).
+            Back::Squad { .. } => {}
         }
     }
 
@@ -732,6 +759,9 @@ impl Team {
 
     /// Glut's own answer to a request no turn will answer: `why` none will, and that as the owner reads it, `shown`.
     fn unanswered(&mut self, agents: &mut Agents, owed: Owed, why: &str, shown: &str) {
+        if matches!(owed.back, Back::Squad { .. }) {
+            return self.squad_unanswered(agents, &owed, shown);
+        }
         let why = Silence {
             model: format!("{} will not answer: {why}", owed.label),
             owner: tr!(silent, name = owed.shown, why = shown),
@@ -755,6 +785,7 @@ impl Team {
                     self.send_answer(first.reports(), address, letter);
                 }
             }
+            Back::Squad { .. } => {}
         }
     }
 
@@ -825,7 +856,14 @@ impl Team {
             let mut told: Vec<(String, String)> = Vec::new();
             // Keyed by the session, not its name: one closed and another of its number is told anew.
             let key_of = |other: &Other| other.id.map_or(other.label.clone(), |id| id.to_string());
-            let beside = || others.iter().filter(|other| other.id != Some(id));
+            // A guided team's members work one after the other, and Glut puts together what they do at once.
+            let guided = self.squad_of(id).filter(|squad| squad.is_guided());
+            let ours: Vec<u64> = guided.map_or(Vec::new(), |squad| squad.members().collect());
+            let beside = || {
+                others.iter().filter(|other| {
+                    other.id != Some(id) && other.id.is_none_or(|other| !ours.contains(&other))
+                })
+            };
             // The same working tree and branch matters while this agent works: then it may write where the other does
             // — once one of the two changed a file there lately: two that only read are in nobody's way.
             if let (Some(tree), Some(branch)) = (&mine.tree, &mine.branch) {

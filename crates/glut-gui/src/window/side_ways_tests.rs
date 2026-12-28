@@ -381,7 +381,12 @@ fn what_is_begun_for_a_helper_is_named_before_it_ends_with_its_lead(cx: &mut Tes
         let id = view.live_of(&ids[1]).expect("it runs").seat.id;
         let lead = view.live_of(&ids[0]).expect("it runs").seat.id;
         let copy = None;
-        view.team.helpers.push(Helper { id, lead, copy });
+        view.team.helpers.push(Helper {
+            id,
+            lead,
+            copy,
+            sits: None,
+        });
     });
     let named = |opened: &mut Opened| {
         opened.view.read_with(opened.visual, |view, cx| {

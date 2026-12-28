@@ -898,6 +898,31 @@ impl GlutWindow {
         self.end_first(|_, one, _| one.live.kept.id == id, cx);
     }
 
+    /// Ends the session `id` behind the window, a member of the team `lead` has: the owner's words there become begun
+    /// ones for the lead.
+    pub(super) fn end_member(&mut self, id: &str, lead: Option<&str>, cx: &mut Context<Self>) {
+        self.ended.remove(id);
+        let Some(at) = self.behind.iter().position(|one| one.live.kept.id == id) else {
+            return;
+        };
+        let one = self.behind.remove(at);
+        drop(one.carry);
+        if let Some(lead) = lead {
+            self.sides.hands_draft(id, lead);
+        }
+        let (words, pictures) = self.end(one.live, cx);
+        let Some(lead) = lead else { return };
+        if !words.is_empty() {
+            self.sides.adds_draft(lead, "", words.join("\n"));
+        }
+        for picture in pictures {
+            self.sides.picture_for(lead, Some(picture));
+        }
+        if self.own_id().as_deref() == Some(lead) {
+            self.draft_back(lead, cx);
+        }
+    }
+
     /// What would go with the running session `id`; nothing with one that does not run.
     pub(super) fn goes(&self, id: &str, cx: &App) -> Goes {
         let shown = match &self.stage {

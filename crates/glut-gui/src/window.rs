@@ -123,7 +123,7 @@ use glut_app::notify::Choice;
 use glut_app::prefs::Prefs;
 use glut_app::providers::Lacking;
 use glut_app::session::{self, Report};
-use glut_app::team::{Queued, Team};
+use glut_app::team::{Leaves, Queued, Team};
 use glut_app::text::Thinking;
 use glut_app::vi::Mode as Vi;
 use glut_app::worktree::{self, Tree};
@@ -1185,10 +1185,10 @@ impl GlutWindow {
         self.gone_from_sight(&live.kept.id);
         let runtime = self.runtime.clone();
         self.leave_shared_tree(&mut live);
-        let copy = self.team.helper_ends(live.seat.id);
+        let leaves = self.team.helper_ends(live.seat.id);
         let (ended, waits) = tokio::sync::oneshot::channel();
         let ending = self.runtime.spawn_blocking(move || {
-            let _ = ended.send(ends_with(live, copy, &runtime));
+            let _ = ended.send(ends_with(live, leaves, &runtime));
         });
         self.ending.retain(|ending| !ending.is_finished());
         self.ending.push(ending);
@@ -1594,9 +1594,9 @@ impl GlutWindow {
         // Those behind it end beside each other, each within its own grace, as the ones left a moment ago do.
         for live in self.behind.drain(..).map(|one| one.live) {
             let runtime = self.runtime.clone();
-            let copy = self.team.helper_ends(live.seat.id);
+            let leaves = self.team.helper_ends(live.seat.id);
             self.ending.push(self.runtime.spawn_blocking(move || {
-                if let Err(reason) = ends_with(live, copy, &runtime) {
+                if let Err(reason) = ends_with(live, leaves, &runtime) {
                     eprintln!("glut-gui: {reason}");
                 }
             }));
@@ -1613,8 +1613,8 @@ impl GlutWindow {
         self.carry = None;
         let left = std::mem::replace(&mut self.stage, Stage::Closed);
         if let Stage::Talking(live) = left {
-            let copy = self.team.helper_ends(live.seat.id);
-            if let Err(reason) = ends_with(live, copy, &self.runtime) {
+            let leaves = self.team.helper_ends(live.seat.id);
+            if let Err(reason) = ends_with(live, leaves, &self.runtime) {
                 eprintln!("glut-gui: {reason}");
             }
         } else if let Some(tree) = made_for(left)
@@ -3208,13 +3208,13 @@ fn made_for(stage: Stage) -> Option<Tree> {
     }
 }
 
-/// Winds a session down, and removes the `copy` it had to itself as a helper: once nothing of it writes there any more.
-fn ends_with(mut live: Box<Live>, copy: Option<Tree>, runtime: &Handle) -> Result<(), String> {
+/// Winds a session down, and lets go of what it `leaves` as a helper: once nothing of it writes there any more.
+fn ends_with(mut live: Box<Live>, leaves: Option<Leaves>, runtime: &Handle) -> Result<(), String> {
     let made = live.tree.take().filter(|_| live.kept.title.is_empty());
     let kept = live.wind_down(runtime);
     // Never with something in it, however that came there.
     let unused = made.map_or(Ok(()), |tree| worktree::remove_unused(&tree));
-    let gone = copy.map_or(Ok(()), |copy| worktree::remove(&copy, true));
+    let gone = leaves.map_or(Ok(()), Leaves::go);
     kept.and(unused).and(gone)
 }
 

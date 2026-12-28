@@ -2506,6 +2506,86 @@ glut::catalog! {
         from_session_model: &'static str,
         /// Another window telling a turn ended: `{session}`, `{text}`.
         from_session_notice: &'static str,
+        /// A task of the owner's team (`/team`) as its member's conversation shows it: `{text}`, Glut's own words.
+        from_team: &'static str,
+        /// Who is who in the owner's team: the session it was started in.
+        squad_lead: &'static str,
+        /// Who builds.
+        squad_builder: &'static str,
+        /// Who writes the tests and looks at the work.
+        squad_reviewer: &'static str,
+        /// Who doubts plan and work.
+        squad_critic: &'static str,
+        /// The stations of a guided team, one word each: the lead plans.
+        squad_station_plan: &'static str,
+        /// The reviewer writes the tests first.
+        squad_station_tests: &'static str,
+        /// It is built.
+        squad_station_build: &'static str,
+        /// Glut runs the checks.
+        squad_station_check: &'static str,
+        /// The reviewer, and the critic, look at it.
+        squad_station_review: &'static str,
+        /// The work comes into the owner's folder.
+        squad_station_take: &'static str,
+        /// No team here: the session is an agent's, an arena's or a loop's, or runs where no others may.
+        squad_not_here: &'static str,
+        /// No team here: the session plays a role that lets it do less, and nobody in its team may do more.
+        squad_narrowed: &'static str,
+        /// No guided team: commands run in no sandbox here.
+        squad_no_sandbox: &'static str,
+        /// No guided team: the folder is in no git repository, or that has no commit.
+        squad_no_repo: &'static str,
+        /// No team: `{n}` helpers at most fit in one window.
+        squad_no_room: &'static str,
+        /// A team is at work here already.
+        squad_at_work: &'static str,
+        /// There is no team here.
+        squad_none: &'static str,
+        /// The owner said again, take or drop, and the team waits for no word.
+        squad_waits_not: &'static str,
+        /// The team could not start: `{reason}`.
+        squad_not_started: &'static str,
+        /// A member could not start: `{name}`, `{reason}`.
+        squad_seat_failed: &'static str,
+        /// What the team's copy leaves out of the folder: `{files}`.
+        squad_left_out: &'static str,
+        /// New copies would close a member, `{name}`, in which the owner's words wait.
+        squad_words_wait: &'static str,
+        /// A member, `{name}`, was closed before it could be asked.
+        squad_gone_member: &'static str,
+        /// A guided team waits for the owner's word: the first sentence.
+        squad_waits: &'static str,
+        /// What the owner can say then: again, take, drop.
+        squad_words: &'static str,
+        /// Why it waits: checks still fail; `{checks}`: each with the end of what it printed.
+        squad_open_checks: &'static str,
+        /// `{name}` still finds something: `{said}`.
+        squad_open_found: &'static str,
+        /// The builders' parts do not go together: `{why}`.
+        squad_open_conflict: &'static str,
+        /// The reviewer gave no verdict: `{said}`.
+        squad_open_no_verdict: &'static str,
+        /// `{name}` gave no answer: `{why}`.
+        squad_silent: &'static str,
+        /// A step of Glut's own failed: `{why}`.
+        squad_step_failed: &'static str,
+        /// A task is through: how many files lie in the owner's folder now.
+        squad_done: Plural,
+        /// It is through, and no file had to change.
+        squad_nothing: &'static str,
+        /// The owner dropped the task.
+        squad_dropped: &'static str,
+        /// The owner brought it over although it had not passed.
+        squad_not_passed: &'static str,
+        /// The checks Glut ran: `{checks}`.
+        squad_checks_passed: &'static str,
+        /// How many files with tests were written before it was built.
+        squad_tests_first: Plural,
+        /// How often the work went back.
+        squad_rounds: Plural,
+        /// The critic's last rating: `{rating}` of 100.
+        squad_rating: &'static str,
         /// A message that asks for an answer (#142), before its text: `{text}`.
         told_request: &'static str,
         /// The answer to a request (#142), before its text: `{request}` (`r3`), `{text}`.

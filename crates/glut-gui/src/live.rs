@@ -1758,6 +1758,7 @@ fn without_panes(report: Report) -> Option<Report> {
             let _ = reply.send(Err(NO_PANES.to_owned()));
             None
         }
+        Report::Squad(..) => None,
         other => Some(other),
     }
 }

@@ -28,6 +28,29 @@ pub struct Made {
 }
 
 impl Copy {
+    /// Where an agent stands in the copy whose lead works in `lead`: the same folder of the repository.
+    ///
+    /// # Errors
+    ///
+    /// The copy has no such folder, or a link in its place.
+    pub fn stands_in(&self, lead: &Path) -> Result<PathBuf, String> {
+        let place = &self.tree.place;
+        // Git names the repository by its real path.
+        let lead = lead.real().unwrap_or_else(|_| lead.to_path_buf());
+        let within = lead.strip_prefix(&self.tree.repo.top);
+        let cwd = place.join(within.unwrap_or(Path::new("")));
+        let cwd = cwd.real().map_err(
+            |_| "git keeps nothing of this folder, so a copy of the repository has none of it",
+        )?;
+        // Git may keep a link there where the session has a folder by now.
+        if !cwd.starts_with(place) {
+            return Err(
+                "this folder is a link in the repository, which a copy does not follow".into(),
+            );
+        }
+        Ok(cwd)
+    }
+
     /// A copy of the repository `cwd` lies in, below `home` on a branch named like `branch`, mirrored from the lead's
     /// folder as an arena's model's is. Blocks: git runs.
     ///

@@ -276,6 +276,10 @@ impl Agent for Live {
         self.seat.role.as_deref()
     }
 
+    fn plays(&mut self, role: Option<String>) {
+        self.seat.role = role;
+    }
+
     fn parts(&self) -> &Arc<Parts> {
         &self.parts
     }

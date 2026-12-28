@@ -6,7 +6,8 @@
 
 use glut::planning::{PlanPart, TeamPlan};
 
-use super::line::{Checked, GOOD_ENOUGH, Report};
+use super::Seat;
+use super::line::{Checked, GOOD_ENOUGH, Open, Part, Report};
 
 /// The most bytes of a check's output a builder reads, and of another member's words: their ends.
 const MOST_OUTPUT: usize = 6_000;
@@ -60,11 +61,19 @@ fn end_of(text: &str, most: usize) -> String {
 
 /// The files with the tests, a line each.
 fn files(tests: &[String]) -> String {
-    let mut named: Vec<String> = tests.iter().take(MOST_NAMED).cloned().collect();
-    if tests.len() > MOST_NAMED {
-        named.push(format!("and {} more", tests.len() - MOST_NAMED));
+    quoted("test_files", &points(&named(tests)))
+}
+
+fn files_of(work: &[String]) -> String {
+    quoted("files", &points(&named(work)))
+}
+
+fn named(files: &[String]) -> Vec<String> {
+    let mut named: Vec<String> = files.iter().take(MOST_NAMED).cloned().collect();
+    if files.len() > MOST_NAMED {
+        named.push(format!("and {} more", files.len() - MOST_NAMED));
     }
-    quoted("test_files", &points(&named))
+    named
 }
 
 /// What holds for everybody who works in the team's copy.
@@ -87,6 +96,62 @@ pub fn weigh_plan(plan: &TeamPlan) -> String {
 fn ask_rating() -> String {
     format!(
         "End with a line of its own, `{RATING} <0-100>`; from {GOOD_ENOUGH} on it goes on as it is."
+    )
+}
+
+/// The critic's word on a plan goes back to whoever wrote it.
+pub fn plan_again(said: &str) -> String {
+    format!(
+        "The team's critic has read your plan before the owner, and it is not good enough yet. Its words, a second \
+         opinion and no order:\n{}\n\nWhere it is right, change the plan, look things up again where you must, and \
+         send it once more; where it is wrong, say why in the plan.",
+        quoted("critic", &end_of(said, MOST_SAID))
+    )
+}
+
+/// The lead sent another plan while the last one is still carried out.
+pub fn still_at_work() -> String {
+    "The team still works at the plan the owner approved: make no new one before Glut tells you that it is over."
+        .to_owned()
+}
+
+/// A free team is complete, for its lead.
+pub fn everybody_is_here(seats: &[Seat]) -> String {
+    let what = |part| match part {
+        Part::Critic => "doubts a plan or a piece of work and says how good it is; it only reads",
+        Part::Reviewer => "looks at finished work; it only reads",
+        _ => "builds",
+    };
+    let each = seats
+        .iter()
+        .map(|seat| format!("{} ({})", seat.name, what(seat.part)));
+    let each: Vec<String> = each.collect();
+    format!(
+        "The owner has set up a team beside you, and you lead it: {}. They wait and know nothing yet. For work worth \
+         splitting, give each its part, whole, with `tell` and `answer`; bring over what a builder changed in a copy \
+         of its own with `take_work`. They stay until the owner ends the team.",
+        each.join(", ")
+    )
+}
+
+/// What became of the task, for the lead.
+pub fn over(report: &Report) -> String {
+    let Some(files) = &report.files else {
+        return "The owner dropped the team's task: nothing of it came into your folder."
+            .to_owned();
+    };
+    if files.is_empty() {
+        return "The team is done with the task: no file had to change.".to_owned();
+    }
+    let passed = match report.not_passed {
+        true => "It had not passed yet: the owner brought it over as it was.",
+        false => "It passed the checks and the review.",
+    };
+    format!(
+        "The team is done with the task. {passed} The work lies in your folder, not committed; the files:\n{}\n\nWhat \
+         the builder said last:\n{}",
+        files_of(files),
+        quoted("builder", &end_of(&report.built, MOST_SAID))
     )
 }
 
@@ -177,8 +242,18 @@ pub fn rework(why: &str, plan: &TeamPlan, tests: &[String]) -> String {
     )
 }
 
-/// Why it comes back: Glut's own checks failed.
-pub fn failed(checks: &[Checked]) -> String {
+/// Why it comes back.
+pub fn open(why: &Open) -> String {
+    match why {
+        Open::Checks(checks) => failed(checks),
+        Open::Found(_, said) => found(said),
+        Open::Conflict(why) => conflict(why),
+        Open::NoVerdict(said) => no_verdict(said),
+    }
+}
+
+/// Glut's own checks failed.
+fn failed(checks: &[Checked]) -> String {
     let failed = checks.iter().filter(|check| !check.ok).map(|check| {
         let said = format!(
             "$ {}\n{}",
@@ -194,16 +269,16 @@ pub fn failed(checks: &[Checked]) -> String {
     )
 }
 
-/// Why it comes back: the reviewer or the critic found something.
-pub fn found(said: &str) -> String {
+/// The reviewer or the critic found something.
+fn found(said: &str) -> String {
     format!(
         "Whoever looked at it found something:\n{}",
         quoted("found", &end_of(said, MOST_SAID))
     )
 }
 
-/// Why it comes back: the parts do not go together.
-pub fn conflict(why: &str) -> String {
+/// The parts do not go together.
+fn conflict(why: &str) -> String {
     format!(
         "The parts were built side by side, and another builder's does not go in beside yours. It is not in your \
          folder: build it too, by the plan. What stood in the way:\n{}",
@@ -247,7 +322,7 @@ pub fn ask_verdict() -> String {
 }
 
 /// The reviewer said neither.
-pub fn no_verdict(said: &str) -> String {
+fn no_verdict(said: &str) -> String {
     format!(
         "The reviewer gave no verdict:\n{}",
         quoted("found", &end_of(said, MOST_SAID))

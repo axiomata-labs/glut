@@ -91,6 +91,8 @@ pub enum Report {
         start: Option<String>,
         reply: oneshot::Sender<Result<String, String>>,
     },
+    /// What Glut did beside the surface for the owner's team (`/team`) with that mark, come to its end.
+    Squad(u64, Box<crate::squad::Did>),
     /// The owner's `!cmd` (for the model, `to_model`) or `!!cmd` (for the owner alone) ended.
     Shell {
         /// The stream's block of it.
@@ -1011,6 +1013,7 @@ pub fn turn(
         config.hand_on_prepared = true;
         config.pane_tools = parts.pane_link.offered();
         config.team_tools = parts.pane_link.may_lead();
+        config.team_plan = parts.pane_link.team_plan();
         config.notes = Some(parts.glut_notes.clone());
         config.loop_tool = parts.loop_link.on();
         // A loop's round ends as its loop says, never asked to go on (T73); nor is a turn while an answer it asked

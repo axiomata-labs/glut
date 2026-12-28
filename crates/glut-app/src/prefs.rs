@@ -143,11 +143,26 @@ pub struct Prefs {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::spending::lenient"
+        deserialize_with = "lenient"
     )]
     pub spending_told: Option<crate::spending::Told>,
+    /// The team the owner started last (`/team`): the next one begins with it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub team: Option<crate::squad::Choice>,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A value as the file has it: one a hand spoiled, or a later Glut wrote, is as none, and spoils no other preference.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    from: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 impl Prefs {
@@ -488,6 +503,17 @@ pub fn set_nudge(home: &Path, on: bool) -> Result<(), String> {
     prefs.save(home)
 }
 
+/// Keeps the team the owner started, for the next one (`/team`).
+///
+/// # Errors
+///
+/// A message when the file cannot be read (it is not written over) or written.
+pub fn set_team(home: &Path, team: &crate::squad::Choice) -> Result<(), String> {
+    let mut prefs = Prefs::read(home)?;
+    prefs.team = Some(team.clone());
+    prefs.save(home)
+}
+
 /// Keeps whether Glut suggests an answer to the model's question (`/suggest`).
 ///
 /// # Errors
@@ -679,6 +705,28 @@ mod tests {
         assert!(set_editor(&home, "hx").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
         assert!(set_editor(&home, "  ").is_err());
+    }
+
+    #[test]
+    fn a_team_is_kept_and_one_nobody_can_read_is_none_and_spoils_nothing() {
+        use crate::squad::{Choice, Critic, Runs, Way};
+        let home = home("team");
+        let team = Choice {
+            way: Way::Free,
+            builders: 2,
+            critic: Critic::Never,
+            builder_on: Some(Runs {
+                provider: "p".into(),
+                model: "m".into(),
+            }),
+            ..Choice::default()
+        };
+        set_team(&home, &team).unwrap();
+        assert_eq!(Prefs::load(&home).team, Some(team));
+        let path = home.join(".glut").join(FILE);
+        std::fs::write(&path, r#"{"theme": "forest", "team": {"way": "alone"}}"#).unwrap();
+        let prefs = Prefs::load(&home);
+        assert_eq!((prefs.theme.as_deref(), prefs.team), (Some("forest"), None));
     }
 
     #[test]

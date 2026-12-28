@@ -114,11 +114,24 @@ pub enum Do {
     End(Box<Report>),
 }
 
+/// Why the work goes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    /// Glut ran the checks, and not all pass.
+    Checks(Vec<Checked>),
+    /// The reviewer or the critic found something: their words.
+    Found(Part, String),
+    /// The parts do not go together, and what stood in the way.
+    Conflict(String),
+    /// The reviewer gave no verdict, though asked twice: its words.
+    NoVerdict(String),
+}
+
 /// Why the line waits for the owner's word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stand {
     /// The rounds are used up, and this is still open.
-    Rounds(String),
+    Rounds(Open),
     /// A member's turn ended without an answer.
     Silent(Part, String),
     /// Something of Glut's own did not work.
@@ -178,7 +191,7 @@ enum Again {
     /// The step that failed once more: where the line stood, and what it did there.
     Step(Phase, Vec<Do>),
     /// One more round, with what is still open.
-    Round(String),
+    Round(Open),
 }
 
 /// One team's line, from task to task.
@@ -250,6 +263,11 @@ impl Line {
     /// Whether `station` is passed over: a small task has no tests written first.
     pub fn skips(&self, station: Station) -> bool {
         station == Station::Tests && self.station() > Station::Plan && !self.plan.large
+    }
+
+    /// The last plan the lead made.
+    pub fn plan(&self) -> &TeamPlan {
+        &self.plan
     }
 
     /// Which time the work is built: 0 the first.
@@ -368,12 +386,12 @@ impl Line {
             (at @ Phase::Joining, Came::Joined(Err(why))) if self.report.not_passed => {
                 self.stand(at, Stand::Failed(why))
             }
-            (Phase::Joining, Came::Joined(Err(why))) => self.back(words::conflict(&why)),
+            (Phase::Joining, Came::Joined(Err(why))) => self.back(Open::Conflict(why)),
             (Phase::Checking, Came::Checked(checks)) => {
                 self.report.checks.clone_from(&checks);
                 match checks.iter().all(|check| check.ok) {
                     true => self.review(),
-                    false => self.back(words::failed(&checks)),
+                    false => self.back(Open::Checks(checks)),
                 }
             }
             (Phase::Reviewing, Came::Answer(Part::Reviewer, said)) => self.reviewed(said),
@@ -538,16 +556,14 @@ impl Line {
         let Some(passes) = words::verdict(&said) else {
             // Once more, then the owner decides.
             if self.reminded {
-                let why = Stand::Rounds(words::no_verdict(&said));
-                self.phase = Phase::Standing(Box::new(Again::Round(said)));
-                return vec![Do::Stand(why)];
+                return self.asks_owner(Open::NoVerdict(said));
             }
             self.reminded = true;
             return vec![Do::Ask(Part::Reviewer, words::ask_verdict())];
         };
         self.report.reviewed.clone_from(&said);
         match passes {
-            false => self.back(words::found(&said)),
+            false => self.back(Open::Found(Part::Reviewer, said)),
             true if self.weighs() => {
                 let asks = words::weigh_work(&self.plan, &self.report);
                 self.go(Phase::Weighing, vec![Do::Ask(Part::Critic, asks)])
@@ -559,19 +575,25 @@ impl Line {
     fn weighed(&mut self, said: &str) -> Vec<Do> {
         self.report.rating = words::rating(said);
         match self.report.rating {
-            Some(rating) if rating < GOOD_ENOUGH => self.back(words::found(said)),
+            Some(rating) if rating < GOOD_ENOUGH => {
+                self.back(Open::Found(Part::Critic, said.to_owned()))
+            }
             _ => self.take(),
         }
     }
 
-    /// The work goes back to the first builder with `why`, or the owner decides.
-    fn back(&mut self, why: String) -> Vec<Do> {
+    /// The work goes back to the first builder for `why`, or the owner decides.
+    fn back(&mut self, why: Open) -> Vec<Do> {
         if self.round >= MOST_ROUNDS {
-            self.phase = Phase::Standing(Box::new(Again::Round(why.clone())));
-            return vec![Do::Stand(Stand::Rounds(why))];
+            return self.asks_owner(why);
         }
         self.round += 1;
-        self.rework(why)
+        self.rework(words::open(&why))
+    }
+
+    fn asks_owner(&mut self, why: Open) -> Vec<Do> {
+        let again = Box::new(Again::Round(why.clone()));
+        self.go(Phase::Standing(again), vec![Do::Stand(Stand::Rounds(why))])
     }
 
     fn rework(&mut self, why: String) -> Vec<Do> {
@@ -593,7 +615,7 @@ impl Line {
             (Word::Again, Again::Step(phase, does)) => self.go(phase, does),
             (Word::Again, Again::Round(why)) => {
                 self.round += 1;
-                self.rework(why)
+                self.rework(words::open(&why))
             }
             // Before anything is built there is nothing to bring over.
             (Word::Take, Again::Step(phase, _)) if Self::station_of(&phase) < Station::Build => {
@@ -794,7 +816,10 @@ mod tests {
         line.takes(checks(true));
         line.takes(said(Part::Reviewer, "VERDICT: pass"));
         let does = line.takes(said(Part::Critic, "ugly\nRATING: 30"));
-        assert!(matches!(&does[..], [Do::Stand(Stand::Rounds(why))] if why.contains("ugly")));
+        assert!(matches!(
+            &does[..],
+            [Do::Stand(Stand::Rounds(Open::Found(Part::Critic, why)))] if why.contains("ugly")
+        ));
         assert!(line.stands());
         // One more round is one, and stands again.
         assert_eq!(asked(&line.takes(Came::Owner(Word::Again))), [BUILDER]);
@@ -909,7 +934,7 @@ mod tests {
         );
         let does = line.takes(said(Part::Reviewer, "looks good"));
         assert!(
-            matches!(does[..], [Do::Stand(Stand::Rounds(_))]),
+            matches!(does[..], [Do::Stand(Stand::Rounds(Open::NoVerdict(_)))]),
             "{does:?}"
         );
     }

@@ -61,7 +61,8 @@ fn queued(name: &str, role: Option<&str>, copy: bool, lead: u64) -> Queued {
     Queued {
         lead,
         asked,
-        request: 1,
+        request: Some(1),
+        sits: None,
     }
 }
 
@@ -620,7 +621,7 @@ fn a_helper_in_a_copy_plays_its_leads_role_though_the_copy_knows_none(cx: &mut T
     let role = opened.of(&helper, |live| live.seat.role.clone());
     assert_eq!(role.as_deref(), Some("narrow"));
     // Another one by its name finds the place taken, as after a Glut that ended all at once.
-    let second = lead.makes(true, &mut opened);
+    let mut second = lead.makes(true, &mut opened);
     let other = second.copy.as_ref().expect("a copy").tree.place.clone();
     assert_ne!(other, place);
     second.drop_copy();

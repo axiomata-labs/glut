@@ -2091,6 +2091,26 @@ fn not_committed(repo: &Pin) -> Result<Vec<Vec<u8>>, String> {
         .collect())
 }
 
+/// How the owner's folder stands, for whoever asks later whether it changed: its commit, and every file that is not as
+/// that has it, by its size and its time. Blocks: git runs.
+///
+/// # Errors
+///
+/// Git's refusal (a repository without a commit).
+pub fn stands_as(repo: &Repo) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    let head = head(repo)?;
+    let mut files = std::collections::hash_map::DefaultHasher::new();
+    for path in not_committed(&repo.pin())? {
+        path.hash(&mut files);
+        let path = String::from_utf8_lossy(&path);
+        if let Ok(meta) = std::fs::symlink_metadata(repo.top.join(&*path)) {
+            (meta.len(), meta.modified().ok()).hash(&mut files);
+        }
+    }
+    Ok(format!("{head} {:x}", files.finish()))
+}
+
 /// Whether a copy of `repo` could be given what stands in it now ([`mirror`]) and would hold `cwd`: a folder git keeps
 /// nothing of is in no copy. Blocks: git runs.
 pub fn mirrors(repo: &Repo, cwd: &Path) -> bool {
@@ -2746,14 +2766,20 @@ pub struct Kept {
 }
 
 /// The tests a copy's tree `now` brought, of what changed since `start`: a new file, or a changed one named as tests
-/// are. Not a changed file of another name: tests may stand in the middle of what a builder has to change.
+/// are. Not a changed file of another name: tests may stand in the middle of what a builder has to change. With those
+/// kept `before`, as they are now.
 ///
 /// # Errors
 ///
 /// What changed is nothing that may be taken over ([`apply`]).
-pub fn tests_among(tree: &Tree, start: &str, now: &str) -> Result<Vec<Kept>, String> {
+pub fn tests_among(
+    tree: &Tree,
+    start: &str,
+    now: &str,
+    mut before: Vec<Kept>,
+) -> Result<Vec<Kept>, String> {
     let taking = match arena_patch(tree, start, Some(now)) {
-        Err(reason) if reason == tr!(arena_nothing) => return Ok(Vec::new()),
+        Err(reason) if reason == tr!(arena_nothing) => return Ok(before),
         read => read?.1,
     };
     if taking.unclean {
@@ -2764,18 +2790,25 @@ pub fn tests_among(tree: &Tree, start: &str, now: &str) -> Result<Vec<Kept>, Str
         .chain(["--end-of-options", start, now])
         .collect();
     let said = git_alone(&tree.objects_pin(), &ask, None)?;
-    let kept = changes_of(&String::from_utf8_lossy(&said))?
-        .into_iter()
-        .filter_map(|change| {
-            let (mode, id) = change.now?;
-            let brought = change.new || is_test(&change.path);
-            (brought && taking.files.contains(&change.path)).then(|| Kept {
+    for change in changes_of(&String::from_utf8_lossy(&said))? {
+        let was = before.iter().position(|kept| kept.path == change.path);
+        let brought = was.is_some() || change.new || is_test(&change.path);
+        if let Some(at) = was {
+            before.remove(at);
+        }
+        if let Some((mode, id)) = change.now
+            && brought
+            && taking.files.contains(&change.path)
+        {
+            before.push(Kept {
                 path: change.path,
                 id,
                 runs: mode == "100755",
-            })
-        });
-    Ok(kept.collect())
+            });
+        }
+    }
+    before.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(before)
 }
 
 /// Whether a file is called as tests are, by its own name or a folder's: `tests/x.rs`, `x_test.go`, `x.spec.ts`,
@@ -3307,7 +3340,7 @@ mod tests {
     #[test]
     fn a_reviewers_tests_are_told_from_the_code_and_come_back_whatever_became_of_them() {
         let (home, [(tree, start), _]) = two_copies("squad-tests");
-        assert_eq!(tests_among(&tree, &start, &start).unwrap(), []);
+        assert_eq!(tests_among(&tree, &start, &start, Vec::new()).unwrap(), []);
         let write = |file: &str, text: &str| {
             let path = tree.place.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3318,7 +3351,7 @@ mod tests {
         write("src/check_x.rs", "new\n");
         std::fs::remove_file(tree.place.join("a.txt")).unwrap();
         let kept = snapshot(&tree).unwrap();
-        let tests = tests_among(&tree, &start, &kept).unwrap();
+        let tests = tests_among(&tree, &start, &kept, Vec::new()).unwrap();
         // The changed library stays the builder's to change, and what went is no test.
         let named: Vec<&str> = tests.iter().map(|test| &*test.path).collect();
         assert_eq!(named, ["src/check_x.rs", "tests/old.rs"]);
@@ -3331,6 +3364,18 @@ mod tests {
         assert_eq!(read("tests/old.rs"), "old\nand new\n");
         assert_eq!(read("src/check_x.rs"), "new\n");
         assert_eq!(read("src/lib.rs"), "built\n", "the builder's work stays");
+        // Looked at again: what the reviewer corrects is kept as it is then, what the builder wrote before is not.
+        write("src/built.rs", "new too\n");
+        let before = snapshot(&tree).unwrap();
+        write("src/check_x.rs", "corrected\n");
+        write("tests/more.rs", "more\n");
+        std::fs::remove_file(tree.place.join("tests/old.rs")).unwrap();
+        let again = snapshot(&tree).unwrap();
+        let kept = tests_among(&tree, &before, &again, tests.clone()).unwrap();
+        let named: Vec<&str> = kept.iter().map(|test| &*test.path).collect();
+        assert_eq!(named, ["src/check_x.rs", "tests/more.rs"]);
+        put_back(&tree, &kept).unwrap();
+        assert_eq!(read("src/check_x.rs"), "corrected\n");
         // A folder that leads elsewhere is not written through.
         let outside = home.join("outside");
         std::fs::create_dir(&outside).unwrap();
