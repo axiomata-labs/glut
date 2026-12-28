@@ -12,6 +12,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   WezTerm or iTerm2. A click on the drawing shows its source and back, and so does ⏎ in the reading view. Elsewhere, in
   tmux and with `/images off` the source stands as before. The picture is painted in a process of its own with the same
   bounds as the window's.
+- **All agents on one page** (⌃X A in the terminal): every session of the window with its subagents under it — who
+  waits for you first, then who works, then who is done or free, each with what it does now, its model and what it cost,
+  and the sum at the end. ⏎ on an agent in the background that asks shows its question right there, whole, and your keys
+  answer it; ⏎ on a subagent shows its steps, on an agent of another Glut window it writes `/send` to it. What passed
+  between them stands below. The Team tab is part of it now; ⌃X T still opens it.
 - **A command that takes longer than its time goes on in the background** instead of being stopped: a long build or test
   run is no longer lost after two minutes. The model reads on with `bash_output`, which can wait for the end now
   (`wait_secs`), and is told when it ends. Stopped as before is a command you let out of the sandbox or at the Keychain,

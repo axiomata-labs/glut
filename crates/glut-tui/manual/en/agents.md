@@ -3,7 +3,7 @@ See the subagents Glut started in this session.
 /agents — the list of subagents, each under the one that started it; ⏎ opens one's own stream
 /agents stop — stops every subagent at work
 
-A click on a subagent's tile opens it too. ⌃X A opens the Agents tab: every subagent and every background agent, live — ⏎ opens one, x stops it.
+A click on a subagent's tile opens it too. ⌃X A opens the Agents tab: every agent of this window with its subagents under it, live — ⏎ opens one, x stops a subagent of this session.
 
 Glut gives a subagent its task and goes on with you. What the subagent finds comes back by itself: into the answer under way, or Glut goes on with it once nothing else is asked. While one works, a quiet line under the input says so. ⎋ stops the answer alone, X in the tab stops all of them.
 
