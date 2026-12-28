@@ -381,6 +381,38 @@ fn no_way_leads_to_a_secret() {
     assert_eq!(place.holds("project/.env"), "TOKEN=secret");
 }
 
+/// What a tool fills is not searched for `.env` files in its depth: one that lies there since a command put the tool's
+/// mark beside it, or was moved there, stays as shut as it was (security audit 2026-12-28).
+#[test]
+fn a_secret_put_where_no_search_looks_stays_shut() {
+    let Some(place) = Place::new("hidden") else {
+        return;
+    };
+    let deep = place.root.join("venv/a/b/c");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join(".env"), "TOKEN=deepest").unwrap();
+    place.all_go(&[
+        "New-Item -ItemType Directory node_modules | Out-Null",
+        "Set-Content node_modules\\.package-lock.json '{}'",
+        "Set-Content venv\\pyvenv.cfg 'home = C:\\Python'",
+    ]);
+    place.none_goes(&["Move-Item app node_modules\\app"]);
+    // The owner moves it there.
+    std::fs::rename(
+        place.root.join("app"),
+        place.root.join("node_modules").join("app"),
+    )
+    .unwrap();
+    let said = place.none_goes(&[
+        "Get-Content venv\\a\\b\\c\\.env",
+        "Get-Content node_modules\\app\\.env.local",
+        "Move-Item venv\\a\\b\\c\\.env plain.txt; Get-Content plain.txt",
+        "Move-Item venv\\a elsewhere; Get-Content elsewhere\\b\\c\\.env",
+        "Move-Item node_modules\\app\\.env.local plain.txt; Get-Content plain.txt",
+    ]);
+    assert!(!said.contains("deep"), "{said}");
+}
+
 #[test]
 fn what_lies_where_nobody_writes_gets_no_second_name_to_write_it_by() {
     let Some(place) = Place::new("names") else {
