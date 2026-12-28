@@ -97,7 +97,8 @@ pub fn tests(plan: &TeamPlan) -> String {
          the work has to pass.\n\n{}\n\n{IN_THE_COPY}\n\n\
          - Write one test or more for each point of \"done when\" that a program can check: by what comes out, never \
            by how it is built. They must fail now and pass once the point is true.\n\
-         - Follow the project's test style, and put them where the commands above run them.\n\
+         - Follow the project's test style, and put them where the commands above run them — into files of their own: \
+           a file named as the project names its tests, or a new one, never into the code's own file.\n\
          - Write tests only: no code under test, not even a stub. Where they cannot compile before it is built, that is \
            fine — say which names you rely on, for the builder reads your answer.\n\
          - Nobody who builds can change your files afterwards. A point only a person can judge you leave out, and say \
@@ -225,8 +226,8 @@ pub fn review(plan: &TeamPlan, report: &Report) -> String {
     format!(
         "The work stands in your folder; look at it as the reviewer. {checks}\n\n{}\n\nWhat the builder says of it — \
          its words, not a fact:\n{}\n\n\
-         - Hold it against each point of \"done when\", in the code itself. Use it where you can: run what it is, not \
-           only its tests.\n\
+         - Hold it against each point of \"done when\", in the code itself: follow what happens for each, line by \
+           line. You read; what has to be run, Glut has run.\n\
          - Look for what only pretends to be done: a value written in for a test, an error passed over in silence, a \
            point left out.\n\
          - Name only what has to change before the owner gets it, with the file and the line, and what goes wrong. \

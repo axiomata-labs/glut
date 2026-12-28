@@ -150,6 +150,8 @@ pub struct Report {
 enum Phase {
     /// The lead plans; nothing is under way.
     Planning,
+    /// The copy is made as the lead's folder is, for the critic to read the plan beside it.
+    PlanReadying,
     /// The critic reads the plan.
     PlanWeighed,
     /// The owner reads it.
@@ -230,7 +232,9 @@ impl Line {
 
     fn station_of(phase: &Phase) -> Station {
         match phase {
-            Phase::Planning | Phase::PlanWeighed | Phase::Asked => Station::Plan,
+            Phase::Planning | Phase::PlanReadying | Phase::PlanWeighed | Phase::Asked => {
+                Station::Plan
+            }
             Phase::Readying | Phase::Testing | Phase::Keeping => Station::Tests,
             Phase::Building(_) | Phase::Joining => Station::Build,
             Phase::Checking => Station::Check,
@@ -257,13 +261,16 @@ impl Line {
     pub fn is_under_way(&self) -> bool {
         !matches!(
             self.phase,
-            Phase::Planning | Phase::PlanWeighed | Phase::Asked
+            Phase::Planning | Phase::PlanReadying | Phase::PlanWeighed | Phase::Asked
         )
     }
 
     /// The lead's question about its plan is held back, or waits for the owner.
     pub fn is_asking(&self) -> bool {
-        matches!(self.phase, Phase::PlanWeighed | Phase::Asked)
+        matches!(
+            self.phase,
+            Phase::PlanReadying | Phase::PlanWeighed | Phase::Asked
+        )
     }
 
     /// The owner's word is asked for.
@@ -317,9 +324,14 @@ impl Line {
         let phase = self.phase.clone();
         match (phase, came) {
             (Phase::Planning, Came::Plan(plan)) => self.planned(*plan),
+            (Phase::PlanReadying, Came::Ready(Ok(()))) => {
+                let asks = words::weigh_plan(&self.plan);
+                self.go(Phase::PlanWeighed, vec![Do::Ask(Part::Critic, asks)])
+            }
             (Phase::PlanWeighed, Came::Answer(Part::Critic, said)) => self.plan_weighed(&said),
-            // Without the critic's word the owner decides alone.
-            (Phase::PlanWeighed, Came::Silent(Part::Critic, why)) => self.offer(Some(why)),
+            // Without the critic's word the owner decides alone, and reads why it is missing.
+            (Phase::PlanReadying, Came::Ready(Err(why)))
+            | (Phase::PlanWeighed, Came::Silent(Part::Critic, why)) => self.offer(Some(why)),
             (Phase::Asked, Came::Approved) => {
                 self.report = Report {
                     plan: self.plan.clone(),
@@ -328,7 +340,7 @@ impl Line {
                 self.round = 0;
                 self.go(Phase::Readying, vec![Do::Ready(self.builders())])
             }
-            (Phase::PlanWeighed | Phase::Asked, Came::SentBack) => {
+            (Phase::PlanReadying | Phase::PlanWeighed | Phase::Asked, Came::SentBack) => {
                 self.phase = Phase::Planning;
                 self.plans = 0;
                 Vec::new()
@@ -449,8 +461,7 @@ impl Line {
         if !self.weighs() {
             return self.offer(None);
         }
-        let asks = words::weigh_plan(&self.plan);
-        self.go(Phase::PlanWeighed, vec![Do::Ask(Part::Critic, asks)])
+        self.go(Phase::PlanReadying, vec![Do::Ready(self.builders())])
     }
 
     fn offer(&mut self, said: Option<String>) -> Vec<Do> {
@@ -655,10 +666,19 @@ mod tests {
         asked.collect()
     }
 
+    /// What the line does with `plan`, the copy for its critic made.
+    fn planned(line: &mut Line, plan: TeamPlan) -> Vec<Do> {
+        let does = line.takes(Came::Plan(Box::new(plan)));
+        match does[..] {
+            [Do::Ready(_)] => line.takes(Came::Ready(Ok(()))),
+            _ => does,
+        }
+    }
+
     /// A line whose plan the owner said yes to, the copies made.
     fn approved(critic: Critic, plan: TeamPlan) -> (Line, Vec<Do>) {
         let mut line = Line::new(critic);
-        let mut does = line.takes(Came::Plan(Box::new(plan)));
+        let mut does = planned(&mut line, plan);
         if asked_critic(&does) {
             does = line.takes(said(Part::Critic, "good\nRATING: 90"));
         }
@@ -719,23 +739,29 @@ mod tests {
         let mut line = Line::new(Critic::Large);
         let poor = || said(Part::Critic, "misses the point\nRATING: 40");
         for _ in 0..MOST_PLANS {
-            assert!(asked_critic(
-                &line.takes(Came::Plan(Box::new(plan(true, 0))))
-            ));
+            assert!(asked_critic(&planned(&mut line, plan(true, 0))));
             assert!(line.is_asking());
             assert!(matches!(line.takes(poor())[..], [Do::Rework(_)]));
         }
-        line.takes(Came::Plan(Box::new(plan(true, 0))));
+        planned(&mut line, plan(true, 0));
         let does = line.takes(poor());
         assert!(matches!(&does[..], [Do::Offer(Some(said))] if said.contains("40")));
         // A plan the owner sends back begins anew.
         assert!(line.takes(Came::SentBack).is_empty() && !line.is_asking());
-        line.takes(Came::Plan(Box::new(plan(true, 0))));
+        planned(&mut line, plan(true, 0));
         assert!(matches!(line.takes(poor())[..], [Do::Rework(_)]));
         // Without the critic the owner is asked all the same.
-        line.takes(Came::Plan(Box::new(plan(true, 0))));
+        planned(&mut line, plan(true, 0));
         let silent = Came::Silent(Part::Critic, "it was stopped".into());
         assert!(matches!(line.takes(silent)[..], [Do::Offer(Some(_))]));
+        line.takes(Came::SentBack);
+        assert_eq!(
+            line.takes(Came::Plan(Box::new(plan(true, 2)))),
+            [Do::Ready(2)]
+        );
+        assert!(line.is_asking());
+        let does = line.takes(Came::Ready(Err("no room".into())));
+        assert_eq!(does, [Do::Offer(Some("no room".into()))]);
     }
 
     #[test]
@@ -746,7 +772,7 @@ mod tests {
             (Critic::Always, false, true),
             (Critic::Never, true, false),
         ] {
-            let does = Line::new(critic).takes(Came::Plan(Box::new(plan(large, 0))));
+            let does = planned(&mut Line::new(critic), plan(large, 0));
             assert_eq!(asked_critic(&does), sits, "{critic:?}, large: {large}");
         }
     }

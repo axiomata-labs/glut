@@ -4145,17 +4145,17 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             Err(reason) => return (false, format!("error: {reason}")),
         };
         let team = self.config.team_plan;
-        if let Some(Err(reason)) =
-            team.map(|builders| planning::TeamPlan::of_call(arguments, builders))
-        {
-            return (false, format!("error: {reason}"));
-        }
+        let team = team.map(|builders| planning::TeamPlan::of_call(arguments, builders));
+        let team = match team.transpose() {
+            Ok(plan) => plan,
+            Err(reason) => return (false, format!("error: {reason}")),
+        };
         // The owner approves a mode as much as a plan: the question names the one the run switches to.
         let question = format!("{question} (then mode {})", self.config.build_mode.name());
         let modes = planning::leave_modes(self.config.build_mode);
         let scopes = modes.iter().map(|mode| mode.name().to_owned()).collect();
         let answer = gate
-            .ask_owner_within(planning::EXIT_PLAN, &question, scopes)
+            .ask_plan(planning::EXIT_PLAN, &question, scopes, team.clone())
             .await;
         let chosen = match answer {
             Answer::AllowWithin(at) => modes.get(usize::from(at)).copied(),

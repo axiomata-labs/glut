@@ -375,6 +375,20 @@ glut::catalog! {
         plan_dropped: &'static str,
         /// The plan handed to another pane: `{pane}`.
         plan_handed: &'static str,
+        /// A team's plan: the heading over when it is done.
+        plan_done_when: &'static str,
+        /// A team's plan: the heading over the commands Glut runs to check it.
+        plan_checks: &'static str,
+        /// A team's plan: the heading over the parts built side by side.
+        plan_parts: &'static str,
+        /// A team's plan: the heading over which way it takes.
+        plan_way: &'static str,
+        /// A large task's way through the team.
+        plan_large: &'static str,
+        /// A small task's way through the team.
+        plan_small: &'static str,
+        /// A team's plan: the heading over the critic's words.
+        plan_critic: &'static str,
         /// The heading of the plan's task list.
         task_list: &'static str,
         /// Above the note that sends a plan back.

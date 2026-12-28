@@ -1521,6 +1521,8 @@ pub struct Gate {
     /// What a rename's open question shows (T91): each file as it would leave it, set only by
     /// [`Gate::judge_all_showing`] — never from a call's arguments, which the model writes.
     asked_rename: Arc<Mutex<Option<serde_json::Value>>>,
+    /// The team's plan the open question is about ([`Self::asked_plan`]).
+    asked_plan: Arc<Mutex<Option<crate::planning::TeamPlan>>>,
     /// The copy of the folder the open question's call works in ([`Self::for_copy`]), while it is open.
     asked_copy: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// The copy this gate judges the calls of; `None`: the session's own folder.
@@ -1613,6 +1615,7 @@ impl Gate {
             asked_arguments: Arc::default(),
             asked_reason: Arc::default(),
             asked_rename: Arc::default(),
+            asked_plan: Arc::default(),
             asked_copy: Arc::default(),
             copy: None,
             owners_text: Arc::default(),
@@ -1653,6 +1656,7 @@ impl Gate {
             asked_arguments: Arc::clone(&self.asked_arguments),
             asked_reason: Arc::clone(&self.asked_reason),
             asked_rename: Arc::clone(&self.asked_rename),
+            asked_plan: Arc::clone(&self.asked_plan),
             asked_copy: Arc::clone(&self.asked_copy),
             copy: Some(copy.to_path_buf()),
             owners_text: Arc::clone(&self.owners_text),
@@ -2327,6 +2331,28 @@ impl Gate {
     /// What a rename's open question shows, while it is open (T91).
     pub fn asked_rename(&self) -> Option<serde_json::Value> {
         self.asked_rename
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Asks the owner about `plan`, a team's, as [`Self::ask_owner_within`] does: whole beside the question for as long
+    /// as it is open ([`Self::asked_plan`]).
+    pub(crate) async fn ask_plan(
+        &self,
+        tool: &str,
+        target: &str,
+        scopes: Vec<String>,
+        plan: Option<crate::planning::TeamPlan>,
+    ) -> Answer {
+        let _shown = Shown::set(&self.asked_plan, plan);
+        self.ask_owner_showing(tool, target, scopes, None).await
+    }
+
+    /// The team's plan the open question is about: exactly what a yes lets be built and checked. `None` where none is
+    /// asked about, or one agent's own.
+    pub fn asked_plan(&self) -> Option<crate::planning::TeamPlan> {
+        self.asked_plan
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()

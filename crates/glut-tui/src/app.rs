@@ -2430,19 +2430,14 @@ impl App {
                 // The plan's ask opens the plan's dialog (T19) over everything else: what was open goes, so no key
                 // meant for it answers the plan. A plan its event could not carry whole is the ask's line, said so.
                 if request.tool == glut::planning::EXIT_PLAN {
-                    let plan =
-                        self.offered_plan
-                            .take()
-                            .flatten()
-                            .unwrap_or_else(|| crate::plan::Plan {
-                                // The plan goes to another pane's model with `/send plan`: its note stays English.
-                                text: format!(
-                                    "{}\n\n*{}*",
-                                    request.target,
-                                    crate::texts::of(glut::lang::Lang::En).plan_head_only
-                                ),
-                                state: crate::plan::State::Waiting,
-                            });
+                    let offered = self.offered_plan.take().flatten();
+                    let plan = crate::plan::Plan::of_team(&self.parts, &request)
+                        .or(offered)
+                        .unwrap_or_else(|| {
+                            // The plan goes to another pane's model with `/send plan`: its note stays English.
+                            let note = crate::texts::of(glut::lang::Lang::En).plan_head_only;
+                            crate::plan::Plan::waiting(&format!("{}\n\n*{note}*", request.target))
+                        });
                     self.plan = Some(plan);
                     if self.panel.is_none() {
                         self.panel = Some(true);
@@ -7887,8 +7882,9 @@ impl App {
             return;
         };
         let page = self.overlay_rows.saturating_sub(4);
-        // `b` hands the plan over only where there is no question to which pane.
-        view.elsewhere = (self.others.len() == 1).then(|| self.others[0]);
+        // `b` hands the plan over only where there is no question to which pane, and a team's stays with its team.
+        let teams = self.plan.as_ref().is_some_and(|plan| plan.team.is_some());
+        view.elsewhere = (self.others.len() == 1 && !teams).then(|| self.others[0]);
         let choice = view.key(key, modes.len(), page);
         use crate::plan::{Choice, State};
         let writes = view.note.is_some();

@@ -491,13 +491,11 @@ impl Live {
         let is_plan = request.tool == glut::planning::EXIT_PLAN;
         let bare_auto = is_plan && !session::sandboxed(&self.parts);
         if is_plan {
-            self.plan = Some(Plan {
-                text: match &details {
-                    Some(Details::Plan(whole)) => whole.trim().to_owned(),
-                    _ => request.target.clone(),
-                },
-                state: plan::State::Waiting,
-            });
+            let teams = Plan::of_team(&self.parts, &request);
+            self.plan = Some(teams.unwrap_or_else(|| match &details {
+                Some(Details::Plan(whole)) => Plan::waiting(whole.trim()),
+                _ => Plan::waiting(&request.target),
+            }));
             self.plan_note = None;
         }
         self.asked += 1;
@@ -551,6 +549,9 @@ impl Live {
     /// whole, Glut's own file whole — or nothing.
     fn details_of(&self, request: &AskRequest) -> Option<Details> {
         if request.tool == glut::planning::EXIT_PLAN {
+            if let Some(plan) = Plan::of_team(&self.parts, request) {
+                return Some(Details::Plan(plan.shown()));
+            }
             // The plan asked about, known by its head: two plans alike in that are told apart by nothing here.
             let mut asked = self.offered_plans.iter().filter(|plan| {
                 request
