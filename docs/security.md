@@ -512,6 +512,36 @@ session plays, else by the agent's own tools. Where you shut the Keychain there,
 opened it there holds there alone. What the task said stands there as another agent's words, never as yours. From a
 helper's copy or an arena's no session begins.
 
+## A team
+
+Only you start a team (`/team`); no model can. Its members are helpers of the session you start it in: they have its
+mode, its rules and its "always" answers, narrowed by their roles, and never more. Whoever works in a copy gets no
+Keychain, no MCP server, no plugin and no folder beside. None of them leads another, and a message from one of them is
+another agent's words, never yours.
+
+**Guided**, Glut goes from station to station and the models only fill them. Every member works in copies of your
+repository under `~/.glut/worktrees`, in plan mode until you approve the plan: nothing is changed before that. Your yes
+names the mode the builders work in and lets the plan's own checks run, word for word, for this task alone; a heavy
+command (`git push`, `sudo`) is asked about as ever, also where a plan names it as a check. Commands stay in the sandbox
+and cannot read your repository, so a guided team needs the sandbox and does not start where there is none (Windows 10,
+Linux without bubblewrap).
+
+**Who builds does not judge.** The tests the reviewer wrote are closed to the builders' file tools and to their
+commands, and Glut puts them back as they were before every check. Glut runs the checks itself, in the same sandbox, and
+counts one that failed or ran past ten minutes as failed, whatever a model says of it. What this cannot catch: a builder
+that weakens a check beside the tests, say the `test` script in `package.json`. The reviewer is told to look for that,
+and you see it in the diff.
+
+**The work comes over once, at the end**, as a helper's does: one patch, checked as an arena's winner is, every file
+judged as an edit of your folder in the mode you approved, all or none, your folder in the snapshots first. Whatever you
+changed meanwhile that does not fit stops it, and it is yours to say how it goes on. Nothing is committed.
+
+**Free**, the builders work in copies as a lead's helpers do, their work comes over by `take_work` alone, and where there
+is no sandbox they work without a copy, under the questions of your mode.
+
+The limit you set with `/budget` in any of its sessions is the whole team's. Each stops after its step, so the sum can go
+over by one step of each; models without a known price do not count towards a limit in money.
+
 ## Snapshots and undo
 
 Before every step that may change files, Glut records the working folder in a shadow git store under

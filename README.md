@@ -60,6 +60,9 @@ each other, plans that run while you sleep, and your editor at hand.
 - **Several agents at once.** Up to seven panes, agents in the background, agents that message each other — within one
   window and across Glut windows — without ever lending each other rights. Subagents work beside your conversation, one
   that changes files in a copy of the repository of its own.
+- **A team for a task.** `/team`: one session leads, one to three build, one reviews, one doubts, each on the model you
+  pick. Glut takes the task from a plan you approve through tests, building, checks and review, and brings it into your
+  folder at the end — or you let them work freely and write to each yourself.
 - **An arena for models.** The same task on two to four models, blind by default, each in a confined copy of your
   repository; compare time, cost, tokens and diffs, take the winner. A test bench of fixed tasks scores models over
   repeated runs.
@@ -96,6 +99,11 @@ and `git commit *` for the session, or all of `git`. The `cat .env` above it was
 panel shows every judgement of the turn.
 
 ![Glut's question card for a git commit, with the scopes to allow it once, for git add and git commit, or for all of git; the refused cat .env in red above it; the gate panel on the right with every judgement](docs/images/scene-2.png)
+
+**A team at work.** The builder's turn; reviewer and critic wait, each with its model and its cost, and over them stands
+how far the task is.
+
+![Glut's window with a team over the field: the stations plan, tests, build, check, review and bring over, the builder running a test, a second builder, the reviewer and the critic waiting](docs/images/team.webp)
 
 **The arena runs one task on several models, blind.** Their time, cost, tokens and diff side by side; you take the
 one you want.

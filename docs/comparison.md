@@ -22,7 +22,7 @@ Aider 0.86 (last tagged release; its main branch has moved on since), Cursor CLI
 | Network of commands | proxy asks per host | proxy, allow-list | off; optional proxy | partly | none | none | blocked; allow-list | none | name list only | none ⁸ |
 | Files put back | before every change, `/rewind` ³ | per prompt ⁴ | git advised | opt-in ⁴ | per step ⁵ | a git commit per edit | `/rewind` | not documented | not documented | an example extension |
 | Tool output | never cut ⁶ | cut, rest in a file | token budget | cut at 40k chars | cut, rest in a file | asks before adding | not documented | cut, rest in a file | cut, rest in a file | cut, rest in a file |
-| Several agents | panes, background agents, subagents that work beside the turn, a lead with helpers — each its own model and provider | subagents; teams (experimental) | subagents | subagents | subagents | one | subagents | subagents | task agents | one (tmux; an example extension) |
+| Several agents | panes, background agents, subagents that work beside the turn, a team of builders, reviewer and critic — each its own model and provider | subagents; teams (experimental) | subagents | subagents | subagents | one | subagents | subagents | task agents | one (tmux; an example extension) |
 | Models side by side | arena, test bench | — | — | — | — | — | best-of-n (IDE) | — | — | — |
 | Recurring work, local | `/loop`, plans (launchd, systemd) | `/loop`, desktop tasks | — (app only) | — | schedules (experimental) | — | — (cloud) | cron recipes | — | — |
 | Editors | Neovim, VS Code, JetBrains, ACP | VS Code, JetBrains | VS Code, JetBrains, Xcode | VS Code, ACP | VS Code, ACP | file watching | ACP | ACP, VS Code (exp.) | — | — |
@@ -232,7 +232,9 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
   background, addressed by name (`/bg`, `/send`, `/peek`, `/show`); subagents that work beside the turn while you go on,
   three at once, from agent files with a provider and model of their own. Panes, background agents and other Glut
   windows write to each other, whatever provider each runs on — a model's message waits for you unless it comes from a
-  pane of the same mode, and never lends a right. The **arena** runs one task on two to four models, blind, each in a
+  pane of the same mode, and never lends a right. A **team** (`/team`) takes a task from the plan you approve through tests,
+  building, checks Glut runs itself and a review into your folder, or works freely under a lead. The **arena** runs one
+  task on two to four models, blind, each in a
   confined copy of the repository, and takes the winner; a test bench scores models over fixed tasks. ([agents and
   roles](configuration.md#agents-and-roles))
 - **Claude Code**: subagents in the background (up to 64 at once, worktrees); agent teams with tmux or iTerm2 panes are

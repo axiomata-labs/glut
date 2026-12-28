@@ -118,6 +118,15 @@ impl Opened<'_> {
         self.says_yes();
         self.seats();
         assert_eq!(self.behind().len(), 3);
+        // Called what they are in the list of sessions, for nobody asked them anything yet.
+        let called = self.view.read_with(self.visual, |view, _| {
+            let members = view.each_live().filter(|live| live.seat.name.is_some());
+            let called: Vec<String> = members.map(|live| live.kept.title.clone()).collect();
+            called
+        });
+        for part in [Part::Builder(0), Part::Reviewer, Part::Critic] {
+            assert!(called.contains(&part.shown()), "{called:?}");
+        }
         lead
     }
 

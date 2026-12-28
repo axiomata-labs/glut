@@ -24,6 +24,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   there, on the model it ran on. It may do what the session that sent it may do and never more: the same mode, the same
   "always" answers, its rules and what is left of its budget, narrowed by its agent's tools or by the role that session
   plays. Glut knows what the last sixteen of a session said, for as long as the session is open.
+- **Teams.** `/team` puts a team on your task: the session you write in leads, one to three others build, one reviews
+  and one doubts, each on the model you pick. Everybody has a card over the field, with what it does now and what it
+  cost; whoever waits uses no tokens. *Guided*, Glut itself takes the task from station to station: a plan with a list
+  in plain words of how you see that it is done, which the critic looks at before you do; the tests, written before the
+  work by the reviewer and closed to the builders; the building, in copies of your repository; the plan's checks, run by
+  Glut; the review. After at most two rounds of putting right you decide, and the work comes into your folder only at
+  the end. A small task takes the short way, without the tests first and the critic. *Free*, the same agents stand ready, the session gives out the work, and you write to each. `/budget` is one
+  limit for the whole team.
 - **A critic.** Glut brings a fourth role beside `reviewer`, `tester` and `docs`: the reviewer says whether something is
   built right, the critic whether it is the right thing and good enough — at most five points, the weightiest first, and
   a rating. It only reads. `/split as critic` starts one beside you, `/bg as critic` one in the background, best on
@@ -36,7 +44,7 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **For those who build on the library**: `glut::images::png` and `part_of_png` make a PNG of pixels and of a part of
   one; what draws a code block is `glut_app::drawings` now, shared by every surface, and `Screen::DrawingTerminal` is a
   terminal in which drawings stand. `RunConfig::talks` keeps what a run's subagents said, once each is done
-  (`glut::talks`).
+  (`glut::talks`). `RunConfig::shared_budget_spent` ends a run after its step once others spent the limit they share.
 
 ### Fixed
 

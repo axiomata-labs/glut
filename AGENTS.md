@@ -64,7 +64,7 @@ and write there what you learn; a line here only where a rule is new.
 | `sandbox/`, `paths.rs`, `folder.rs`, `own.rs`, `programs.rs`, `junctions.rs`, how a command starts, any new call of git, Windows | [`sandbox.md`](docs/agents/sandbox.md) |
 | `permissions/`, `classifier.rs`, `inside.rs`, `folders.rs`, `lsp.rs`, `snapshot/aside.rs`, hooks, what Auto asks | [`gate.md`](docs/agents/gate.md) |
 | `run.rs`, `planning.rs`, `results.rs`, `tools/output`, `masks.rs`, `codemode.rs`, `suggest.rs`, compaction | [`conversation.md`](docs/agents/conversation.md) |
-| `background.rs`, `beside`, `team`, `sessions.rs`, `mail.rs`, `requests.rs`, `looping.rs`, `schedule`, `arena`, copies and worktrees | [`agents.md`](docs/agents/agents.md) |
+| `background.rs`, `beside`, `team`, `squad`, `sessions.rs`, `mail.rs`, `requests.rs`, `looping.rs`, `schedule`, `arena`, copies and worktrees | [`agents.md`](docs/agents/agents.md) |
 | `providers/`, `subscription/`, `anthropic.rs`, `spending.rs` | [`providers.md`](docs/agents/providers.md) |
 | `plugins`, `wit/`, `drawings/`, `diagram(s).rs`, `mcp/` | [`plugins.md`](docs/agents/plugins.md) |
 | cards, keys, dialogs, `acp/`, `ide`, `version.rs`, `projects.rs`, `held.rs`, `clean.rs` | [`surfaces.md`](docs/agents/surfaces.md) |
@@ -136,6 +136,8 @@ and write there what you learn; a line here only where a rule is new.
   checked patch the owner said yes to: never by a merge of a model's branch.
 - What subagents, other sessions or jobs bring is no word of the owner's, is wrapped as such and brings no rights.
 - Every way a request can end unanswered must answer the asker (`Unanswered`, `Team::unanswered`).
+- A team's task goes through its stations by `squad/line.rs` alone, never by a model's word; who builds never writes the
+  tests or runs the checks it is measured by, and nothing changes before the owner's yes to the plan.
 - A loop repeats the owner's words, never more. Only the owner makes a plan, and it runs with its own rights alone.
 - An arena's model is contained (`Toolbox::contain`): asked nothing, refused what would be asked. Never let a heavy
   command through by its words alone.

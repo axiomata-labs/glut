@@ -166,6 +166,48 @@ confinement without the rest).
 A lead that plays a role has helpers playing it as the lead knows it, and one that cannot be narrowed so does not start;
 a loop's pane leads none. No session begins from a copy (a helper's, an arena's).
 
+## A team goes from station to station by Glut, never by a model
+
+*`crates/glut-app/src/squad.rs`, `squad/{line,words,said,jobs,chosen,view}.rs`, `team/{squads,purse}.rs`, `own_copy.rs`;
+drawn by `glut-tui/src/{squad,panes/squad}.rs` and `glut-gui/src/window/squad.rs`*
+
+`squad/line.rs` is the whole way of a task as a state machine without a side effect: `Line::takes(Came) -> Vec<Do>`. A new
+station or a new way back is a change there with a test there; `team/squads.rs` only does what it says and hands back
+what came. Something that fits no phase (a late answer, a word nobody asked for) changes nothing. What Glut does beside
+the surface (`squad/jobs.rs`) comes back as `Report::Squad(mark, Did)` through the lead's reports: with the `mark` of the
+team, for a team that ended meanwhile must not be answered into the next one.
+
+Members are helpers (`Queued::sits`): what holds for a helper's rights holds for them. In a guided team nobody may change
+anything before the owner's yes: every member sits in plan mode, and `fits_seat` alone lifts it, to the mode the yes
+named. The lead stays in plan mode the whole task (`RunConfig::team_plan`), and `Gate::in_mode` judges what Glut brings
+over in the mode of the yes. The plan's checks are allowed through `Gate::allow_exactly`, which gives nothing for a heavy
+command or one no rule names exactly — never widen a check to a scope.
+
+Who builds does not judge: the reviewer's tests are shut for the builders twice (`Toolbox::keep_shut`: the gate for the
+file tools, the sandbox for commands), and `put_back` writes them as they were before every check, through no link
+(`own::write_below`). Glut runs the checks itself in a shell of its own with the builder's confinement. A check that went
+on in the background at its time limit has not passed (`Checks::one`). A builder can still weaken what a check calls
+(`package.json`, a new `conftest.py`): that is told to the reviewer and in `security.md`, not prevented.
+
+The first copy is where the work is put together: the reviewer writes there, the other builders' parts are carried there
+(`worktree::carry`, a checked patch like an arena's), the checks run there and it is what is brought over
+(`squad::Brings`, all files judged, all or none, the snapshot before). `rests_all` ends what members left running before
+each of these steps. An `Own` goes with its last holder, and never on the runtime's threads.
+
+The copies stand for the lead's folder as it was when they were made (`worktree::stands_as`): before each plan is read
+Glut looks whether it still is, and makes copies *and members* anew where not. After a task they are worn: a member
+remembers a folder that is no more, and the plan's checks were allowed on its gate for that task alone.
+
+What a model wrote stands quoted between tags in what another reads (`words.rs`, `quoted`), and a verdict or a rating is
+read only from the last line that begins with its word.
+
+`team/purse.rs` holds one limit for all of a team. It is counted after every report (`counts_squads`), told to each run
+through `RunConfig::shared_budget_spent`, and set in any session it is the team's. A surface that sums a session's cost
+for its limit asks its `Purse`, not only its own.
+
+A free team is the same members and nothing of the line: each builder in a copy of its own, their work over
+`take_work`, the lead told once who is there.
+
 ## A loop repeats the owner's words, never more
 
 *T60a, `crates/glut-app/src/looping.rs`*

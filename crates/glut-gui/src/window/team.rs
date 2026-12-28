@@ -573,6 +573,14 @@ impl GlutWindow {
         let lead = self.each_live().find(|live| live.seat.id == lead);
         let budget = lead.and_then(|lead| lead.budget_left());
         let asked = &building.queued.asked;
+        // Nobody of a team is asked anything yet: what the lead's session is about is what it will be.
+        let title = match &building.queued.sits {
+            Some(sits) => {
+                let about = lead.map_or("", |lead| lead.kept.title.as_str());
+                titled(&sits.part.shown(), about)
+            }
+            None => titled(&asked.name, &asked.task),
+        };
         let folder = parts.config.cwd.clone();
         let mut live = Live::new(
             Wanted::new(folder),
@@ -584,7 +592,7 @@ impl GlutWindow {
         live.seat.role = plays;
         live.seat.name = Some(asked.name.clone());
         live.seat.tree = building.copy.as_ref().map(|copy| copy.tree.clone());
-        live.kept.title = titled(&asked.name, &asked.task);
+        live.kept.title = title;
         live.kept.project = Some(building.project.clone());
         live.kept.budget = budget;
         let (seat, id) = (live.seat.id, live.kept.id.clone());
@@ -680,6 +688,9 @@ fn said_of_itself(doing: &str) -> String {
 
 /// What a helper's session is called: its name, and what it does.
 fn titled(name: &str, task: &str) -> String {
-    let title = glut_app::store::title_of(task);
-    format!("{} · {title}", text::clean(name))
+    let name = text::clean(name);
+    match glut_app::store::title_of(task) {
+        title if title.is_empty() => name,
+        title => format!("{name} · {title}"),
+    }
 }

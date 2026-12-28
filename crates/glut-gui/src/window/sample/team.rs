@@ -161,21 +161,21 @@ fn guided(view: &mut GlutWindow, page: &str, project: &Path, cx: &mut Context<Gl
         return view.team_command(task, cx).unwrap_or_default();
     }
     let members = [
-        ("builder", 0.1893),
-        ("builder-2", 0.),
-        ("reviewer", 0.0312),
-        ("critic", 0.0174),
+        (Part::Builder(0), 0.1893),
+        (Part::Builder(1), 0.),
+        (Part::Reviewer, 0.0312),
+        (Part::Critic, 0.0174),
     ];
     let mut seats = Vec::new();
-    for (name, cost) in members {
+    for (part, cost) in members {
         let mut live = one(
-            &format!("The {name} of the team"),
+            &format!("{} · Retry the upload", part.shown()),
             project,
             Mode::AcceptEdits,
         );
-        live.seat.name = Some(name.to_owned());
+        live.seat.name = Some(part.shown());
         live.kept.cost = Some(cost);
-        if name == "builder" && page == "team-guided" {
+        if part == Part::Builder(0) && page == "team-guided" {
             let mut turn = Turn {
                 live: &mut live,
                 calls: 90,

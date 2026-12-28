@@ -198,6 +198,11 @@ The program `glut` (`crates/glut-tui`) is a screen over the library. Its layers,
 - **Arena** (`arena.rs`, `bench.rs`, `worktree.rs`): one task on two to four models, each in a full copy of the folder
   under a confinement. The winner's patch is checked, then applied. `bench.rs` runs fixed tasks from
   `~/.glut/arena/tasks`.
+- **Team** (`squad.rs`, `squad/`, `team/squads.rs`, `own_copy.rs`): the owner's `/team`. `squad/line.rs` is the way of
+  a task through its stations as a state machine that runs, writes and asks nothing; `squad/words.rs` is what each
+  member is asked; `squad/jobs.rs` does Glut's own part (copies, the tests kept, the parts joined, the checks, the
+  taking over); `team/squads.rs` joins them to a window's sessions, `team/purse.rs` counts one limit for all.
+  `squad/view.rs` is what both surfaces draw.
 - **Editors** (`acp/`): `glut acp` speaks the Agent Client Protocol (v1) as JSON-RPC over stdin and stdout, for Zed,
   JetBrains, Neovim (CodeCompanion) and Emacs. No turn begins by itself in v1, so a prompt stays open until the
   subagents its turns sent are back.
