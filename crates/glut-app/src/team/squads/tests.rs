@@ -423,6 +423,10 @@ async fn a_large_task_goes_through_every_station_and_lands_in_the_owners_folder(
     let mut world = World::new("squad-large", script(answers)).await;
     world.starts(Choice::default()).unwrap();
     assert_eq!(world.agents[0].mode(), Mode::Plan, "the lead only plans");
+    // Its task need not wait for the others: the lead only plans, and is given it once.
+    world.team.gives_task(LEAD, "Build it".into());
+    assert_eq!(world.team.take_tasks(), [(LEAD, "Build it".to_owned())]);
+    assert!(world.team.take_tasks().is_empty());
     world
         .until("all are here", |world| world.agents.len() == 4)
         .await;
@@ -446,6 +450,13 @@ async fn a_large_task_goes_through_every_station_and_lands_in_the_owners_folder(
         .await;
     let request = &world.asked[0].0;
     assert!(request.note.as_ref().unwrap().contains("Good now."));
+    // What the surface draws of the open question is the plan a yes carries out, the critic's word with it.
+    let shown = crate::plan::Plan::of_team(&world.agents[0].parts, request).unwrap();
+    assert_eq!(
+        shown.team.as_ref(),
+        Some(world.squad().line().unwrap().plan())
+    );
+    assert!(shown.critic.as_ref().unwrap().contains("Good now."));
     let auto = request
         .scopes
         .iter()
@@ -710,7 +721,11 @@ async fn a_free_team_waits_for_its_lead_and_stays_until_the_owner_ends_it() {
         Mode::AcceptEdits,
         "the lead works as before"
     );
+    // The lead may turn to the others at once: its task waits until they are here.
+    world.team.gives_task(LEAD, "tidy up".into());
+    assert!(world.team.take_tasks().is_empty());
     world.settles();
+    assert_eq!(world.team.take_tasks(), [(LEAD, "tidy up".to_owned())]);
     assert_eq!(world.agents.len(), 4);
     assert!(
         world.agents[1..]
