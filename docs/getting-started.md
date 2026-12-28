@@ -95,7 +95,8 @@ leaves git's hooks and the like alone, and reaches the network only through Glut
 - **The header**: the folder, the branch, the session.
 - **The stream**: your messages, Glut's answers, its tool calls and results.
 - **The side panel** (`⌃B`): the plan's task list, which Glut ticks off while the model works; `⌃G` the gate's judgements
-  live, `⌃N` the meter (context, tokens, cost per turn and tool), `⌃X A` the agents.
+  live, `⌃N` the meter (context, tokens, cost per turn and tool), `⌃X A` every agent: who waits for you, who works,
+  who is done. `⏎` opens one, `c` on a subagent that is done goes on with it in a session of its own.
 - **The footer**: the mode, the model, the context used, the cost, the branch.
 
 Where the model ends with a question, an answer may stand grey in the empty field: `⇥` takes it, `/suggest off` ends it.

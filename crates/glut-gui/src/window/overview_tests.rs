@@ -6,18 +6,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glut::permissions::{Answer, AnswerFuture, AskRequest, Asker};
-use glut::{Access, Event, Gate, Mode, RuleSet};
+use glut::talks::{Talk, Talks};
+use glut::{Access, Event, Gate, Message, Mode, RuleSet};
 use glut_app::session::Report;
+use glut_app::store;
 use gpui_kit::{Focusable as _, KeyUpEvent, Keystroke, Modifiers, TestAppContext, px, size};
 use tokio::sync::oneshot::Receiver;
 
-use super::PageKind;
 use super::card_tests::{Opened, scratch, settle};
 use super::commands::Question;
 use super::overview::Stands;
+use super::{PageKind, Stage};
 use crate::live::tests::asked;
 use crate::look;
-use crate::overview::Tab;
+use crate::overview::{Tab, Who};
 
 const TOGGLE: &str = if cfg!(target_os = "macos") {
     "alt-cmd-b"
@@ -75,6 +77,36 @@ impl Drop for Work {
 }
 
 impl Opened<'_> {
+    /// The Agents tab beside the conversation, whatever stands in the field.
+    fn opens_agents(&mut self) {
+        self.view.update(self.visual, |view, cx| {
+            look::set_overview(false, Tab::Agents, cx);
+            view.sync_team(cx);
+            cx.notify();
+        });
+        self.visual.run_until_parked();
+        assert_eq!(self.stands(), (Stands::Beside, Tab::Agents));
+    }
+
+    /// The rows of the Agents tab: the names, and what stands under them of the sessions.
+    fn names(&mut self) -> Vec<(String, String)> {
+        self.view.read_with(self.visual, |view, cx| {
+            let crew = view.crew(cx);
+            let rows = glut_app::crew::rows(&crew.here).into_iter();
+            let rows = rows.map(|(_, one)| match &one.at {
+                Who::Mate(mate) => (mate.name.clone(), mate.about.clone()),
+                Who::Agent(sent) => (sent.call.target.clone(), String::new()),
+            });
+            rows.collect()
+        })
+    }
+
+    /// Whether the session in the window is shown for its question alone.
+    fn visits(&mut self) -> bool {
+        self.view
+            .update(self.visual, |view, cx| view.visit_over(cx).is_some())
+    }
+
     fn stands(&mut self) -> (Stands, Tab) {
         self.view.read_with(self.visual, |view, cx| {
             (view.overview_stands(cx), look::now(cx).overview_tab)
@@ -394,6 +426,76 @@ fn an_agent_is_looked_into_and_left_again(cx: &mut TestAppContext) {
     assert!(!looks(&mut opened));
 }
 
+/// An agent that is done goes on as a session of its own, with what the one that sent it may do.
+#[gpui_kit::test]
+fn an_agent_that_is_done_goes_on_as_a_session(cx: &mut TestAppContext) {
+    let (mut opened, _work) = opened("goes-on", None, cx);
+    let gate = Gate::new(RuleSet::default(), Mode::AcceptEdits, Arc::new(Always));
+    let talks = Talks::default();
+    let known = talks.clone();
+    opened.live(|live| {
+        let parts = live.parts_alone();
+        parts.tools.set_gate(Arc::new(gate));
+        parts.config.talks = Some(known);
+    });
+    opened.sends_an_agent();
+    opened.sends("/agents");
+    opened.clicks("agent-0");
+    let offered = |opened: &mut Opened| {
+        opened.view.update(opened.visual, |_, cx| cx.notify());
+        opened.visual.run_until_parked();
+        opened.visual.debug_bounds("agent-go-on").is_some()
+    };
+    let talk = Talk {
+        id: "a1".into(),
+        number: None,
+        label: "Look at the tests".into(),
+        prompt: "Which are slow?".into(),
+        agent: None,
+        in_copy: false,
+        messages: vec![Message::user("Which are slow?")],
+    };
+    talks.keep(talk.clone());
+    assert!(!offered(&mut opened), "it still works");
+    opened.live(|live| {
+        let ended = Event::tool_result(1, "a1", "task", true, "The first.");
+        live.talk.event(&ended);
+    });
+    talks.forget();
+    assert!(!offered(&mut opened), "nobody knows what it said");
+    talks.keep(talk.clone());
+    assert!(offered(&mut opened));
+    // Gone back, a call that stays may have the id of one cut off.
+    opened.live(|live| {
+        let conversation = live.kept.conversation.clone();
+        live.kept.marks = vec![store::Mark {
+            at: Some(conversation.len()),
+            prompt: "more".into(),
+            run: None,
+        }];
+        live.kept.conversation.push(Message::user("more"));
+        let shown = std::mem::take(&mut live.talk);
+        live.rewind(0, true, false).expect("back");
+        live.talk = shown;
+    });
+    assert!(!talks.has("a1", None) && !offered(&mut opened));
+    talks.keep(talk);
+    assert!(offered(&mut opened));
+    let of = opened.live(|live| live.kept.id.clone());
+    opened.clicks("agent-go-on");
+    opened.view.read_with(opened.visual, |view, _| {
+        let Stage::Starting(wanted) = &view.stage else {
+            panic!("its session begins");
+        };
+        let kept = wanted.kept.as_ref().expect("with what it said");
+        assert_eq!(kept.parent.as_deref(), Some(of.as_str()));
+        assert_eq!(kept.title, "Look at the tests");
+        assert!(wanted.held.is_some() && wanted.on.is_none());
+        let rights = view.stood.get(&kept.id).expect("what it may do");
+        assert_eq!(rights.mode, Some(Mode::AcceptEdits));
+    });
+}
+
 #[gpui_kit::test]
 fn an_allowance_is_taken_back(cx: &mut TestAppContext) {
     let (mut opened, _work) = opened("allowance", None, cx);
@@ -631,4 +733,76 @@ fn what_failed_is_told_until_it_is_closed_or_left(cx: &mut TestAppContext) {
         .view
         .update(opened.visual, |view, cx| view.pick_tab(Tab::Plan, cx));
     assert_eq!(opened.fault(), None);
+}
+
+/// A press on a session of the list that asks shows it for its answer alone: its own card stands before the owner, by
+/// its own rules, and the answer leads back.
+#[gpui_kit::test]
+fn a_hidden_sessions_question_is_answered_from_the_list_and_leads_back(cx: &mut TestAppContext) {
+    let (mut opened, _work) = opened("visit", None, cx);
+    opened.sends("fix the test");
+    let asks = opened.shown();
+    let mine = opened.shows_another();
+    let mut answer = opened.asks_of(&asks, "cargo test");
+    opened.writes("half a thought");
+    opened.opens_agents();
+    let named = opened.names();
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert!(named[0].0.contains("fix the test") && named[0].1.contains("cargo test"));
+    opened.clicks("crew-here-0");
+    assert_eq!(opened.shown(), asks);
+    assert!(opened.visits());
+    opened.strikes_keys("y");
+    assert!(answer.try_recv().is_err(), "seen only now");
+    settle();
+    opened.strikes_keys("y");
+    assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
+    assert_eq!(opened.shown(), mine, "back where the owner was");
+    assert!(!opened.visits());
+    assert_eq!(opened.typed(), "half a thought");
+}
+
+#[gpui_kit::test]
+fn a_visit_ends_unanswered_or_becomes_a_stay(cx: &mut TestAppContext) {
+    let (mut opened, _work) = opened("stay", None, cx);
+    opened.sends("fix the test");
+    let asks = opened.shown();
+    let mine = opened.shows_another();
+    let mut answer = opened.asks_of(&asks, "cargo test");
+    opened.opens_agents();
+    opened.clicks("crew-here-0");
+    opened
+        .view
+        .update(opened.visual, |view, cx| view.end_visit(cx));
+    opened.visual.run_until_parked();
+    assert_eq!(opened.shown(), mine);
+    assert!(answer.try_recv().is_err(), "the question stays open");
+    // Whoever goes elsewhere meanwhile, or came another way, is led nowhere by an answer.
+    opened.clicks("crew-here-0");
+    opened.brings(&mine);
+    opened.brings(&asks);
+    assert!(!opened.visits());
+    settle();
+    opened.strikes_keys("y");
+    assert_eq!(answer.try_recv().ok(), Some(Answer::Allow));
+    assert_eq!(opened.shown(), asks);
+}
+
+/// Another session's subagent is looked into in its own session.
+#[gpui_kit::test]
+fn another_sessions_agent_is_listed_under_it_and_opened_there(cx: &mut TestAppContext) {
+    let (mut opened, _work) = opened("theirs", None, cx);
+    opened.sends("fix the test");
+    opened.sends_an_agent();
+    let first = opened.shown();
+    opened.shows_another();
+    opened.opens_agents();
+    let named = opened.names();
+    assert_eq!(named.len(), 3, "both sessions and the agent: {named:?}");
+    opened.clicks("agent-0");
+    assert_eq!(opened.shown(), first);
+    let looks = opened.view.read_with(opened.visual, |view, _| {
+        view.overview.agent.is_some() && view.visit.is_none()
+    });
+    assert!(looks);
 }

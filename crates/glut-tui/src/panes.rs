@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use crate::app::App;
 use crate::arena::Seat;
 use crate::beside;
-use crate::host::{Host, Launch, Servers};
+use crate::host::{EngineChoice, Host, Launch, Servers};
 pub use crate::layout::{MOST, SHARE, SHARE_LEAST, SHARE_MOST, SHARE_STEP, is_name};
 use crate::mail::{Delivered, Mail, Stands, Why};
 use crate::session::{self, Report};
@@ -346,6 +346,13 @@ pub enum Request {
     LoopList,
     /// A background agent's stream shown over the asking pane, only to read; `None` closes it.
     Peek(Option<String>),
+    /// The same of the session of this id, chosen on the Agents tab — or its subagent at a path: it goes again once
+    /// what it asks is answered.
+    Look(u64, Option<Vec<usize>>),
+    /// The pane of this session's id gets the keys, showing its subagent at a path.
+    Front(u64, Option<Vec<usize>>),
+    /// The subagent at a path of the session of this id — or of the asking pane's — goes on as a session of its own.
+    GoOn(Option<u64>, Vec<usize>),
     /// A background agent ended where it is, its turn stopped (`/close <name>`).
     End(String),
     /// Glut goes on in another project's folder (T44, `/projects`): asked first while it works.
@@ -520,6 +527,69 @@ pub struct Pane {
     pub looping: Option<crate::looping::Loop>,
 }
 
+impl Pane {
+    /// This session as the Agents tab shows it — its subagents only where the tab is `seen`: they are read from its
+    /// whole stream.
+    fn mate(&self, profile: &glut::team::Profile, seen: bool) -> crate::agents::Mate {
+        use crate::agents::Doing;
+        let app = &self.app;
+        let doing = if app.waits_for_owner() {
+            Doing::Asks
+        } else if !app.mail.held().is_empty() {
+            Doing::Holds
+        } else if app.working() {
+            Doing::Works
+        } else {
+            Doing::Rests
+        };
+        crate::agents::Mate {
+            id: self.id,
+            you: false,
+            hidden: self.background,
+            name: self.shown(),
+            number: self.number,
+            role: app
+                .role
+                .clone()
+                .unwrap_or_else(|| tr!(all_rounder).to_owned()),
+            model: match &app.disguise {
+                Some(disguise) => disguise.clone(),
+                None => app.engine.model_name().to_owned(),
+            },
+            doing,
+            live: app.live_line(),
+            cost: glut_app::crew::cost_of(app.cost, app.unused()),
+            cache: app
+                .cache_seen
+                .then(|| app.warm_until.is_some_and(|until| until > Instant::now())),
+            working: app.working_since.map(|since| since.elapsed()),
+            looping: self.looping.as_ref().map(|looping| {
+                let mut line = format!(
+                    "↻ {} {}/{}",
+                    crate::looping::shown(looping.asked.every),
+                    looping.rounds,
+                    looping.limits.rounds
+                );
+                // On a subscription its tokens are what it spends: the card says how far it got.
+                if let Some(max) = looping.limits.max_tokens {
+                    let used = format!(
+                        "{}/{}",
+                        crate::looping::tokens_shown(looping.used),
+                        crate::looping::tokens_shown(max)
+                    );
+                    line.push_str(" · ");
+                    line.push_str(&tr!(loop_tokens_used, n = used));
+                }
+                line
+            }),
+            looped: app.loop_ended.clone(),
+            branch: profile.branch.clone(),
+            says: profile.doing.clone(),
+            subs: if seen { app.subs() } else { Vec::new() },
+        }
+    }
+}
+
 impl Seat for Pane {
     fn id(&self) -> u64 {
         self.id
@@ -688,6 +758,8 @@ struct Building {
     task: Option<String>,
     /// The limit it may spend (`/budget`): what is left of the session's that starts it, as its cost stands apart.
     budget: Option<glut_app::budget::Budget>,
+    /// The subagent it goes on with, and what it may do.
+    goes_on: Option<glut_app::goes_on::GoesOn>,
     reports: mpsc::UnboundedSender<Report>,
 }
 
@@ -748,6 +820,8 @@ pub struct Panes {
     pub team: Team,
     /// A background agent's stream shown over the active pane, only to read (T36e, `/peek`), by its session's id.
     pub peek: Option<u64>,
+    /// It was opened to answer the question of that session: answered, it closes.
+    peek_answers: bool,
     /// The first pane's folder: where the layout is kept (TUI9e).
     cwd: std::path::PathBuf,
     /// The kept layout coming back, pane by pane (TUI9e).
@@ -878,6 +952,7 @@ impl Panes {
             redraw: false,
             team: Team::new(true),
             peek: None,
+            peek_answers: false,
             look: crate::motion::look(),
             helper_building: None,
             return_to: None,
@@ -973,59 +1048,6 @@ impl Panes {
             .iter()
             .map(|pane| pane.app.session.id.clone())
             .collect();
-        // The Agents tab of every pane lists the agents in the background (T36e), each a card (T69).
-        let background: Vec<crate::agents::Behind> = self
-            .list
-            .iter()
-            .filter(|pane| pane.background)
-            .map(|pane| {
-                use crate::agents::Doing;
-                let app = &pane.app;
-                let doing = if app.waits_for_owner() {
-                    Doing::Asks
-                } else if !app.mail.held().is_empty() {
-                    Doing::Holds
-                } else if app.working() {
-                    Doing::Works
-                } else {
-                    Doing::Rests
-                };
-                let cache = app
-                    .cache_seen
-                    .then(|| app.warm_until.is_some_and(|until| until > Instant::now()));
-                crate::agents::Behind {
-                    name: pane.name.clone().unwrap_or_else(|| "agent".to_owned()),
-                    number: pane.number,
-                    role: app.role.clone().unwrap_or_else(|| "all-rounder".to_owned()),
-                    model: app.engine.model_name().to_owned(),
-                    doing,
-                    live: app.live_line(),
-                    cost: app.cost,
-                    cache,
-                    working: app.working_since.map(|since| since.elapsed()),
-                    looping: pane.looping.as_ref().map(|looping| {
-                        let mut line = format!(
-                            "↻ {} {}/{}",
-                            crate::looping::shown(looping.asked.every),
-                            looping.rounds,
-                            looping.limits.rounds
-                        );
-                        // On a subscription its tokens are what it spends: the card says how far it got.
-                        if let Some(max) = looping.limits.max_tokens {
-                            let used = format!(
-                                "{}/{}",
-                                crate::looping::tokens_shown(looping.used),
-                                crate::looping::tokens_shown(max)
-                            );
-                            line.push_str(" · ");
-                            line.push_str(&tr!(loop_tokens_used, n = used));
-                        }
-                        line
-                    }),
-                    looped: pane.app.loop_ended.clone(),
-                }
-            })
-            .collect();
         if self
             .list
             .iter_mut()
@@ -1034,6 +1056,13 @@ impl Panes {
             self.team.owner_spoke();
         }
         let profiles = self.with_team(|team, agents, standing| team.sync(agents, standing));
+        // The Agents tab of every pane lists them all (T36e), each a card (T69).
+        let crew = self.list.iter().zip(&profiles);
+        let seen = self.list[self.active].app.agents_seen();
+        let crew: Vec<_> = crew
+            .map(|(pane, profile)| pane.mate(profile, seen))
+            .collect();
+        let crew = Arc::new(crew);
         let addresses: Vec<String> = {
             let agents = agents(&mut self.list);
             (0..agents.len())
@@ -1043,7 +1072,8 @@ impl Panes {
         for ((at, pane), address) in self.list.iter_mut().enumerate().zip(addresses) {
             pane.app.drop_answered_ask();
             pane.app.track_state();
-            pane.app.background = background.clone();
+            pane.app.crew = Arc::clone(&crew);
+            pane.app.seat = Some(pane.id);
             pane.app.team = profiles
                 .iter()
                 .enumerate()
@@ -1356,6 +1386,7 @@ impl Panes {
         let budget = self.list[self.at(helper.queued.lead)].app.budget_left();
         let asked = &helper.queued.asked;
         self.building = Some(Building {
+            goes_on: None,
             budget,
             id,
             number,
@@ -1425,10 +1456,10 @@ impl Panes {
         let mut pane = self.list.remove(at);
         drop(pane.app.ends());
         self.grid.remove(pane.id);
-        if self.peek == Some(pane.id) {
-            self.peek = None;
-        }
         self.active = self.at(keys);
+        if self.peek == Some(pane.id) {
+            self.close_peek();
+        }
         self.team.helper_ends(pane.id);
         if let Some(tree) = &pane.tree {
             let _ = crate::worktree::remove(tree, true);
@@ -1585,29 +1616,25 @@ impl Panes {
             }
             return;
         }
-        // A background agent's stream over the pane is only to read: Esc, q (T71) or ⌃C close it, nothing else goes
-        // through.
-        if self.peek.is_some() {
-            if let TermEvent::Key(key) = &event
-                && (key.code == crossterm::event::KeyCode::Esc
-                    || (key.code == crossterm::event::KeyCode::Char('q')
-                        && key.modifiers.is_empty())
-                    || (key.code == crossterm::event::KeyCode::Char('c')
-                        && key
-                            .modifiers
-                            .contains(crossterm::event::KeyModifiers::CONTROL)))
-            {
-                self.close_peek();
+        // A session looked at over the pane: its question takes the keys, else it is only to read.
+        if let Some(id) = self.peek {
+            if let TermEvent::Key(key) = &event {
+                self.on_peek_key(id, *key);
             }
-            // The wheel scrolls the stream read; it answers nothing.
-            if let TermEvent::Mouse(mouse) = &event
-                && matches!(
-                    mouse.kind,
-                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-                )
-                && let Some(at) = self.list.iter().position(|pane| Some(pane.id) == self.peek)
-            {
-                self.list[at].app.on_terminal(event);
+            // The wheel scrolls the stream read; it answers nothing. A paste is only a form's: elsewhere it would lie
+            // unseen in the session's input.
+            if let Some(pane) = self.list.iter_mut().find(|pane| pane.id == id) {
+                let goes = match &event {
+                    TermEvent::Mouse(mouse) => matches!(
+                        mouse.kind,
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    ),
+                    TermEvent::Paste(_) => pane.app.form.is_some(),
+                    _ => false,
+                };
+                if goes {
+                    pane.app.on_terminal(event);
+                }
             }
             return;
         }
@@ -1783,6 +1810,23 @@ impl Panes {
                 Request::Show(name) => self.show(&name),
                 Request::Hide => self.hide(),
                 Request::Peek(None) => self.close_peek(),
+                Request::Look(id, path) => {
+                    let (answers, still) =
+                        (path.is_none(), self.list.iter().any(|pane| pane.id == id));
+                    if still {
+                        self.look_at(id, path);
+                        self.peek_answers = answers;
+                    }
+                }
+                Request::Front(id, path) => {
+                    if let Some(at) = self.list.iter().position(|pane| pane.id == id) {
+                        self.focus(at);
+                        if let Some(path) = path {
+                            self.active().agent_view = Some(crate::agents::View::new(path));
+                        }
+                    }
+                }
+                Request::GoOn(of, path) => self.go_on(of, &path, host),
                 Request::End(word) => self.close_named(&word),
                 Request::Restore => self.restore(),
                 Request::LoopStart(asked) => self.start_loop(asked, host),
@@ -1800,7 +1844,7 @@ impl Panes {
                 Request::ArenaBench(asked) => self.start_bench(asked),
                 Request::ArenaCheck(command) => self.arena_check(command),
                 Request::Peek(Some(name)) => match self.resolve_background(&name) {
-                    Some(at) => self.peek = Some(self.list[at].id),
+                    Some(at) => self.look_at(self.list[at].id, None),
                     _ => self.active().tell(tr!(
                         no_background_peek,
                         name = crate::transcript::clean(&name)
@@ -2151,27 +2195,8 @@ impl Panes {
         looping: Option<crate::looping::Asked>,
         host: &Arc<dyn Host>,
     ) {
-        if !self.may_split {
-            return self.active().tell(tr!(host_one_pane));
-        }
-        // Begun in a helper's copy or an arena's, it would be free of what closes the copy, and the copy goes under it.
-        let copy = |tree: &crate::worktree::Tree| tree.cloned;
-        if self.list[self.active].tree.as_ref().is_some_and(copy) {
-            return self.active().tell(tr!(copy_begins_none));
-        }
-        if background.is_none() && self.visible() >= MOST {
-            return self.active().tell(tr!(most_panes_bg, n = MOST));
-        }
-        if background.is_none() && !self.room_for_one_more() {
-            let said = if self.grid.share > SHARE {
-                tr!(no_room_narrower)
-            } else {
-                tr!(no_room)
-            };
-            return self.active().tell(said);
-        }
-        if self.building.is_some() {
-            return self.active().tell(tr!(pane_starting));
+        if let Some(reason) = self.begins_none(self.active, background.is_some()) {
+            return self.active().tell(reason);
         }
         // A role named wrong ends the split here, rather than open a pane with every tool.
         if let Some(role) = &role
@@ -2183,9 +2208,7 @@ impl Panes {
                 .transcript
                 .note(tr!(no_role, name = role, known = known), Tone::Fault);
         }
-        let number = (1..=u8::MAX)
-            .find(|number| self.list.iter().all(|pane| pane.number != *number))
-            .unwrap_or(u8::MAX);
+        let number = self.free_number();
         let cwd = self.active().parts.config.cwd.clone();
         let repo = match &place {
             Place::Here | Place::Kept(_) => Ok(None),
@@ -2225,8 +2248,6 @@ impl Panes {
                 }
             }
         };
-        let id = self.next_id;
-        self.next_id += 1;
         let servers = self.servers.clone();
         let app = self.active();
         let mut launch = launch_beside(app, servers);
@@ -2244,13 +2265,13 @@ impl Panes {
             (asked, app.parts.tools.folders().list())
         });
         app.tell(tr!(pane_starts, n = number));
-        let (reports, inlet) = mpsc::unbounded_channel();
-        forward(id, inlet, self.reports.clone());
+        let (id, reports) = self.reports_of_one_more();
         // A pane the owner splits off is a session of its own; an agent in the background works for this one.
         let budget = background
             .as_ref()
             .and_then(|_| self.list[self.active].app.budget_left());
         self.building = Some(Building {
+            goes_on: None,
             budget,
             id,
             number,
@@ -2264,12 +2285,117 @@ impl Panes {
             arena: None,
             task: None,
         });
+        self.build(launch, reports, host);
+    }
+
+    /// Why no session begins from the pane at `at`: none beside it, or — `behind` — none in the background.
+    fn begins_none(&self, at: usize, behind: bool) -> Option<String> {
+        if !self.may_split {
+            return Some(tr!(host_one_pane).to_owned());
+        }
+        // Begun in a helper's copy or an arena's, it would be free of what closes the copy, and the copy goes under it.
+        let copy = |tree: &crate::worktree::Tree| tree.cloned;
+        if self.list[at].tree.as_ref().is_some_and(copy) {
+            return Some(tr!(copy_begins_none).to_owned());
+        }
+        if !behind && self.visible() >= MOST {
+            return Some(tr!(most_panes_bg, n = MOST));
+        }
+        if !behind && !self.room_for_one_more() {
+            let narrower = self.grid.share > SHARE;
+            let said = if narrower {
+                tr!(no_room_narrower)
+            } else {
+                tr!(no_room)
+            };
+            return Some(said.to_owned());
+        }
+        let starting = self.building.is_some();
+        starting.then(|| tr!(pane_starting).to_owned())
+    }
+
+    /// The first number no pane has.
+    fn free_number(&self) -> u8 {
+        (1..=u8::MAX)
+            .find(|number| self.list.iter().all(|pane| pane.number != *number))
+            .unwrap_or(u8::MAX)
+    }
+
+    /// The id of one more session, and where it reports to.
+    fn reports_of_one_more(&mut self) -> (u64, mpsc::UnboundedSender<Report>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let (reports, inlet) = mpsc::unbounded_channel();
+        forward(id, inlet, self.reports.clone());
+        (id, reports)
+    }
+
+    /// Builds the session `launch` beside the screen; [`Self::on_built`] takes it.
+    fn build(
+        &self,
+        mut launch: Launch,
+        reports: mpsc::UnboundedSender<Report>,
+        host: &Arc<dyn Host>,
+    ) {
         let built = self.built.clone();
         let host = Arc::clone(host);
         launch.screen = crate::diagrams::screen(launch.screen);
         tokio::spawn(async move {
             let _ = built.send(session::build(launch, host, reports).await);
         });
+    }
+
+    /// The owner goes on with the subagent at `path` of the session `of`, or of the active pane's: a session of its own
+    /// beside this one, or in the background where the screen has no room for it.
+    fn go_on(&mut self, of: Option<u64>, path: &[usize], host: &Arc<dyn Host>) {
+        let at = match of {
+            Some(id) => self.list.iter().position(|pane| pane.id == id),
+            None => Some(self.active),
+        };
+        let Some(at) = at else {
+            return;
+        };
+        let few = self.background_sure || self.agents_coming() < BACKGROUND_ASKED;
+        let behind = few && (self.visible() >= MOST || !self.room_for_one_more());
+        if let Some(reason) = self.begins_none(at, behind) {
+            return self.active().tell(reason);
+        }
+        let pane = &mut self.list[at];
+        let goes_on = match pane.app.goes_on_with(path, pane.number) {
+            Ok(goes_on) => goes_on,
+            Err(reason) => return self.active().tell(reason),
+        };
+        let mut launch = launch_beside(&pane.app, self.servers.clone());
+        launch.engine = EngineChoice::Providers {
+            provider: Some(goes_on.provider.clone()),
+            model: goes_on.model.clone(),
+        };
+        launch.gate.mode = goes_on.rights.mode;
+        launch.granted.clone_from(&goes_on.rights.granted);
+        let name = behind.then(|| {
+            let role = goes_on.rights.role.as_ref().map(|role| role.name.clone());
+            let named = role.filter(|name| is_name(name));
+            self.free_name(named.unwrap_or_else(|| "agent".to_owned()))
+        });
+        let number = self.free_number();
+        self.active().tell(tr!(pane_starts, n = number));
+        let (id, reports) = self.reports_of_one_more();
+        self.building = Some(Building {
+            budget: None,
+            goes_on: Some(goes_on),
+            id,
+            number,
+            resume: false,
+            tree: None,
+            role: None,
+            background: name,
+            restore: None,
+            reports: reports.clone(),
+            looping: None,
+            arena: None,
+            task: None,
+        });
+        self.build(launch, reports, host);
     }
 
     /// Every pane's answers that show something else after `fresh` laid out anew.
@@ -2362,6 +2488,18 @@ impl Panes {
             }
             self.helper_building = Some(helper);
         }
+        let mut takes_on = None;
+        if let Some(goes_on) = building.goes_on {
+            let rules = goes_on.rights.rules.clone();
+            match goes_on.rights.give(&parts) {
+                Ok(role) => takes_on = Some((goes_on.session, role, rules)),
+                // Without the role that narrows it, it could do more than the session that sent it.
+                Err(reason) => {
+                    let said = tr!(pane_not_started, n = building.number, reason = reason);
+                    return self.active().transcript.note(said, Tone::Fault);
+                }
+            }
+        }
         let disguise = match (building.arena, &self.arena) {
             (Some(at), Some(arena)) => arena.disguises(at, &mut parts),
             _ => None,
@@ -2387,11 +2525,10 @@ impl Panes {
         {
             restoring.ids[at] = Some(building.id);
         }
-        match plays {
-            Some(role) => app.role = role,
-            None => {
-                app.starts_as(building.role.as_deref());
-            }
+        match (plays, takes_on) {
+            (Some(role), _) => app.role = role,
+            (None, Some((session, role, rules))) => app.takes_on(session, role, rules),
+            (None, None) => app.starts_as(building.role.as_deref()),
         }
         // A background agent stands in no split: it waits for its first message, reached by its name.
         if let Some(name) = building.background {
@@ -2993,6 +3130,7 @@ impl Panes {
         let (reports, inlet) = mpsc::unbounded_channel();
         forward(id, inlet, self.reports.clone());
         self.building = Some(Building {
+            goes_on: None,
             budget: self.list[from].app.budget_left(),
             id,
             number,
@@ -3943,7 +4081,9 @@ impl Panes {
         self.active().panel = Some(false);
         self.grid.others.push(id);
         self.list[at].background = false;
-        self.peek = None;
+        if self.peek.is_some() {
+            self.close_peek();
+        }
         self.reorder();
         let at = self.at(id);
         self.focus(at);
@@ -3993,10 +4133,10 @@ impl Panes {
         let mut pane = self.list.remove(at);
         let stopped = pane.app.has_work();
         drop(pane.app.ends());
-        if self.peek == Some(pane.id) {
-            self.peek = None;
-        }
         self.active = self.at(keys);
+        if self.peek == Some(pane.id) {
+            self.close_peek();
+        }
         let kept = if stopped {
             tr!(closed_stopped)
         } else {
@@ -4073,6 +4213,14 @@ impl Panes {
         self.active().shown_again();
     }
 
+    /// The Agents tab at the card of the background agent `name`, where it is one still.
+    fn shows_card_of(&mut self, name: &str) {
+        if let Some(at) = self.resolve_background(name) {
+            let id = self.list[at].id;
+            self.active().open_agents(crate::agents::Row::Mate(id));
+        }
+    }
+
     /// Where a tile's click goes (T69): the Agents tab — at the subagent, in its pane —, or the pane itself.
     fn open_tile(&mut self, goes: crate::tiles::Goes) {
         use crate::tiles::Goes;
@@ -4082,13 +4230,9 @@ impl Panes {
             Goes::Behind { name, asks: true } => {
                 self.show(&name);
                 // No room to bring it forward (said already): its card, asking, is where the question stays seen.
-                if self.resolve_background(&name).is_some() {
-                    self.active().open_agents(crate::agents::Row::Behind(name));
-                }
+                self.shows_card_of(&name);
             }
-            Goes::Behind { name, asks: false } => {
-                self.active().open_agents(crate::agents::Row::Behind(name))
-            }
+            Goes::Behind { name, asks: false } => self.shows_card_of(&name),
             Goes::Subagent { pane, path } => {
                 if let Some(at) = at(pane) {
                     self.focus(at);
@@ -4285,9 +4429,73 @@ impl Panes {
         false
     }
 
+    /// Session `id` shown over the active pane, at its subagent of `path`.
+    fn look_at(&mut self, id: u64, path: Option<Vec<usize>>) {
+        if let Some(pane) = self.list.iter_mut().find(|pane| pane.id == id) {
+            pane.app.looked_at(path);
+            self.peek = Some(id);
+            self.peek_answers = false;
+        }
+    }
+
+    /// The keys while a session is looked at. What it asks takes them as it does in its own pane — its card alone
+    /// judges them —, but for ⌃C, which leaves the question open. A subagent of it shown takes its view's own keys. Else
+    /// Esc, q (T71) and ⌃C close it, nothing else goes through.
+    fn on_peek_key(&mut self, id: u64, key: crossterm::event::KeyEvent) {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let leaves = matches!(key.code, KeyCode::Char('c' | 'C'))
+            && key.modifiers.contains(KeyModifiers::CONTROL);
+        let asked = self
+            .list
+            .iter_mut()
+            .find(|pane| pane.id == id && pane.app.waits_for_owner());
+        if let Some(pane) = asked {
+            // What a session's keys do before they reach its question: the other pane, by any of its keys.
+            let other = key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key.code, KeyCode::Char('p' | 'P' | ']' | '5' | '6' | '9'));
+            if leaves {
+                self.close_peek();
+            } else if !other {
+                pane.app.on_terminal(TermEvent::Key(key));
+                if self.peek_answers && !pane.app.waits_for_owner() {
+                    self.close_peek();
+                }
+            }
+            return;
+        }
+        let shows = self
+            .list
+            .iter_mut()
+            .find(|pane| pane.id == id && pane.app.agent_view.is_some());
+        if let Some(pane) = shows.filter(|_| !leaves) {
+            pane.app.on_agent_key(key);
+            let left = pane.app.agent_view.is_none();
+            // Asked for from here: the session looked at has no place on the screen to ask from.
+            let goes_on = match pane.app.pane_request.take() {
+                Some(Request::GoOn(_, path)) => Some(Request::GoOn(Some(id), path)),
+                _ => None,
+            };
+            if left || goes_on.is_some() {
+                self.close_peek();
+                self.active().pane_request = goes_on;
+            }
+            return;
+        }
+        let closes =
+            key.code == KeyCode::Esc || key.code == KeyCode::Char('q') && key.modifiers.is_empty();
+        if leaves || closes {
+            self.close_peek();
+        }
+    }
+
     /// Closes a peek; a question that came up under it counts as shown only from now.
-    fn close_peek(&mut self) {
-        self.peek = None;
+    pub fn close_peek(&mut self) {
+        if let Some(id) = self.peek.take()
+            && let Some(pane) = self.list.iter_mut().find(|pane| pane.id == id)
+        {
+            pane.app.agent_view = None;
+        }
+        self.peek_answers = false;
         self.active().shown_again();
     }
 
@@ -4590,6 +4798,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 2,
@@ -4698,6 +4907,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 2,
@@ -4763,6 +4973,7 @@ mod tests {
     fn add(panes: &mut Panes, number: u8) {
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: u64::from(number),
@@ -4851,6 +5062,7 @@ mod tests {
         // it is not.
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -5323,6 +5535,7 @@ mod tests {
         press(&mut panes, KeyCode::Char('0'), KeyModifiers::NONE);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 7,
@@ -5354,6 +5567,7 @@ mod tests {
         panes.active().input.insert_text("half a thought");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 2,
@@ -6441,6 +6655,7 @@ mod tests {
         assert_eq!(launch.gate.mode, Some(Mode::AcceptEdits), "its lead's");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 9,
@@ -6535,6 +6750,7 @@ mod tests {
             let id = panes.next_id;
             panes.next_id += 1;
             panes.building = Some(Building {
+                goes_on: None,
                 budget: None,
                 looping: None,
                 id,
@@ -7102,6 +7318,296 @@ mod tests {
         assert_eq!(side.question, "update the plan?");
     }
 
+    /// What a hidden agent asks is answered over the pane, by its own card alone: not before it was seen, not by the key
+    /// that leaves, and by nothing typed elsewhere.
+    #[tokio::test]
+    async fn a_hidden_agents_question_is_answered_from_the_agents_tab() {
+        let (mut panes, _inlets) = with_background("critic");
+        let behind = panes.list[1].id;
+        let (answer, mut answered) = oneshot::channel();
+        let request = glut::permissions::AskRequest {
+            tool: "bash".into(),
+            target: "git push".into(),
+            scopes: Vec::new(),
+            from: None,
+            plugin: None,
+            keychain: false,
+            unsandboxed: false,
+            note: None,
+        };
+        panes.on_report(behind, Report::Ask(request, answer));
+        panes.sync();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+        let mut screen = |panes: &mut Panes| {
+            panes.sync();
+            terminal
+                .draw(|frame| crate::view::draw_panes(frame, panes))
+                .unwrap();
+            let cells = terminal.backend().buffer().content.iter();
+            cells.map(|cell| cell.symbol()).collect::<String>()
+        };
+        press(&mut panes, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press(&mut panes, KeyCode::Char('a'), KeyModifiers::NONE);
+        let shown = screen(&mut panes);
+        assert!(shown.contains("Waiting for you · 1"), "{shown}");
+        press(&mut panes, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(panes.peek, Some(behind));
+        let shown = screen(&mut panes);
+        assert!(
+            shown.contains("critic asks") && shown.contains("git push"),
+            "{shown}"
+        );
+        // Too early, held, or a paste: nothing is answered.
+        press(&mut panes, KeyCode::Char('y'), KeyModifiers::NONE);
+        panes.on_terminal(TermEvent::Paste("y".into()));
+        assert!(answered.try_recv().is_err());
+        assert!(panes.list[1].app.input.is_empty());
+        // ⌃C leaves the question open, whose moment begins anew at the next look.
+        let settled = Duration::from_millis(450);
+        std::thread::sleep(settled);
+        press(&mut panes, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(panes.peek, None);
+        assert!(panes.list[1].app.ask.is_some());
+        panes.active().pane_request = Some(Request::Look(behind, None));
+        panes.settle(&(Arc::new(crate::Standalone) as Arc<dyn Host>));
+        press(&mut panes, KeyCode::Char('y'), KeyModifiers::NONE);
+        assert!(
+            answered.try_recv().is_err(),
+            "the look before does not count"
+        );
+        // The key of the other pane is none of the card's.
+        press(&mut panes, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert!(panes.list[1].app.pane_request.is_none());
+        std::thread::sleep(settled);
+        press(&mut panes, KeyCode::Char('y'), KeyModifiers::NONE);
+        assert!(matches!(
+            answered.try_recv(),
+            Ok(glut::permissions::Answer::Allow)
+        ));
+        assert_eq!((panes.peek, panes.active), (None, 0), "answered, it goes");
+    }
+
+    /// No tile lies over the question of a hidden session the owner looks at: what they say yes to is all there.
+    #[tokio::test]
+    async fn the_tiles_keep_clear_of_a_hidden_agents_question() {
+        let _serial = crate::tiles::serial();
+        let (mut panes, _inlets) = with_background("critic");
+        let behind = panes.list[1].id;
+        let (answer, _answered) = oneshot::channel();
+        let steps: Vec<_> = (1..40).map(|at| format!("make part-{at}")).collect();
+        let request = glut::permissions::AskRequest {
+            tool: "bash".into(),
+            target: steps.join(" && "),
+            scopes: Vec::new(),
+            from: None,
+            plugin: None,
+            keychain: false,
+            unsandboxed: false,
+            note: None,
+        };
+        panes.on_report(behind, Report::Ask(request, answer));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 14)).unwrap();
+        let mut drawn = |panes: &mut Panes| {
+            panes.sync();
+            terminal
+                .draw(|frame| crate::view::draw_panes(frame, panes))
+                .unwrap();
+            let tiles = panes.tiles.list.iter().map(|tile| tile.area);
+            tiles
+                .filter(|area| !area.is_empty())
+                .collect::<Vec<ratatui::layout::Rect>>()
+        };
+        let shown = drawn(&mut panes);
+        assert!(!shown.is_empty(), "it is told of over the pane in front");
+        panes.active().pane_request = Some(Request::Look(behind, None));
+        panes.settle(&(Arc::new(crate::Standalone) as Arc<dyn Host>));
+        let over = drawn(&mut panes);
+        let card = panes.list[1].app.ask_area;
+        assert!(shown[0].intersects(card), "it would lie on the card");
+        assert!(over.iter().all(|tile| !tile.intersects(card)));
+    }
+
+    /// Another session's subagents stand under it — the running and the newest that ended — and open over the pane.
+    #[tokio::test]
+    async fn a_hidden_agents_subagents_are_named_and_opened() {
+        let (mut panes, _inlets) = with_background("critic");
+        let behind = panes.list[1].id;
+        for at in 1..=6 {
+            let id = format!("t{at}");
+            let call = glut::Event::ToolCall {
+                turn: 1,
+                id: id.clone(),
+                name: "task".into(),
+                arguments: format!(r#"{{"description":"part {at}","prompt":"go"}}"#),
+            };
+            panes.on_report(behind, Report::Event(call));
+            if at > 1 {
+                let result = glut::Event::ToolResult {
+                    turn: 1,
+                    id,
+                    name: "task".into(),
+                    ok: true,
+                    output: "ok".into(),
+                    truncated: false,
+                };
+                panes.on_report(behind, Report::Event(result));
+            }
+        }
+        panes.sync();
+        assert!(
+            panes.list[0].app.crew[1].subs.is_empty(),
+            "read only while the tab is seen"
+        );
+        panes.active().panel = Some(true);
+        panes.active().tab = crate::app::Tab::Agents;
+        panes.sync();
+        let listed = panes.active().agents_listed();
+        let critic = listed.iter().find(|entry| !entry.under.is_empty()).unwrap();
+        let rows: Vec<_> = critic.under.iter().map(|entry| entry.at.row()).collect();
+        assert_eq!(
+            rows.len(),
+            4,
+            "the running one and three that ended: {rows:?}"
+        );
+        let crate::agents::Row::Theirs(id, path) = rows[0].clone() else {
+            panic!("another session's: {rows:?}");
+        };
+        assert_eq!(id, behind);
+        panes.active().panel_drawn = true;
+        panes
+            .active()
+            .open_agents(crate::agents::Row::Theirs(behind, path.clone()));
+        press(&mut panes, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(panes.peek, Some(behind));
+        assert_eq!(panes.list[1].app.agent_view.as_ref().unwrap().path, path);
+        // Its view's own keys are the view's.
+        press(&mut panes, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(panes.list[1].app.agent_view.as_ref().unwrap().scroll, 1);
+        press(&mut panes, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(panes.peek, None);
+        assert!(panes.list[1].app.agent_view.is_none());
+        // Going on with one is asked for from the pane in front, and says there why it cannot be.
+        panes
+            .active()
+            .open_agents(crate::agents::Row::Theirs(behind, path));
+        press(&mut panes, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut panes, KeyCode::Char('c'), KeyModifiers::NONE);
+        assert_eq!(panes.peek, None);
+        let said = panes.active().transcript.blocks.last().unwrap();
+        assert!(format!("{:?}", said.kind).contains("still at work"));
+    }
+
+    /// A `task` call of the pane `id` asked for, and — with `output` — answered.
+    fn sent_out(panes: &mut Panes, id: u64, call: &str, output: Option<&str>) {
+        let asked = glut::Event::ToolCall {
+            turn: 1,
+            id: call.to_owned(),
+            name: "task".into(),
+            arguments: r#"{"description":"the parser","prompt":"Read it."}"#.into(),
+        };
+        panes.on_report(id, Report::Event(asked));
+        let Some(output) = output else { return };
+        let result = glut::Event::ToolResult {
+            turn: 1,
+            id: call.to_owned(),
+            name: "task".into(),
+            ok: true,
+            output: output.into(),
+            truncated: false,
+        };
+        panes.on_report(id, Report::Event(result));
+    }
+
+    /// A subagent that is done goes on as a session of its own: what it said is there, its task no word of the
+    /// owner's, and what waited for it is still the other's.
+    #[tokio::test]
+    async fn a_subagent_that_is_done_goes_on_in_a_pane_of_its_own() {
+        let (mut parts, engine) = session::for_tests();
+        let talks = glut::talks::Talks::default();
+        parts.config.talks = Some(talks.clone());
+        let (send, reports) = mpsc::unbounded_channel();
+        let first = App::new(Arc::new(parts), engine, send);
+        let (mut panes, _inlets) = Panes::new(first, reports, true, Servers::Owner);
+        let lead = panes.list[0].id;
+        let said = |panes: &mut Panes| -> Vec<String> {
+            let blocks = &panes.active().transcript.blocks;
+            blocks
+                .iter()
+                .map(|block| format!("{:?}", block.kind))
+                .collect()
+        };
+        sent_out(&mut panes, lead, "c1", None);
+        let host = Arc::new(crate::Standalone) as Arc<dyn Host>;
+        let goes_on = |panes: &mut Panes| {
+            panes.active().panel = Some(true);
+            panes.active().panel_drawn = true;
+            panes.active().open_agents(crate::agents::Row::Sub(vec![0]));
+            press(panes, KeyCode::Char('c'), KeyModifiers::NONE);
+        };
+        panes.active().rules = vec!["never push".into()];
+        panes.active().session.budget = Some(glut_app::budget::Budget::Usd(1.5));
+        goes_on(&mut panes);
+        assert!(panes.building.is_none(), "it still works");
+        assert!(said(&mut panes).last().unwrap().contains("still at work"));
+
+        sent_out(&mut panes, lead, "c1", Some("Done."));
+        goes_on(&mut panes);
+        assert!(panes.building.is_none(), "nothing is kept of it");
+        let mut answer = glut::Message::user("It parses.");
+        answer.role = glut::model::Role::Assistant;
+        talks.keep(glut::talks::Talk {
+            id: "c1".into(),
+            number: None,
+            label: "the parser".into(),
+            prompt: "Read it.".into(),
+            agent: None,
+            in_copy: false,
+            messages: vec![glut::Message::user("Read it."), answer],
+        });
+        // The two calls of that id: only the later one's subagent is known.
+        assert!(panes.active().transcript.ended_agent(&[0]).is_none());
+        let newest = *panes.active().transcript.agent_blocks().last().unwrap();
+        panes.active().pane_request = Some(Request::GoOn(None, vec![newest]));
+        panes.settle(&host);
+        assert!(panes.building.is_some());
+        panes.on_built(Ok(session::for_tests()));
+        assert_eq!((panes.visible(), panes.list.len()), (2, 2));
+        let on = &panes.list[1].app;
+        assert_eq!(
+            on.session.parent.as_ref(),
+            Some(&panes.list[0].app.session.id)
+        );
+        assert_eq!(on.session.title, "the parser");
+        assert_eq!(on.rules, ["never push"]);
+        assert_eq!(
+            on.session.budget,
+            Some(glut_app::budget::Budget::Usd(1.5)),
+            "nothing of it was spent"
+        );
+        let shown = format!(
+            "{:?}",
+            on.transcript
+                .blocks
+                .iter()
+                .map(|b| &b.kind)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            shown.contains("It parses.") && !shown.contains("Owner("),
+            "{shown}"
+        );
+        assert!(shown.contains(tr!(subagent_goes_on)), "{shown}");
+        // Another conversation in the first pane: its calls may have the same ids.
+        panes.list[0].app.open(crate::store::Session::new(
+            std::path::Path::new("/tmp"),
+            "p",
+            "m",
+        ));
+        assert!(!talks.has("c1", None));
+    }
+
     #[tokio::test]
     async fn an_agent_in_the_background_has_no_room_is_reached_by_name_and_comes_forward() {
         let host = Arc::new(crate::Standalone) as Arc<dyn Host>;
@@ -7116,7 +7622,8 @@ mod tests {
         assert_eq!(panes.active, 0);
         // The owner's message reaches it by name, the Agents tab lists it.
         panes.sync();
-        let behind = &panes.list[0].app.background[0];
+        let behind = &panes.list[0].app.crew[1];
+        assert!(behind.hidden);
         assert_eq!(
             (behind.name.as_str(), behind.role.as_str(), behind.doing),
             ("critic", "all-rounder", crate::agents::Doing::Rests)
@@ -7165,6 +7672,7 @@ mod tests {
         for n in 2..=BACKGROUND_ASKED {
             let (sender, _) = mpsc::unbounded_channel();
             panes.building = Some(Building {
+                goes_on: None,
                 budget: None,
                 looping: None,
                 id: 10 + n as u64,
@@ -7232,6 +7740,7 @@ mod tests {
         let (mut panes, _inlets) = with_background("critic");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -7295,6 +7804,7 @@ mod tests {
         let (mut panes, inlets) = Panes::new(first, reports, true, Servers::Owner);
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: Some((asked, Vec::new())),
             id: 2,
@@ -7418,7 +7928,7 @@ mod tests {
         );
         panes.sync();
         assert_eq!(
-            panes.list[0].app.background[0].looping.as_deref(),
+            panes.list[0].app.crew[1].looping.as_deref(),
             Some("↻ 1m 1/50")
         );
         // On a subscription the card says its tokens too.
@@ -7426,7 +7936,7 @@ mod tests {
         looping.limits.max_tokens = Some(200_000);
         looping.used = 12_000;
         panes.sync();
-        let card = panes.list[0].app.background[0].looping.clone().unwrap();
+        let card = panes.list[0].app.crew[1].looping.clone().unwrap();
         assert!(
             card.starts_with("↻ 1m 1/50 · ") && card.contains("12k/200k"),
             "{card}"
@@ -7586,6 +8096,7 @@ mod tests {
         let (mut panes, _inlets) = with_background("critic");
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: Some(Budget::Usd(1.5)),
             looping: None,
             id: 9,
@@ -7625,6 +8136,7 @@ mod tests {
         let (mut panes, _inlets) = split();
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -7668,6 +8180,7 @@ mod tests {
         panes.cwd = dir.clone();
         let (sender, _) = mpsc::unbounded_channel();
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 3,
@@ -7683,6 +8196,7 @@ mod tests {
         });
         panes.on_built(Ok(session::for_tests()));
         panes.building = Some(Building {
+            goes_on: None,
             budget: None,
             looping: None,
             id: 4,
@@ -7718,6 +8232,7 @@ mod tests {
             let kept = back.restoring.as_ref().unwrap().layout.panes[at].clone();
             back.restoring.as_mut().unwrap().building = Some(at);
             back.building = Some(Building {
+                goes_on: None,
                 budget: None,
                 looping: None,
                 id: next_id,

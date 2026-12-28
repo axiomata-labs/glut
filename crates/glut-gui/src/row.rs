@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::{Icon, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use schimmer::parts::grown;
@@ -57,6 +57,7 @@ pub struct Row {
     id: SharedString,
     name: SharedString,
     about: SharedString,
+    facts: SharedString,
     spoken: SharedString,
     sign: Option<AnyElement>,
     act: Act,
@@ -77,6 +78,7 @@ impl Row {
             spoken: name.clone(),
             name,
             about: SharedString::default(),
+            facts: SharedString::default(),
             sign: None,
             act: Rc::new(move |cx| {
                 view.update(cx, |view, cx| act(view, cx)).ok();
@@ -88,6 +90,12 @@ impl Row {
     /// What stands small under its name.
     pub fn about(mut self, about: impl Into<SharedString>) -> Self {
         self.about = about.into();
+        self
+    }
+
+    /// What stands small after that and is never cut for it.
+    pub fn facts(mut self, facts: impl Into<SharedString>) -> Self {
+        self.facts = facts.into();
         self
     }
 
@@ -157,14 +165,18 @@ impl RenderOnce for Row {
                     .flex_1()
                     .min_w_0()
                     .child(div().w_full().truncate().child(self.name))
-                    .when(!self.about.is_empty(), |words| {
+                    .when(!(self.about.is_empty() && self.facts.is_empty()), |words| {
                         words.child(
-                            div()
+                            h_flex()
                                 .w_full()
-                                .truncate()
+                                .gap(grown(ROW_GAP))
                                 .text_xs()
                                 .text_color(palette.quiet)
-                                .child(self.about),
+                                .child(div().flex_1().min_w_0().truncate().child(self.about))
+                                .children(
+                                    (!self.facts.is_empty())
+                                        .then(|| div().flex_none().child(self.facts)),
+                                ),
                         )
                     }),
             )

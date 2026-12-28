@@ -127,7 +127,8 @@ pub enum Tab {
     Gate,
     /// The meter, exact (T16).
     Meter,
-    /// The session's subagents (T34).
+    /// Every agent: the window's sessions with their subagents (T34), other windows', and what passed between them
+    /// (#142).
     Agents,
     /// The project's `TODO.md` (T41).
     Todos,
@@ -137,8 +138,6 @@ pub enum Tab {
     Keys,
     /// The owner's plugins: their rights, allowances and pages (plugins step 5).
     Plugins,
-    /// Who is here and what passed between them (#142).
-    Team,
 }
 
 /// What a click on the side panel lands on (T71): a tab's name, or a row of the Agents or To-dos list.
@@ -432,6 +431,8 @@ pub struct App {
     pub keys_scroll: usize,
     /// How far the Plan, Gate or Meter tab is scrolled (TUI9a: the panel's focus, the wheel over it).
     pub panel_scroll: usize,
+    /// The wheel rolled the Agents tab: its chosen row may be out of sight, until a key moves on it.
+    pub agents_rolled: bool,
     /// The side panel has the keys (TUI9a, `⌃X ⇥`): ←→ the tabs, ↑↓ within one, Esc back to the input.
     pub panel_focus: bool,
     /// The reading mode (TUI9a, `⌃X ↑`): a block of the stream chosen by the keys alone.
@@ -456,8 +457,10 @@ pub struct App {
     pub offer: crate::suggest::Offer,
     /// The provider has said it cached something in this session: only then does the footer mark the cache.
     pub cache_seen: bool,
-    /// The agents in the background as the Agents tab shows them (T36e, as cards since T69), told by the screen.
-    pub background: Vec<crate::agents::Behind>,
+    /// The window's sessions as the Agents tab shows them (T36e, as cards since T69), told by the screen, and which of
+    /// them this one is.
+    pub crew: Arc<Vec<crate::agents::Mate>>,
+    pub seat: Option<u64>,
     /// The role this pane plays (T36c): a named agent's prompt and tools, never its model; `None` an all-rounder.
     pub role: Option<String>,
     /// What the screen calls this pane's model instead of its name (a blind arena's `model A`, T61); `None`: its name.
@@ -506,7 +509,7 @@ pub struct App {
     seen_state: Option<State>,
     /// How many turns had started when the state was last seen: a queued message's turn begins with no rest between.
     seen_turns: usize,
-    /// The agents as this pane sees them, and what passed between them (#142): the Team tab's, filled by the screen.
+    /// The agents as this pane sees them, and what passed between them (#142): the Agents tab's, filled by the screen.
     pub team: Vec<glut::team::Profile>,
     /// What passed between the agents, newest last: the screen's one log, shared.
     pub team_log: Arc<Vec<glut::team::Note>>,
@@ -734,6 +737,7 @@ impl App {
             keys_sheet: None,
             keys_scroll: 0,
             panel_scroll: 0,
+            agents_rolled: false,
             panel_focus: false,
             reading: None,
             branch: crate::branch::Branch::default(),
@@ -745,7 +749,8 @@ impl App {
             role: None,
             disguise: None,
             cache_mode,
-            background: Vec::new(),
+            crew: Arc::default(),
+            seat: None,
             keeper: None,
             warm_until: None,
             offer: Default::default(),
@@ -1055,6 +1060,11 @@ impl App {
     /// goes with them, and is no choice that is kept. Never over what an open question is about.
     pub fn panel_over(&self) -> bool {
         self.panel_focus && !self.panel_fits && self.opening.is_none()
+    }
+
+    /// Whether the panel is to show the Agents tab in the next frame, whatever the last one drew.
+    pub fn agents_seen(&self) -> bool {
+        self.tab == Tab::Agents && (self.panel == Some(true) || self.panel_over())
     }
 
     /// Whether what opens at the owner's word — an address, a project's server — waits for it, with nothing over the
@@ -1635,6 +1645,11 @@ impl App {
         }
     }
 
+    /// Whether the session has used no token yet, as far as anybody knows.
+    pub fn unused(&self) -> bool {
+        self.session.conversation.is_empty() && self.budget_spent_now().tokens == 0
+    }
+
     /// What is left of the session's budget: the limit of a helper or a background agent it starts, whose cost stands
     /// in a session of its own.
     pub fn budget_left(&self) -> Option<glut_app::budget::Budget> {
@@ -1934,6 +1949,9 @@ impl App {
 
     /// The subagents of another conversation from here on: those of the one that goes are stopped, unheard.
     fn talk_anew(&mut self, kept: glut::background::Kept) {
+        if let Some(talks) = &self.parts.config.talks {
+            talks.forget();
+        }
         self.sub_prices.clear();
         if let Some(beside) = self.beside.take() {
             drop(beside.close(CLOSING));
@@ -3041,9 +3059,11 @@ impl App {
                 // Over the Plan, Gate or Meter tab the wheel rolls the tab (TUI9a).
                 MouseEventKind::ScrollUp if self.over_scrolled_tab(mouse.column) => {
                     self.panel_scroll = self.panel_scroll.saturating_sub(WHEEL_LINES);
+                    self.agents_rolled = true;
                 }
                 MouseEventKind::ScrollDown if self.over_scrolled_tab(mouse.column) => {
                     self.panel_scroll = self.panel_scroll.saturating_add(WHEEL_LINES);
+                    self.agents_rolled = true;
                 }
                 MouseEventKind::ScrollUp if self.plan_view.is_some() => {
                     if let Some(view) = &mut self.plan_view {
@@ -3467,11 +3487,10 @@ impl App {
                 KeyCode::Char('b' | 'B') => self.picker = Some(self.background_picker()),
                 KeyCode::Char('h' | 'H') => self.pane_request = Some(crate::panes::Request::Hide),
                 // TUI9a: the Agents tab (⌃A is the line's start, as in the shell), the reading mode, the panel's keys.
-                KeyCode::Char('a' | 'A') => return self.show_agents(),
+                // ⌃X T was the Team tab's, which is in it now.
+                KeyCode::Char('a' | 'A' | 't' | 'T') => return self.show_agents(),
                 // T60b: the Runs tab (⌃R is the review).
                 KeyCode::Char('r' | 'R') => return self.open_tab(Tab::Runs),
-                // #142: the Team tab.
-                KeyCode::Char('t' | 'T') => return self.open_tab(Tab::Team),
                 // Plugins step 5: the Plugins tab.
                 KeyCode::Char('p' | 'P') => return self.open_tab(Tab::Plugins),
                 // The tabs with a key of their own have a letter here too: one way to each of them, as the card lists.
@@ -5188,7 +5207,8 @@ impl App {
 
     /// The mouse at `column` is over the Plan, Gate or Meter tab of a panel drawn.
     fn over_scrolled_tab(&self, column: u16) -> bool {
-        self.over_panel(column) && matches!(self.tab, Tab::Plan | Tab::Gate | Tab::Meter)
+        self.over_panel(column)
+            && matches!(self.tab, Tab::Plan | Tab::Gate | Tab::Meter | Tab::Agents)
     }
 
     /// The mouse at `column` is over the Keys tab of a panel drawn.
@@ -5240,6 +5260,7 @@ impl App {
         }
         self.tab = tab;
         self.panel_scroll = 0;
+        self.agents_rolled = false;
         // What lean spared on every run is read once per opening, not at every frame.
         if tab == Tab::Meter {
             self.meter.read_month(&self.parts.home);
@@ -5631,6 +5652,10 @@ impl App {
         (self.side, self.last_side) = (None, None);
         let kept = &self.conversation[..at];
         self.beside = self.beside.take().map(|beside| beside.rewound(kept));
+        // A call cut off may have had the id of one that stays: what its subagent said would stand for the other's.
+        if let Some(talks) = &self.parts.config.talks {
+            talks.forget();
+        }
         let (message, images) = rewind::written_at(&self.conversation, at);
         self.conversation.truncate(at);
         // What the turn stopped at is gone with it.
@@ -7104,6 +7129,7 @@ impl App {
         }
         self.focus_tab();
         self.agents_list = Some(row);
+        self.agents_rolled = false;
     }
 
     /// The values a command's argument takes that only the running Glut knows (T71), for the completion.
@@ -7160,9 +7186,10 @@ impl App {
                 )
                 .collect(),
             Source::Agents => self
-                .background
+                .crew
                 .iter()
-                .map(|agent| agent.name.clone())
+                .filter(|mate| mate.hidden)
+                .map(|mate| mate.name.clone())
                 .collect(),
             Source::Servers => self
                 .parts
@@ -7230,23 +7257,46 @@ impl App {
         self.running.as_ref().is_some_and(Cancel::is_cancelled)
     }
 
-    /// The Agents tab's rows in their order: the background agents' cards, then the subagents.
+    /// What the Agents tab lists: every session of the window with its subagents — or, alone, this one's.
+    pub fn agents_listed(&self) -> Vec<crate::agents::Entry> {
+        crate::agents::listed(&self.crew, self.seat, self.subs())
+    }
+
+    /// This session's subagents as the Agents tab shows them.
+    pub fn subs(&self) -> Vec<crate::agents::Sub> {
+        let asking = self
+            .ask
+            .as_ref()
+            .and_then(|open| open.request.from.as_deref());
+        let cost = |agent: &crate::transcript::Agent| match agent.beside {
+            Some(number) => self.sub_prices.cost(&crate::beside::key(number)),
+            // Known by its call's id, which a later one may have too: then it is that one's.
+            None if !self.transcript.is_latest(agent) => None,
+            None => self.sub_prices.cost(&agent.id),
+        };
+        crate::agents::subs(
+            &self.transcript,
+            &|number| self.copy_said(number),
+            &cost,
+            asking,
+        )
+    }
+
+    /// The Agents tab's rows in their order, those of other windows last.
     fn agent_rows(&self) -> Vec<crate::agents::Row> {
-        use crate::agents::Row;
-        self.background
-            .iter()
-            .map(|agent| Row::Behind(agent.name.clone()))
-            .chain(
-                crate::agents::overview(&self.transcript)
-                    .into_iter()
-                    .map(|(path, _)| Row::Sub(path)),
-            )
+        let listed = self.agents_listed();
+        let listed = glut_app::crew::rows(&listed);
+        let elsewhere = self.team.iter().filter(|profile| profile.window.is_some());
+        listed
+            .into_iter()
+            .map(|(_, entry)| entry.at.row())
+            .chain(elsewhere.map(|profile| crate::agents::Row::Window(profile.address.clone())))
             .collect()
     }
 
     /// The row the Agents tab's keys stand on: the one chosen, or — gone from the tab (an agent closed or shown) —
     /// the first, so what is lit is what the keys act on.
-    fn agents_row(&self) -> Option<crate::agents::Row> {
+    pub fn agents_row(&self) -> Option<crate::agents::Row> {
         let chosen = self.agents_list.as_ref()?;
         let rows = self.agent_rows();
         rows.iter()
@@ -7255,28 +7305,8 @@ impl App {
             .cloned()
     }
 
-    /// The row of the Agents tab's chosen subagent. `None` while the keys stand on a background agent's card or are
-    /// the input's.
-    pub fn agents_chosen(&self) -> Option<usize> {
-        let crate::agents::Row::Sub(chosen) = self.agents_row()? else {
-            return None;
-        };
-        crate::agents::overview(&self.transcript)
-            .iter()
-            .position(|(path, _)| *path == chosen)
-    }
-
-    /// The background agent whose card the Agents tab's keys stand on.
-    pub fn background_chosen(&self) -> Option<usize> {
-        let crate::agents::Row::Behind(name) = self.agents_row()? else {
-            return None;
-        };
-        self.background.iter().position(|agent| agent.name == name)
-    }
-
-    /// A key while the Agents tab's list has them: ↑↓ (j k) choose among the background agents' cards and the
-    /// subagents, Enter brings a background agent forward (where its question is answered) or opens a subagent's
-    /// view, Esc gives the keys back. Any other key gives them back too and is the input's — false: not taken here.
+    /// A key while the Agents tab's list has them: ↑↓ (j k) choose among the agents, Enter opens one
+    /// ([`Self::open_agent`]), Esc gives the keys back. Any other key gives them back too and is the input's — false: not taken here.
     fn on_agents_list_key(&mut self, key: KeyEvent) -> bool {
         use crate::agents::Row;
         let rows = self.agent_rows();
@@ -7290,6 +7320,7 @@ impl App {
             return false;
         };
         let chosen = rows.iter().position(|row| *row == current).unwrap_or(0);
+        self.agents_rolled = false;
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             // ⌃X starts a chord whose second key decides; another tab's key turns to it — the list lets go.
             if key.code != KeyCode::Char('x') {
@@ -7319,16 +7350,24 @@ impl App {
                 Row::Sub(path) => self.stop_subagent(&path.clone()),
                 // A loop's card (T60a): x ends the loop between its rounds too, where Esc reaches only
                 // a round under way.
-                Row::Behind(name)
-                    if self
-                        .background
-                        .iter()
-                        .any(|agent| agent.name == *name && agent.looping.is_some()) =>
-                {
-                    self.pane_request = Some(crate::panes::Request::LoopStop(Some(name.clone())));
+                Row::Mate(id) => {
+                    let looping =
+                        |mate: &&crate::agents::Mate| mate.id == *id && mate.looping.is_some();
+                    if let Some(mate) = self.crew.iter().find(looping) {
+                        let name = Some(mate.name.clone());
+                        self.pane_request = Some(crate::panes::Request::LoopStop(name));
+                    }
                 }
-                Row::Behind(_) => {}
+                Row::Theirs(..) | Row::Window(_) => {}
             },
+            KeyCode::Char('c') => {
+                let on = match &rows[chosen] {
+                    Row::Sub(path) => (None, path.clone()),
+                    Row::Theirs(id, path) => (Some(*id), path.clone()),
+                    Row::Mate(_) | Row::Window(_) => return true,
+                };
+                self.pane_request = Some(crate::panes::Request::GoOn(on.0, on.1));
+            }
             KeyCode::Esc => self.agents_list = None,
             _ => {
                 self.agents_list = None;
@@ -7338,15 +7377,94 @@ impl App {
         true
     }
 
-    /// An agent of the Agents tab opened: a background agent's pane brought forward, a subagent's steps shown.
+    /// An agent of the Agents tab opened: a session that asks shows its question right here, where it is answered; else
+    /// one in the background comes forward and one on the screen gets the keys. A subagent shows its steps, an agent of
+    /// another window is written to.
     fn open_agent(&mut self, row: crate::agents::Row) {
-        match row {
-            crate::agents::Row::Behind(name) => {
-                self.leave_panel();
-                self.pane_request = Some(crate::panes::Request::Show(name));
+        use crate::agents::{Doing, Row};
+        use crate::panes::Request;
+        let of = |id: u64| self.crew.iter().find(|mate| mate.id == id);
+        let request = match row {
+            Row::Sub(path) => return self.agent_view = Some(crate::agents::View::new(path)),
+            Row::Mate(id) => match of(id) {
+                Some(mate) if mate.hidden && mate.doing == Doing::Asks => {
+                    return self.pane_request = Some(Request::Look(id, None));
+                }
+                Some(mate) if mate.hidden => Some(Request::Show(mate.name.clone())),
+                Some(_) if Some(id) != self.seat => Some(Request::Front(id, None)),
+                _ => None,
+            },
+            Row::Theirs(id, path) if of(id).is_some_and(|mate| mate.hidden) => {
+                return self.pane_request = Some(Request::Look(id, Some(path)));
             }
-            crate::agents::Row::Sub(path) => self.agent_view = Some(crate::agents::View::new(path)),
-        }
+            Row::Theirs(id, path) => Some(Request::Front(id, Some(path))),
+            Row::Window(address) => {
+                if !self.input.is_empty() {
+                    return self.say(tr!(send_input_full, to = address));
+                }
+                self.input.insert_text(&format!("/send {address} "));
+                // In vi's Normal mode the message is to be typed.
+                if let Some(vi) = &mut self.vi {
+                    vi.starts();
+                }
+                None
+            }
+        };
+        self.leave_panel();
+        self.pane_request = request;
+    }
+
+    /// The subagent at `path` as a session of its own (`c` in the Agents tab), with what this one may do; this pane is
+    /// `number`.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none, for the owner.
+    pub fn goes_on_with(
+        &mut self,
+        path: &[usize],
+        number: u8,
+    ) -> Result<glut_app::goes_on::GoesOn, String> {
+        let Some(known) = self.transcript.ended_agent(path) else {
+            let runs = self.transcript.agent(path);
+            let runs =
+                runs.is_some_and(|agent| agent.state == crate::transcript::ToolState::Running);
+            return Err(if runs {
+                tr!(subagent_runs_still).to_owned()
+            } else {
+                tr!(subagent_talk_gone).to_owned()
+            });
+        };
+        let role = self.role.as_deref();
+        let mut on = glut_app::goes_on::subagent(
+            &self.parts,
+            &self.engine,
+            &self.session,
+            number,
+            (role, &self.rules),
+            known,
+        )?;
+        // The session kept knows what was spent up to its last turn alone.
+        on.session.budget = self.budget_left();
+        Ok(on)
+    }
+
+    /// The session of a subagent the owner goes on with, in this new pane: it plays `role` and keeps to `rules`.
+    pub fn takes_on(&mut self, session: Session, role: Option<String>, rules: Vec<String>) {
+        (self.role, self.rules) = (role, rules);
+        self.open(session);
+        self.keep();
+        self.transcript.note(tr!(subagent_goes_on), Tone::Heed);
+    }
+
+    /// Another pane shows this session over itself (T36e): what it asks counts as shown from now, and nothing the owner
+    /// left open here stands before it.
+    pub fn looked_at(&mut self, path: Option<Vec<usize>>) {
+        self.reading = None;
+        self.search = None;
+        self.agent_view = path.map(crate::agents::View::new);
+        self.leave_panel();
+        self.shown_again();
     }
 
     /// x in the Agents tab (T40): the chosen subagent stops, the turn and the others go on. Only one that still runs
@@ -7435,7 +7553,7 @@ impl App {
     }
 
     /// A key in a subagent's view: scroll, open one of its own subagents, or go back one level.
-    fn on_agent_key(&mut self, key: KeyEvent) {
+    pub fn on_agent_key(&mut self, key: KeyEvent) {
         let Some(mut view) = self.agent_view.take() else {
             return;
         };
@@ -7451,6 +7569,10 @@ impl App {
                 if !view.path.is_empty() {
                     self.agent_view = Some(crate::agents::View::new(view.path));
                 }
+            }
+            crate::agents::Step::GoOn => {
+                self.pane_request = Some(crate::panes::Request::GoOn(None, view.path.clone()));
+                self.agent_view = Some(view);
             }
             crate::agents::Step::Open(number) => {
                 let mut path = view.path.clone();
@@ -8470,12 +8592,11 @@ impl App {
     /// To-dos) or its scrolling. A key with ⌃ or ⌥ goes on as ever, and a key the tab does not use gives the keys back
     /// and is the input's (T71: the owner types on after a tab's key) — false: not taken here.
     fn on_panel_key(&mut self, key: KeyEvent) -> bool {
-        const TABS: [Tab; 9] = [
+        const TABS: [Tab; 8] = [
             Tab::Plan,
             Tab::Gate,
             Tab::Meter,
             Tab::Agents,
-            Tab::Team,
             Tab::Todos,
             Tab::Runs,
             Tab::Plugins,
@@ -8569,7 +8690,7 @@ impl App {
                 }
                 return taken;
             }
-            Tab::Keys | Tab::Plan | Tab::Gate | Tab::Meter | Tab::Team => {
+            Tab::Keys | Tab::Plan | Tab::Gate | Tab::Meter => {
                 let scroll = if self.tab == Tab::Keys {
                     &mut self.keys_scroll
                 } else {
@@ -10135,6 +10256,33 @@ pub(crate) mod tests {
             app.rewind_picker().title.starts_with(tr!(rewind_none)),
             "no way back is offered that leads nowhere"
         );
+    }
+
+    #[tokio::test]
+    async fn what_a_subagent_said_is_forgotten_where_the_owner_goes_back() {
+        let (mut parts, engine) = session::for_tests();
+        let talks = glut::talks::Talks::default();
+        parts.config.talks = Some(talks.clone());
+        let (send, _reports) = mpsc::unbounded_channel();
+        let mut app = App::new(Arc::new(parts), engine, send);
+        app.conversation = vec![glut::Message::user("hello")];
+        app.session.marks = vec![crate::store::Mark {
+            at: Some(0),
+            prompt: "hello".into(),
+            run: None,
+        }];
+        talks.keep(glut::talks::Talk {
+            id: "c1".into(),
+            number: None,
+            label: "the parser".into(),
+            prompt: "Read it.".into(),
+            agent: None,
+            in_copy: false,
+            messages: vec![glut::Message::user("Read it.")],
+        });
+        app.rewind(0, true, false);
+        assert!(app.conversation.is_empty());
+        assert!(!talks.has("c1", None), "a call that stays may have its id");
     }
 
     #[test]
@@ -12510,10 +12658,9 @@ pub(crate) mod tests {
             ('g', Tab::Gate, names[1]),
             ('m', Tab::Meter, names[2]),
             ('a', Tab::Agents, names[3]),
-            ('t', Tab::Team, names[7]),
             ('d', Tab::Todos, names[4]),
             ('r', Tab::Runs, names[5]),
-            ('p', Tab::Plugins, names[8]),
+            ('p', Tab::Plugins, names[7]),
         ];
         let chord = |app: &mut App, letter| {
             app.on_terminal(key(KeyCode::Char('x'), KeyModifiers::CONTROL));
@@ -12803,10 +12950,10 @@ pub(crate) mod tests {
         assert!(screen.contains("⏎ or a click opens"));
         app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
         app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
-        assert_eq!(
-            app.agents_chosen(),
-            Some(1),
-            "the list ends at its last row"
+        let under = app.agents_row();
+        assert!(
+            matches!(&under, Some(crate::agents::Row::Sub(path)) if path.len() == 2),
+            "the list ends at its last row: {under:?}"
         );
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.agent_view.as_ref().unwrap().path.len(), 2);
@@ -12818,7 +12965,7 @@ pub(crate) mod tests {
         for event in task("t9", "newer", false) {
             app.on_report(Report::Event(event));
         }
-        assert_eq!(app.agents_chosen(), Some(1));
+        assert_eq!(app.agents_row(), Some(crate::agents::Row::Sub(vec![tile])));
         app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.agent_view.as_ref().unwrap().path, [tile]);
         app.on_terminal(key(KeyCode::Esc, KeyModifiers::NONE));
@@ -12908,9 +13055,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_background_agents_card_is_chosen_with_the_arrows_and_enter_brings_it_forward() {
+    fn in_the_agents_tab_enter_answers_brings_forward_opens_or_writes() {
+        use crate::agents::{Doing, Row};
+        use crate::panes::Request;
         let (mut app, _reports) = app();
-        let behind = |name: &str, doing| crate::agents::Behind {
+        let mate = |id: u64, name: &str, hidden, doing| crate::agents::Mate {
+            id,
+            you: false,
+            hidden,
             name: name.into(),
             number: 2,
             role: "all-rounder".into(),
@@ -12922,35 +13074,77 @@ pub(crate) mod tests {
             working: None,
             looping: None,
             looped: None,
+            branch: None,
+            says: None,
+            subs: Vec::new(),
         };
-        app.background = vec![
-            behind("texter", crate::agents::Doing::Rests),
-            behind("helfer", crate::agents::Doing::Asks),
-        ];
+        app.crew = Arc::new(vec![
+            mate(1, "pane 1", false, Doing::Rests),
+            mate(2, "texter", true, Doing::Rests),
+            mate(3, "helfer", true, Doing::Asks),
+            mate(4, "pane 2", false, Doing::Asks),
+        ]);
+        app.seat = Some(1);
+        app.team = vec![glut::team::Profile {
+            address: "w-ab/1".into(),
+            window: Some("w-ab".into()),
+            you: false,
+            role: None,
+            model: "m".into(),
+            mode: "build".into(),
+            folder: "p".into(),
+            branch: None,
+            state: glut::team::State::WaitsForOwner,
+            doing: None,
+        }];
         for event in task("t1", "a poem", true) {
             app.on_report(Report::Event(event));
         }
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
         agents_key(&mut app);
         terminal
             .draw(|frame| crate::view::draw(frame, &mut app))
             .unwrap();
-        assert_eq!(app.background_chosen(), Some(0), "the cards come first");
-        app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
-        assert_eq!(app.background_chosen(), Some(1));
-        app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(
-            (app.background_chosen(), app.agents_chosen()),
-            (None, Some(0))
+            app.agents_row(),
+            Some(Row::Mate(3)),
+            "who waits comes first"
         );
-        app.on_terminal(key(KeyCode::Up, KeyModifiers::NONE));
-        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(matches!(
-            &app.pane_request,
-            Some(crate::panes::Request::Show(name)) if name == "helfer"
-        ));
+        let mut rows = Vec::new();
+        for _ in 0..6 {
+            rows.push(app.agents_row().unwrap());
+            app.on_terminal(key(KeyCode::Down, KeyModifiers::NONE));
+        }
+        let tile = app.transcript.agent_blocks()[0];
+        assert_eq!(
+            rows,
+            [
+                Row::Mate(3),
+                Row::Mate(4),
+                Row::Mate(1),
+                Row::Sub(vec![tile]),
+                Row::Mate(2),
+                Row::Window("w-ab/1".into()),
+            ]
+        );
+        let mut opens = |row: &Row| {
+            app.open_agents(row.clone());
+            app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+            app.pane_request.take()
+        };
+        // A hidden one's question is looked at right here, one on the screen gets the keys.
+        assert!(matches!(opens(&rows[0]), Some(Request::Look(3, None))));
+        assert!(matches!(opens(&rows[1]), Some(Request::Front(4, None))));
+        assert!(opens(&rows[2]).is_none(), "this one is here already");
+        assert!(matches!(opens(&rows[4]), Some(Request::Show(name)) if name == "texter"));
+        // Another window's agent is only written to: its question waits in its own window.
+        assert!(opens(&rows[5]).is_none());
         assert_eq!(app.agents_list, None, "the keys go with it");
+        assert_eq!(app.input.text(), "/send w-ab/1 ");
+        app.open_agents(Row::Window("w-ab/1".into()));
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.input.text(), "/send w-ab/1 ", "what stands there stays");
         let _ = std::fs::remove_dir_all(&app.parts.home);
     }
 

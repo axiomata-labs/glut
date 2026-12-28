@@ -12,6 +12,18 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   WezTerm or iTerm2. A click on the drawing shows its source and back, and so does ⏎ in the reading view. Elsewhere, in
   tmux and with `/images off` the source stands as before. The picture is painted in a process of its own with the same
   bounds as the window's.
+- **All agents on one page**, in the terminal (⌃X A) and in the window (the overview's Agents tab): every session with
+  its subagents under it — who waits for you first, then who works, then who is done or free, each with what it does
+  now, its model and what it cost, and the sum at the end. In the terminal ⏎ on an agent in the background that asks
+  shows its question right there, whole, and your keys answer it; in the window a click shows its session with the
+  question, and your answer takes you back to where you were. A subagent leads to its steps, an agent of another Glut
+  window to a message to it. What passed between them stands below. The terminal's Team tab is part of it now; ⌃X T
+  still opens it.
+- **Go on with a subagent yourself.** One that is done can go on as a session of its own, with everything it read and
+  said: `c` on it in the terminal's Agents tab, or the key on its page in the window. You write to it directly from
+  there, on the model it ran on. It may do what the session that sent it may do and never more: the same mode, the same
+  "always" answers, its rules and what is left of its budget, narrowed by its agent's tools or by the role that session
+  plays. Glut knows what the last sixteen of a session said, for as long as the session is open.
 - **A command that takes longer than its time goes on in the background** instead of being stopped: a long build or test
   run is no longer lost after two minutes. The model reads on with `bash_output`, which can wait for the end now
   (`wait_secs`), and is told when it ends. Stopped as before is a command you let out of the sandbox or at the Keychain,
@@ -19,7 +31,17 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   sandbox, and one for which eight others already run in the background.
 - **For those who build on the library**: `glut::images::png` and `part_of_png` make a PNG of pixels and of a part of
   one; what draws a code block is `glut_app::drawings` now, shared by every surface, and `Screen::DrawingTerminal` is a
-  terminal in which drawings stand.
+  terminal in which drawings stand. `RunConfig::talks` keeps what a run's subagents said, once each is done
+  (`glut::talks`).
+
+### Fixed
+
+- **A plugin installed, switched or removed in a shell** changes what Glut's window draws as soon as you come back to
+  it, not first in the next session.
+
+## [0.6.1] — 2026-12-28
+
+A security release: two ways past the sandbox to a `.env` are closed.
 
 ### Fixed
 
@@ -30,8 +52,6 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   on Linux and Windows, and move it out to read it on macOS.
 - **The terminal names the files git ignores before a worktree goes**, and asks once more before it discards one that
   holds nothing else, as the window does.
-- **A plugin installed, switched or removed in a shell** changes what Glut's window draws as soon as you come back to
-  it, not first in the next session.
 
 ## [0.6.0] — 2026-12-28
 
@@ -772,6 +792,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.6.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.1
 [0.6.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.0
 [0.5.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.5.0
 [0.4.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.1

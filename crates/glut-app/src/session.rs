@@ -500,6 +500,8 @@ pub async fn build(
     let notify = built.notify;
     let loops = built.loops;
     config.snapshots = Some(home.join(".glut").join("snapshots"));
+    // The owner may go on with a subagent that is done ([`crate::goes_on`]).
+    config.talks = Some(glut::talks::Talks::default());
     config.savings = Some(home.join(".glut").join(glut::lean::FILE));
     config.masks = masks(&home, &mut notes);
     host.configure(&mut config, &built);

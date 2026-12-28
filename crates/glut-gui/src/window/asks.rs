@@ -339,6 +339,7 @@ impl GlutWindow {
             .is_some_and(|(_, settle)| settle.settled_at(at));
         if stood && (self.reading.done() || !press.allows()) {
             self.press(press, window, cx);
+            self.after_answer(cx);
         } else {
             if stood {
                 self.reading.call(look::reading_scale(cx));

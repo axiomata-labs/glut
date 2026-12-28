@@ -827,6 +827,34 @@ impl Transcript {
         }
     }
 
+    /// The call and the number of the subagent at `path`, where the owner may go on with it as a session of its own:
+    /// the run sent it itself, it ended, and no later call has its id.
+    pub fn ended_agent(&self, path: &[usize]) -> Option<(&str, Option<u64>)> {
+        let [at] = path else {
+            return None;
+        };
+        let Kind::Agent(agent) = &self.blocks.get(*at)?.kind else {
+            return None;
+        };
+        let ended = matches!(agent.state, ToolState::Done | ToolState::Failed);
+        (ended && self.is_latest(agent)).then_some((agent.id.as_str(), agent.beside))
+    }
+
+    /// Whether no later call of this stream has the id of `agent`: a provider gives one again.
+    pub fn is_latest(&self, agent: &Agent) -> bool {
+        let same = self
+            .blocks
+            .iter()
+            .rev()
+            .find_map(|block| match &block.kind {
+                Kind::Agent(other) if other.id == agent.id && other.beside == agent.beside => {
+                    Some(&**other)
+                }
+                _ => None,
+            });
+        same.is_none_or(|latest| std::ptr::eq(latest, agent))
+    }
+
     /// Every subagent of the stream, each under its parent, with its path (one index per level, so its depth is the
     /// path's length less one).
     pub fn agents(&self) -> Vec<(Vec<usize>, &Agent)> {

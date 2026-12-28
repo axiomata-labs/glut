@@ -80,6 +80,10 @@ glut::catalog! {
         pane_named: &'static str,
         /// The frame of `/peek`: `{name}` the agent.
         peek_title: &'static str,
+        /// The same while it asks: name.
+        peek_answers: &'static str,
+        /// ⏎ on another window's agent with something in the input already: its address.
+        send_input_full: &'static str,
         /// What a review covers: the whole session.
         review_session: &'static str,
         /// What a review covers: the last turn.
@@ -220,7 +224,7 @@ glut::catalog! {
         nothing_matches: &'static str,
         /// A list without entries, nothing typed yet.
         nothing_here: &'static str,
-        /// The side panel's tabs: Plan, Gate, Meter, Agents, To-dos, Runs, Keys, Team — in this order.
+        /// The side panel's tabs: Plan, Gate, Meter, Agents, To-dos, Runs, Keys, Plugins — in this order.
         tab_names: &'static [&'static str],
         /// The Meter tab's heading of the context window.
         meter_context: &'static str,
@@ -345,6 +349,8 @@ glut::catalog! {
         subagent_keys: &'static str,
         /// A subagent's view's keys, after its own subagents by number.
         subagent_keys_nested: &'static str,
+        /// Before them, for one that is done: it goes on as a session of its own.
+        subagent_keys_on: &'static str,
         /// What a subagent spent: `{calls}`, `{tokens}`, `{model}` its model or nothing.
         agent_spent: &'static str,
         /// The plan waits for the owner.
@@ -1038,6 +1044,11 @@ glut::catalog! {
         draft_stays: &'static str,
         /// `x` on a subagent that has ended.
         subagent_ended: &'static str,
+        /// Going on with a subagent as a session of its own: what it said is gone, it still works, and what the owner
+        /// reads there first.
+        subagent_talk_gone: &'static str,
+        subagent_runs_still: &'static str,
+        subagent_goes_on: &'static str,
         /// A subagent stopped: `{task}`.
         subagent_stopping: &'static str,
         /// A subagent that cannot be stopped on its own.
@@ -2485,9 +2496,14 @@ glut::catalog! {
         told_request: &'static str,
         /// The answer to a request (#142), before its text: `{request}` (`r3`), `{text}`.
         told_answer: &'static str,
-        /// The Team tab: this window's agents.
-        team_here: &'static str,
-        /// The Team tab: the other Glut windows' agents.
+        /// The Agents tab's headings: who waits for the owner, who works, who is done or free.
+        crew_waits: &'static str,
+        crew_works: &'static str,
+        crew_rests: &'static str,
+        /// What all of them cost: cost. The second where nobody knows it of some.
+        crew_total: &'static str,
+        crew_total_least: &'static str,
+        /// The Agents tab: the other Glut windows' agents.
         team_elsewhere: &'static str,
         /// The Team tab: what passed between the agents.
         team_talk: &'static str,
@@ -3244,8 +3260,8 @@ mod tests {
     fn every_language_names_each_tab_and_sort() {
         for lang in Lang::ALL {
             let texts = of(lang);
-            assert_eq!(texts.tab_names.len(), 9, "{}", lang.code());
-            assert_eq!(texts.tab_words.len(), 9, "{}", lang.code());
+            assert_eq!(texts.tab_names.len(), 8, "{}", lang.code());
+            assert_eq!(texts.tab_words.len(), 8, "{}", lang.code());
             assert_eq!(texts.chord_words.len(), 8, "{}", lang.code());
             assert_eq!(texts.sort_names.len(), 4, "{}", lang.code());
             assert_eq!(texts.key_words.len(), 13, "{}", lang.code());

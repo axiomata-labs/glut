@@ -66,6 +66,7 @@ pub mod skills;
 pub mod snapshot;
 pub mod spending;
 pub mod subscription;
+pub mod talks;
 mod task;
 pub mod team;
 pub mod tools;

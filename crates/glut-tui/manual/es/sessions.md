@@ -10,7 +10,7 @@ Los modelos también se ven entre sí: su herramienta `who` lista cada agente aq
 
 Un modelo puede pedirle algo a otro, aquí o en otra ventana: el turno que su petición inicia allí le responde — la última respuesta de ese turno vuelve como respuesta, mientras sigue con otro trabajo. Un agente ocupado la toma en cuanto termina su turno; uno que no puede hacerlo lo dice. Si nadie va a responder — apartaste la petición con Esc, el pane se cerró, la ventana terminó — Glut se lo dice a quien pidió.
 
-Lo ves todo en la pestaña Equipo (⌃X T): cada agente aquí y en las otras ventanas — ocupado, libre o esperándote, su rama y su línea — y lo que pasó entre ellos: mensajes, peticiones, respuestas, y quién llegó y se fue.
+Lo ves todo en la pestaña Agentes (⌃X A): cada agente de aquí con sus subagentes — primero quien te espera, luego quien trabaja, luego quien terminó o está libre, cada uno con lo que hace, su modelo y su coste —, los agentes de las otras ventanas, y lo que pasó entre ellos: mensajes, peticiones, respuestas, y quién llegó y se fue. ⏎ sobre un agente en segundo plano que pregunta muestra su pregunta allí mismo, y tus teclas la responden; ⏎ sobre un agente de otra ventana le escribe con /send.
 
 Donde dos agentes se estorban, Glut se lo dice: un agente trabajando en el mismo árbol de trabajo y en la misma rama que otro que trabaja allí, o uno que cambia un archivo que otro cambió en el último cuarto de hora, lo oye una vez antes de su siguiente paso — y tú ves la nota en su flujo y en la pestaña Equipo.
 

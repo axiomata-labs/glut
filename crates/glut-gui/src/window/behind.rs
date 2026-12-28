@@ -6,19 +6,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use glut::folders::Folder;
 use glut::permissions::{Granted, Mode};
 use glut::{Effort, FinishReason};
 use glut_app::budget::Budget;
+use glut_app::goes_on::Rights;
 use glut_app::looping::Ended as LoopEnded;
 use glut_app::session::{Engine, Parts, Report};
 use glut_app::team::{BACKGROUND_ASKED, Team, Told, told};
 use glut_app::tell;
 use glut_app::text::{self, Tone};
-use glut_app::{projects, roles, said, tr, worktree};
+use glut_app::{projects, said, tr, worktree};
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
-use schimmer::parts::{Dialog, Key, Toast, show_toast};
+use schimmer::parts::{Dialog, Key, Notice, NoticeTone, Toast, show_toast};
 use tokio::sync::mpsc;
 
 use super::commands::Question;
@@ -226,45 +226,28 @@ impl Behind {
     }
 }
 
-/// How the owner had set up a session the window ended by itself: its mode, its role as it knew it, what they allowed
-/// for good and the folders they gave it. The Keychain opens on a new word only.
-pub(super) struct Stood {
-    mode: Option<Mode>,
-    role: Option<glut::agents::Agent>,
-    pub(super) granted: Vec<Granted>,
-    folders: Vec<Folder>,
+/// The most cells of the name of the session a visit leads back to.
+const VISIT_CELLS: usize = 40;
+
+/// A session shown for what it asks alone ([`GlutWindow::visit`]), and the one the owner came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Visit {
+    pub(super) to: String,
+    from: String,
 }
 
-impl Stood {
-    /// How `live` stands, by its id.
-    fn of(live: &Live) -> (String, Self) {
-        let parts = &live.parts;
-        let role = live.seat.role.as_deref();
-        let stood = Self {
-            mode: parts.tools.gate().map(|gate| gate.mode()),
-            role: role.and_then(|role| parts.config.agents.get(role)).cloned(),
-            granted: tell::granted(parts),
-            folders: parts.tools.folders().list(),
-        };
-        (live.kept.id.clone(), stood)
-    }
+/// How the owner has set `live` up, by its id.
+fn set_up(live: &Live) -> (String, Rights) {
+    let rights = Rights::of(&live.parts, live.seat.role.as_deref(), &live.rules);
+    (live.kept.id.clone(), rights)
+}
 
-    /// Sets `live`, the same session opened again, up like that.
-    pub(super) fn back_in(self, live: &mut Live) {
-        let parts = &live.parts;
-        if let (Some(mode), Some(gate)) = (self.mode, parts.tools.gate())
-            && !parts.mode_locked
-        {
-            gate.set_mode(mode);
-        }
-        for folder in self.folders {
-            // Checked when the owner gave them; the session's tools check each again as they reach it.
-            let _ = parts.tools.folders().add(folder);
-        }
-        match roles::play_as(parts, self.role.as_ref()) {
-            Ok(role) => live.seat.role = role,
-            Err(reason) => live.talk.say(text::clean(&reason), Tone::Fault),
-        }
+/// Sets `live` up with `rights`: the same session opened again, or one that goes on from another.
+pub(super) fn set_up_as(live: &mut Live, rights: Rights) {
+    live.rules.clone_from(&rights.rules);
+    match rights.give(&live.parts) {
+        Ok(role) => live.seat.role = role,
+        Err(reason) => live.talk.say(text::clean(&reason), Tone::Fault),
     }
 }
 
@@ -404,6 +387,7 @@ impl GlutWindow {
     pub(super) fn stays(&self, live: &Live, cx: &App) -> bool {
         let changes = Some(&self.changes).filter(|changes| changes.session == live.kept.id);
         live.wrote
+            || self.is_awaited(&live.kept.id)
             || self.begins_from(&live.kept.id)
             || self.sides.holds(&live.kept.id)
             || self.sides.drafted(&live.kept.id)
@@ -421,6 +405,7 @@ impl GlutWindow {
     fn is_needless(&self, one: &Behind, cx: &App) -> bool {
         let id = &one.live.kept.id;
         !one.is_needed(&self.team, cx)
+            && !self.is_awaited(id)
             && !self.begins_from(id)
             && !self.sides.holds(id)
             && !self.sides.drafted(id)
@@ -735,6 +720,75 @@ impl GlutWindow {
         }
     }
 
+    /// A press on the session `id` in the overview's list that waits for the owner: it is shown for its answer, after
+    /// which the owner is back where they were. Its own card stands before them and judges what they press, as ever.
+    pub(crate) fn visit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let from = self.shown_session().map(|kept| kept.id.clone());
+        let visit = from.map(|from| Visit {
+            to: id.to_owned(),
+            from,
+        });
+        // One in sight beside this one only gets the keys.
+        let visit = visit.filter(|_| !self.in_sight(id));
+        self.visit.clone_from(&visit);
+        self.go_to(id, cx);
+        self.visit = visit.filter(|_| self.shows(id));
+    }
+
+    /// Whether the owner comes back to the session `id` from a visit.
+    fn is_awaited(&self, id: &str) -> bool {
+        self.visit.as_ref().is_some_and(|visit| visit.from == id)
+    }
+
+    fn shows(&self, id: &str) -> bool {
+        self.shown_session().is_some_and(|kept| kept.id == id)
+    }
+
+    /// The owner answered what stood before them: back from a visit, unless the session asks on.
+    pub(super) fn after_answer(&mut self, cx: &mut Context<Self>) {
+        let there = |visit: &Visit| self.shows(&visit.to);
+        if self.visit.as_ref().is_some_and(there) && !self.asks_now() {
+            self.end_visit(cx);
+        }
+    }
+
+    /// Back from a visit now, answered or not.
+    pub(super) fn end_visit(&mut self, cx: &mut Context<Self>) {
+        if let Some(visit) = self.visit.take() {
+            self.go_to(&visit.from, cx);
+        }
+    }
+
+    /// Over the field while the owner visits: where the answer leads, the way back now, and a key to stay.
+    pub(super) fn visit_over(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let visit = self.visit.as_ref().filter(|visit| self.shows(&visit.to))?;
+        let from = self
+            .behind
+            .iter()
+            .find(|one| one.live.kept.id == visit.from)?;
+        let name = text::clean(&self.name_of(&from.live, cx)).replace('\n', " ");
+        let name = text::cut(&name, VISIT_CELLS);
+        let view = cx.entity().downgrade();
+        let stays = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |view, cx| {
+                view.visit = None;
+                cx.notify();
+            })
+            .ok();
+        };
+        let notice = Notice::new(
+            "visit",
+            NoticeTone::Info,
+            fill(t().visit_back, &[("name", &name)]),
+        )
+        .action(
+            t().visit_now,
+            cx.listener(|view, _, _, cx| view.end_visit(cx)),
+        )
+        .closable(t().visit_stay, stays);
+        Some(notice.into_any_element())
+    }
+
     /// Ends the sessions done longest ago but the last few; how they ended stays marked until the owner looks.
     pub(super) fn end_rested(&mut self, cx: &mut Context<Self>) {
         let rested = self.behind.iter();
@@ -766,7 +820,7 @@ impl GlutWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let first = self.behind.iter().find(|one| ends(self, one, cx));
-        let Some((id, stood)) = first.map(|one| Stood::of(&one.live)) else {
+        let Some((id, stood)) = first.map(|one| set_up(&one.live)) else {
             return false;
         };
         self.stood.insert(id, stood);
@@ -777,7 +831,7 @@ impl GlutWindow {
     pub(super) fn keep_in_mind(&mut self, live: &Live) {
         // One without a title is on no list to be opened from.
         if !live.kept.title.is_empty() {
-            let (id, stood) = Stood::of(live);
+            let (id, stood) = set_up(live);
             self.stood.insert(id, stood);
         }
     }
@@ -787,7 +841,7 @@ impl GlutWindow {
         let stood = self
             .each_live()
             .find(|live| live.kept.id == id && !live.kept.title.is_empty())
-            .map(Stood::of);
+            .map(set_up);
         self.stood.extend(stood);
     }
 

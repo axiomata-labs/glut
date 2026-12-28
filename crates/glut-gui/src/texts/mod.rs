@@ -722,6 +722,8 @@ glut::catalog! {
         agents_none: &'static str,
         agents_all: &'static str,
         agent_stop: &'static str,
+        /// A key on the page of a subagent that is done: it goes on as a session of its own.
+        agent_go_on: &'static str,
         /// Over the agents while some work beside the turns: stops every one of them.
         agents_stop: &'static str,
         /// Behind how many agents work beside the turns, over the field: turns to them.
@@ -874,10 +876,12 @@ glut::catalog! {
         windows_title: &'static str,
         /// The role the session plays.
         pill_role: &'static str,
-        /// The headed parts of the Agents tab, where the session is not alone.
-        agents_own: &'static str,
-        crew_here: &'static str,
         crew_said: &'static str,
+        /// Over the field in a session shown for its question alone: where the answer leads, `{name}`; the key that goes
+        /// back now, and the one that stays.
+        visit_back: &'static str,
+        visit_now: &'static str,
+        visit_stay: &'static str,
         /// The key at another session: a message to it. `{name}` is what it is called.
         crew_write: &'static str,
         /// What an agent says it works on, in its own words.

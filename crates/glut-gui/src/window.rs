@@ -115,6 +115,7 @@ use glut::permissions::settings::Trust;
 use glut_app::ask::Settle;
 use glut_app::branch::Branch;
 use glut_app::budget::Budget;
+use glut_app::goes_on::Rights;
 use glut_app::held::{By, Held, Taken};
 use glut_app::host::{Host, Launch, Screen};
 use glut_app::meter::{self, Near};
@@ -378,7 +379,7 @@ pub struct GlutWindow {
     /// A worktree is being made for a new session.
     treeing: Option<u64>,
     /// How the sessions stood that the window ended by itself, by their ids.
-    stood: HashMap<String, behind::Stood>,
+    stood: HashMap<String, Rights>,
     /// Wakes for the round of a loop that is due next.
     loop_watch: Option<Task<()>>,
     /// Wakes for the turn that begins on what subagents answered, and when that is.
@@ -470,6 +471,8 @@ pub struct GlutWindow {
     resting: Entity<TextareaState>,
     /// The owner is asked whether Glut may quit, for something would go with it.
     quitting: bool,
+    /// The session shown for its question alone, and where the owner came from.
+    visit: Option<behind::Visit>,
     /// Counts the kept sessions read from the disk: one another choice overtook is not opened.
     loads: u64,
     /// The one being read now.
@@ -660,6 +663,7 @@ impl GlutWindow {
             rests: false,
             resting: cx.new(|cx| ChatInput::state("", window, cx)),
             quitting: false,
+            visit: None,
             loads: 0,
             loading: None,
             gallery: gallery::Gallery::default(),
@@ -1096,7 +1100,7 @@ impl GlutWindow {
         }
         self.ended.remove(&live.kept.id);
         if let Some(stood) = self.stood.remove(&live.kept.id) {
-            stood.back_in(&mut live);
+            behind::set_up_as(&mut live, stood);
         }
         Ok(live)
     }
@@ -1166,6 +1170,8 @@ impl GlutWindow {
         } else if let Some(tree) = made_for(left) {
             self.drop_tree(tree, cx);
         }
+        // Wherever the owner goes now, no answer leads them back; [`Self::visit`] says so anew.
+        self.visit = None;
         unsent.extend(asked);
         if !unsent.is_empty() {
             self.give_back(unsent.join("\n"), cx);
@@ -2319,6 +2325,7 @@ impl GlutWindow {
             self.stood_over(live, cx),
             self.out_over(live, cx),
             self.aside_over(live, cx),
+            self.visit_over(cx).filter(|_| !(asks && self.low)),
             card,
             own,
         ];

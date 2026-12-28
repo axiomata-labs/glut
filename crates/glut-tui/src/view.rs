@@ -44,6 +44,8 @@ pub struct Chrome {
     pub number: Option<u8>,
     /// The pane the keys go to: its footer glows, the cursor is its.
     pub active: bool,
+    /// It is looked at over another pane: the frame around it says what its keys do.
+    pub peeked: bool,
     /// The other panes and background agents waiting for the owner's word, each said with how to reach it ("pane 2
     /// asks — ⌃P", "reviewer asks — /show reviewer"): the active pane's footer says so.
     pub others_ask: Vec<String>,
@@ -54,6 +56,7 @@ impl Chrome {
         Chrome {
             number: None,
             active: true,
+            peeked: false,
             others_ask: Vec::new(),
         }
     }
@@ -151,6 +154,7 @@ pub fn draw_panes(frame: &mut Frame, panes: &mut crate::panes::Panes) {
         let chrome = Chrome {
             number: Some(pane.number),
             active: at == active,
+            peeked: false,
             others_ask: if at == active {
                 others_ask(pane.id)
             } else {
@@ -342,11 +346,12 @@ fn draw_arena_card(frame: &mut Frame, panes: &mut crate::panes::Panes) {
 
 /// The tiles (T69) at the window's top right, over everything but the gate's questions.
 fn draw_tiles(frame: &mut Frame, panes: &mut crate::panes::Panes) {
-    // Only the questions drawn this frame: a pane held as a tab or sent to the background shows none.
+    // Only the questions drawn this frame: a pane held as a tab or sent to the background shows none, but where the
+    // owner looks at it.
     let asks: Vec<Rect> = panes
         .list
         .iter()
-        .filter(|pane| !pane.background && !pane.area.is_empty())
+        .filter(|pane| Some(pane.id) == panes.peek || !pane.background && !pane.area.is_empty())
         .map(|pane| pane.app.ask_area)
         .filter(|area| !area.is_empty())
         .collect();
@@ -397,32 +402,34 @@ fn draw_tabs(frame: &mut Frame, panes: &crate::panes::Panes, tabs: &crate::panes
 /// it in the frame.
 fn draw_peek(frame: &mut Frame, panes: &mut crate::panes::Panes, area: Rect) {
     let Some(id) = panes.peek else { return };
+    if area.width < 20 || area.height < 6 {
+        // Too small to read: no peek swallowing the keys unseen.
+        return panes.close_peek();
+    }
     let Some(pane) = panes.list.iter_mut().find(|pane| pane.id == id) else {
         panes.peek = None;
         return;
     };
-    if area.width < 20 || area.height < 6 {
-        // Too small to read: no peek swallowing the keys unseen.
-        panes.peek = None;
-        return;
-    }
     let name = pane
         .name
         .clone()
         .unwrap_or_else(|| tr!(pane_named, n = pane.number));
+    let title = if pane.app.waits_for_owner() {
+        tr!(peek_answers, name = name)
+    } else {
+        tr!(peek_title, name = name)
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::quiet())
-        .title(Span::styled(
-            format!(" {} ", tr!(peek_title, name = name)),
-            theme::quiet(),
-        ));
+        .title(Span::styled(format!(" {} ", title), theme::quiet()));
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     let chrome = Chrome {
         number: None,
         active: false,
+        peeked: true,
         others_ask: Vec::new(),
     };
     draw_in(frame, &mut pane.app, inner, &chrome);
@@ -2146,7 +2153,7 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect, branch: Option<String>, c
     };
     // A pane the keys are not in shows only what waits there; the active one says which other pane asks.
     let hints = if !chrome.active {
-        if asks {
+        if asks && !chrome.peeked {
             tr!(hint_other_asks).to_owned()
         } else {
             String::new()
@@ -2195,10 +2202,9 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         (Tab::Gate, names[1]),
         (Tab::Meter, names[2]),
         (Tab::Agents, names[3]),
-        (Tab::Team, names[7]),
         (Tab::Todos, todos_title.as_str()),
         (Tab::Runs, names[5]),
-        (Tab::Plugins, names[8]),
+        (Tab::Plugins, names[7]),
         (Tab::Keys, names[6]),
     ];
     app.panel_area = area;
@@ -2263,72 +2269,18 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.tab == Tab::Agents {
         lines.push(Line::default());
         let keys = panel_keys(app, width);
-        let mut spots: Vec<(usize, crate::agents::Row)> = Vec::new();
-        // T36e: the agents in the background first — sessions of their own, reached by name.
-        if !app.background.is_empty() {
-            lines.push(Line::from(Span::styled(
-                format!(" {}", tr!(in_background)),
-                theme::strong(),
-            )));
-            // Cards while they leave half the tab to the subagents; else those at rest fold to a line each.
-            // A card is up to eight rows and one of air (the owner's Mac test of T60a asked for room).
-            let cards = 9 * app.background.len() <= usize::from(area.height) / 2;
-            let chosen = app.background_chosen();
-            for (at, agent) in app.background.iter().enumerate() {
-                if at > 0 && cards {
-                    lines.push(Line::default());
-                }
-                let picked = chosen == Some(at);
-                let rows = if cards || agent.doing != crate::agents::Doing::Rests {
-                    agent.lines(width + 1, picked)
-                } else {
-                    agent.line(width + 1, picked)
-                };
-                let row = crate::agents::Row::Behind(agent.name.clone());
-                spots.extend(
-                    (lines.len()..lines.len() + rows.len()).map(|line| (line, row.clone())),
-                );
-                lines.extend(rows.into_iter().map(|mut row| {
-                    row.spans.insert(0, Span::raw(" "));
-                    row
-                }));
-            }
-            // A line of air between the last card's frame and the keys, which would else read as its footer.
-            lines.push(Line::default());
-            for row in wrap(tr!(background_keys), width) {
-                lines.push(Line::from(Span::styled(format!(" {row}"), theme::quiet())));
-            }
-            lines.push(Line::default());
-        }
-        let list = crate::agents::overview(&app.transcript);
-        if list.is_empty() {
-            for row in wrap(tr!(no_subagent), width) {
-                lines.push(Line::from(Span::styled(format!(" {row}"), theme::quiet())));
-            }
-        } else {
-            let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 3);
-            let copy = |number| app.copy_said(number);
-            let chosen = app.agents_chosen();
-            for (at, line) in crate::agents::overview_lines(&list, chosen, &copy, width + 2, room) {
-                spots.push((lines.len(), crate::agents::Row::Sub(list[at].0.clone())));
-                lines.push(line);
-            }
-        }
-        let spots = spots
-            .into_iter()
-            .map(|(line, row)| (line, crate::app::PanelSpot::Agent(row)));
-        app.panel_spots.extend(row_spots(inner, spots));
-        lines.push(Line::default());
-        lines.extend(keys);
-        frame.render_widget(Paragraph::new(lines).block(block), area);
-        return;
-    }
-    if app.tab == Tab::Team {
-        lines.push(Line::default());
-        let keys = panel_keys(app, width);
         let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 3);
-        let body = team_lines(&app.team, &app.team_log, width);
-        lines.extend(scrolled(body, &mut app.panel_scroll, room));
+        let chosen = app.agents_row();
+        let body = agent_lines(app, chosen.as_ref(), width);
+        let kept = chosen.as_ref().filter(|_| !app.agents_rolled);
+        let from = crate::agents::from_which(&body, kept, app.panel_scroll, room);
+        app.panel_scroll = from;
+        let mut spots = Vec::new();
+        for (row, line) in body.into_iter().skip(from).take(room) {
+            spots.extend(row.map(|row| (lines.len(), crate::app::PanelSpot::Agent(row))));
+            lines.push(line);
+        }
+        app.panel_spots.extend(row_spots(inner, spots));
         lines.push(Line::default());
         lines.extend(keys);
         frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -2354,9 +2306,9 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         let keys = panel_keys(app, width);
         let room = usize::from(area.height).saturating_sub(lines.len() + keys.len() + 3);
         let loops = app
-            .background
+            .crew
             .iter()
-            .filter(|agent| agent.looping.is_some())
+            .filter(|mate| mate.hidden && mate.looping.is_some())
             .count();
         let mut spots = Vec::new();
         for (plan, line) in
@@ -2489,15 +2441,114 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
 /// for fewer, a tab that fills its rows in pairs would leave a scroll of one row nothing to move.
 const PANEL_BODY_MOST: usize = 2_000;
 
-/// The Team tab (#142): who is here — this window's agents, then the other windows' — each by its facts and its own
-/// line, then what passed between them, newest first — what just happened stands under the profiles, not past the
-/// scroll.
-fn team_lines(
-    team: &[glut::team::Profile],
-    log: &[glut::team::Note],
+/// The Agents tab whole, each line with the row it belongs to: this window's sessions with their subagents (T34, T69),
+/// then the other windows' agents and what passed between them all (#142).
+fn agent_lines(
+    app: &App,
+    chosen: Option<&crate::agents::Row>,
     width: usize,
-) -> Vec<Line<'static>> {
-    use glut::team::{NoteKind, State};
+) -> Vec<(Option<crate::agents::Row>, Line<'static>)> {
+    let quiet = |text: &str| {
+        wrap(text, width)
+            .into_iter()
+            .map(|row| {
+                (
+                    None,
+                    Line::from(Span::styled(format!(" {row}"), theme::quiet())),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let listed = app.agents_listed();
+    let mut lines = crate::agents::listed_lines(&listed, chosen, width + 2);
+    if listed.is_empty() {
+        lines.extend(quiet(tr!(no_subagent)));
+    }
+    if app.crew.iter().any(|mate| mate.hidden) {
+        lines.push((None, Line::default()));
+        lines.extend(quiet(tr!(background_keys)));
+    }
+    if app.team.iter().all(|profile| profile.you) {
+        lines.push((None, Line::default()));
+        lines.extend(quiet(tr!(team_alone)));
+        if app.team_log.is_empty() {
+            return lines;
+        }
+    }
+    let elsewhere = app.team.iter().filter(|profile| profile.window.is_some());
+    lines.extend(elsewhere_lines(elsewhere, chosen, width));
+    lines.push((None, Line::default()));
+    lines.extend(
+        talk_lines(&app.team_log, width)
+            .into_iter()
+            .map(|line| (None, line)),
+    );
+    lines
+}
+
+/// The agents of other Glut windows (#142), each by its facts and its own line: looked at and written to from here, what
+/// they ask is answered in their own window.
+fn elsewhere_lines<'a>(
+    team: impl Iterator<Item = &'a glut::team::Profile>,
+    chosen: Option<&crate::agents::Row>,
+    width: usize,
+) -> Vec<(Option<crate::agents::Row>, Line<'static>)> {
+    use glut::team::State;
+    let clean = |text: &str| crate::transcript::clean(text).replace('\n', " ");
+    let mut lines = Vec::new();
+    for profile in team {
+        if lines.is_empty() {
+            let heading = Span::styled(format!(" {}", tr!(team_elsewhere)), theme::strong());
+            lines.push((None, Line::default()));
+            lines.push((None, Line::from(heading)));
+        }
+        let row = crate::agents::Row::Window(profile.address.clone());
+        let picked = chosen == Some(&row);
+        let (dot, word) = match profile.state {
+            State::Free => (theme::quiet(), tr!(team_free)),
+            State::Busy => (theme::glow(), tr!(team_busy)),
+            State::WaitsForOwner => (theme::fault(), tr!(team_waits)),
+        };
+        let mut head = vec![
+            Span::styled(if picked { "▸" } else { " " }, theme::glow()),
+            Span::styled("● ", dot),
+            Span::styled(clean(&profile.address), theme::strong()),
+        ];
+        if let Some(role) = &profile.role {
+            head.push(Span::raw(format!(" · {}", clean(role))));
+        }
+        let mut said = vec![Line::from(head)];
+        let mut facts = vec![
+            clean(&profile.model),
+            clean(&profile.mode),
+            clean(&profile.folder),
+        ];
+        facts.extend(
+            profile
+                .branch
+                .as_ref()
+                .map(|branch| format!("⎇ {}", clean(branch))),
+        );
+        facts.push(word.to_owned());
+        let facts = wrap(&facts.join(" · "), width.saturating_sub(2));
+        said.extend(
+            facts
+                .into_iter()
+                .map(|row| Line::from(Span::styled(format!("   {row}"), theme::quiet()))),
+        );
+        if let Some(doing) = &profile.doing {
+            let doing = tr!(team_doing, doing = clean(doing));
+            let doing = wrap(&doing, width.saturating_sub(3));
+            said.extend(doing.into_iter().map(|row| Line::from(format!("   {row}"))));
+        }
+        lines.extend(said.into_iter().map(|line| (Some(row.clone()), line)));
+    }
+    lines
+}
+
+/// What passed between the agents (#142), newest first: what just happened stands right under them, not past the scroll.
+fn talk_lines(log: &[glut::team::Note], width: usize) -> Vec<Line<'static>> {
+    use glut::team::NoteKind;
     let clean = |text: &str| crate::transcript::clean(text).replace('\n', " ");
     let mut lines = Vec::new();
     let heading = |text: &str| Line::from(Span::styled(format!(" {text}"), theme::strong()));
@@ -2509,59 +2560,6 @@ fn team_lines(
             )));
         }
     };
-    let profile_rows = |lines: &mut Vec<Line<'static>>, profile: &glut::team::Profile| {
-        let (dot, word) = match profile.state {
-            State::Free => (theme::quiet(), tr!(team_free)),
-            State::Busy => (theme::glow(), tr!(team_busy)),
-            State::WaitsForOwner => (theme::fault(), tr!(team_waits)),
-        };
-        let mut head = vec![
-            Span::styled(" ● ", dot),
-            Span::styled(clean(&profile.address), theme::strong()),
-        ];
-        if profile.you {
-            head.push(Span::styled(format!(" · {}", tr!(team_you)), theme::glow()));
-        }
-        if let Some(role) = &profile.role {
-            head.push(Span::raw(format!(" · {}", clean(role))));
-        }
-        lines.push(Line::from(head));
-        let mut facts = vec![clean(&profile.model), profile.mode.clone()];
-        facts.push(clean(&profile.folder));
-        if let Some(branch) = &profile.branch {
-            facts.push(format!("⎇ {}", clean(branch)));
-        }
-        facts.push(word.to_owned());
-        quiet_rows(lines, &facts.join(" · "), "  ");
-        if let Some(doing) = &profile.doing {
-            for row in wrap(
-                &tr!(team_doing, doing = clean(doing)),
-                width.saturating_sub(3),
-            ) {
-                lines.push(Line::from(format!("   {row}")));
-            }
-        }
-    };
-    if team.iter().filter(|profile| !profile.you).count() == 0 {
-        quiet_rows(&mut lines, tr!(team_alone), "");
-    } else {
-        lines.push(heading(tr!(team_here)));
-        for profile in team.iter().filter(|profile| profile.window.is_none()) {
-            profile_rows(&mut lines, profile);
-        }
-        let mut elsewhere = team
-            .iter()
-            .filter(|profile| profile.window.is_some())
-            .peekable();
-        if elsewhere.peek().is_some() {
-            lines.push(Line::default());
-            lines.push(heading(tr!(team_elsewhere)));
-        }
-        for profile in elsewhere {
-            profile_rows(&mut lines, profile);
-        }
-    }
-    lines.push(Line::default());
     lines.push(heading(tr!(team_talk)));
     if log.is_empty() {
         quiet_rows(&mut lines, tr!(team_quiet), "");
@@ -2683,7 +2681,6 @@ fn tab_key(tab: crate::app::Tab) -> &'static str {
         Tab::Gate => "⌃G",
         Tab::Meter => "⌃N",
         Tab::Agents => "⌃X A",
-        Tab::Team => "⌃X T",
         Tab::Todos => "⌃Y",
         Tab::Runs => "⌃X R",
         Tab::Plugins => "⌃X P",
@@ -2693,15 +2690,14 @@ fn tab_key(tab: crate::app::Tab) -> &'static str {
 
 /// What follows ⌃X, as its card lists it: each tab by its letter, then what a letter does — its words are the
 /// catalog's `chord_words`, in this order.
-const CHORD_TABS: [(&str, usize); 9] = [
+const CHORD_TABS: [(&str, usize); 8] = [
     ("L", 0),
     ("G", 1),
     ("M", 2),
     ("A", 3),
-    ("T", 7),
     ("D", 4),
     ("R", 5),
-    ("P", 8),
+    ("P", 7),
     ("K", 6),
 ];
 pub const CHORD_KEYS: [&str; 8] = ["2", "0", "{}", "B", "H", "E", "↑", "⇥"];
@@ -3306,54 +3302,39 @@ fn footer_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_team_tab_shows_who_is_here_and_the_newest_note_first() {
+    fn the_agents_tab_tells_of_other_windows_and_of_the_newest_talk_first() {
+        use crate::agents::Row;
         use glut::team::{Note, NoteKind, Profile, State};
-        let profile = |address: &str, you: bool, window: Option<&str>| Profile {
+        let profile = |address: &str| Profile {
             address: address.into(),
-            window: window.map(str::to_owned),
-            you,
+            window: Some("w-ab".into()),
+            you: false,
             role: None,
             model: "m".into(),
             mode: "build".into(),
             folder: "p".into(),
             branch: Some("main".into()),
-            state: State::Busy,
+            state: State::WaitsForOwner,
             doing: Some("docs\u{1b}[31m".into()),
         };
-        let text = |lines: Vec<Line<'static>>| {
-            lines
-                .iter()
-                .map(|line| {
-                    line.spans
-                        .iter()
-                        .map(|span| span.content.as_ref())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let alone = text(crate::view::team_lines(
-            &[profile("pane 1", true, None)],
-            &[],
-            60,
-        ));
-        assert!(alone.contains("/split"), "{alone}");
-        let team = [
-            profile("pane 1", true, None),
-            profile("pane 2", false, None),
-            profile("w-ab/2", false, Some("w-ab")),
-        ];
+        let team = [profile("w-ab/1"), profile("w-ab/2")];
+        let chosen = Row::Window("w-ab/2".into());
+        let rows = super::elsewhere_lines(team.iter(), Some(&chosen), 60);
+        let said: Vec<String> = rows.iter().map(|(_, line)| line.to_string()).collect();
+        assert_eq!(rows.iter().filter(|(row, _)| row.is_none()).count(), 2);
+        let marked = said.iter().position(|row| row.starts_with('▸')).unwrap();
+        assert_eq!(rows[marked].0, Some(chosen), "{said:?}");
+        assert!(said[marked].contains("w-ab/2") && said[marked + 1].contains("⎇ main"));
+        assert!(said[marked + 1].contains("waits for you"), "{said:?}");
+        assert!(!said.concat().contains('\u{1b}'), "{said:?}");
+        assert!(super::elsewhere_lines([].iter(), None, 60).is_empty());
         let log = [
             Note::now("pane 1", "pane 2", NoteKind::Request(1), "count"),
             Note::now("pane 2", "pane 1", NoteKind::Answer(1), "seven"),
         ];
-        let shown = text(crate::view::team_lines(&team, &log, 60));
-        assert!(shown.contains("pane 2") && shown.contains("w-ab/2") && shown.contains("⎇ main"));
-        assert!(!shown.contains('\u{1b}'), "{shown}");
-        assert!(
-            shown.find("seven").unwrap() < shown.find("count").unwrap(),
-            "the newest first: {shown}"
-        );
+        let talk = super::talk_lines(&log, 60);
+        let at = |what: &str| talk.iter().position(|line| line.to_string().contains(what));
+        assert!(at("seven").unwrap() < at("count").unwrap());
     }
 
     use super::{footer_name, marked, panel_state, panel_width};
@@ -3400,7 +3381,6 @@ mod tests {
             (Tab::Gate, "Gate"),
             (Tab::Meter, "Messung"),
             (Tab::Agents, "Agenten"),
-            (Tab::Team, "Team"),
             (Tab::Todos, "To-dos 3"),
             (Tab::Runs, "Läufe"),
             (Tab::Plugins, "Plugins"),
@@ -3416,17 +3396,14 @@ mod tests {
         assert_eq!(
             text(44),
             [
-                " Plan  Gate  Messung  Agenten  Team ",
-                " To-dos 3  Läufe  Plugins  Tasten ",
+                " Plan  Gate  Messung  Agenten  To-dos 3 ",
+                " Läufe  Plugins  Tasten ",
             ]
         );
         // The narrowest panel: closer together, still every name whole.
         assert_eq!(
             text(31),
-            [
-                "Plan Gate Messung Agenten Team",
-                "To-dos 3 Läufe Plugins Tasten",
-            ]
+            ["Plan Gate Messung Agenten", "To-dos 3 Läufe Plugins Tasten",]
         );
         for lang in glut::lang::Lang::ALL {
             let names = crate::texts::of(lang).tab_names;
@@ -3437,7 +3414,7 @@ mod tests {
                 .collect();
             let rows = super::tab_rows(&named, 31);
             let shown = rows.iter().flatten().filter(|(tab, _)| tab.is_some());
-            assert_eq!(shown.count(), 9, "{}", lang.code());
+            assert_eq!(shown.count(), 8, "{}", lang.code());
             for row in &rows {
                 let cells: usize = row.iter().map(|(_, name)| name.width()).sum();
                 assert!(cells <= 31, "{}: {rows:?}", lang.code());

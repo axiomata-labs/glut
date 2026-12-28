@@ -93,7 +93,19 @@ pub fn pose(view: &mut GlutWindow, page: &str, project: &Path, cx: &mut Context<
             view.heard(drawer, report, cx);
             view.sync_team(cx);
         }
-        "team-agents" => {
+        "team-agents" | "team-visit" => {
+            for (id, cost) in [(shown, 0.4218), (docs, 0.1893), (drawer, 0.0312)] {
+                if let Some(live) = view.live_of(id) {
+                    live.kept.cost = Some(cost);
+                }
+            }
+            if let Some(live) = view.live_of(docs) {
+                overview::agents(live);
+            }
+            if let Some(live) = view.live_of(drawer) {
+                let mut turn = Turn { live, calls: 90 };
+                turn.ask("bash", "git push origin logo", &["git push *"]);
+            }
             let overlap = tr!(overlap_file, file = "src/upload.rs", other = "Logo");
             for (from, to, kind, text) in [
                 (*own, *writer, NoteKind::Request(1), ASKED),
@@ -127,6 +139,9 @@ pub fn pose(view: &mut GlutWindow, page: &str, project: &Path, cx: &mut Context<
             view.overview.of(shown);
             view.show_overview(Tab::Agents, cx);
             view.overview.called = true;
+            if page == "team-visit" {
+                view.visit(drawer, cx);
+            }
         }
         _ => view.close_or_ask(docs, false, cx),
     }
