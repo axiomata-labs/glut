@@ -3,7 +3,9 @@
 All notable changes to Glut. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a minor version may change what it does.
 
-## [Unreleased]
+## [0.6.1] — 2026-12-28
+
+A security release: two ways past the sandbox to a `.env` are closed.
 
 ### Fixed
 
@@ -754,6 +756,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.6.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.1
 [0.6.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.0
 [0.5.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.5.0
 [0.4.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.4.1

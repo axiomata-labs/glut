@@ -18,6 +18,78 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.6.1",
+        en: &[
+            "A security release — please update. A command could move a `.env` into a folder like `target/` or \
+             `node_modules/`, where Glut hardly looks for one, and the next command could read it there. Glut now \
+             remembers such a file for as long as it runs.",
+            "A `.env` in a repository that pip installed into `.venv/src` was not closed to commands. It is now, on \
+             macOS, Linux and Windows.",
+            "Before a session's worktree goes, the terminal names the files that git ignores, such as a filled-in \
+             configuration, and asks once more where the worktree holds nothing else. The window already did.",
+        ],
+        de: &[
+            "Eine Sicherheitsversion — bitte aktualisieren. Ein Befehl konnte eine `.env` in einen Ordner wie \
+             `target/` oder `node_modules/` verschieben, in dem Glut kaum danach sucht, und der nächste Befehl konnte \
+             sie dort lesen. Glut merkt sich eine solche Datei jetzt, solange es läuft.",
+            "Eine `.env` in einem Repository, das pip nach `.venv/src` installiert hat, war für Befehle nicht \
+             gesperrt. Jetzt ist sie es, auf macOS, Linux und Windows.",
+            "Bevor der Worktree einer Session verschwindet, nennt das Terminal die Dateien, die Git ignoriert, etwa \
+             eine ausgefüllte Konfiguration, und fragt noch einmal nach, wenn sonst nichts darin liegt. Das Fenster \
+             konnte das schon.",
+        ],
+        fr: &[
+            "Une version de sécurité — mettez à jour, s'il vous plaît. Une commande pouvait déplacer un `.env` dans \
+             un dossier comme `target/` ou `node_modules/`, où Glut n'en cherche guère, et la commande suivante \
+             pouvait l'y lire. Glut se souvient désormais d'un tel fichier tant qu'il tourne.",
+            "Un `.env` dans un dépôt que pip a installé dans `.venv/src` n'était pas fermé aux commandes. Il l'est \
+             maintenant, sur macOS, Linux et Windows.",
+            "Avant que le worktree d'une session disparaisse, le terminal nomme les fichiers que Git ignore, comme \
+             une configuration remplie, et redemande quand le worktree ne contient rien d'autre. La fenêtre le \
+             faisait déjà.",
+        ],
+        it: &[
+            "Una versione di sicurezza — aggiorna, per favore. Un comando poteva spostare un `.env` in una cartella \
+             come `target/` o `node_modules/`, dove Glut quasi non ne cerca, e il comando successivo poteva leggerlo \
+             lì. Ora Glut ricorda un file del genere finché è in esecuzione.",
+            "Un `.env` in un repository installato da pip in `.venv/src` non era chiuso ai comandi. Ora lo è, su \
+             macOS, Linux e Windows.",
+            "Prima che il worktree di una sessione sparisca, il terminale nomina i file che Git ignora, come una \
+             configurazione compilata, e chiede ancora una volta se il worktree non contiene altro. La finestra lo \
+             faceva già.",
+        ],
+        es: &[
+            "Una versión de seguridad: actualiza, por favor. Un comando podía mover un `.env` a una carpeta como \
+             `target/` o `node_modules/`, donde Glut apenas los busca, y el comando siguiente podía leerlo allí. \
+             Ahora Glut recuerda ese archivo mientras esté en marcha.",
+            "Un `.env` en un repositorio que pip instaló en `.venv/src` no estaba cerrado a los comandos. Ahora lo \
+             está, en macOS, Linux y Windows.",
+            "Antes de que desaparezca el worktree de una sesión, el terminal nombra los archivos que Git ignora, como \
+             una configuración ya rellenada, y vuelve a preguntar si el worktree no contiene nada más. La ventana ya \
+             lo hacía.",
+        ],
+        zh: &[
+            "安全更新，请尽快升级。命令可以把 `.env` 移到 `target/` 或 `node_modules/` 这类 Glut 几乎不会查找它的文件夹里，下一个命令就能在那里读到它。现在，Glut 在运行期间会一直记住这样的文件。",
+            "pip 安装到 `.venv/src` 的仓库里的 `.env`，以前没有对命令关闭。现在在 macOS、Linux 和 Windows 上都已关闭。",
+            "会话的 worktree 被删除之前，终端会列出 Git 忽略的文件（例如填写好的配置）；如果 worktree 里没有别的内容，还会再问一次。窗口版本来就会这样做。",
+        ],
+        ja: &[
+            "セキュリティ更新です。アップデートしてください。コマンドが `.env` を `target/` や `node_modules/` のような、Glut がほとんど探さないフォルダーに移すと、次のコマンドがそこで読めました。Glut は動いているあいだ、そのようなファイルを覚えておくようになりました。",
+            "pip が `.venv/src` にインストールしたリポジトリの `.env` は、コマンドに対して閉じていませんでした。macOS、Linux、Windows のいずれでも閉じるようになりました。",
+            "セッションの worktree が消える前に、記入済みの設定など Git が無視するファイルをターミナルが示し、worktree にほかに何もなければもう一度確認します。ウィンドウでは以前からそうでした。",
+        ],
+        pt: &[
+            "Uma versão de segurança — atualize, por favor. Um comando podia mover um `.env` para uma pasta como \
+             `target/` ou `node_modules/`, onde o Glut quase não procura, e o comando seguinte podia lê-lo ali. Agora \
+             o Glut se lembra desse arquivo enquanto estiver rodando.",
+            "Um `.env` em um repositório que o pip instalou em `.venv/src` não estava fechado aos comandos. Agora \
+             está, no macOS, no Linux e no Windows.",
+            "Antes que o worktree de uma sessão suma, o terminal nomeia os arquivos que o Git ignora, como uma \
+             configuração já preenchida, e pergunta mais uma vez se o worktree não tem mais nada. A janela já fazia \
+             isso.",
+        ],
+    },
+    Entry {
         version: "0.6.0",
         en: &[
             "Glut has a window: a program of its own for macOS, Linux and Windows 11 (there as a preview), beside the \
