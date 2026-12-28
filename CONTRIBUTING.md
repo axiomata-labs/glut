@@ -60,9 +60,10 @@ The Linux sandbox is tested in a container; the CI runs it on every push.
 
 Please also:
 
-- **Read [AGENTS.md](AGENTS.md).** Its "traps" are the invariants that keep Glut safe — the gate, the sandbox, the
-  masks, what a model may and may not reach. A change that touches one of them needs a test that would fail without
-  it, and a word in the pull request about why it holds.
+- **Read [AGENTS.md](AGENTS.md)**, and the file in [`docs/agents/`](docs/agents/) it names for the part you change. Its
+  rules are the invariants that keep Glut safe — the gate, the sandbox, the masks, what a model may and may not reach.
+  A change that touches one of them needs a test that would fail without it, and a word in the pull request about why it
+  holds.
 - **Keep the style.** Lines of at most 120 characters; rustdoc on every public item; comments say *why*, not *what*;
   no commented-out code.
 - **Translate what you add.** Every text the interface shows exists in all eight languages

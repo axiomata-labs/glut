@@ -179,7 +179,7 @@ key, `/help <command>` opens its page. A walk through the first session:
 Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Found a way past the sandbox or the
 gate? That is the most useful thing you can tell us. A vulnerability goes to
 [SECURITY.md](SECURITY.md), not to an issue. The repository's [AGENTS.md](AGENTS.md) is what a coding agent (Glut,
-or another) should read before it touches the code.
+or another) should read before it touches the code; it names the file in [docs/agents/](docs/agents/) for each part.
 
 ## License
 
