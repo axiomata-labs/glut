@@ -1379,6 +1379,8 @@ pub const TEXTS: Texts = Texts {
     discard_yes: "はい、破棄",
     discard_lost: "{branch} は失われます: {held}",
     discard_whatever: "{branch} は中身にかかわらず削除されます（{reason}）",
+    discard_ignored: "Git が無視するファイルで、ほかのどこにもありません: {files}",
+    held_and_ignored: "{held}。Git が無視し、worktree とともに消えるもの: {files}",
     discard_title: "{branch} を破棄しますか?",
     list_and: "{rest} と {last}",
     nothing_new: "新しいものはありません",

@@ -1269,6 +1269,8 @@ pub const TEXTS: Texts = Texts {
     discard_yes: "是，丢弃",
     discard_lost: "{branch} 将丢失：{held}",
     discard_whatever: "{branch} 将被删除，无论其内容如何（{reason}）",
+    discard_ignored: "Git 忽略这些文件，它们不在其他任何地方：{files}",
+    held_and_ignored: "{held}；被 Git 忽略并随 worktree 一起消失：{files}",
     discard_title: "丢弃 {branch}？",
     list_and: "{rest} 和 {last}",
     nothing_new: "没有新内容",

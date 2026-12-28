@@ -5,6 +5,16 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
+### Fixed
+
+- **The sandbox keeps a `.env` closed in what a tool fills.** `target/`, `node_modules/` and a virtualenv are hardly
+  searched for such files, so a command could move one in there, or make the folder it lies in look like one of these,
+  and the next command could read it. Glut now knows such a file again for as long as it runs. And one in a repository
+  pip installed (`.venv/src/<name>/.env`) was left out, though the documentation said otherwise: commands could read it
+  on Linux and Windows, and move it out to read it on macOS.
+- **The terminal names the files git ignores before a worktree goes**, and asks once more before it discards one that
+  holds nothing else, as the window does.
+
 ## [0.6.0] — 2026-12-28
 
 Glut has a window: `glut-gui`, for macOS, Linux and Windows 11, with everything the terminal does.
