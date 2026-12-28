@@ -480,12 +480,29 @@ impl GlutWindow {
         cx.notify();
     }
 
-    /// Looks into the agent at `path`.
-    pub(crate) fn show_agent(&mut self, path: Vec<Place>, cx: &mut Context<Self>) {
+    /// Looks into the agent at `path`, of the session `of` where that is not the one shown: it is then.
+    pub(crate) fn show_agent(
+        &mut self,
+        of: Option<&str>,
+        path: Vec<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(of) = of {
+            self.go_to(of, cx);
+        }
         let Stage::Talking(live) = &self.stage else {
             return;
         };
+        let shown = live.kept.id.clone();
+        // Kept back by a dialog: the path would name another's.
+        if of.is_some_and(|of| of != shown) {
+            return;
+        }
         let id = live.talk.agent(&path).map(|call| call.id.clone());
+        if self.overview.session != shown {
+            self.overview.of(&shown);
+            self.read_overview(cx);
+        }
         self.overview.agent = id.map(|id| (path, id));
         // An agent at work is watched where it is, one that ended read from its order on.
         self.overview.steps = ScrollHandle::new();

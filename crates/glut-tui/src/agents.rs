@@ -190,8 +190,6 @@ pub struct Sub {
     pub state: ToolState,
     /// Its question is the one its session shows.
     pub asks: bool,
-    /// The model of its own it runs on.
-    pub model: Option<String>,
     pub cost: Option<f64>,
     /// How it ended, in words.
     end: String,
@@ -247,7 +245,6 @@ pub fn subs(
                 agent.live.clone()
             },
             task: agent.task.clone(),
-            model,
             cost,
             stats,
         }
@@ -339,31 +336,22 @@ impl Shown {
 
 /// The subagents `subs` of the session `of`, each under the one that started it.
 fn nested(subs: Vec<Sub>, of: Option<u64>) -> Vec<Entry> {
-    let mut all: Vec<Entry> = Vec::new();
-    for sub in subs {
-        let mut among = &mut all;
-        for _ in 1..sub.path.len() {
-            // One whose parent is not told of stands where the parent would.
-            if among.is_empty() {
-                break;
-            }
-            let last = among.len() - 1;
-            among = &mut among[last].under;
-        }
-        among.push(Entry {
-            name: sub.task.clone(),
+    crew::nested(subs.into_iter().map(|sub| {
+        let entry = Entry {
             stands: sub.stands(),
-            doing: sub.live.clone(),
-            model: sub.model.clone().unwrap_or_default(),
             cost: sub.cost,
             under: Vec::new(),
             at: Shown::Sub {
                 of,
                 sub: Box::new(sub),
             },
-        });
-    }
-    all
+        };
+        let depth = match &entry.at {
+            Shown::Sub { sub, .. } => sub.path.len().saturating_sub(1),
+            Shown::Mate(_) => 0,
+        };
+        (depth, entry)
+    }))
 }
 
 /// The tab's list in the owner's order: the sessions of the window, `crew`, each with its subagents under it — for the
@@ -379,17 +367,16 @@ pub fn listed(crew: &[Mate], seat: Option<u64>, own: Vec<Sub>) -> Vec<Entry> {
             let under = if mate.you {
                 nested(own.take().unwrap_or_default(), None)
             } else {
-                nested(subs, Some(mate.id))
+                let mut subs = nested(subs, Some(mate.id));
+                crew::name_few(&mut subs);
+                subs
             };
             all.push(Entry {
-                name: mate.name.clone(),
                 stands: match mate.doing {
                     Doing::Asks | Doing::Holds => Stands::Waits,
                     Doing::Works => Stands::Works,
                     Doing::Rests => Stands::Rests,
                 },
-                doing: mate.live.clone(),
-                model: mate.model.clone(),
                 cost: mate.cost,
                 under,
                 at: Shown::Mate(Box::new(mate)),
@@ -849,8 +836,8 @@ mod tests {
             stream.take(&event);
         }
         let list = listed(&[], None, plain(&stream));
-        let tasks: Vec<&str> = list.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(tasks, ["third", "second", "first"]);
+        let paths: Vec<Row> = list.iter().map(|entry| entry.at.row()).collect();
+        assert_eq!(paths, [2, 1, 0].map(|at| Row::Sub(vec![at])));
         let (third, first) = (list[0].at.row(), list[2].at.row());
         let rows = listed_lines(&list, Some(&first), 40);
         let said = text(&rows);
@@ -950,7 +937,6 @@ mod tests {
             task: task.into(),
             state,
             asks: false,
-            model: None,
             cost: Some(0.5),
             end: "done".into(),
             live: String::new(),
@@ -965,13 +951,8 @@ mod tests {
             None,
         );
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0].under[0].name, "child");
+        assert_eq!(list[0].under[0].at.row(), Row::Sub(vec![4, 1]));
         assert_eq!(list[0].presses(), Stands::Works);
-        // One whose parent is not told of still stands somewhere.
-        assert_eq!(
-            nested(vec![sub(&[9, 1], "lost", ToolState::Done)], None).len(),
-            1
-        );
     }
 
     #[test]

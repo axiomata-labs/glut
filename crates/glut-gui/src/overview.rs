@@ -24,7 +24,7 @@ use schimmer::parts::{
     SectionHeading, Spinner, Tabs, TextField, grown, words,
 };
 
-pub use self::crew::{At, Crew, Mate, Said, about};
+pub use self::crew::{At, Crew, Mate, One, Said, Sent, Who, about, runs_on, stands, stands_as};
 use crate::file::OpenFile;
 use crate::live::Live;
 use crate::row::{ROW_GAP, ROW_PAD_Y, Row};
@@ -224,7 +224,7 @@ pub struct Sheet<'a> {
     pub live: &'a Live,
     pub state: &'a Overview,
     /// Whom it works beside, and what went between them.
-    pub crew: &'a Crew,
+    pub crew: &'a Crew<'a>,
     pub said: &'a Said,
     pub tab: Tab,
     /// It stands in the conversation's place: a key closes it.
@@ -597,16 +597,12 @@ impl Sheet<'_> {
 
     /// Every agent of the session, those at work first, then the newest; and whom it works beside.
     fn agents(&self, cx: &mut Context<GlutWindow>) -> AnyElement {
-        let agents = self.live.talk.agents();
-        let crew = self.crew(cx);
-        if agents.is_empty() && crew.is_empty() {
+        let parts = self.crew(cx);
+        if parts.is_empty() {
             let none = EmptyState::new(IconName::Bot, self.texts().agents_none);
             return sheet_card().child(none).into_any_element();
         }
-        let rows = agents.into_iter().enumerate();
-        let rows = rows.map(|(at, (path, call))| self.agent_row(at, path, call, cx));
-        let mut rows: Vec<AnyElement> = rows.collect();
-        if self.live.subagents() > 1 {
+        let stop = (self.live.subagents() > 1).then(|| {
             let stop = Key::new("agents-stop", self.texts().agents_stop)
                 .quiet()
                 .small()
@@ -614,52 +610,56 @@ impl Sheet<'_> {
                 .on_click(cx.listener(|view, _, _, cx| view.stop_agents(cx)));
             let stop = beside_rows(stop);
             let stop = div().debug_selector(|| "agents-stop".into()).child(stop);
-            rows.insert(0, h_flex().child(stop).into_any_element());
-        }
-        if crew.is_empty() {
-            return sheet_card().child(self.under(rows)).into_any_element();
-        }
-        let own = (!rows.is_empty())
-            .then(|| self.part("agents-own", self.texts().agents_own, [self.under(rows)]));
+            h_flex().child(stop)
+        });
         v_flex()
             .w_full()
             .gap(grown(GAP))
-            .children(own)
-            .children(crew)
+            .children(stop)
+            .children(parts)
             .into_any_element()
     }
 
+    /// The row of a subagent, `steps` deep under the session that sent it out or the agent that did.
     fn agent_row(
         &self,
         at: usize,
-        path: Vec<Place>,
-        call: &Call,
+        steps: usize,
+        sent: &Sent,
+        cost: Option<f64>,
         cx: &mut Context<GlutWindow>,
     ) -> AnyElement {
         let texts = self.texts();
-        let steps = path.len() - 1;
-        let runs = call.state == CallState::Running;
-        let about = self.agent_about(call);
+        let call = sent.call;
+        let about = self.agent_about(call, sent.copy.clone());
+        let model = call.inner.as_ref().and_then(|inner| inner.model.as_deref());
+        let facts = runs_on(model, cost);
         let name = if call.target.is_empty() {
             texts.step_agent.to_owned()
         } else {
             call.target.clone()
         };
-        let stop = (runs && steps == 0).then(|| {
+        // Another session's is stopped there, as is one that a subagent sent out.
+        let own = sent.of.is_none() && sent.path.len() == 1;
+        let stop = (own && call.state == CallState::Running).then(|| {
             let (id, beside) = (call.id.clone(), call.beside);
             Key::icon_only(("agent-stop", at), IconName::CircleStop, texts.agent_stop)
                 .quiet()
                 .small()
                 .on_click(cx.listener(move |view, _, _, cx| view.stop_agent(&id, beside, cx)))
         });
-        let spoken = format!("{name}, {}, {about}", agent_state(call, texts).0);
+        let spoken = format!("{name}, {}, {about}, {facts}", agent_state(call, texts).0);
+        let (of, path) = (sent.of.clone(), sent.path.clone());
         let row = Row::new(
             format!("agent-{at}"),
             name,
             &self.drawing.view,
-            move |view, cx| view.show_agent(path.clone(), cx),
+            move |view, cx| {
+                view.show_agent(of.as_deref(), path.clone(), cx);
+            },
         )
         .about(about)
+        .facts(facts)
         .spoken(spoken)
         .sign(self.agent_sign(at, call));
         h_flex()
@@ -688,8 +688,8 @@ impl Sheet<'_> {
         }
     }
 
-    /// What an agent does or how it ended, whose work it is and what it took.
-    fn agent_about(&self, call: &Call) -> String {
+    /// What an agent does or how it ended, what there is to say of its `copy`, and what it took.
+    fn agent_about(&self, call: &Call, copy: Option<String>) -> String {
         let texts = self.texts();
         let state = agent_state(call, texts).0;
         let does = call
@@ -698,14 +698,20 @@ impl Sheet<'_> {
             .filter(|_| call.state == CallState::Running)
             .and_then(|inner| doing(inner, texts));
         let mut said = vec![does.unwrap_or_else(|| state.to_owned())];
-        said.extend(call.beside.and_then(|number| self.live.copy_said(number)));
-        said.extend(agent_facts(call, None, texts));
+        said.extend(copy);
+        // Its model stands with what it cost.
+        let model = call.inner.as_ref().and_then(|inner| inner.model.as_deref());
+        said.extend(agent_facts(call, model, texts));
         said.join(" · ")
     }
 
     /// One agent: its order, its steps as they come, and its answer.
     fn agent(&self, call: &Call, cx: &mut Context<GlutWindow>) -> AnyElement {
         let texts = self.texts();
+        let copy = call.beside.and_then(|number| self.live.copy_said(number));
+        let model = call.inner.as_ref().and_then(|inner| inner.model.as_deref());
+        let on = runs_on(model, self.live.sub_cost(call));
+        let about = about([Some(self.agent_about(call, copy)), Some(on)]);
         let back = Key::new("agent-back", texts.agents_all)
             .quiet()
             .small()
@@ -759,7 +765,7 @@ impl Sheet<'_> {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.quiet("agent-about", self.agent_about(call))),
+                            .child(self.quiet("agent-about", about)),
                     ),
             )
             .children(read)

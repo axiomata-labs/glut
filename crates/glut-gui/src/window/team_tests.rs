@@ -23,7 +23,7 @@ use super::{PageKind, Stage};
 use crate::asks::What;
 use crate::live::tests::full;
 use crate::live::{Inbox, Live, Wanted};
-use crate::overview::At;
+use crate::overview::{At, Who};
 use crate::panel::Asked;
 use crate::talk::{Does, Kind, Said};
 use crate::texts::{fill, t};
@@ -513,16 +513,22 @@ fn the_agents_tab_names_who_works_beside_and_what_they_said(cx: &mut TestAppCont
     opened
         .tells(&first, two, "the parser is mine", false)
         .expect("sent");
-    let (crew, said) = opened.view.read_with(opened.visual, |view, cx| {
+    let (here, said) = opened.view.read_with(opened.visual, |view, cx| {
         let said = view.said.all();
         let said = said.map(|word| (word.from.clone(), word.to.clone(), word.text.clone()));
-        (view.crew(cx), said.collect::<Vec<_>>())
+        let crew = view.crew(cx);
+        assert!(crew.elsewhere.is_empty());
+        let here = crew.here.iter().filter_map(|one| match &one.at {
+            Who::Mate(mate) => Some(mate.clone()),
+            Who::Agent(_) => None,
+        });
+        (here.collect::<Vec<_>>(), said.collect::<Vec<_>>())
     });
-    assert_eq!(crew.here.len(), 1);
-    assert_eq!(crew.here[0].at, At::Session(first));
-    assert_eq!(crew.here[0].name, format!("{one} · fix the test"));
-    assert_eq!(crew.here[0].address, one.to_string());
-    assert!(crew.elsewhere.is_empty());
+    assert_eq!(here.len(), 2, "{here:?}");
+    let other = here.iter().find(|mate| !mate.you).expect("the other");
+    assert_eq!(other.at, At::Session(first));
+    assert_eq!(other.name, format!("{one} · fix the test"));
+    assert_eq!(other.address, one.to_string());
     let (from, to, text) = &said[0];
     assert_eq!(
         (from.as_str(), text.as_str()),

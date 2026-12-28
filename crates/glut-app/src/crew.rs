@@ -15,16 +15,16 @@ impl Stands {
     pub const ALL: [Self; 3] = [Self::Waits, Self::Works, Self::Rests];
 }
 
-/// An agent as the overview shows it. Its words are a model's or another window's: whoever draws them cleans them.
+/// How many of another session's subagents at rest are named under it: the newest, the rest stand in the session.
+pub const RESTING_NAMED: usize = 3;
+
+/// An agent as the overview shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry<At> {
-    /// How the surface finds it again: never a row's number, for the rows change their order.
+    /// Who it is and what the surface says of it. Its words are a model's or another window's: whoever draws them cleans
+    /// them.
     pub at: At,
-    pub name: String,
     pub stands: Stands,
-    /// What it does now, asks, or said last.
-    pub doing: String,
-    pub model: String,
     /// What it cost so far, its subagents included; `None` where nobody knows.
     pub cost: Option<f64>,
     /// Its subagents.
@@ -45,6 +45,34 @@ pub struct Total {
     pub usd: f64,
     /// Nobody knows what some of them cost: it is at least this much.
     pub at_least: bool,
+}
+
+/// `agents` as they follow each other, each with how deep it stands, those deeper under the one before them.
+pub fn nested<At>(agents: impl IntoIterator<Item = (usize, Entry<At>)>) -> Vec<Entry<At>> {
+    let mut all: Vec<Entry<At>> = Vec::new();
+    for (depth, entry) in agents {
+        let mut among = &mut all;
+        for _ in 0..depth {
+            // One whose parent is not told of stands where the parent would.
+            if among.is_empty() {
+                break;
+            }
+            let last = among.len() - 1;
+            among = &mut among[last].under;
+        }
+        among.push(entry);
+    }
+    all
+}
+
+/// Leaves of the `entries` at rest, the newest first, only the first few ([`RESTING_NAMED`]).
+pub fn name_few(entries: &mut Vec<Entry<impl Sized>>) {
+    let mut resting = 0;
+    entries.retain(|entry| {
+        let rests = entry.presses() == Stands::Rests;
+        resting += usize::from(rests);
+        !rests || resting <= RESTING_NAMED
+    });
 }
 
 /// Puts `entries` and what is under them in the owner's order. Those that stand alike keep their places, so no row moves
@@ -82,16 +110,42 @@ pub fn total<At>(entries: &[Entry<At>]) -> Option<Total> {
 mod tests {
     use super::*;
 
-    fn one(name: &str, stands: Stands, cost: Option<f64>, under: Vec<Entry<u8>>) -> Entry<u8> {
+    fn one(
+        at: &'static str,
+        stands: Stands,
+        cost: Option<f64>,
+        under: Vec<Entry<&'static str>>,
+    ) -> Entry<&'static str> {
         Entry {
-            at: 0,
-            name: name.into(),
+            at,
             stands,
-            doing: String::new(),
-            model: String::new(),
             cost,
             under,
         }
+    }
+
+    #[test]
+    fn a_subagent_stands_under_the_one_that_started_it_and_few_at_rest_are_named() {
+        use Stands::{Rests, Works};
+        let one = |at, stands| one(at, stands, None, vec![]);
+        let mut all = nested([
+            (0, one("runs", Works)),
+            (0, one("newest", Rests)),
+            (0, one("its child runs", Rests)),
+            (1, one("child", Works)),
+            (0, one("second", Rests)),
+            (0, one("third", Rests)),
+            (0, one("oldest", Rests)),
+        ]);
+        assert_eq!(all[2].under[0].at, "child");
+        name_few(&mut all);
+        let named: Vec<_> = all.iter().map(|entry| entry.at).collect();
+        assert_eq!(
+            named,
+            ["runs", "newest", "its child runs", "second", "third"]
+        );
+        // One whose parent is not told of still stands somewhere.
+        assert_eq!(nested([(1, one("lost", Rests))]).len(), 1);
     }
 
     #[test]
@@ -114,10 +168,7 @@ mod tests {
             one("asks too", Waits, None, vec![]),
         ];
         sort(&mut all);
-        let shown: Vec<_> = rows(&all)
-            .iter()
-            .map(|(d, e)| (*d, e.name.as_str()))
-            .collect();
+        let shown: Vec<_> = rows(&all).iter().map(|(d, e)| (*d, e.at)).collect();
         assert_eq!(
             shown,
             [
@@ -154,6 +205,6 @@ mod tests {
                 ..whole
             })
         );
-        assert_eq!(total::<u8>(&all[1..]), None);
+        assert_eq!(total(&all[1..]), None);
     }
 }

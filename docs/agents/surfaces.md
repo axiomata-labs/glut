@@ -15,6 +15,11 @@ its keys go to that session's own `App`, whose card judges them as ever, and the
 (`App::looked_at`). There is no second place that answers; ⌃C leaves the question open, the wheel and a paste answer
 nothing. What another Glut window asks is answered in that window alone.
 
+The window has no such look: a press on a waiting session in the Agents tab shows that session itself
+(`window/behind.rs` `visit`), its card stands there as for whoever comes any other way, and only what brings the owner
+back afterwards (`after_answer`) is new. Wherever else they go meanwhile ends the visit (`leave`), so no answer moves
+the page under them later.
+
 The window's cards keep the same rules (`crates/glut-gui/src/window/asks.rs` `on_key`, `clicked`; both judge by
 `glut_app::ask`): a click counts only where its press began on the settled card in a window already in front, no key
 answers while another page hides the card, a yes only once the end of the card *and* of what it asks about (a change, a

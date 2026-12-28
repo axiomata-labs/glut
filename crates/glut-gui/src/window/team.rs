@@ -6,28 +6,61 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glut_app::beside;
+use glut_app::crew::{self, Entry, Stands};
 use glut_app::helpers::Preview;
 use glut_app::host::{Screen, Servers};
 use glut_app::session::{self, Report};
 use glut_app::team::{Agent, Agents, Building, More, Queued, Standing, Take, Team};
-use glut_app::text;
+use glut_app::{text, tr};
 use gpui_kit::*;
 use schimmer::parts::{Toast, show_toast};
 use tokio::sync::{mpsc, oneshot};
 
-use super::behind::{Behind, Made};
+use super::behind::{Behind, Made, state_of};
 use super::{GlutWindow, PageKind, Stage, WindowHost, came};
 use crate::asks::What;
 use crate::live::{Inbox, Live, Wanted};
-use crate::overview::{At, Crew, Mate, about};
+use crate::overview::{At, Crew, Mate, One, Sent, Who, about, runs_on, stands, stands_as};
 use crate::panel::State;
-use crate::pill;
+use crate::steps::{asked, doing};
+use crate::talk::CallState;
 use crate::texts::{fill, t};
 
 /// How often the sessions hear anew of each other while one of them works.
 const TEAM_LOOK: Duration = Duration::from_secs(2);
 /// The most cells of what a session is called where another one names it.
 const CALLED_CELLS: usize = 40;
+
+/// The most cells of what a session does or asks beside its name in the Agents tab.
+const DOES_CELLS: usize = 120;
+
+/// The subagents of `live`, each under the one that sent it out; `of` the session where that is not the one shown.
+fn sent_out<'a>(live: &'a Live, of: Option<&str>) -> Vec<One<'a>> {
+    // Whoever asks is known by its task alone.
+    let asks = live.asks.first().and_then(|open| open.gate());
+    let asks = asks.and_then(|gate| gate.request.from.as_deref());
+    crew::nested(live.talk.agents().into_iter().map(|(path, call)| {
+        let runs = call.state == CallState::Running;
+        let depth = path.len() - 1;
+        let sent = Sent {
+            of: of.map(str::to_owned),
+            path,
+            call,
+            copy: call.beside.and_then(|number| live.copy_said(number)),
+        };
+        let entry = Entry {
+            stands: match runs {
+                true if asks == Some(call.target.as_str()) => Stands::Waits,
+                true => Stands::Works,
+                false => Stands::Rests,
+            },
+            cost: live.sub_cost(call),
+            under: Vec::new(),
+            at: Who::Agent(sent),
+        };
+        (depth, entry)
+    }))
+}
 
 /// How a session stood before the others had their say.
 struct Stood {
@@ -116,34 +149,26 @@ impl GlutWindow {
         }
     }
 
-    /// Everyone beside the session in the window, for the overview.
-    pub(super) fn crew(&self, cx: &App) -> Crew {
-        let here = self.behind.iter().enumerate().map(|(at, one)| {
-            let (live, state) = (&one.live, self.state_at(at));
-            let model = pill::model_shown(live.engine.model_name());
-            let looping = live.looping.as_deref().map(super::loops::standing);
-            let facts = [
-                live.seat.role.as_deref().map(text::clean),
-                looping.or_else(|| live.looped.clone()),
-                live.parts
-                    .pane_link
-                    .doing()
-                    .map(|doing| said_of_itself(&doing)),
-                Some(text::clean(model)),
-            ];
-            let name = text::clean(&self.name_of(live, cx)).replace('\n', " ");
-            Mate {
-                at: At::Session(live.kept.id.clone()),
-                address: live
-                    .seat
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| live.seat.number.to_string()),
-                name: format!("{} · {name}", live.seat.number),
-                about: about(state, facts),
-                state,
-            }
-        });
+    /// Everyone the overview's Agents tab names: the sessions of the window with their subagents, or those of the shown
+    /// one where it is alone, and the other windows' agents.
+    pub(super) fn crew(&self, cx: &App) -> Crew<'_> {
+        let shown = match &self.stage {
+            Stage::Talking(live) => Some(&**live),
+            _ => None,
+        };
+        let own = |live| sent_out(live, None);
+        let mut here = Vec::new();
+        if self.behind.is_empty() {
+            here.extend(shown.into_iter().flat_map(own));
+        } else {
+            here.extend(shown.map(|live| self.mate(live, state_of(live), true, own(live), cx)));
+            here.extend(self.behind.iter().enumerate().map(|(at, one)| {
+                let mut sent = sent_out(&one.live, Some(&one.live.kept.id));
+                crew::name_few(&mut sent);
+                self.mate(&one.live, self.state_at(at), false, sent, cx)
+            }));
+        }
+        crew::sort(&mut here);
         let elsewhere = self.team.others().into_iter().map(|seat| {
             let state = if seat.works {
                 State::Working
@@ -151,23 +176,82 @@ impl GlutWindow {
                 State::Resting
             };
             let facts = [
+                Some(stands_as(state).to_owned()),
                 seat.role.as_deref().map(text::clean),
                 Some(text::clean(&seat.project)),
                 seat.doing.as_deref().map(said_of_itself),
-                Some(text::clean(pill::model_shown(&seat.model))),
             ];
             let address = text::clean(&seat.address);
             Mate {
                 at: At::Window,
+                you: false,
                 name: address.clone(),
                 address,
-                about: about(state, facts),
+                about: about(facts),
+                runs_on: runs_on(Some(&seat.model), None),
                 state,
             }
         });
         Crew {
-            here: here.collect(),
+            here,
             elsewhere: elsewhere.collect(),
+        }
+    }
+
+    /// The session `live` as the tab names it, with the subagents it `sent` out.
+    fn mate<'a>(
+        &self,
+        live: &'a Live,
+        state: State,
+        you: bool,
+        sent: Vec<One<'a>>,
+        cx: &App,
+    ) -> One<'a> {
+        let does = match live.asks.first().map(|open| &open.what) {
+            Some(What::Gate(gate)) => {
+                let (tool, target) = (&gate.request.tool, &gate.request.target);
+                let mut lines = target.lines();
+                let first = text::clean(lines.next().unwrap_or_default());
+                // Its card shows the rest.
+                let more = lines.next().map_or("", |_| " …");
+                Some(format!("{} {first}{more}", asked(tool, &first, t())))
+            }
+            Some(_) => None,
+            None => doing(&live.talk, t()).filter(|_| live.busy()),
+        };
+        let does = does.map(|does| text::cut(&does.replace('\n', " "), DOES_CELLS));
+        let looping = live.looping.as_deref().map(super::loops::standing);
+        let itself = live.parts.pane_link.doing();
+        let facts = [
+            // What it does or asks says how it stands.
+            Some(does.unwrap_or_else(|| stands_as(state).to_owned())),
+            live.seat.role.as_deref().map(text::clean),
+            looping.or_else(|| live.looped.clone()),
+            itself.map(|doing| said_of_itself(&doing)),
+        ];
+        let name = text::clean(&self.name_of(live, cx)).replace('\n', " ");
+        let mut name = format!("{} · {name}", live.seat.number);
+        if you {
+            name = format!("{name} · {}", tr!(team_you));
+        }
+        let address = match &live.seat.name {
+            Some(name) => name.clone(),
+            None => live.seat.number.to_string(),
+        };
+        let mate = Mate {
+            at: At::Session(live.kept.id.clone()),
+            you,
+            address,
+            name,
+            about: about(facts),
+            runs_on: runs_on(Some(live.engine.model_name()), live.kept.cost),
+            state,
+        };
+        Entry {
+            at: Who::Mate(mate),
+            stands: stands(state),
+            cost: live.kept.cost,
+            under: sent,
         }
     }
 

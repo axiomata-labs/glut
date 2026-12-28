@@ -13,6 +13,7 @@ use glut_app::tr;
 use tokio::runtime::Handle;
 
 use super::{After, Hold, Live, Turn};
+use crate::talk::Call;
 
 impl Live {
     /// How many work beside the turns, or wait for a place.
@@ -23,6 +24,14 @@ impl Live {
     /// Who of them would be lost with the conversation, in the owner's words ([`Beside::named`]).
     pub fn subagents_named(&self) -> Option<String> {
         self.beside.as_ref()?.named()
+    }
+
+    /// What the subagent of `call` cost so far; `None` where nobody knows its prices.
+    pub fn sub_cost(&self, call: &Call) -> Option<f64> {
+        match call.beside {
+            Some(number) => self.sub_prices.cost(&glut_app::beside::key(number)),
+            None => self.sub_prices.cost(&call.id),
+        }
     }
 
     /// What the owner reads of the copy subagent `number` works in, or left work in ([`Beside::copy_said`]).

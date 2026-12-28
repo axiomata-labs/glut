@@ -167,7 +167,7 @@ pub fn pose(view: &mut GlutWindow, page: &str, cx: &mut Context<GlutWindow>) {
         && let Stage::Talking(live) = &view.stage
         && let Some((path, _)) = live.talk.agents().into_iter().next()
     {
-        view.show_agent(path, cx);
+        view.show_agent(None, path, cx);
     }
 }
 
@@ -187,7 +187,7 @@ fn used(live: &mut Live) {
 }
 
 /// One agent that ended, one that failed, and one at work that sent another.
-fn agents(live: &mut Live) {
+pub(super) fn agents(live: &mut Live) {
     let mut turn = Turn { live, calls: 20 };
     turn.agent();
     let failed = turn.starts(

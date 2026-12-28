@@ -525,9 +525,6 @@ pub struct Pane {
     pub looping: Option<crate::looping::Loop>,
 }
 
-/// How many of another session's subagents that ended the Agents tab names: the newest, the rest stand in its pane.
-const ENDED_NAMED: usize = 3;
-
 impl Pane {
     /// This session as the Agents tab shows it — its subagents only where the tab is `seen`: they are read from its
     /// whole stream.
@@ -543,13 +540,6 @@ impl Pane {
         } else {
             Doing::Rests
         };
-        let subs = if seen { app.subs() } else { Vec::new() };
-        let mut ended = 0;
-        let named = subs.into_iter().filter(|sub| {
-            let runs = sub.state == crate::transcript::ToolState::Running;
-            ended += usize::from(!runs);
-            runs || ended <= ENDED_NAMED
-        });
         crate::agents::Mate {
             id: self.id,
             you: false,
@@ -593,7 +583,7 @@ impl Pane {
             looped: app.loop_ended.clone(),
             branch: profile.branch.clone(),
             says: profile.doing.clone(),
-            subs: named.collect(),
+            subs: if seen { app.subs() } else { Vec::new() },
         }
     }
 }
@@ -7306,10 +7296,18 @@ mod tests {
         panes.active().panel = Some(true);
         panes.active().tab = crate::app::Tab::Agents;
         panes.sync();
-        let subs = &panes.list[0].app.crew[1].subs;
-        let named: Vec<&str> = subs.iter().map(|sub| sub.task.as_str()).collect();
-        assert_eq!(named, ["part 1", "part 6", "part 5", "part 4"]);
-        let path = subs[0].path.clone();
+        let listed = panes.active().agents_listed();
+        let critic = listed.iter().find(|entry| !entry.under.is_empty()).unwrap();
+        let rows: Vec<_> = critic.under.iter().map(|entry| entry.at.row()).collect();
+        assert_eq!(
+            rows.len(),
+            4,
+            "the running one and three that ended: {rows:?}"
+        );
+        let crate::agents::Row::Theirs(id, path) = rows[0].clone() else {
+            panic!("another session's: {rows:?}");
+        };
+        assert_eq!(id, behind);
         panes.active().panel_drawn = true;
         panes
             .active()

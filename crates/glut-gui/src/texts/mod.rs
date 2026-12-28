@@ -874,10 +874,12 @@ glut::catalog! {
         windows_title: &'static str,
         /// The role the session plays.
         pill_role: &'static str,
-        /// The headed parts of the Agents tab, where the session is not alone.
-        agents_own: &'static str,
-        crew_here: &'static str,
         crew_said: &'static str,
+        /// Over the field in a session shown for its question alone: where the answer leads, `{name}`; the key that goes
+        /// back now, and the one that stays.
+        visit_back: &'static str,
+        visit_now: &'static str,
+        visit_stay: &'static str,
         /// The key at another session: a message to it. `{name}` is what it is called.
         crew_write: &'static str,
         /// What an agent says it works on, in its own words.
