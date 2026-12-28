@@ -7,9 +7,14 @@ use glut::{Event, Prices, Usage};
 
 use crate::beside;
 
-/// The prices of subagents that run on a model of their own, by their task as their steps name it.
+/// What subagents cost, by their task as their steps name it.
 #[derive(Debug, Default)]
-pub struct SubPrices(HashMap<String, Prices>);
+pub struct SubPrices {
+    /// The prices of those that run on a model of their own.
+    prices: HashMap<String, Prices>,
+    /// What each used so far, in dollars: a share of what its session cost, never on top of it.
+    cost: HashMap<String, f64>,
+}
 
 impl SubPrices {
     /// The model call `event` tells of and the prices it counts at: its subagent's own, else the `session`'s.
@@ -48,8 +53,12 @@ impl SubPrices {
                     cached_input_tokens: *cached_input_tokens,
                     output_tokens: *output_tokens,
                 };
-                let own = task.and_then(|task| self.0.get(task).copied());
-                Some((used, own.or(session)))
+                let own = task.and_then(|task| self.prices.get(task).copied());
+                let prices = own.or(session);
+                if let (Some(task), Some(prices)) = (task, prices) {
+                    *self.cost.entry(task.to_owned()).or_default() += prices.cost_usd(&used);
+                }
+                Some((used, prices))
             }
             _ => None,
         }
@@ -58,28 +67,38 @@ impl SubPrices {
     /// Each start says its prices anew: a provider that numbers its calls the same in every reply reuses a task's id.
     /// One beside the turns, whose number is never given again, keeps those it began with.
     fn begins(&mut self, task: &str, own: Option<Prices>) {
+        let beside = task.starts_with(beside::KEY);
+        if !beside {
+            self.cost.remove(task);
+        }
         match own {
             Some(own) => {
-                self.0.insert(task.to_owned(), own);
+                self.prices.insert(task.to_owned(), own);
             }
-            None if task.starts_with(beside::KEY) => {}
+            None if beside => {}
             None => {
-                self.0.remove(task);
+                self.prices.remove(task);
             }
         }
+    }
+
+    /// What the subagent of `task` cost so far; `None` where it called no model yet, or one whose price nobody knows.
+    pub fn cost(&self, task: &str) -> Option<f64> {
+        self.cost.get(task).copied()
     }
 
     /// Subagent `number` begins beside the turns (#135) on a session at `session`: another model chosen later sets no
     /// price for it.
     pub fn runs_beside(&mut self, number: u64, session: Option<Prices>) {
         if let Some(prices) = session {
-            self.0.insert(beside::key(number), prices);
+            self.prices.insert(beside::key(number), prices);
         }
     }
 
     /// Another conversation: its subagents are others.
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.prices.clear();
+        self.cost.clear();
     }
 }
 
@@ -148,6 +167,31 @@ mod tests {
         // The id again, for one on the session's model.
         prices.call(&sub("t0", started(None)), session);
         assert_eq!(paid(&mut prices, "t0"), session);
+    }
+
+    #[test]
+    fn what_each_subagent_cost_is_known_by_itself() {
+        let mut prices = SubPrices::default();
+        let session = Some(at(1.0));
+        assert_eq!(prices.cost("t0"), None);
+        prices.call(&used(), session);
+        prices.call(&sub("t0", started(None)), session);
+        prices.call(&sub("t0", used()), session);
+        prices.call(&sub("t0", used()), session);
+        prices.call(&sub("t1", used()), Some(at(2.0)));
+        prices.call(&sub("t2", used()), None);
+        let once = at(1.0).cost_usd(&prices.call(&used(), session).unwrap().0);
+        assert_eq!(prices.cost("t0"), Some(2.0 * once));
+        assert_eq!(prices.cost("t1"), Some(2.0 * once));
+        assert_eq!(prices.cost("t2"), None, "nobody knows its price");
+        // The id again is another subagent; a number beside the turns is given once.
+        prices.call(&sub("t0", started(None)), session);
+        assert_eq!(prices.cost("t0"), None);
+        prices.call(&sub("#1", used()), session);
+        prices.call(&sub("#1", started(None)), session);
+        assert_eq!(prices.cost("#1"), Some(once));
+        prices.clear();
+        assert_eq!(prices.cost("#1"), None);
     }
 
     #[test]
