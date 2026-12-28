@@ -82,6 +82,9 @@ mod side;
 mod side_tests;
 #[cfg(test)]
 mod side_ways_tests;
+mod squad;
+#[cfg(test)]
+mod squad_tests;
 mod start;
 #[cfg(test)]
 mod start_tests;
@@ -175,6 +178,16 @@ use commands::How;
 use overview::OVERVIEW_WIDTH;
 use providers::Unmade;
 pub(crate) use side::{To, Where};
+
+/// How many of `count` cards of at least `least` stand beside each other in `room` with `gap` between them, px: four as
+/// two and two, not three and one.
+fn abreast(count: usize, room: f32, least: f32, gap: f32) -> u16 {
+    let fits = ((room + gap) / (least + gap)) as usize;
+    match fits.clamp(1, count.max(1)) {
+        3 if count == 4 => 2,
+        beside => beside as u16,
+    }
+}
 
 /// The window's size at its first opening, px.
 const WINDOW: (f32, f32) = (1100., 760.);
@@ -437,6 +450,9 @@ pub struct GlutWindow {
     dialog: Settle,
     /// The dialog's yes covers all it shows, and the end of that was not in sight yet.
     unread: bool,
+    /// The team the owner is choosing (`/team`), and since when one waits for their word over the field.
+    teaming: Option<squad::Teaming>,
+    team_settle: Settle,
     dialog_tabbed: bool,
     /// When Escape was pressed last with nothing to stop: a second one goes back.
     escaped: Option<Instant>,
@@ -732,6 +748,8 @@ impl GlutWindow {
             supplying: None,
             supply_keys: None,
             dialog: Settle::default(),
+            teaming: None,
+            team_settle: Settle::default(),
             unread: false,
             dialog_tabbed: false,
             escaped: None,
@@ -2317,6 +2335,8 @@ impl GlutWindow {
                 }),
             self.loop_over_field(live, cx)
                 .filter(|_| !(asks && self.low)),
+            self.team_over(live, self.low || asks && self.tight, cx)
+                .filter(|_| !(asks && self.low)),
             self.subagents_over(live, cx)
                 .filter(|_| !(asks && self.low)),
             held,
@@ -2958,6 +2978,7 @@ impl Render for GlutWindow {
         self.stand_card(window, cx);
         self.stand_overview(window, cx);
         self.stand_offer(window, cx);
+        self.stand_team();
         self.keep_keys(window, cx);
         self.keep_overview_keys(window, cx);
         self.stand_find(cx);

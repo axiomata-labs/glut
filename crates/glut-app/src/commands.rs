@@ -97,7 +97,7 @@ const fn command(
 }
 
 /// Every command, grouped by topic in [`Topic::ALL`]'s order, the most used first inside a topic.
-pub const COMMANDS: [Command; 76] = [
+pub const COMMANDS: [Command; 77] = [
     command(Topic::Session, "clear", "", "start a new session"),
     command(
         Topic::Session,
@@ -251,6 +251,13 @@ pub const COMMANDS: [Command; 76] = [
         "split",
         "[resume] [as <role>] [here|tree [branch]]",
         "a new session beside the main pane (up to six, two rows of three); in a git repository here or in a worktree",
+    ),
+    command(
+        Topic::Panes,
+        "team",
+        "[<task>|again|take|drop|stop]",
+        "a team on your tasks: this session leads and plans, others build, review and doubt — guided by Glut from plan \
+         to review, or free; /team alone chooses, /team stop ends it",
     ),
     command(
         Topic::Panes,
@@ -1301,6 +1308,7 @@ mod tests {
                 "1h",
                 "add",
                 "after",
+                "again",
                 "allow",
                 "as",
                 "asks",
@@ -1316,6 +1324,7 @@ mod tests {
                 "close",
                 "compact",
                 "copy",
+                "drop",
                 "end",
                 "folded",
                 "fresh",

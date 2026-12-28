@@ -368,6 +368,8 @@ pub enum Request {
     ArenaEnd(bool),
     /// `/arena card`: the comparison card again.
     ArenaCard,
+    /// `/team`: the owner's team, led by the asking pane.
+    Team(TeamAsk),
     /// `/arena say <text>`: a follow-up to every model of the free arena that answered.
     ArenaSay(String),
     /// `/arena judge`: a model's comment on the solutions, after the owner's pick.
@@ -730,6 +732,22 @@ impl Agent for Pane {
     fn says(&mut self, said: String, tone: Tone) {
         self.app.transcript.note(said, tone);
     }
+
+    fn session(&self) -> &str {
+        &self.app.session.id
+    }
+
+    fn budget(&self) -> Option<glut_app::budget::Budget> {
+        self.app.session.budget
+    }
+
+    fn set_budget(&mut self, limit: Option<glut_app::budget::Budget>) {
+        self.app.session.budget = limit;
+    }
+
+    fn used(&self) -> glut_app::budget::Spent {
+        self.app.own_spent()
+    }
 }
 
 /// Every pane as the others reach it.
@@ -859,6 +877,8 @@ pub struct Panes {
     pub card: Option<crate::arena::Card>,
     /// The test bench under way (T61 step 2): its arena is the task now run.
     pub bench: Option<crate::bench::Bench>,
+    /// `/team`'s choice, as the list open in its pane has it.
+    choosing: Option<squad::Choosing>,
 }
 
 /// How often an open Glut looks whether a plan's run ended (T60b): a tile for it, as for an agent's end.
@@ -959,6 +979,7 @@ impl Panes {
             peek_answers: false,
             look: crate::motion::look(),
             helper_building: None,
+            choosing: None,
             return_to: None,
             arena: None,
             card: None,
@@ -1078,6 +1099,9 @@ impl Panes {
             pane.app.track_state();
             pane.app.crew = Arc::clone(&crew);
             pane.app.seat = Some(pane.id);
+            let led = self.team.squad_of(pane.id);
+            let led = led.filter(|squad| squad.lead == pane.id);
+            pane.app.squad = led.map(|squad| squad.view(pane.app.working()));
             pane.app.team = profiles
                 .iter()
                 .enumerate()
@@ -1734,12 +1758,7 @@ impl Panes {
         self.step_loops(Instant::now());
         self.step_beside(Instant::now());
         self.step_arena(host);
-        // Members of a team whose place another takes, or whose team is over.
-        for id in self.team.take_leaving() {
-            if let Some(at) = self.list.iter().position(|pane| pane.id == id) {
-                self.close_helper(at);
-            }
-        }
+        self.step_teams();
         // A lead's helpers, one built at a time (#142).
         if self.building.is_none() && self.restoring.is_none() && !self.team.queue.is_empty() {
             self.start_helper(host);
@@ -1873,6 +1892,7 @@ impl Panes {
                 Request::LeaveTree { folder, project } => self.leave_tree(&folder, &project),
                 Request::ArenaEnd(sure) => self.end_arena(sure),
                 Request::ArenaCard => self.open_card(),
+                Request::Team(asked) => self.team_asked(asked),
                 Request::ArenaSay(text) => self.arena_say(&text),
                 Request::ArenaJudge => self.arena_judge(),
                 Request::ArenaBench(asked) => self.start_bench(asked),
@@ -4805,6 +4825,9 @@ fn numbers(numbers: &[u8]) -> String {
     let words: Vec<String> = numbers.iter().map(u8::to_string).collect();
     text::listed(&words)
 }
+
+mod squad;
+pub use squad::TeamAsk;
 
 #[cfg(test)]
 mod copies_tests;

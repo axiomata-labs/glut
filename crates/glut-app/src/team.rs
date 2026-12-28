@@ -7,6 +7,7 @@
 
 mod begin;
 mod helpers;
+mod purse;
 mod send;
 mod squads;
 mod windows;
@@ -22,9 +23,11 @@ use tokio::sync::mpsc;
 
 pub use begin::{Background, Place, Told, apart, parse_background, told};
 pub use helpers::{Building, Helper, Leaves, Making, Queued, Take, Taken};
+pub(crate) use purse::Pot;
 pub use send::{Send, To, Unsent, parse_send};
 
 use crate::beside;
+use crate::budget::{Budget, Spent};
 use crate::mail::{Delivered, Mail, Stands, Step, Why};
 use crate::requests::{self, Back, Owed, Requests, Unanswered};
 use crate::session::{self, Engine, Parts, Report};
@@ -86,6 +89,12 @@ pub trait Agent {
     fn beside(&self) -> Option<&beside::Beside> {
         None
     }
+    /// Its conversation's own mark: another one counts from nothing.
+    fn session(&self) -> &str;
+    /// Its limit (`/budget`), and what it spent of it itself.
+    fn budget(&self) -> Option<Budget>;
+    fn set_budget(&mut self, limit: Option<Budget>);
+    fn used(&self) -> Spent;
     /// None does, though they work or answered: the session's budget is spent.
     fn out_of_budget(&self) -> bool {
         false
@@ -390,6 +399,7 @@ impl Team {
             .retain(|helper| agents.iter().any(|agent| agent.id() == helper.id));
         self.settle_requests(agents);
         self.settles_squads(agents);
+        self.counts_squads(agents);
         self.tell_overlaps(agents, &places);
         let described: Vec<String> = agents.iter().map(|agent| described(&**agent)).collect();
         for (at, agent) in agents.iter().enumerate() {

@@ -16,6 +16,7 @@ use glut::{FinishReason, RunOutcome};
 use tokio::sync::oneshot;
 
 use super::helpers::MOST_HELPERS;
+use super::purse::Pot;
 use super::{Agents, Queued, Standing, Team, at, deliver_model};
 use crate::helpers::Asked;
 use crate::mail::Why;
@@ -79,6 +80,10 @@ impl Team {
         if self.squad_at_work(lead) {
             return Err(tr!(squad_at_work).into());
         }
+        // What it does now would go on under other rules.
+        if agents[here].stands().turn {
+            return Err(tr!(squad_lead_works).into());
+        }
         let guided = choice.way == Way::Guided;
         let gate = parts.tools.gate();
         if guided && (gate.is_none() || !session::sandboxed(&parts)) {
@@ -96,6 +101,7 @@ impl Team {
         self.squads_made += 1;
         let mark = self.squads_made;
         let mut squad = Squad::new(mark, lead, choice);
+        squad.pot = Pot::of(&*agents[here]);
         for seat in &mut squad.seats {
             // Known by a name no other agent has, nor plays a role of.
             let taken = |name: &str| {
@@ -125,6 +131,7 @@ impl Team {
             parts.pane_link.set_team_plan(Some(squad.choice.builders));
         }
         self.squads.push(squad);
+        self.counts_squads(agents);
         match guided {
             true => self.makes_copies(agents, mark),
             false => self.seats_all(agents, mark),
@@ -136,6 +143,34 @@ impl Team {
     pub fn squad_at_work(&self, lead: u64) -> bool {
         let squad = self.squads.iter().find(|squad| squad.lead == lead);
         squad.is_some_and(|squad| squad.is_guided() && squad.line.is_under_way())
+    }
+
+    /// Whether something goes with the team session `lead` leads, should it end now: a task under way — or, in a free
+    /// one, what its builders changed and nobody took, which only their copies tell.
+    pub fn squad_would_lose(&self, lead: u64) -> bool {
+        let squad = self.squads.iter().find(|squad| squad.lead == lead);
+        squad.is_some_and(|squad| !squad.is_guided() && squad.members().next().is_some())
+            || self.squad_at_work(lead)
+    }
+
+    /// The task `/team` was given, for the lead of the team that begins ([`Team::take_tasks`]).
+    pub fn gives_task(&mut self, lead: u64, task: String) {
+        if let Some(squad) = self.led_by(lead) {
+            squad.task = Some(task);
+        }
+    }
+
+    /// The tasks that can begin, each with its lead's session: a guided team's at once, for its lead only plans; a
+    /// free one's when everybody is here, for the lead may turn to them at once. The surface sends them as the owner's
+    /// words.
+    pub fn take_tasks(&mut self) -> Vec<(u64, String)> {
+        let ready = self.squads.iter_mut().filter(|squad| {
+            let coming = |seat: &squad::Seat| seat.place == Place::Coming;
+            squad.is_guided() || !squad.seats.iter().any(coming)
+        });
+        ready
+            .filter_map(|squad| Some((squad.lead, squad.task.take()?)))
+            .collect()
     }
 
     /// The team session `lead` leads ends: its members go ([`Team::take_leaving`]), and what they made with them. The
@@ -151,6 +186,7 @@ impl Team {
             let _ = held.reply.send(Answer::Deny);
         }
         if let Some(here) = at(agents, lead) {
+            Self::leaves_pot(&*agents[here], &squad.pot);
             let parts = agents[here].parts();
             parts.pane_link.set_team_plan(None);
             if let (Some(gate), Some(before)) = (parts.tools.gate(), squad.mode_before)
@@ -175,6 +211,27 @@ impl Team {
             seat.asked = None;
         }
         squad::let_go(std::mem::take(&mut squad.copies));
+    }
+
+    /// A team of session `lead` whose members are the sessions `seated`, one after the other, and whose task went
+    /// through `came`: for a picture, or a surface's own test. Nothing of it is asked or made.
+    #[doc(hidden)]
+    pub fn poses_squad(
+        &mut self,
+        lead: u64,
+        choice: Choice,
+        seated: impl IntoIterator<Item = u64>,
+        came: impl IntoIterator<Item = Came>,
+    ) {
+        self.squads_made += 1;
+        let mut squad = Squad::new(self.squads_made, lead, choice.tidy());
+        for (seat, id) in squad.seats.iter_mut().zip(seated) {
+            seat.place = Place::Here(id);
+        }
+        for came in came {
+            squad.line.takes(came);
+        }
+        self.squads.push(squad);
     }
 
     /// The owner's word where the team session `lead` leads waits for it.
@@ -295,6 +352,8 @@ impl Team {
         };
         seat.place = Place::Here(id);
         let due = seat.due.take();
+        // Before anything is asked of it: it begins on the team's limit.
+        self.counts_squads(agents);
         self.fits_seat(agents, sits.squad, sits.part);
         if let Some(text) = due
             && let Some(came) = self.asks(agents, sits.squad, sits.part, text)
@@ -305,13 +364,16 @@ impl Team {
         true
     }
 
-    /// A free team is complete: its lead hears once who is there.
+    /// A free team is complete, or as complete as it gets: its lead hears once who is there.
     fn tells_lead(&mut self, agents: &Agents, mark: u64) {
         let Some(squad) = self.squad(mark) else {
             return;
         };
-        let here = |seat: &squad::Seat| matches!(seat.place, Place::Here(_));
-        if squad.is_guided() || squad.told || !squad.seats.iter().all(here) {
+        let coming = |seat: &squad::Seat| seat.place == Place::Coming;
+        if squad.is_guided() || squad.told || squad.seats.iter().any(coming) {
+            return;
+        }
+        if squad.members().next().is_none() {
             return;
         }
         squad.told = true;
@@ -340,6 +402,7 @@ impl Team {
             }
             false => says(agents, lead, said, Tone::Fault),
         }
+        self.tells_lead(agents, sits.squad);
     }
 
     /// What a member of a guided team may do now: nothing before the owner's yes; then what they said yes to — the mode,
@@ -593,6 +656,9 @@ impl Team {
                 return None;
             }
         };
+        if squad.pot.is_spent() {
+            return Some(Came::Silent(part, tr!(ended_budget).to_owned()));
+        }
         let role = role_of(part, station);
         let role = role.and_then(|name| {
             let lead = at(agents, lead)?;

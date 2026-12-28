@@ -681,7 +681,7 @@ impl Mate {
     }
 
     /// What it does now, below its model's own words for the whole of it.
-    fn does(&self) -> String {
+    pub fn does(&self) -> String {
         match self.says.as_deref().filter(|_| self.doing == Doing::Works) {
             Some(says) if self.live.is_empty() => tr!(team_doing, doing = says),
             Some(says) => format!("{} · {}", tr!(team_doing, doing = says), self.live),

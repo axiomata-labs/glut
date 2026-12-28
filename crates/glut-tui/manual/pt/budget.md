@@ -10,3 +10,5 @@ O orçamento conta o que a sessão custou desde o início — o número no rodap
 Vale sempre o menor limite: o da sessão, o de um ciclo e o das tuas definições. Subagentes, `/compact` e `/btw` contam na medida em que estão no custo da sessão. Num plano ou num modelo sem preços conhecidos, o dinheiro não é contado: `/budget 2` diz isso e como indicar tokens.
 
 O limite pertence à sessão: é guardado com ela e vale depois de `/resume`; `/clear` começa sem limite. Um limite definido enquanto um turno corre vale a partir da próxima mensagem. Uma ramificação da sessão (de `/rewind`) também começa sem limite. Um ciclo, um ajudante ou um agente em segundo plano que a sessão inicia tem um custo próprio: cada um recebe como limite próprio o que nesse momento resta do limite da sessão.
+
+Uma equipe (/team) tem um só limite para todos, em qualquer das suas sessões que o defina: aos 80 % o líder avisa, e no limite todos param depois do seu passo.

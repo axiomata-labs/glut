@@ -3,8 +3,11 @@
 
 use glut::agents::Catalog;
 use glut::permissions::{Mode, Nobody};
+use glut::planning::TeamPlan;
 use glut::team::{Note, NoteKind};
 use glut::{Gate, RuleSet};
+use glut_app::squad::line::Came;
+use glut_app::squad::{Choice, Part};
 use glut_app::{tell, tr};
 
 use super::*;
@@ -36,6 +39,9 @@ pub fn pose(view: &mut GlutWindow, page: &str, project: &Path, cx: &mut Context<
         return;
     };
     guard(live, Mode::AcceptEdits);
+    if page.starts_with("team-guided") || page == "team-choose" {
+        return guided(view, page, project, cx);
+    }
     let mut docs = one(
         "Write the docs for the new retry setting",
         project,
@@ -145,4 +151,63 @@ pub fn pose(view: &mut GlutWindow, page: &str, project: &Path, cx: &mut Context<
         }
         _ => view.close_or_ask(docs, false, cx),
     }
+}
+
+/// A guided team over the field of its lead: a builder at work, the others waiting; `team-guided-word`: it stands still
+/// and waits for the owner. `team-choose`: the dialog it is started in.
+fn guided(view: &mut GlutWindow, page: &str, project: &Path, cx: &mut Context<GlutWindow>) {
+    if page == "team-choose" {
+        let task = "Uploads go on after a lost connection";
+        return view.team_command(task, cx).unwrap_or_default();
+    }
+    let members = [
+        ("builder", 0.1893),
+        ("builder-2", 0.),
+        ("reviewer", 0.0312),
+        ("critic", 0.0174),
+    ];
+    let mut seats = Vec::new();
+    for (name, cost) in members {
+        let mut live = one(
+            &format!("The {name} of the team"),
+            project,
+            Mode::AcceptEdits,
+        );
+        live.seat.name = Some(name.to_owned());
+        live.kept.cost = Some(cost);
+        if name == "builder" && page == "team-guided" {
+            let mut turn = Turn {
+                live: &mut live,
+                calls: 90,
+            };
+            turn.starts("bash", r#"{"command":"cargo test --lib upload"}"#);
+        } else {
+            live.ended(None, vec![Message::user("sample")]);
+        }
+        seats.push(live.seat.id);
+        view.behind.push(Behind::posed(live, project.to_owned()));
+    }
+    let Some(live) = view.live() else { return };
+    live.kept.cost = Some(0.4218);
+    live.ended(None, vec![Message::user("sample")]);
+    let lead = live.seat.id;
+    let plan = TeamPlan {
+        plan: "1. Keep how far an upload came. 2. Go on from there.".into(),
+        ..TeamPlan::default()
+    };
+    let mut came = vec![
+        Came::Plan(Box::new(plan)),
+        Came::Approved,
+        Came::Ready(Ok(())),
+    ];
+    if page == "team-guided-word" {
+        let why = "the provider did not answer".to_owned();
+        came.push(Came::Silent(Part::Builder(0), why));
+    }
+    let choice = Choice {
+        builders: 2,
+        ..Choice::default()
+    };
+    view.team.poses_squad(lead, choice, seats, came);
+    view.sync_team(cx);
 }

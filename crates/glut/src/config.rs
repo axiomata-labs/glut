@@ -432,6 +432,10 @@ pub struct RunConfig {
     pub hand_on_prepared: bool,
     /// What the run may spend (C6); none by default.
     pub budget: Budget,
+    /// Set once what the run spends together with others — sessions of a host that share one limit — reached that
+    /// limit: the run and its subagents then end as at a budget of their own, before their next model call. The host
+    /// counts and sets it; `None`: the run shares none.
+    pub shared_budget_spent: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What the owner sends while the run works (T10, steering): taken before the run's
     /// next model call, never between a reply and its results, and only by the run itself, never a subagent.
     pub inbox: Option<Inbox>,
@@ -568,6 +572,7 @@ impl RunConfig {
             compaction: Compaction::default(),
             hand_on_prepared: false,
             budget: Budget::default(),
+            shared_budget_spent: None,
             masks: Some(crate::masks::Masks::default()),
             inbox: None,
             notes: None,

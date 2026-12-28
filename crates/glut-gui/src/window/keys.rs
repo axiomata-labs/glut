@@ -389,6 +389,7 @@ impl GlutWindow {
             Some(Question::PutBackArena) => self.put_back_answer(true, cx),
             Some(Question::EndArena) => self.end_answer(true, cx),
             Some(Question::Clears(_)) => self.clears_answer(true, cx),
+            Some(Question::EndsTeam(_)) => self.ends_team_answer(true, cx),
             None => {}
         }
     }

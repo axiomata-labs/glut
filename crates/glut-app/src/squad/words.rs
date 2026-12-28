@@ -6,8 +6,8 @@
 
 use glut::planning::{PlanPart, TeamPlan};
 
-use super::Seat;
 use super::line::{Checked, GOOD_ENOUGH, Open, Part, Report};
+use super::{Place, Seat};
 
 /// The most bytes of a check's output a builder reads, and of another member's words: their ends.
 const MOST_OUTPUT: usize = 6_000;
@@ -115,15 +115,17 @@ pub fn still_at_work() -> String {
         .to_owned()
 }
 
-/// A free team is complete, for its lead.
+/// A free team is complete, for its lead: who is there.
 pub fn everybody_is_here(seats: &[Seat]) -> String {
     let what = |part| match part {
         Part::Critic => "doubts a plan or a piece of work and says how good it is; it only reads",
         Part::Reviewer => "looks at finished work; it only reads",
         _ => "builds",
     };
+    let here = |seat: &&Seat| matches!(seat.place, Place::Here(_));
     let each = seats
         .iter()
+        .filter(here)
         .map(|seat| format!("{} ({})", seat.name, what(seat.part)));
     let each: Vec<String> = each.collect();
     format!(

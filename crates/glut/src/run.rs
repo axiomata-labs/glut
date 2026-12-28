@@ -1571,6 +1571,10 @@ impl<'a, M: ChatModel> Loop<'a, M> {
     /// Why the run is past its budget, `None` while it is not: beside others by what all of them spent, their money at
     /// each one's own prices (T37a).
     fn over_budget(&self) -> Option<String> {
+        let shared = self.config.shared_budget_spent.as_ref();
+        if shared.is_some_and(|spent| spent.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Some("the budget this run shares with others is spent".to_owned());
+        }
         let budget = self.budget();
         match &self.sibling {
             Some(sibling) => {
@@ -11892,6 +11896,27 @@ mod tests {
             };
             assert_eq!(member.spent(Some(prices)).1, cost);
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_ends_after_its_step_once_what_it_shares_with_others_is_spent() {
+        let echo = calls(&[("e", "echo", r#"{"text":"x"}"#)]);
+        let mut talk = Talk::new(vec![("go", vec![(300, echo), (0, text("never asked"))])]);
+        let spent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        talk.config.shared_budget_spent = Some(Arc::clone(&spent));
+        // Another run spends the rest while this one waits for its model.
+        let other = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            spent.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let outcome = talk.turn("go").await;
+        other.await.unwrap();
+        assert_eq!((outcome.reason, outcome.turns), (FinishReason::Budget, 1));
+        let errors = error_events(&talk.events);
+        assert!(errors[0].contains("shares with others"), "{errors:?}");
+        // Spent before it began, it asks its model nothing.
+        let outcome = talk.turn("go").await;
+        assert_eq!((outcome.reason, outcome.turns), (FinishReason::Budget, 0));
     }
 
     #[tokio::test]

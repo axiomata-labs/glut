@@ -291,6 +291,11 @@ impl Line {
         )
     }
 
+    /// The owner reads the plan now.
+    pub fn is_asked(&self) -> bool {
+        self.phase == Phase::Asked
+    }
+
     /// The owner's word is asked for.
     pub fn stands(&self) -> bool {
         matches!(self.phase, Phase::Standing(_))

@@ -1450,6 +1450,20 @@ glut::catalog! {
         aside_again: &'static str,
         /// What `/btw` takes, where it was given too little.
         aside_usage: &'static str,
+        /// The two ways a team works, each on its half of a switch.
+        team_guided: &'static str,
+        team_free: &'static str,
+        /// When the critic looks, on the parts of a switch.
+        team_critic_never: &'static str,
+        team_critic_large: &'static str,
+        team_critic_always: &'static str,
+        /// Takes a picked model back: the part runs on the lead's again.
+        team_model_back: &'static str,
+        /// The key over the field that opens the team's dialog.
+        team_choose: &'static str,
+        /// How a station stands that this task passes over, and one it has not come to: for a screen reader.
+        team_skipped: &'static str,
+        team_ahead: &'static str,
         /// The arena's page (T61).
         page_arena: &'static str,
         about_arena: &'static str,

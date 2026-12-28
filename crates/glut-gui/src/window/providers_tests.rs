@@ -157,6 +157,7 @@ impl Opened<'_> {
             .read_with(self.visual, |view, _| match &view.supplying {
                 None => "nothing".into(),
                 Some(Supplying::Catalog(_)) => "catalog".into(),
+                Some(Supplying::Team) => "team".into(),
                 Some(Supplying::Endpoint(own)) => match &own.wrong {
                     None => "endpoint".into(),
                     Some(_) => "endpoint, wrong".into(),

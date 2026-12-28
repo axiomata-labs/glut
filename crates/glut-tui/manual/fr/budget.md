@@ -10,3 +10,5 @@ Le budget compte ce que la session a coûté depuis son début — le chiffre du
 C'est toujours la plus petite limite qui compte : celle de la session, celle d'une boucle et celle de tes réglages. Les sous-agents, `/compact` et `/btw` comptent dans la mesure où ils figurent dans le coût de la session. Sur un abonnement ou un modèle sans prix connus, l'argent n'est pas compté : `/budget 2` le dit et indique la forme en tokens.
 
 La limite appartient à la session : elle est gardée avec elle et vaut après `/resume` ; `/clear` commence sans limite. Une limite fixée pendant qu'un tour tourne s'applique à partir du message suivant. Une bifurcation de la session (depuis `/rewind`) commence aussi sans limite. Une boucle, un assistant ou un agent en arrière-plan que la session lance a son propre coût : chacun reçoit comme limite propre ce qui reste à ce moment de celle de la session.
+
+Une équipe (/team) a une seule limite pour tous, quelle que soit la session où tu la fixes : à 80 %, le responsable te le dit, et à la limite tous s'arrêtent après leur étape.

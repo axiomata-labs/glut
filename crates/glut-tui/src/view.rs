@@ -603,11 +603,20 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
     // Theirs needs one row more, the live line first.
     let beside =
         beside_line(app, usize::from(area.width)).filter(|_| area.height > room.saturating_add(1));
+    // The team it leads, in what is left beyond both: its stations before its members.
+    let spare = area
+        .height
+        .saturating_sub(room + u16::from(live.is_some()) + u16::from(beside.is_some()));
+    let width = usize::from(area.width);
+    let team = app.squad.as_ref().map_or_else(Vec::new, |team| {
+        crate::squad::rows(team, &app.crew, app.seat, width, usize::from(spare))
+    });
     let [
         header,
         stream,
         side,
         ask,
+        team_rows,
         queue,
         live_row,
         input,
@@ -618,6 +627,7 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
         Constraint::Min(1),
         Constraint::Length(side_height),
         Constraint::Length(ask_height),
+        Constraint::Length(team.len() as u16),
         Constraint::Length(waiting.len() as u16),
         Constraint::Length(u16::from(live.is_some())),
         Constraint::Length(input_height),
@@ -628,6 +638,12 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
     if let Some(beside) = beside {
         frame.render_widget(Paragraph::new(beside), beside_row);
     }
+    let spots = team.iter().zip(team_rows.rows());
+    app.squad_spots = spots
+        .filter_map(|((id, _), row)| Some((row, (*id)?)))
+        .collect();
+    let team: Vec<Line> = team.into_iter().map(|(_, line)| line).collect();
+    frame.render_widget(Paragraph::new(team), team_rows);
     if !waiting.is_empty() {
         frame.render_widget(Paragraph::new(waiting), queue);
     }

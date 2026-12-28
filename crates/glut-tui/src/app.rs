@@ -461,6 +461,10 @@ pub struct App {
     /// them this one is.
     pub crew: Arc<Vec<crate::agents::Mate>>,
     pub seat: Option<u64>,
+    /// The team this session leads (`/team`), told by the screen, and which rows of it were drawn where: a click on one
+    /// opens its member.
+    pub squad: Option<glut_app::squad::View>,
+    pub squad_spots: Vec<(ratatui::layout::Rect, u64)>,
     /// The role this pane plays (T36c): a named agent's prompt and tools, never its model; `None` an all-rounder.
     pub role: Option<String>,
     /// What the screen calls this pane's model instead of its name (a blind arena's `model A`, T61); `None`: its name.
@@ -751,6 +755,8 @@ impl App {
             cache_mode,
             crew: Arc::default(),
             seat: None,
+            squad: None,
+            squad_spots: Vec::new(),
             keeper: None,
             warm_until: None,
             offer: Default::default(),
@@ -836,7 +842,7 @@ impl App {
         self.session.provider.clone_from(&self.engine.provider);
         self.engine.model_name().clone_into(&mut self.session.model);
         self.session.cost = self.cost;
-        self.session.used_tokens = Some(self.budget_spent_now().tokens);
+        self.session.used_tokens = Some(self.own_spent().tokens);
         self.parts.host.kept(&self.conversation);
         if !self.parts.keep_sessions {
             return;
@@ -1635,8 +1641,8 @@ impl App {
         crate::said::nudges(&self.parts)
     }
 
-    /// What the session spent so far for its budget: its cost from the start and its budgeted tokens.
-    pub fn budget_spent_now(&self) -> glut_app::budget::Spent {
+    /// What the session itself spent so far: its cost from the start and its budgeted tokens.
+    pub fn own_spent(&self) -> glut_app::budget::Spent {
         glut_app::budget::Spent {
             usd: self.cost,
             tokens: self
@@ -1645,9 +1651,15 @@ impl App {
         }
     }
 
+    /// What counts against its budget now: what it spent, and the others of its team with it.
+    pub fn budget_spent_now(&self) -> glut_app::budget::Spent {
+        let others = self.parts.pane_link.purse().map(|purse| purse.others);
+        self.own_spent().plus(others.unwrap_or_default())
+    }
+
     /// Whether the session has used no token yet, as far as anybody knows.
     pub fn unused(&self) -> bool {
-        self.session.conversation.is_empty() && self.budget_spent_now().tokens == 0
+        self.session.conversation.is_empty() && self.own_spent().tokens == 0
     }
 
     /// What is left of the session's budget: the limit of a helper or a background agent it starts, whose cost stands
@@ -1664,9 +1676,15 @@ impl App {
 
     /// Whether the session's budget (`/budget`) is reached.
     pub fn budget_reached(&self) -> bool {
-        self.session.budget.is_some_and(|limit| {
-            glut_app::budget::reached(limit, self.budget_spent_now(), self.budget_priced())
-        })
+        let limit = self.session.budget;
+        limit.is_some_and(|limit| self.past(limit))
+    }
+
+    /// Whether what counts now is past `limit`.
+    fn past(&self, limit: glut_app::budget::Budget) -> bool {
+        let purse = self.parts.pane_link.purse();
+        let spent = self.budget_spent_now();
+        self.engine.past(limit, spent, purse.as_ref())
     }
 
     /// The cache is kept warm by paid reads: none past the session's budget.
@@ -1688,7 +1706,7 @@ impl App {
         let Some(limit) = self.session.budget else {
             return false;
         };
-        if !glut_app::budget::reached(limit, self.budget_spent_now(), self.budget_priced()) {
+        if !self.past(limit) {
             return false;
         }
         self.transcript.note(
@@ -1861,6 +1879,7 @@ impl App {
         self.forget_views();
         self.last_turn = None;
         // A new session counts from nothing.
+        self.parts.pane_link.set_purse(None);
         self.cost = None;
         self.usage = Usage::default();
         self.tokens_base = 0;
@@ -2602,10 +2621,7 @@ impl App {
                 // Ended by Glut at its limit or for a model repeating itself (T88): the owner's ⏎ is the word to go
                 // on. Never after the refusal ledger's end — those calls were the owner's or the sandbox's no.
                 let repeated = std::mem::take(&mut self.repeat_ended);
-                let (spent, priced) = (self.budget_spent_now(), self.budget_priced());
-                let reached = |limit: &glut_app::budget::Budget| {
-                    glut_app::budget::reached(*limit, spent, priced)
-                };
+                let reached = |limit: &glut_app::budget::Budget| self.past(*limit);
                 let ended = session::turn_end(
                     outcome.reason,
                     repeated,
@@ -3122,6 +3138,14 @@ impl App {
                     self.press = None;
                     if let Some(spot) = self.panel_spot(mouse.column, mouse.row) {
                         self.click_panel(spot);
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left)
+                    if self.squad_at(mouse.column, mouse.row).is_some() =>
+                {
+                    self.press = None;
+                    if let Some(id) = self.squad_at(mouse.column, mouse.row) {
+                        self.open_agent(crate::agents::Row::Mate(id));
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left)
@@ -4335,6 +4359,10 @@ impl App {
                 word => self.choose_setting(name, word),
             },
             "arena" => self.arena_command(rest),
+            "team" => {
+                let asked = crate::panes::TeamAsk::Typed(glut_app::squad::Asks::read(rest));
+                self.pane_request = Some(crate::panes::Request::Team(asked));
+            }
             "split" => match crate::panes::parse_split(rest) {
                 Ok(request) => self.pane_request = Some(request),
                 Err(reason) => self.transcript.note(reason, Tone::Fault),
@@ -6174,6 +6202,31 @@ impl App {
         self.picker = Some(picker);
     }
 
+    /// The models a part of the team this pane leads may run on, or as this pane does; it runs on `now`.
+    pub fn team_models(
+        &self,
+        part: glut_app::squad::Part,
+        now: Option<glut_app::squad::Runs>,
+    ) -> Picker {
+        use crate::panes::{Request, TeamAsk};
+        let asks = |on| Pick::Pane(Request::Team(TeamAsk::Runs(part, on)));
+        let picker = self.models_picker(None, false);
+        let model = crate::transcript::clean(self.engine.model_name());
+        let mut items = vec![Item::plain(
+            tr!(squad_on_lead, model = model),
+            "",
+            asks(None),
+        )];
+        items.extend(picker.into_items().into_iter().map(|mut item| {
+            if let Pick::Model { provider, model } = item.pick {
+                item.pick = asks(Some(glut_app::squad::Runs { provider, model }));
+            }
+            item
+        }));
+        let title = tr!(squad_model_title, name = part.shown());
+        Picker::new(title, items, Some(&asks(now))).sorting()
+    }
+
     /// The arena's check command (T61) in this pane's copy ([`crate::arena::check`]), shown here as a step of its own:
     /// the id its end comes back under, `None` where no sandbox holds it.
     pub fn arena_check(&mut self, command: &str) -> Option<String> {
@@ -7090,6 +7143,13 @@ impl App {
             side.area
                 .contains(ratatui::layout::Position { x: column, y: row })
         })
+    }
+
+    /// The member of the team whose row stands there.
+    fn squad_at(&self, column: u16, row: u16) -> Option<u64> {
+        let at = ratatui::layout::Position::new(column, row);
+        let spot = self.squad_spots.iter().find(|(area, _)| area.contains(at));
+        spot.map(|(_, id)| *id)
     }
 
     /// Whether something stands over the stream: a list, the review, the plan, a subagent's view.

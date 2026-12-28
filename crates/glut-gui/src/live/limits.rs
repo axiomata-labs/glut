@@ -46,8 +46,7 @@ impl Live {
 
     /// The turn ended by `outcome`: why, where it came to no answer.
     pub(super) fn limits_ended(&mut self, outcome: &RunOutcome) {
-        let (spent, priced) = (self.kept.spent(), self.engine.priced());
-        let reached = |limit: &Budget| budget::reached(*limit, spent, priced);
+        let reached = |limit: &Budget| self.past(*limit);
         let ended = session::turn_end(
             outcome.reason,
             self.limits.repeated,
@@ -105,7 +104,7 @@ impl Live {
     ///
     /// Why the words are no limit here.
     pub fn limit(&mut self, rest: &str) -> Result<(String, bool), String> {
-        let (spent, priced) = (self.kept.spent(), self.engine.priced());
+        let (spent, priced) = (self.counts(), self.engine.priced());
         let turn = self.works_on.is_some();
         let answer = budget::answer(&mut self.kept.budget, rest, spent, priced, turn)?;
         self.unkept |= answer.1;
@@ -119,6 +118,6 @@ impl Live {
     /// What is spent of the session's budget, and the budget; `None` without one, or for money where the model's
     /// prices are unknown.
     pub fn limit_shown(&self) -> Option<String> {
-        budget::shown(self.kept.budget?, self.kept.spent(), self.engine.priced())
+        budget::shown(self.kept.budget?, self.counts(), self.engine.priced())
     }
 }

@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::beside::testing::{self, Script, calls};
+use crate::budget::{Budget, Spent};
 use crate::host::Servers;
 use crate::mail::{Delivered, Mail, Stands, Step};
 use crate::session::{Before, Engine, Parts, TurnInput};
@@ -32,6 +33,10 @@ struct Fake {
     works: bool,
     /// Words of the owner's that wait in it.
     written: usize,
+    /// The mark of its conversation, its limit and what it spent.
+    session: String,
+    budget: Option<Budget>,
+    spent: Spent,
 }
 
 impl Agent for Fake {
@@ -107,6 +112,18 @@ impl Agent for Fake {
     fn says(&mut self, said: String, _tone: Tone) {
         self.said.push(said);
     }
+    fn session(&self) -> &str {
+        &self.session
+    }
+    fn budget(&self) -> Option<Budget> {
+        self.budget
+    }
+    fn set_budget(&mut self, limit: Option<Budget>) {
+        self.budget = limit;
+    }
+    fn used(&self) -> Spent {
+        self.spent
+    }
 }
 
 /// A window with a lead in a repository, whose model answers by a script, and the members a test plays.
@@ -140,6 +157,9 @@ impl World {
             said: Vec::new(),
             works: false,
             written: 0,
+            session: "lead".into(),
+            budget: None,
+            spent: Spent::default(),
         };
         World {
             team: Team::new(true),
@@ -226,6 +246,9 @@ impl World {
                 said: Vec::new(),
                 works: false,
                 written: 0,
+                session: format!("s{id}"),
+                budget: None,
+                spent: Spent::default(),
             });
             if !self.with(|team, agents| team.helper_ready(agents, id, building)) {
                 self.agents.pop();
@@ -735,5 +758,94 @@ async fn a_team_begins_only_where_one_may_and_says_why_not() {
     world.settles();
     assert_eq!(world.agents[0].said.len(), 3);
     assert!(world.agents[0].said[0].contains("no such model"));
+    world.ends();
+}
+
+fn tokens(tokens: u64) -> Spent {
+    Spent { usd: None, tokens }
+}
+
+#[tokio::test]
+async fn a_team_has_one_limit_whoever_it_is_set_in() {
+    let mut world = World::new("squad-limit", Script::new()).await;
+    world.agents[0].budget = Some(Budget::Tokens(1_000));
+    world.agents[0].spent = tokens(100);
+    let choice = Choice {
+        way: Way::Free,
+        ..Choice::default()
+    };
+    world.starts(choice.clone()).unwrap();
+    world.settles();
+    let limits =
+        |world: &World| -> Vec<_> { world.agents.iter().map(|agent| agent.budget).collect() };
+    assert_eq!(limits(&world), [Some(Budget::Tokens(1_000)); 4]);
+    let purse = |world: &mut World, name: &str| world.agent(name).parts.pane_link.purse().unwrap();
+    world.agent("builder").spent = tokens(300);
+    world.agent("reviewer").spent = tokens(400);
+    let before = world.agents[0].said.len();
+    world.settles();
+    world.settles();
+    let near = tr!(squad_budget_near, used = "800", limit = "1k");
+    assert_eq!(world.agents[0].said[before..], [near], "said once");
+    assert_eq!(purse(&mut world, "builder").others, tokens(500));
+    assert!(!purse(&mut world, "critic").is_spent());
+    world.agent("builder").spent = tokens(500);
+    world.settles();
+    assert!(purse(&mut world, "critic").is_spent());
+    let said = world.agents[0].said.last().unwrap();
+    assert!(said.contains("/team again"), "{said}");
+    // Raised in a member's session, it is raised for all of them.
+    world.agent("builder").budget = Some(Budget::Tokens(2_000));
+    world.settles();
+    assert_eq!(limits(&world), [Some(Budget::Tokens(2_000)); 4]);
+    assert!(!purse(&mut world, "critic").is_spent());
+    // The lead's `/clear` takes neither the limit away nor what was spent back.
+    world.agents[0].session = "another".into();
+    world.agents[0].budget = None;
+    world.agents[0].spent = Spent::default();
+    world.settles();
+    assert_eq!(limits(&world), [Some(Budget::Tokens(2_000)); 4]);
+    assert_eq!(purse(&mut world, "critic").others, tokens(1_000));
+    // Nor does another team begin from nothing.
+    world.starts(choice).unwrap();
+    world.settles();
+    assert_eq!(purse(&mut world, "critic").others, tokens(1_000));
+    world.ends();
+}
+
+#[tokio::test]
+async fn at_its_limit_a_guided_team_stands_and_goes_on_once_the_owner_raised_it() {
+    if !glut::sandbox::available() {
+        return;
+    }
+    let answers = vec![plan("write yes into done.txt", json!({"size": "small"}))];
+    let mut world = World::new("squad-limit-guided", script(answers)).await;
+    let choice = Choice {
+        critic: Critic::Never,
+        ..Choice::default()
+    };
+    world.agents[0].budget = Some(Budget::Tokens(1_000));
+    world.starts(choice).unwrap();
+    world.asks_lead("Build it");
+    world
+        .until("the plan was asked about", |world| !world.asked.is_empty())
+        .await;
+    world.agents[0].spent = tokens(1_000);
+    world.settles();
+    world.owner(Answer::Allow);
+    world
+        .until("the team stands", |world| {
+            world.squad().line().unwrap().stands()
+        })
+        .await;
+    assert_eq!(world.asked_of("builder"), None);
+    let said = world.agents[0].said.last().unwrap();
+    assert!(said.contains(tr!(ended_budget)), "{said}");
+    world.agents[0].budget = Some(Budget::Tokens(5_000));
+    world.settles();
+    world
+        .with(|team, agents| team.squad_word(agents, LEAD, Word::Again))
+        .unwrap();
+    world.until_asked("builder").await;
     world.ends();
 }

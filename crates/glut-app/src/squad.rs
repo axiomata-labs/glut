@@ -4,9 +4,11 @@
 //!
 //! Here is what a team is and how it stands; [`crate::team`] seats its members and takes the line's steps.
 
+mod chosen;
 mod jobs;
 pub mod line;
 mod said;
+mod view;
 pub(crate) mod words;
 
 use std::sync::Arc;
@@ -15,11 +17,14 @@ use glut::permissions::{Answer, AskRequest, Mode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+pub use chosen::{Asks, Row, rows};
 pub(crate) use jobs::{Brings, Checks, SHUT, join, keep, let_go, make};
 pub use jobs::{Did, Made, Own};
 pub use line::{Critic, Part, Report, Stand, Station, Word};
+pub use view::{Member, Stage, View};
 
 use crate::arena::Took;
+use crate::team::Pot;
 use crate::worktree::Kept;
 use line::Line;
 
@@ -177,6 +182,10 @@ pub struct Squad {
     pub(crate) took: Option<Took>,
     /// The lead was told that everybody is here.
     pub(crate) told: bool,
+    /// What `/team` was given for the lead to begin with.
+    pub(crate) task: Option<String>,
+    /// What all of them may spend together.
+    pub(crate) pot: Pot,
 }
 
 impl Squad {
@@ -210,6 +219,8 @@ impl Squad {
             forced: false,
             took: None,
             told: false,
+            task: None,
+            pot: Pot::default(),
         }
     }
 

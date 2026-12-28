@@ -10,3 +10,5 @@ El presupuesto cuenta lo que la sesión ha costado desde su inicio — la cifra 
 Vale siempre el límite más pequeño: el de la sesión, el de un bucle y el de tus ajustes. Los subagentes, `/compact` y `/btw` cuentan en tanto que estén en el coste de la sesión. En un plan o un modelo sin precios conocidos no se cuenta el dinero: `/budget 2` lo dice y cómo indicar tokens.
 
 El límite pertenece a la sesión: se guarda con ella y sigue valiendo tras `/resume`; `/clear` empieza sin límite. Un límite fijado mientras corre un turno vale desde el siguiente mensaje. Una bifurcación de la sesión (de `/rewind`) también empieza sin límite. Un bucle, un ayudante o un agente en segundo plano que la sesión inicia tiene su propio coste: cada uno recibe como límite propio lo que en ese momento queda del límite de la sesión.
+
+Un equipo (/team) tiene un solo límite para todos, sea cual sea la sesión en la que lo fijes: al 80 % te lo dice el responsable, y en el límite todos paran después de su paso.

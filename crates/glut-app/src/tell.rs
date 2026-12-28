@@ -314,6 +314,8 @@ struct LinkState {
     /// An answer to a request of this session's is still to come (#142): it starts a turn by itself, so a turn is
     /// not urged on by its open list meanwhile.
     awaits: bool,
+    /// What it shares its budget with: the owner's team it leads or sits in.
+    purse: Option<crate::budget::Purse>,
 }
 
 impl Link {
@@ -395,6 +397,19 @@ impl Link {
     /// The most builders of the guided team the session plans for ([`glut::RunConfig::team_plan`]).
     pub fn team_plan(&self) -> Option<u8> {
         self.state().team_plan
+    }
+
+    /// The session's budget is one with others, as `purse` has it; `None`: its own.
+    pub fn set_purse(&self, purse: Option<crate::budget::Purse>) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .purse = purse;
+    }
+
+    /// What the session shares its budget with.
+    pub fn purse(&self) -> Option<crate::budget::Purse> {
+        self.state().purse.clone()
     }
 
     /// An answer to a request of this session's is still to come, or none is any more (#142).

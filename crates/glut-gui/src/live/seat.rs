@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use glut::Event;
 use glut_app::branch::Branch;
+use glut_app::budget::{Budget, Spent};
 use glut_app::mail::{Delivered, Held, Mail, Stands, Step, Why};
 use glut_app::session::{self, Engine, Parts, Report};
 use glut_app::team::Agent;
@@ -317,6 +318,23 @@ impl Agent for Live {
 
     fn beside(&self) -> Option<&glut_app::beside::Beside> {
         self.beside.as_ref()
+    }
+
+    fn session(&self) -> &str {
+        &self.kept.id
+    }
+
+    fn budget(&self) -> Option<Budget> {
+        self.kept.budget
+    }
+
+    fn set_budget(&mut self, limit: Option<Budget>) {
+        self.kept.budget = limit;
+        self.unkept = true;
+    }
+
+    fn used(&self) -> Spent {
+        self.kept.spent()
     }
 
     fn out_of_budget(&self) -> bool {

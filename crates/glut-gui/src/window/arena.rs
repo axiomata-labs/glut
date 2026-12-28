@@ -131,7 +131,7 @@ impl GlutWindow {
     ) {
         let number = asks::number();
         self.arenas.begins = Some(number);
-        self.arenas.budget = self.live().and_then(|live| live.kept.budget_left());
+        self.arenas.budget = self.live().and_then(|live| live.budget_left());
         self.beside(cx, set_up, move |view, came, cx| {
             if view.arenas.begins == Some(number) {
                 view.arena_set_up(came, sandboxed, cx);

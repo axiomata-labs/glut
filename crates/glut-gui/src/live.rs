@@ -29,7 +29,7 @@ use glut::permissions::{Answer, AskRequest};
 use glut::{Ahead, Cancel, Effort, Event, FinishReason, Message, RunOutcome, Usage};
 use glut_app::ask::{self, Renamed};
 use glut_app::beside::{Beside, CLOSING};
-use glut_app::budget::Budget;
+use glut_app::budget::{Budget, Spent};
 use glut_app::held::{By, Held};
 use glut_app::host::Signal;
 use glut_app::ide::{Link, Outcome, Word};
@@ -734,7 +734,24 @@ impl Live {
 
     /// The session's budget, once it is spent: nothing more is paid in it.
     fn budget_over(&self) -> Option<Budget> {
-        self.kept.budget_over(self.engine.priced())
+        self.kept.budget.filter(|limit| self.past(*limit))
+    }
+
+    /// Whether what counts now is past `limit`.
+    fn past(&self, limit: Budget) -> bool {
+        let purse = self.parts.pane_link.purse();
+        self.engine.past(limit, self.counts(), purse.as_ref())
+    }
+
+    /// What counts against its budget: what it spent, and the others of its team with it.
+    fn counts(&self) -> Spent {
+        let others = self.parts.pane_link.purse().map(|purse| purse.others);
+        self.kept.spent().plus(others.unwrap_or_default())
+    }
+
+    /// What is left of its budget: the budget of a session it starts.
+    pub fn budget_left(&self) -> Option<Budget> {
+        self.kept.budget.map(|limit| limit.left(self.counts()))
     }
 
     /// That the session's budget is spent, where it is: no paid call is made then.
@@ -1607,7 +1624,7 @@ impl Live {
             lsp: said::lsp_on(&self.parts),
             // Set in the terminal, it holds here as well.
             budget: self.kept.budget,
-            spent: self.kept.spent(),
+            spent: self.counts(),
             beside: self.beside.clone(),
         };
         self.works_on = Some((prompt.clone(), images.clone()));

@@ -334,6 +334,17 @@ impl Engine {
         self.plan.is_none() && self.prices.is_some()
     }
 
+    /// Whether a session on this engine is past its `limit`, having `spent` so much itself and `purse` beside it.
+    pub fn past(
+        &self,
+        limit: Budget,
+        spent: crate::budget::Spent,
+        purse: Option<&crate::budget::Purse>,
+    ) -> bool {
+        purse.is_some_and(crate::budget::Purse::is_spent)
+            || crate::budget::reached(limit, spent, self.priced())
+    }
+
     /// The run's settings for a turn on this engine.
     pub fn config(&self, parts: &Parts) -> RunConfig {
         let mut config = parts.config.clone();
@@ -1036,6 +1047,8 @@ pub fn turn(
             parts.loop_link.left(),
             engine.prices,
         );
+        // What others of its team spend meanwhile counts too: the turn ends when all together are at the limit.
+        config.shared_budget_spent = parts.pane_link.purse().map(|purse| purse.spent);
         // The whole texts of long results stay with the session (T54): a later turn reads them on, `/export full`
         // writes them out. A host that keeps them elsewhere (an Axiomata chat) has set its own folder already.
         if config.results.is_none() {

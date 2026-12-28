@@ -111,7 +111,7 @@ impl Opened<'_> {
         self.of(id, |live| live.seat.number)
     }
 
-    fn of<T>(&mut self, id: &str, read: impl FnOnce(&mut Live) -> T) -> T {
+    pub(super) fn of<T>(&mut self, id: &str, read: impl FnOnce(&mut Live) -> T) -> T {
         self.view.update(self.visual, |view, _| {
             read(view.live_of(id).expect("it runs"))
         })

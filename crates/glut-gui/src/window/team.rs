@@ -308,6 +308,7 @@ impl GlutWindow {
             cx.notify();
         }
         self.members_go(cx);
+        self.tasks_begin(cx);
         self.start_helper(cx);
         self.watch_team(cx);
     }
@@ -570,7 +571,7 @@ impl GlutWindow {
         };
         let lead = building.queued.lead;
         let lead = self.each_live().find(|live| live.seat.id == lead);
-        let budget = lead.and_then(|lead| lead.kept.budget_left());
+        let budget = lead.and_then(|lead| lead.budget_left());
         let asked = &building.queued.asked;
         let folder = parts.config.cwd.clone();
         let mut live = Live::new(

@@ -1670,7 +1670,7 @@ impl On {
             model: Some(live.engine.model_name().to_owned()),
             effort: Some(live.engine.endpoint.effort),
             granted: tell::granted(&live.parts),
-            budget: live.kept.budget_left(),
+            budget: live.budget_left(),
         }
     }
 }

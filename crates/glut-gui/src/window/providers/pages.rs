@@ -8,7 +8,7 @@ use glut::providers::catalog::{self, Known};
 use glut::providers::{Entry, Providers};
 use glut_app::mcp::Asking;
 use glut_app::providers::Lacking;
-use glut_app::text;
+use glut_app::{text, tr};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use schimmer::parts::{
@@ -49,6 +49,7 @@ impl GlutWindow {
         let dialog = match self.supplying.as_ref()? {
             Supplying::Catalog(catalog) => return Some(self.catalog_finder(catalog, cx)),
             Supplying::Models(choosing) => return Some(self.model_finder(choosing, cx)),
+            Supplying::Team => self.team_dialog(cx)?,
             Supplying::Endpoint(own) => Dialog::new("endpoint", endpoint_title(own))
                 .body(Self::endpoint_body(own, cx))
                 .key(cancel("endpoint-cancel", cx))
@@ -226,6 +227,7 @@ impl GlutWindow {
             Target::Provider(id) => {
                 fill(texts.model_choose_for, &[("name", &named(&self.home, id))])
             }
+            Target::Part(part) => tr!(squad_model_title, name = part.shown()),
             _ => texts.model_choose.to_owned(),
         };
         let finder = Finder::new(
