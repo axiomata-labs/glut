@@ -591,7 +591,12 @@ is opened again and looked into. That check is best effort, not a wall:
   process group, a background job still running) can bring something in afterwards, and the next command takes it as
   the state it started from.
 - **A job's profile is the one it began with.** What is held is found before a command starts. A folder with a `.env` or
-  a repository that came after a background job began is not held for that job.
+  a repository that came after a background job began is not held for that job. A command still at work when its time is
+  up (120 s, or what the model asked for) goes on as such a job, in the sandbox it began in — without one where there is
+  none — until it ends, the model stops it or the session is over. What it made that the sandbox refuses is looked for
+  at its end, and a `.env` or a repository *you* make beside it meanwhile is taken for its own then. It is stopped at
+  its time instead where you let it out of the sandbox or at the Keychain, in an arena, and where a plugin, a script or
+  a subagent beside the conversation runs it.
 - **Deep in what a tool fills.** `target/`, `node_modules/` and a virtualenv are searched for repositories all the way
   down, but for `.env` files only two levels down (as deep as `.venv/src/<name>`), and in `node_modules/` not at all:
   packages ship their own. A `.env` this Glut found before (a template like `.env.example` is none) stays closed when a

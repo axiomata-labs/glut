@@ -355,6 +355,21 @@ pub(crate) fn unmark(text: &str, mark: &str) -> (String, Option<Vec<Placed>>) {
     (out, Some(ranges))
 }
 
+/// How many of the last of `bytes` may be the beginning of a chain's `mark` that is not written to its end yet: whoever
+/// reads an output while the command runs leaves them for the next look.
+pub(crate) fn unfinished_mark(bytes: &[u8], mark: &str) -> usize {
+    let prefix = format!("{mark}-").into_bytes();
+    let digits = bytes.iter().rev().take_while(|byte| byte.is_ascii_digit());
+    let digits = digits.count();
+    if bytes[..bytes.len() - digits].ends_with(&prefix) {
+        return prefix.len() + digits;
+    }
+    (1..prefix.len().min(bytes.len() + 1))
+        .rev()
+        .find(|begun| bytes.ends_with(&prefix[..*begun]))
+        .unwrap_or(0)
+}
+
 /// A part's number in its chain and where its output lies, in bytes.
 pub(crate) type Placed = (usize, std::ops::Range<usize>);
 

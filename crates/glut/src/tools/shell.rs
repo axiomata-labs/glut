@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -98,6 +98,12 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// After a foreground command ended, how long its output pipe may still be drained. A process it left behind holds
 /// the pipe open; the group is killed after this.
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
+/// How the note begins under what a command wrote that was stopped at its time limit.
+const TIMED_OUT: &str = "[timed out after ";
+/// The longest beginning of a line that a command which goes on in the background keeps for the next look.
+const MAX_BEGUN_LINE: usize = 4 * 1024;
+/// How the note begins under what a command wrote that goes on in the background past its time limit.
+const GOES_ON: &str = "[still running after ";
 /// The shell when `$SHELL` names none that can be used.
 const FALLBACK_SHELL: &str = "/bin/sh";
 /// The longest command PowerShell is handed, in the 16-bit units Windows counts: it takes no longer variable.
@@ -476,14 +482,38 @@ struct Job {
     /// The subagent beside the turn that started it ([`crate::background::apart`]), by its key.
     of: Option<String>,
     command: String,
+    begun: Instant,
     group: Group,
     output: Arc<Mutex<Capture>>,
     /// How many bytes of the output the model has seen.
     read: u64,
+    /// What its output is marked with, where it began as a chain in the foreground.
+    mark: Option<String>,
     /// How it ended, once it has.
     ended: Arc<Mutex<Option<String>>>,
     /// Its end is no news to the model: it read it, was told, or stopped the job itself.
     known: Arc<AtomicBool>,
+}
+
+/// A command that runs, as [`Session::keep`] takes it for a job.
+struct Running {
+    child: Child,
+    begun: Instant,
+    group: Group,
+    watch: Option<crate::sandbox::scan::Watch>,
+    sandbox: Option<Arc<Sandbox>>,
+    output: Arc<Mutex<Capture>>,
+    reader: tokio::task::JoinHandle<()>,
+    mark: Option<String>,
+    /// Where it writes the folder it ends in, which nobody asks for any more.
+    note: Option<PathBuf>,
+}
+
+/// What a foreground command goes on as once its time is up: the job's `command` as the model wrote it, and the `mark`
+/// it runs with where it is a chain.
+struct GoesOn<'a> {
+    command: &'a str,
+    mark: Option<&'a str>,
 }
 
 /// How a hook ended (HS7): its exit code (`None` when a signal took it), what it wrote on either channel, and
@@ -955,13 +985,15 @@ impl Session {
         })
     }
 
-    /// Runs `command` to its end or its time limit, and carries over the folder it ended in (S3).
+    /// Runs `command` to its end or its time limit, and carries over the folder it ended in (S3). At the limit it goes
+    /// on as a background job where `goes_on` says as what and there is room for one; else it is stopped.
     async fn run(
         &self,
         command: &str,
         limit: Duration,
         stop: &StopFlag,
         sandbox: Sandboxing,
+        goes_on: Option<GoesOn<'_>>,
     ) -> Result<String, String> {
         let (cwd, moved_back) = self.start_dir();
         let note = self.scratch.join(format!(
@@ -970,9 +1002,9 @@ impl Session {
         ));
         let Ready {
             mut process,
-            watch,
+            mut watch,
             held,
-            sandbox: _sandbox,
+            sandbox: mut its_sandbox,
         } = self
             .command(command, &cwd, Some(&note), sandbox, Purpose::Command)
             .await?;
@@ -980,8 +1012,9 @@ impl Session {
         process.stderr(Stdio::piped());
         let mut child = spawn_as_one(process)
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
+        let begun = Instant::now();
         // Dropped with this future (the run timed out or was stopped while waiting here): the group goes with it.
-        let group = Guard(Group::of(child.id()));
+        let mut group = Guard(Group::of(child.id()));
         tell(watch.as_ref(), &group.0);
         let output = Arc::new(Mutex::new(Capture::keep_ends(MAX_FOREGROUND_BYTES)));
         let mut reader = collect(&mut child, Arc::clone(&output));
@@ -1000,13 +1033,70 @@ impl Session {
             }
         })
         .await;
+        let mut full = "";
+        if waited.is_err()
+            && !stop.load(Ordering::SeqCst)
+            && let Some(goes_on) = goes_on
+        {
+            let running = Running {
+                child,
+                begun,
+                group: group.hand_on(),
+                watch,
+                sandbox: its_sandbox,
+                output: Arc::clone(&output),
+                reader,
+                mark: goes_on.mark.map(str::to_owned),
+                note: Some(note.clone()),
+            };
+            match self.keep(goes_on.command, running) {
+                Ok((id, said)) => {
+                    let mut text = moved_back.unwrap_or_default() + &said;
+                    if let Some(why) = held.and_then(|held| held.note(&text, &cwd)) {
+                        end_the_line(&mut text);
+                        text.push_str(&why);
+                    }
+                    end_the_line(&mut text);
+                    // Where a host sits beside the run: without one, a job ends with the run, and nobody would tell.
+                    let hears = self
+                        .on_job_end
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .is_some();
+                    let told = if hears {
+                        " You are told when it ends by itself."
+                    } else {
+                        ""
+                    };
+                    // One line, as every note of Glut's: what shortens an output keeps it whole.
+                    text.push_str(&format!(
+                        "{GOES_ON}{} s: it goes on in the background as {id}. bash_output reads what it writes from \
+                         here on (with wait_secs it waits for the end), kill_shell stops it.{told} The next command \
+                         starts in the folder this one started in]",
+                        limit.as_secs()
+                    ));
+                    return Ok(text);
+                }
+                Err(running) => {
+                    let running = *running;
+                    full = " (too many jobs run in the background already for it to go on there)";
+                    (child, watch, its_sandbox, reader) = (
+                        running.child,
+                        running.watch,
+                        running.sandbox,
+                        running.reader,
+                    );
+                    group = Guard(running.group);
+                }
+            }
+        }
         // Whatever ended the wait, the group goes — after a normal end that is a process the command left running
         // (`server &`), which would hold the pipe open. Then the pipe gets a moment to drain what was already written.
         let ending = match waited {
             Ok(Ok(status)) => Ok(status),
             Ok(Err(err)) => Err(format!("[the command could not be waited for: {err}]")),
             Err(_) => Err(format!(
-                "[timed out after {} s; the command and its process group were stopped]",
+                "{TIMED_OUT}{} s; the command and its process group were stopped{full}]",
                 limit.as_secs()
             )),
         };
@@ -1048,12 +1138,11 @@ impl Session {
         }
         // Whatever it ended with: `mv web app; echo done` succeeds.
         if let Some(why) = held.and_then(|held| held.note(&text, &cwd)) {
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
+            end_the_line(&mut text);
             text.push_str(&why);
         }
         let _ = std::fs::remove_file(&note);
+        drop(its_sandbox);
         match ending {
             Ok(status) if status.success() => Ok(if text.trim().is_empty() {
                 "(no output)".into()
@@ -1139,7 +1228,7 @@ impl Session {
             .await
             .map_err(|_| {
                 format!(
-                    "[timed out after {} s; {} was stopped]",
+                    "{TIMED_OUT}{} s; {} was stopped]",
                     limit.as_secs(),
                     program.name
                 )
@@ -1335,11 +1424,61 @@ impl Session {
             .await?;
         let mut child = spawn_as_one(process)
             .map_err(|err| format!("could not start {}: {err}", self.shell.display()))?;
+        let begun = Instant::now();
         let group = Group::of(child.id());
         tell(watch.as_ref(), &group);
         let output = Arc::new(Mutex::new(Capture::keep_tail(MAX_JOB_BYTES)));
+        let reader = collect(&mut child, Arc::clone(&output));
+        let running = Running {
+            child,
+            begun,
+            group,
+            watch,
+            sandbox,
+            output,
+            reader,
+            mark: None,
+            note: None,
+        };
+        match self.keep(command, running) {
+            Ok((id, _)) => Ok(id),
+            // Two calls at once both passed the first look.
+            Err(mut running) => {
+                running.group.kill();
+                let _ = running.child.wait().await;
+                running.group.finish();
+                settled(running.watch.take()).await;
+                Err(full())
+            }
+        }
+    }
+
+    /// Takes `running` for a background job, which `command` names: its id, and what a command that began in the
+    /// foreground wrote so far. Where [`MAX_JOBS`] run already it comes back as it was.
+    fn keep(&self, command: &str, running: Running) -> Result<(String, String), Box<Running>> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if jobs.iter().filter(|job| job.is_running()).count() >= MAX_JOBS {
+            return Err(Box::new(running));
+        }
+        let Running {
+            mut child,
+            begun,
+            group,
+            watch,
+            sandbox,
+            output,
+            mut reader,
+            mark,
+            note,
+        } = running;
+        let said = output
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .go_on(mark.as_deref());
         let ended = Arc::new(Mutex::new(None));
-        let mut reader = collect(&mut child, Arc::clone(&output));
         let (waiter_group, done) = (group.clone(), Arc::clone(&ended));
         let of = crate::background::apart().map(|apart| apart.key.clone());
         let number = self.next_job.fetch_add(1, Ordering::Relaxed);
@@ -1368,6 +1507,9 @@ impl Session {
             {
                 reader.abort();
             }
+            if let Some(note) = note {
+                let _ = std::fs::remove_file(note);
+            }
             let mut text = match status {
                 Ok(status) => describe_exit(status),
                 Err(err) => format!("could not be waited for: {err}"),
@@ -1391,16 +1533,6 @@ impl Session {
                 }
             }
         });
-        let mut jobs = self
-            .jobs
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        // Checked again under the lock: two calls at once both passed the first look.
-        if jobs.iter().filter(|job| job.is_running()).count() >= MAX_JOBS {
-            known.store(true, Ordering::SeqCst);
-            group.kill();
-            return Err(full());
-        }
         // Ended jobs are kept for a last look, but not without end.
         while jobs.len() >= MAX_KEPT_JOBS {
             // One whose end the model does not know goes last.
@@ -1418,13 +1550,15 @@ impl Session {
             number,
             of,
             command: command.to_owned(),
+            begun,
             group,
             output,
             read: 0,
+            mark,
             ended,
             known,
         });
-        Ok(id)
+        Ok((id, said))
     }
 
     fn running_jobs(&self) -> usize {
@@ -1435,8 +1569,8 @@ impl Session {
         jobs.iter().filter(|job| job.is_running()).count()
     }
 
-    /// What job `id` wrote since the last look, and whether it still runs.
-    fn job_output(&self, id: &str) -> Result<String, String> {
+    /// What job `id` wrote since the last look, and whether it still runs; `waited`: the model waited for its end.
+    fn job_output(&self, id: &str, waited: bool) -> Result<String, String> {
         let mut jobs = self
             .jobs
             .lock()
@@ -1450,17 +1584,32 @@ impl Session {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
-        let (fresh, upto) = job
+        let (mut fresh, mut upto) = job
             .output
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .since(job.read, ended.is_some());
+        if let Some(mark) = &job.mark {
+            if ended.is_none() {
+                let begun = super::output::unfinished_mark(fresh.as_bytes(), mark);
+                fresh.truncate(fresh.len() - begun);
+                upto -= begun as u64;
+            }
+            fresh = super::output::unmark(&fresh, mark).0;
+        }
         job.read = upto;
         if ended.is_some() {
             job.known.store(true, Ordering::SeqCst);
         }
         let state = match ended {
             Some(ending) => format!("[{id} ended: {ending}]"),
+            // Whoever waited is told for how long by now: the same answer over and over ends a run (T88), as it should
+            // where a model only asks again and again.
+            None if waited => format!(
+                "[{id} is still running after {} s: {}]",
+                job.begun.elapsed().as_secs(),
+                job.command
+            ),
             None => format!("[{id} is still running: {}]", job.command),
         };
         Ok(if fresh.is_empty() {
@@ -1468,6 +1617,22 @@ impl Session {
         } else {
             format!("{fresh}\n{state}")
         })
+    }
+
+    /// Waits for the end of job `id`, for `limit` at most or until the run stops.
+    async fn wait_for_job(&self, id: &str, limit: Duration, stop: &StopFlag) {
+        let runs = || {
+            let jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            jobs.iter()
+                .any(|job| job.id == id && job.is_ours() && job.is_running())
+        };
+        let begun = Instant::now();
+        while begun.elapsed() < limit && !stop.load(Ordering::SeqCst) && runs() {
+            tokio::time::sleep(STOP_POLL).await;
+        }
     }
 
     /// Ends job `id` with its children.
@@ -1687,6 +1852,26 @@ impl Capture {
         }
     }
 
+    /// Everything kept, and from here on the latest part of what is still written, as a job's is: the command goes on
+    /// in the background. A line that is not written to its end yet comes with the rest — a secret in it, cut in two,
+    /// would be known by neither part —, of a very long one a character and a chain's `mark`.
+    fn go_on(&mut self, mark: Option<&str>) -> String {
+        let last = match &mut self.tail {
+            Some(tail) if !tail.is_empty() => tail,
+            _ => &mut self.data,
+        };
+        let begun = mark.map_or(0, |mark| super::output::unfinished_mark(last, mark));
+        let begun = begun.max(incomplete_tail(last));
+        let line = last.iter().rev().take_while(|byte| **byte != b'\n').count();
+        let begun = if line <= MAX_BEGUN_LINE { line } else { begun };
+        let begun = last.split_off(last.len() - begun);
+        self.total -= begun.len() as u64;
+        let said = self.text();
+        *self = Capture::keep_tail(MAX_JOB_BYTES);
+        self.push(&begun);
+        said
+    }
+
     fn push(&mut self, bytes: &[u8]) {
         self.total += bytes.len() as u64;
         if self.keep_tail {
@@ -1769,6 +1954,13 @@ fn trim_front(data: &mut Vec<u8>, cap: usize) {
             cut += 1;
         }
         data.drain(..cut);
+    }
+}
+
+/// Ends the last line of `text`, where it has one: what follows stands in a line of its own.
+fn end_the_line(text: &mut String) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
     }
 }
 
@@ -1874,6 +2066,12 @@ struct JobArgs {
     id: String,
 }
 
+#[derive(Deserialize)]
+struct BashOutputArgs {
+    id: String,
+    wait_secs: Option<u64>,
+}
+
 struct Bash(Arc<Session>);
 
 /// What a model is told of the PowerShell at `program`: its name, and what it must not write there.
@@ -1914,9 +2112,9 @@ impl Tool for Bash {
             description: format!(
                 "Runs a command in {shell} and answers its output (stdout and stderr) and exit code.{its_own} The folder a \
                  command ends in is where the next one starts (inside the working folder); variables do not carry \
-                 over. Time limit {} s unless timeout_secs says otherwise (at most {} s). Whatever a command leaves \
-                 running (`server &`) is stopped when it ends: for a server or a watcher, set run_in_background and \
-                 read it later with bash_output.{sandbox}",
+                 over. Time limit {} s unless timeout_secs says otherwise (at most {} s); a command still at work by \
+                 then goes on in the background. Whatever a command leaves running (`server &`) is stopped when it \
+                 ends: for a server or a watcher, set run_in_background and read it later with bash_output.{sandbox}",
                 DEFAULT_TIMEOUT.as_secs(),
                 MAX_TIMEOUT.as_secs()
             ),
@@ -2050,15 +2248,36 @@ impl Tool for Bash {
             {
                 return self.0.run_direct(program, &words, limit, &stop).await;
             }
+            // Nobody would look after what a plugin, an arena's model or a subagent beside the turn leaves, a script
+            // takes it for done, and a build that waits for processes the sandbox keeps from it never ends. What the
+            // owner let out of the sandbox, or at the Keychain, they let for its time.
+            let ends = args.dangerously_disable_sandbox
+                || keychain.is_some()
+                || crate::permissions::plugin().is_some()
+                || crate::codemode::is_script()
+                || crate::background::apart().is_some()
+                || self.0.confinement.get().is_some()
+                || sandboxed && dotnet::alone_note(&args.command, TIMED_OUT).is_some();
+            let goes_on = |mark| {
+                (!ends).then_some(GoesOn {
+                    command: &args.command,
+                    mark,
+                })
+            };
             // Glut lean, N7: a chain runs with a mark before each part, so its output can be compacted part by part.
             // The gate judged the command as written; the marks change nothing it ran.
             let ran = if let Some(chain) = super::output::chain(&args.command) {
                 let mark = self.0.mark();
                 let marked = super::output::marked(&chain, &mark, self.0.family.builtin());
-                let ran = self.0.run(&marked, limit, &stop, sandbox).await;
+                let ran = self
+                    .0
+                    .run(&marked, limit, &stop, sandbox, goes_on(Some(&mark)))
+                    .await;
                 unmarked(ran, &mark, &chain.parts, &context.report)
             } else {
-                self.0.run(&args.command, limit, &stop, sandbox).await
+                self.0
+                    .run(&args.command, limit, &stop, sandbox, goes_on(None))
+                    .await
             };
             // T74: a failure that reads like the shut Keychain gets Glut's note of how the owner opens it.
             match ran {
@@ -2121,10 +2340,13 @@ impl Tool for BashOutput {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "bash_output".into(),
-            description:
-                "Reads what a background job wrote since the last look, and whether it still runs."
-                    .into(),
-            parameters: json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
+            description: "Reads what a background job wrote since the last look, and whether it still runs. With \
+                          wait_secs it first waits that long for the job's end."
+                .into(),
+            parameters: json!({"type": "object", "properties": {
+                "id": {"type": "string"},
+                "wait_secs": {"type": "integer", "minimum": 1}
+            }, "required": ["id"]}),
         }
     }
 
@@ -2143,8 +2365,15 @@ impl Tool for BashOutput {
         }
     }
 
-    fn call(&self, arguments: Value, _context: CallContext) -> ToolFuture<'_> {
-        Box::pin(async move { self.0.job_output(&parse::<JobArgs>(arguments)?.id) })
+    fn call(&self, arguments: Value, context: CallContext) -> ToolFuture<'_> {
+        Box::pin(async move {
+            let args: BashOutputArgs = parse(arguments)?;
+            if let Some(secs) = args.wait_secs {
+                let limit = Duration::from_secs(secs).min(MAX_TIMEOUT);
+                self.0.wait_for_job(&args.id, limit, &context.stop).await;
+            }
+            self.0.job_output(&args.id, args.wait_secs.is_some())
+        })
     }
 }
 
@@ -2489,6 +2718,11 @@ mod tests {
             assert!(text.contains(said), "{said}: {text}");
         }
         assert!(!dir.join("beside/x2").exists());
+        // Nobody is there to wait for what goes on, so nothing does.
+        let long = json!({"command": "sleep 60", "timeout_secs": 1}).to_string();
+        let (ok, text) = tools.call("bash", &long).await;
+        assert!(!ok && text.contains(TIMED_OUT), "{text}");
+        assert_eq!(tools.running_jobs(), 0);
         // What it hides is not read; its home is neither moved nor replaced, and a home replaced runs nothing more.
         let reads = either(
             &format!("cat '{beside}' || echo READ-REFUSED"),
@@ -2924,7 +3158,13 @@ mod tests {
         let (ok, text) = tools
             .call(
                 "bash",
-                &json!({"command": command, "timeout_secs": BEGINS_WITHIN}).to_string(),
+                // What the owner let out of the sandbox does not go on past its time.
+                &json!({
+                    "command": command,
+                    "timeout_secs": BEGINS_WITHIN,
+                    "dangerously_disable_sandbox": true
+                })
+                .to_string(),
             )
             .await;
         let timed_out = format!("timed out after {BEGINS_WITHIN} s");
@@ -2934,6 +3174,112 @@ mod tests {
             is_gone(number_in(&pid_file).await).await,
             "the child is gone"
         );
+    }
+
+    #[tokio::test]
+    async fn a_command_past_its_time_goes_on_in_the_background() {
+        let (dir, tools) = setup(own_shell(), &[]);
+        std::fs::create_dir(dir.join("deep")).unwrap();
+        // Long enough for the slowest shell to have begun, and to be at work still.
+        let sleeps = BEGINS_WITHIN + 2;
+        let command = format!("cd deep; echo one; sleep {sleeps}; echo two; ls; exit 3");
+        assert!(super::super::output::chain(&command).is_some(), "marked");
+        let (ok, text) = tools
+            .call(
+                "bash",
+                &json!({"command": command, "timeout_secs": BEGINS_WITHIN}).to_string(),
+            )
+            .await;
+        let note = format!("{GOES_ON}{BEGINS_WITHIN} s: it goes on in the background as bg1.");
+        assert!(ok && text.starts_with("one\n"), "{text}");
+        let last = text.lines().last().unwrap();
+        assert!(
+            last.starts_with(&note) && last.ends_with(']') && !text.contains("glut-mark"),
+            "{text}"
+        );
+        assert!(!text.contains("You are told"), "nobody would: {text}");
+        assert_eq!((tools.running_jobs(), tools.jobs_started()), (1, 1));
+        let (_, text) = tools.call("bash_output", r#"{"id":"bg1"}"#).await;
+        assert_eq!(
+            text,
+            format!("(no new output)\n[bg1 is still running: {command}]")
+        );
+        let (_, text) = tools
+            .call("bash_output", r#"{"id":"bg1","wait_secs":60}"#)
+            .await;
+        assert_eq!(text, "two\n\n[bg1 ended: exit code 3]");
+        assert!(tools.ended_jobs().is_empty(), "it read the end");
+        // Where it ended is nobody's folder any more.
+        let (_, text) = bash(&tools, &either("pwd", "(pwd).Path")).await;
+        assert!(!text.contains("deep"), "{text}");
+    }
+
+    /// Who would neither read on nor stop it, or would take it for done.
+    #[tokio::test]
+    async fn a_command_past_its_time_is_stopped_where_nobody_looks_after_it() {
+        let (_dir, tools) = setup(own_shell(), &[]);
+        tools.on_job_end(Arc::new(|_| {}));
+        let long = json!({"command": "sleep 60", "timeout_secs": 1}).to_string();
+        let (ok, text) = crate::codemode::as_script(tools.call("bash", &long)).await;
+        assert!(!ok && text.contains(TIMED_OUT), "a script: {text}");
+        let (ok, text) =
+            crate::permissions::as_plugin("test".into(), tools.call("bash", &long)).await;
+        assert!(!ok && text.contains(TIMED_OUT), "a plugin: {text}");
+        assert_eq!(tools.jobs_started(), 0);
+        let (ok, text) = tools.call("bash", &long).await;
+        assert!(ok && text.contains("You are told when"), "a turn: {text}");
+        assert_eq!(tools.running_jobs(), 1);
+        // One beside the turn has commands in the sandbox alone.
+        if !crate::sandbox::available() {
+            return;
+        }
+        let (_dir, tools) = setup_in(Some(Default::default()), own_shell(), &[]);
+        let apart = Apart::known_by("t#1", true);
+        let (ok, text) = crate::background::as_apart(apart, tools.call("bash", &long)).await;
+        assert!(!ok && text.contains(TIMED_OUT), "a subagent: {text}");
+        assert_eq!(tools.jobs_started(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_command_past_its_time_is_stopped_where_no_job_has_room() {
+        let (_dir, tools) = setup(own_shell(), &[]);
+        let run = async |arguments: Value| tools.call("bash", &arguments.to_string()).await;
+        for _ in 0..MAX_JOBS {
+            let (ok, text) = run(json!({"command": "sleep 300", "run_in_background": true})).await;
+            assert!(ok, "{text}");
+        }
+        let (ok, text) = run(json!({"command": "sleep 300", "timeout_secs": 1})).await;
+        assert!(
+            !ok && text.contains(TIMED_OUT) && text.contains("too many jobs"),
+            "{text}"
+        );
+        assert_eq!(tools.running_jobs(), MAX_JOBS);
+    }
+
+    #[test]
+    fn what_goes_on_keeps_a_line_a_character_and_a_mark_whole() {
+        let mark = "glut-mark-0123";
+        let mut output = Capture::keep_ends(64 * 1024);
+        output.push(b"a line\nKEY=sk-the-first-half");
+        assert_eq!(output.go_on(Some(mark)), "a line\n");
+        output.push(b"-and-the-second\n");
+        assert_eq!(
+            output.since(0, false).0,
+            "KEY=sk-the-first-half-and-the-second\n"
+        );
+        // Of a line too long to keep, what cannot be read alone.
+        let long = "x".repeat(MAX_BEGUN_LINE + 1);
+        for (last, bytes) in [("glut-mark-01", 12), ("é", 1)] {
+            let mut output = Capture::keep_ends(64 * 1024);
+            output.push(long.as_bytes());
+            output.push(&last.as_bytes()[..bytes]);
+            assert_eq!(output.go_on(Some(mark)), long);
+            output.push(&last.as_bytes()[bytes..]);
+            assert_eq!(output.since(0, true).0, last);
+        }
+        let mut output = Capture::keep_ends(64 * 1024);
+        output.push(format!("{long}glut-mark-01").as_bytes());
+        assert_eq!(output.go_on(None), format!("{long}glut-mark-01"));
     }
 
     #[tokio::test]
@@ -3312,8 +3658,12 @@ mod tests {
         let (_, text) = tools
             .call(
                 "bash",
-                &json!({"command": "echo before; sleep 60", "timeout_secs": BEGINS_WITHIN})
-                    .to_string(),
+                &json!({
+                    "command": "echo before; sleep 60",
+                    "timeout_secs": BEGINS_WITHIN,
+                    "dangerously_disable_sandbox": true
+                })
+                .to_string(),
             )
             .await;
         assert!(

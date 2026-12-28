@@ -330,6 +330,33 @@ fn a_failed_commands_prefix_and_glut_s_notes_survive_the_git_filters() {
 }
 
 #[test]
+fn what_glut_says_under_a_command_that_goes_on_survives_every_filter() {
+    let note = "[still running after 120 s: it goes on in the background as bg1. bash_output reads …. The next \
+                command starts in the folder this one started in]";
+    for (command, printed) in [
+        ("cargo test", "cargo-test-ok.txt"),
+        ("cargo test", "cargo-test-fail.txt"),
+        ("cargo build", "cargo-build.txt"),
+        ("cargo clippy", "cargo-clippy.txt"),
+        ("find .", "find.txt"),
+        ("pytest", "pytest-fail.txt"),
+        ("swift test", "swift-test-fail.txt"),
+        ("npx vitest run", "vitest-ok.txt"),
+        ("git status", "git-status.txt"),
+        ("git diff", "git-diff.txt"),
+        ("git log -8", "git-log.txt"),
+    ] {
+        let printed = fixture(printed);
+        // Cut where the time was up, in the middle of what it prints.
+        let half = printed.lines().take(printed.lines().count() / 2);
+        let half = half.collect::<Vec<_>>().join("\n");
+        let output = format!("{half}\n{note}");
+        let shown = compact(command, &output).map_or(output, |compact| compact.text);
+        assert!(shown.trim_end().ends_with(note), "{command}: {shown}");
+    }
+}
+
+#[test]
 fn find_with_an_action_that_prints_something_else_is_no_listing() {
     assert_eq!(
         kind_of(&["find", "src", "-name", "*.c", "-exec", "cat", "{}", "+"]),
@@ -431,6 +458,25 @@ fn a_chain_in_powershell_is_told_apart_by_its_semicolons() {
         kind_of(&[r"C:\tools\git.exe", "status"]),
         Some(Kind::GitStatus)
     );
+}
+
+#[test]
+fn a_mark_not_written_to_its_end_is_known() {
+    let mark = "glut-mark-ab12";
+    for (text, begun) in [
+        ("", 0),
+        ("done", 0),
+        ("a line\n", 0),
+        ("a line\ng", 1),
+        ("no newline glut-mark-ab", 12),
+        ("glut-mark-ab12", 14),
+        ("glut-mark-ab12-", 15),
+        ("glut-mark-ab12-10", 17),
+        ("glut-mark-ab12-1\n", 0),
+        ("12", 0),
+    ] {
+        assert_eq!(unfinished_mark(text.as_bytes(), mark), begun, "{text:?}");
+    }
 }
 
 #[test]

@@ -12,6 +12,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   WezTerm or iTerm2. A click on the drawing shows its source and back, and so does ⏎ in the reading view. Elsewhere, in
   tmux and with `/images off` the source stands as before. The picture is painted in a process of its own with the same
   bounds as the window's.
+- **A command that takes longer than its time goes on in the background** instead of being stopped: a long build or test
+  run is no longer lost after two minutes. The model reads on with `bash_output`, which can wait for the end now
+  (`wait_secs`), and is told when it ends. Stopped as before is a command you let out of the sandbox or at the Keychain,
+  one in an arena, one a plugin, a script or a subagent beside the conversation runs, a .NET build that hangs in the
+  sandbox, and one for which eight others already run in the background.
 - **For those who build on the library**: `glut::images::png` and `part_of_png` make a PNG of pixels and of a part of
   one; what draws a code block is `glut_app::drawings` now, shared by every surface, and `Screen::DrawingTerminal` is a
   terminal in which drawings stand.
