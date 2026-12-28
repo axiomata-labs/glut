@@ -150,7 +150,7 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "role",
-            "die Rolle dieses Panes: Prompt und Werkzeuge eines benannten Agenten, nicht sein Modell — reviewer, \
+            "die Rolle dieses Panes: Prompt und Werkzeuge eines benannten Agenten, nicht sein Modell — reviewer, critic, \
              tester, docs oder deine",
         ),
         (

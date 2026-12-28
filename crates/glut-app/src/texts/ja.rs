@@ -134,7 +134,7 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "role",
-            "この Pane の役割: 名前付きエージェントのプロンプトとツール、モデルは含まない — reviewer、tester、docs、または自分のもの",
+            "この Pane の役割: 名前付きエージェントのプロンプトとツール、モデルは含まない — reviewer、critic、tester、docs、または自分のもの",
         ),
         (
             "bg",

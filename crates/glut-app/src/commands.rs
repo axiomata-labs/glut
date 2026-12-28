@@ -283,7 +283,8 @@ pub const COMMANDS: [Command; 76] = [
         Topic::Panes,
         "role",
         "[name|none]",
-        "the role this pane plays: a named agent's prompt and tools, not its model — reviewer, tester, docs or yours",
+        "the role this pane plays: a named agent's prompt and tools, not its model — reviewer, critic, tester, docs \
+         or yours",
     ),
     command(
         Topic::Panes,

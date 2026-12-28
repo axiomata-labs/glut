@@ -24,6 +24,10 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   there, on the model it ran on. It may do what the session that sent it may do and never more: the same mode, the same
   "always" answers, its rules and what is left of its budget, narrowed by its agent's tools or by the role that session
   plays. Glut knows what the last sixteen of a session said, for as long as the session is open.
+- **A critic.** Glut brings a fourth role beside `reviewer`, `tester` and `docs`: the reviewer says whether something is
+  built right, the critic whether it is the right thing and good enough — at most five points, the weightiest first, and
+  a rating. It only reads. `/split as critic` starts one beside you, `/bg as critic` one in the background, best on
+  another model than the one that builds.
 - **A command that takes longer than its time goes on in the background** instead of being stopped: a long build or test
   run is no longer lost after two minutes. The model reads on with `bash_output`, which can wait for the end now
   (`wait_secs`), and is told when it ends. Stopped as before is a command you let out of the sandbox or at the Keychain,

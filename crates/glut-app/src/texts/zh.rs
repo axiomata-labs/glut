@@ -114,7 +114,7 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "role",
-            "此 Pane 扮演的角色：一个具名代理的提示词和工具，而非其模型 — reviewer、tester、docs 或你自己的",
+            "此 Pane 扮演的角色：一个具名代理的提示词和工具，而非其模型 — reviewer、critic、tester、docs 或你自己的",
         ),
         (
             "bg",

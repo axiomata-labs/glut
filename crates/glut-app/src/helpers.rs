@@ -258,7 +258,7 @@ impl Tool for Start {
                                 },
                                 "role": {
                                     "type": "string",
-                                    "description": "A role from the agents' list (docs, reviewer, tester …)."
+                                    "description": "A role from the agents' list (docs, reviewer, critic, tester …)."
                                 },
                                 "place": {"type": "string", "enum": ["here", "worktree"]},
                                 "provider": {"type": "string"},

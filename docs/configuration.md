@@ -770,7 +770,9 @@ prompt. The `task` tool lists agents and runs one as a subagent; `/role`, `/spli
 pane or background session play one.
 
 Agents are read from `~/.glut/agents/` and, in a trusted folder, `<project>/.glut/agents/`; the project's file wins a
-name. Glut's own roles `docs`, `reviewer` and `tester` are used where no file has their name.
+name. Glut's own roles `critic`, `docs`, `reviewer` and `tester` are used where no file has
+their name: the reviewer says whether something is built right, the critic whether it is the right thing and good
+enough.
 
 ```markdown
 ---

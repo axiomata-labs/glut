@@ -148,7 +148,7 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "role",
-            "o papel deste pane: o prompt e as ferramentas de um agente nomeado, não o modelo dele — reviewer, \
+            "o papel deste pane: o prompt e as ferramentas de um agente nomeado, não o modelo dele — reviewer, critic, \
              tester, docs ou os seus",
         ),
         (
