@@ -1,0 +1,28 @@
+# Whether the Credential Manager loses an entry while others are written. While Glut is built for Windows on the branch
+# `windows`; not a part of Glut.
+name: Windows vault
+
+on:
+  push:
+    branches: [windows]
+    paths: ["probe/vault.ps1", ".github/workflows/windows-vault.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  vault:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    name: vault (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ask
+        shell: pwsh
+        run: ./probe/vault.ps1
