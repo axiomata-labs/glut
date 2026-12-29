@@ -178,7 +178,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-skilltool-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         for (name, description) in skills {

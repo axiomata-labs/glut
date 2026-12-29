@@ -1269,9 +1269,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!(
             "glut-providers-{}-{}",
             std::process::id(),
-            chrono::Local::now()
-                .timestamp_nanos_opt()
-                .unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&home);
         assert!(Providers::load(&home).unwrap().providers.is_empty());
@@ -1299,9 +1297,7 @@ mod tests {
         std::env::temp_dir().join(format!(
             "glut-provider-key-{test}-{}-{}",
             std::process::id(),
-            chrono::Local::now()
-                .timestamp_nanos_opt()
-                .unwrap_or_default()
+            crate::own::never_twice()
         ))
     }
 

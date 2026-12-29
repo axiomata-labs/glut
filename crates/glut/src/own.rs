@@ -307,6 +307,17 @@ pub fn goes_with_the_test(folder: &Path) {
     MADE.with(|made| made.0.borrow_mut().push(folder.to_owned()));
 }
 
+/// What the folder of a test is named by, never the same twice: the clock alone gives two tests of one moment the same
+/// folder, for a Mac's counts microseconds.
+#[cfg(any(test, feature = "testing"))]
+pub fn never_twice() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = chrono::Utc::now().timestamp_micros();
+    format!("{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Makes the link `at` to `to` for a test; Windows tells one to a folder from one to a file.
 ///
 /// # Errors

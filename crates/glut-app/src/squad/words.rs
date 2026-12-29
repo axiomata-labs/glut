@@ -446,8 +446,9 @@ pub fn review(plan: &TeamPlan, report: &Report) -> String {
 fn for_owner() -> String {
     format!(
         "Is there something the owner should know though it stops nothing — a surprise, a risk, what is left open —, \
-         say it on the line before, in one or two plain sentences in the language of the plan: `{OWNER} <what>`. The \
-         owner reads that line alone: no praise, no list, and no such line where there is nothing."
+         say it on the line before, in one or two plain sentences, `{OWNER} <what>`, in the language the owner reads: \
+         {}. The owner reads that line alone: no praise, no list, and no such line where there is nothing.",
+        glut::lang::current().name()
     )
 }
 

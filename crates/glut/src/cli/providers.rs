@@ -804,9 +804,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!(
             "glut-provider-key-cli-{}-{}",
             std::process::id(),
-            chrono::Local::now()
-                .timestamp_nanos_opt()
-                .unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&home);
         let mut server = entry(CUSTOM);
