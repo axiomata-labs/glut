@@ -376,16 +376,18 @@ const OUTSIDE_TOOLS: [&str; 10] = [
 /// - The preferences service writes the settings of every program, the command the terminal starts with among them;
 ///   others keep what starts at login and which app opens a file.
 /// - A debugger gets into any program of the user's that is not hardened, and runs code there.
-/// - The terminal Glut runs in takes key presses from whoever may read it: a command could answer Glut's own questions.
+/// - The terminal Glut runs in takes key presses from whoever may read it: a command could answer Glut's own
+///   questions, or close the terminal under the owner (`revoke`).
 /// - Apple events, and key presses and clicks made up, drive what the owner has let their terminal drive.
 /// - Xcode's services start programs in a simulator and drive apps for a test.
+/// - A background `URLSession` has a system daemon fetch or send for a command, past the run's network gate.
 ///
 /// And what looks at the owner by a right their terminal was given: microphone, camera, screen, clipboard, calendars,
 /// contacts, photos, the place, the home. One operation the system does not know would refuse the whole profile, so the
 /// newer ones ask first.
-const NOT_BY_OTHERS: &str = r##"(deny lsopen user-preference-write hid-control authorization-right-obtain)
+const NOT_BY_OTHERS: &str = r##"(deny lsopen user-preference-write hid-control authorization-right-obtain file-revoke)
 (deny mach-lookup (xpc-service-name-regex #"."))
-(deny mach-lookup (global-name-regex #"^com\.apple\.(AddressBook|CalendarAgent|CoreSimulator|FolderActionsDispatcher|backgroundtaskmanagement[a-z]*|calaccessd|contactsd|coreservices\.(appleevents|sharedfilelistd|uasharedpasteboard[a-z]*|uauseractivitypasteboardclient)|(dt\.)?testmanagerd|homed|locationd|lsd\.modifydb|pasteboard|photos\.service|pluginkit|remindd|replayd|xpc\.(loginitemregisterd|smd))(\.|$)"))
+(deny mach-lookup (global-name-regex #"^com\.apple\.(AddressBook|CalendarAgent|CoreSimulator|FolderActionsDispatcher|backgroundtaskmanagement[a-z]*|calaccessd|contactsd|coreservices\.(appleevents|sharedfilelistd|uasharedpasteboard[a-z]*|uauseractivitypasteboardclient)|(dt\.)?testmanagerd|homed|locationd|lsd\.modifydb|nsurlsessiond(-launchondemand)?|pasteboard|photos\.service|pluginkit|remindd|replayd|xpc\.(loginitemregisterd|smd))(\.|$)"))
 (deny file-read-data (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
 (deny mach-priv-task-port)
 (allow mach-priv-task-port (target same-sandbox))

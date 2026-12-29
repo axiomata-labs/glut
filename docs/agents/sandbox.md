@@ -202,10 +202,14 @@ profile as it was (tried 2026-12-29 on 27.2.1, each with the tests' own program,
   `UserDefaults` works as before.
 - **`lldb -p`** attached to a program outside and ran code in it, where the developer mode is on (the task ports).
 - **The terminal**: a command is in the session of the terminal Glut runs in, and `/dev/tty` was open to it, so
-  `TIOCSTI` typed there: it could answer Glut's own card. Any other terminal of the owner's could be read. Both device
-  names are shut now. `(deny hid-control)` alone refused the typing as well, in the security audit's tries. A session of
-  its own (`setsid`, bubblewrap's `--new-session`) would need `fork` in place of `posix_spawn`, in a window's process
-  with many threads: left out.
+  `TIOCSTI` typed there: it could answer Glut's own card. Any other terminal of the owner's could be read, and `revoke`
+  on one closed it under the owner. Both device names are shut now, `revoke` by `file-revoke`. `(deny hid-control)`
+  alone refused the typing as well, in the security audit's tries. A session of its own (`setsid`, bubblewrap's
+  `--new-session`) would need `fork` in place of `posix_spawn` in a window's process of many threads, and would not stop
+  `revoke`: left out.
+- **A background `URLSession`** had `nsurlsessiond` fetch from and send to any host, past the run's network gate (the
+  gate is a proxy on localhost; everything else is `(deny network*)`, but the daemon is not the command). The lookup is
+  shut; an in-process `URLSession` goes through the gate as before.
 
 Beside them, shut by the lookup of the service though no way out was tried: login items and agents, which app opens
 what, simulators, `testmanagerd`. **Apple events** are stopped by the lookup of `com.apple.coreservices.appleevents`;

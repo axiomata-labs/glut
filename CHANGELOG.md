@@ -5,7 +5,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ## [Unreleased]
 
-A security release for macOS: five ways out of the sandbox are closed. Linux and Windows had them shut already.
+A security release for macOS: a set of ways a command could act or reach outside the sandbox through the system's
+services, found by audit, are closed. Linux and Windows had them shut already.
 
 ### Fixed
 
@@ -16,7 +17,10 @@ A security release for macOS: five ways out of the sandbox are closed. Linux and
   of it is shut, and with it login items, the choice of the app a file opens with, Apple events and made-up key presses.
   A debugger works as before on what the command itself started.
 - **On macOS no command uses your terminal.** It could read and write the one Glut runs in and type into it, and so
-  answer a question of Glut's, and read what you typed in another.
+  answer a question of Glut's, read what you typed in another, or close one of yours.
+- **On macOS no command reaches the network but through the run's gate.** Glut's gate is a proxy on localhost, and
+  everything else is denied; but a command could hand a background download or upload to a system daemon, which fetched
+  from or sent to any host for it. That daemon is shut to commands now.
 - **On macOS a command no longer hears and sees with your terminal's rights.** Whoever had let their terminal use the
   microphone, the camera or the clipboard had let every command of a model's use them too. Microphone, camera,
   clipboard, the services for screen recording, calendars, reminders, contacts, photos, location and home are shut to

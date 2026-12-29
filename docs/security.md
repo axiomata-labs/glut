@@ -243,11 +243,12 @@ remove. On Linux a covered secret is a mode-000 placeholder, so a read fails ins
 **Have another program act for it.** On macOS a program can ask the system's services to do what it may not do itself,
 and they do it outside the sandbox. A command has no app started and none of the services an app brings along, changes
 no settings of a program (`defaults write`), no login item and no app a file opens with, gets into no program outside
-with a debugger, sends no Apple events and makes up no key presses. A debugger still works on what the command itself
-started. The same ways are shut on Linux, where a command reaches no such service, and on Windows (below).
+with a debugger, sends no Apple events and makes up no key presses, and hands no background download or upload to a
+system daemon to fetch or send past the network gate. A debugger still works on what the command itself started. The
+same ways are shut on Linux, where a command reaches no such service, and on Windows (below).
 
-**Use your terminal.** A command neither reads nor writes the terminal Glut runs in, nor any other of yours. So it draws
-no question of its own there, and types no answer to one of Glut's.
+**Use your terminal.** A command neither reads nor writes the terminal Glut runs in, nor closes it, nor any other of
+yours. So it draws no question of its own there, and types no answer to one of Glut's.
 
 **Use what your terminal may.** On macOS a right you gave your terminal holds for all that is started in it. Shut to a
 command are the microphone and the camera, and the services for the clipboard, screen recording, calendars, reminders,
