@@ -128,7 +128,10 @@ impl Panes {
         });
         if let Err(reason) = started {
             let said = tr!(squad_not_started, reason = reason);
-            return self.active().transcript.note(said, Tone::Fault);
+            self.active().transcript.note(said, Tone::Fault);
+            // The choice stands again, with the task in it, for another try.
+            self.choosing = Some(Choosing { lead, choice, task });
+            return self.team_choice(Row::Start);
         }
         let mut said = choice.comes();
         if let Some(task) = task {

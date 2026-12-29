@@ -389,6 +389,8 @@ glut::catalog! {
         plan_small: &'static str,
         /// A team's plan: the heading over the critic's words.
         plan_critic: &'static str,
+        /// Over the words of a team's plan, under what Glut holds it to.
+        plan_whole: &'static str,
         /// The heading of the plan's task list.
         task_list: &'static str,
         /// Above the note that sends a plan back.
@@ -2554,17 +2556,21 @@ glut::catalog! {
         squad_words_wait: &'static str,
         /// A member, `{name}`, was closed before it could be asked.
         squad_gone_member: &'static str,
+        /// What Glut asks a member of the team waits in its session, where something is open.
+        squad_held_there: &'static str,
         /// A guided team waits for the owner's word: the first sentence.
         squad_waits: &'static str,
         /// What the owner can say then: again, take, drop.
         squad_words: &'static str,
+        /// The same where nothing is built yet that could be brought over.
+        squad_words_unbuilt: &'static str,
         /// Why it waits: checks still fail; `{checks}`: each with the end of what it printed.
         squad_open_checks: &'static str,
         /// `{name}` still finds something: `{said}`.
         squad_open_found: &'static str,
         /// The builders' parts do not go together: `{why}`.
         squad_open_conflict: &'static str,
-        /// The reviewer gave no verdict: `{said}`.
+        /// `{name}`, who judges the work, did not say whether it passes: `{said}`.
         squad_open_no_verdict: &'static str,
         /// `{name}` gave no answer: `{why}`.
         squad_silent: &'static str,

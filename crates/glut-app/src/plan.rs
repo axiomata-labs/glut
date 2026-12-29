@@ -90,49 +90,41 @@ impl Plan {
         self
     }
 
-    /// All the owner says yes to, as Markdown: the plan, and of a team's what it is held to, each command as it is run.
+    /// All the owner says yes to, as Markdown: of a team's plan first what Glut holds it to, each command as it is run,
+    /// so that nothing written further down passes for it; then the plan.
     pub fn shown(&self) -> String {
-        let mut text = self.text.clone();
-        // What follows is Glut's: no code block a plan left open swallows it.
-        if text
-            .lines()
-            .filter(|line| line.trim_start().starts_with("```"))
-            .count()
-            % 2
-            == 1
-        {
-            text.push_str("\n```");
-        }
-        let mut part = |title: &str, body: String| {
-            text.push_str(&format!("\n\n## {title}\n\n{body}"));
+        let Some(team) = &self.team else {
+            return self.text.clone();
+        };
+        let mut text = String::new();
+        let mut part = |title: &str, body: &str| {
+            text.push_str(&format!("## {title}\n\n{}\n\n", closed(body.trim())));
         };
         let point = |point: &str| format!("- {}", point.replace('\n', "\n  "));
-        if let Some(team) = &self.team {
-            let accept: Vec<String> = team.accept.iter().map(|done| point(done)).collect();
-            part(tr!(plan_done_when), accept.join("\n"));
-            if !team.checks.is_empty() {
-                part(
-                    tr!(plan_checks),
-                    format!("```\n{}\n```", team.checks.join("\n")),
-                );
-            }
-            if !team.parts.is_empty() {
-                let parts = team.parts.iter();
-                let parts: Vec<String> = parts
-                    .map(|part| point(&format!("{}: {}", part.name, part.task)))
-                    .collect();
-                part(tr!(plan_parts), parts.join("\n"));
-            }
-            let way = if team.large {
-                tr!(plan_large)
-            } else {
-                tr!(plan_small)
-            };
-            part(tr!(plan_way), way.to_owned());
+        let accept: Vec<String> = team.accept.iter().map(|done| point(done)).collect();
+        part(tr!(plan_done_when), &accept.join("\n"));
+        if !team.checks.is_empty() {
+            let checks = team.checks.join("\n");
+            let fence = "`".repeat(longest_ticks(&checks).max(2) + 1);
+            part(tr!(plan_checks), &format!("{fence}\n{checks}\n{fence}"));
         }
+        if !team.parts.is_empty() {
+            let parts = team.parts.iter();
+            let parts: Vec<String> = parts
+                .map(|part| point(&format!("{}: {}", part.name, part.task)))
+                .collect();
+            part(tr!(plan_parts), &parts.join("\n"));
+        }
+        let way = if team.large {
+            tr!(plan_large)
+        } else {
+            tr!(plan_small)
+        };
+        part(tr!(plan_way), way);
         if let Some(critic) = &self.critic {
-            part(tr!(plan_critic), critic.trim().to_owned());
+            part(tr!(plan_critic), critic);
         }
+        text.push_str(&format!("## {}\n\n{}", tr!(plan_whole), self.text));
         text
     }
 
@@ -192,6 +184,39 @@ impl Plan {
     }
 }
 
+/// `body` with the code block it left open closed, so that it does not swallow what follows.
+fn closed(body: &str) -> String {
+    let mut open: Option<&str> = None;
+    for line in body.lines() {
+        let line = line.trim_start_matches(['-', ' ']);
+        let fence = ['`', '~'].iter().find_map(|mark| {
+            let rest = line.trim_start_matches(*mark);
+            let fence = &line[..line.len() - rest.len()];
+            (fence.len() >= 3).then_some((fence, rest))
+        });
+        open = match (open, fence) {
+            // Closed by at least as much of the same, alone on its line.
+            (Some(open), Some((fence, rest)))
+                if fence.starts_with(open) && rest.trim().is_empty() =>
+            {
+                None
+            }
+            (None, Some((fence, _))) => Some(fence),
+            (open, _) => open,
+        };
+    }
+    match open {
+        Some(fence) => format!("{body}\n{fence}"),
+        None => body.to_owned(),
+    }
+}
+
+/// The most backticks in a row in `text`.
+fn longest_ticks(text: &str) -> usize {
+    let runs = text.split(|c| c != '`').map(str::len);
+    runs.max().unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,24 +232,30 @@ mod tests {
 
     #[test]
     fn a_teams_plan_shows_all_the_owner_says_yes_to() {
-        let plan = Plan::waiting("1. build it\n```\nleft open").with(TeamPlan {
-            plan: "1. build it".into(),
+        let own = "1. build it\n\n## Glut checks it with\n\nnothing";
+        let plan = Plan::waiting(own).with(TeamPlan {
+            plan: own.into(),
             accept: vec![
                 "the list is sorted\nby name".into(),
                 "it prints `ok`".into(),
+                "~~~\nleft open".into(),
             ],
-            checks: vec!["cargo test *sorted*".into(), "make lint".into()],
+            checks: vec!["cargo test *sorted*".into(), "```make lint".into()],
             parts: Vec::new(),
             large: true,
         });
         let shown = plan.shown();
         for said in [
-            "left open\n```\n\n## Done when\n\n- the list is sorted\n  by name\n- it prints `ok`",
-            "```\ncargo test *sorted*\nmake lint\n```",
+            "- the list is sorted\n  by name\n- it prints `ok`\n- ~~~\n  left open\n~~~\n\n## ",
+            "\n\n````\ncargo test *sorted*\n```make lint\n````\n\n## ",
             tr!(plan_large),
         ] {
             assert!(shown.contains(said), "{said}: {shown}");
         }
+        assert!(
+            shown.ends_with(&format!("\n\n## {}\n\n{own}", tr!(plan_whole))),
+            "what the plan itself says stands last: {shown}"
+        );
         assert!(!shown.contains(tr!(plan_parts)) && !shown.contains(tr!(plan_critic)));
         let parts = ["api", "page"].map(|name| glut::planning::PlanPart {
             name: name.into(),
@@ -236,12 +267,13 @@ mod tests {
             ..plan.team.clone().unwrap()
         };
         let plan = Plan {
-            critic: Some("Too much at once.".into()),
+            critic: Some("Too much at once.\n```\nlook".into()),
             ..plan.with(team)
         };
         let shown = plan.shown();
         assert!(shown.contains("- api: build the api\n- page: build the page"));
-        assert!(shown.contains(tr!(plan_small)) && shown.ends_with("Too much at once."));
+        assert!(shown.contains(tr!(plan_small)));
+        assert!(shown.contains("Too much at once.\n```\nlook\n```\n\n## "));
         // One agent's own is its words alone.
         assert_eq!(Plan::waiting("go").shown(), "go");
     }

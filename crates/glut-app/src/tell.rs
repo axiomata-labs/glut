@@ -307,6 +307,9 @@ struct LinkState {
     doing: Option<String>,
     /// An arena's member (T61): contained, it reaches no other pane and sees none — neither tool is offered.
     contained: bool,
+    /// A member of the owner's guided team: it writes to nobody, and only Glut and the owner to it. Unlike a contained
+    /// one it stops being that, should its team end.
+    apart: bool,
     /// The session may lead helpers (#142): the owner started it, and the screen holds more agents.
     lead: bool,
     /// The session plans for the owner's guided team (`/team`), of so many builders at most.
@@ -371,6 +374,14 @@ impl Link {
         state.doing = None;
         state.team_here.clear();
         state.team_elsewhere.clear();
+    }
+
+    /// Whether the session sits in the owner's guided team: `tell` and `who` are not offered meanwhile.
+    pub fn set_apart(&self, apart: bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .apart = apart;
     }
 
     /// Whether this pane is kept apart ([`Self::contain`]).
@@ -490,7 +501,7 @@ impl Link {
     /// Whether `tell` and `who` are among the session's tools: there is somebody to reach, or was.
     pub fn offered(&self) -> bool {
         let state = self.state();
-        state.offered && !state.contained
+        state.offered && !state.contained && !state.apart
     }
 
     /// Whether `tell` reaches anybody: another pane is open, or another Glut window runs on this machine (T83).
@@ -499,7 +510,7 @@ impl Link {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !state.contained && (state.split || !state.sessions.is_empty())
+        !state.contained && !state.apart && (state.split || !state.sessions.is_empty())
     }
 
     fn state(&self) -> LinkState {

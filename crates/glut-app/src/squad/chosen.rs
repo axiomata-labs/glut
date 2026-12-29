@@ -43,13 +43,20 @@ pub enum Row {
     End,
 }
 
+/// What the owner can say to the team `now` that waits for their word: to bring it over only what is built.
+pub fn words(now: Option<&Squad>) -> Vec<Word> {
+    match now.and_then(Squad::line) {
+        Some(line) if line.may_take() => vec![Word::Again, Word::Take, Word::Drop],
+        Some(line) if line.stands() => vec![Word::Again, Word::Drop],
+        _ => Vec::new(),
+    }
+}
+
 /// The lines there are: what the team that is here, `now`, is told, and how the next one is.
 pub fn rows(now: Option<&Squad>, choice: &Choice) -> Vec<Row> {
     let line = now.and_then(Squad::line);
     let mut rows = Vec::new();
-    if line.is_some_and(Line::stands) {
-        rows.extend([Word::Again, Word::Take, Word::Drop].map(Row::Word));
-    }
+    rows.extend(words(now).into_iter().map(Row::Word));
     if !line.is_some_and(Line::is_under_way) {
         rows.extend([Row::Start, Row::Way, Row::Builders, Row::Critic]);
         rows.extend([Part::Builder(0), Part::Reviewer].map(Row::On));

@@ -1567,8 +1567,12 @@ pub struct Gate {
     /// Its commands write their own folder alone ([`crate::sandbox::Confinement`]): a heavy one that reaches no further
     /// ([`kinds::reaches_out`]) runs.
     confined: std::sync::atomic::AtomicBool,
-    /// Files nobody changes here, whatever the rules and the mode say, and why ([`Gate::keep_shut`]).
-    shut: Mutex<Option<(Vec<String>, String)>>,
+    /// What holds here whatever the rules, the role and the mode say, and what does where this gate comes from
+    /// ([`Gate::for_copy`]): never less than that.
+    bounds: Arc<Bounds>,
+    bounds_above: Vec<Arc<Bounds>>,
+    /// Who judges the hosts its commands reach, where that is another gate ([`Gate::for_checks`]).
+    hosts: Option<Box<Gate>>,
     /// The run lies in a container the owner named as the fence ([`Gate::set_in_container`]).
     in_container: std::sync::atomic::AtomicBool,
     /// The run's snapshots taken before the step at hand ([`Gate::set_cover`]): what a deletion in `auto` is held
@@ -1585,6 +1589,15 @@ pub struct Gate {
     /// read at every call of a plugin's into Glut, so one taken back anywhere holds at once. None: a plugin's ask is
     /// answered this once.
     plugin_allowances: Mutex<Option<std::path::PathBuf>>,
+}
+
+/// What a gate holds a session to beside its rules.
+#[derive(Debug, Default)]
+struct Bounds {
+    /// Its commands only read ([`Gate::set_only_reading_commands`]).
+    only_reading: std::sync::atomic::AtomicBool,
+    /// Files nobody changes, and why ([`Gate::keep_shut`]).
+    shut: Mutex<Option<(Vec<String>, String)>>,
 }
 
 /// A plugin's call into Glut marked as running ([`Gate::running_plugin`]), until dropped.
@@ -1633,7 +1646,9 @@ impl Gate {
             judge_failed: Mutex::new(None),
             contained: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
-            shut: Mutex::new(None),
+            bounds: Arc::default(),
+            bounds_above: Vec::new(),
+            hosts: None,
             in_container: std::sync::atomic::AtomicBool::new(false),
             cover: Mutex::new(None),
             last_cover: Mutex::new(None),
@@ -1666,6 +1681,7 @@ impl Gate {
             judge: Arc::clone(&self.judge),
             opinions: Arc::clone(&self.opinions),
             contained: std::sync::atomic::AtomicBool::new(self.is_contained()),
+            bounds_above: self.all_bounds().cloned().collect(),
             ..Gate::new(RuleSet::default(), Mode::default(), Arc::clone(&self.asker))
         }
     }
@@ -1683,26 +1699,48 @@ impl Gate {
         gate
     }
 
+    /// This gate as it judges what Glut runs to check a team's work: the commands as `auto` does, for the owner said
+    /// yes to each with the plan — but the hosts those reach as the `mode` does they said yes to, for nobody named
+    /// them.
+    pub fn for_checks(&self, mode: Mode) -> Self {
+        Gate {
+            hosts: Some(Box::new(self.in_mode(mode))),
+            ..self.in_mode(Mode::Auto)
+        }
+    }
+
+    /// From now on its commands only read, whatever else lets them do more, or no longer so. What lies in the folder is
+    /// somebody else's work that is judged there: running it could change what is judged. File tools change files as
+    /// ever.
+    pub fn set_only_reading_commands(&self, only: bool) {
+        let only_reading = &self.bounds.only_reading;
+        only_reading.store(only, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Its own bounds, and those of the gates it comes from.
+    fn all_bounds(&self) -> impl Iterator<Item = &Arc<Bounds>> {
+        std::iter::once(&self.bounds).chain(&self.bounds_above)
+    }
+
     /// Refuses every edit of `files`, paths in the working folder, for `why`: what a builder's work is measured by.
     /// None: each may be changed again as the rules say. What commands write is held by
     /// [`crate::sandbox::Confinement::keep_shut`].
     pub(crate) fn keep_shut(&self, files: &[String], why: &str) {
         let files: Vec<String> = files.iter().map(|file| plainly(file)).collect();
-        *self
-            .shut
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) =
+        let shut = self.bounds.shut.lock();
+        *shut.unwrap_or_else(|poison| poison.into_inner()) =
             (!files.is_empty()).then(|| (files, why.to_owned()));
     }
 
     /// Why `path` is not changed here, where it is one of the files kept shut.
     fn shut(&self, path: &str) -> Option<String> {
-        let shut = self
-            .shut
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (files, why) = shut.as_ref()?;
-        files.contains(&plainly(path)).then(|| why.clone())
+        let path = plainly(path);
+        self.all_bounds().find_map(|bounds| {
+            let shut = bounds.shut.lock();
+            let shut = shut.unwrap_or_else(|poison| poison.into_inner());
+            let (files, why) = shut.as_ref()?;
+            files.contains(&path).then(|| why.clone())
+        })
     }
 
     /// What the run's snapshots hold ([`Self::set_cover`]). A subagent beside the turn (#135) that only reads only looks
@@ -2122,17 +2160,20 @@ impl Gate {
     }
 
     /// Allows exactly `command` from now on, as an "always" of the owner's does: the plan they said yes to names it.
-    /// `false`: a heavy one, or one no rule can name exactly, is asked about as ever.
+    /// `false`: a heavy one, or one no rule can name exactly, is asked about as ever; one that only reads needs none.
     pub fn allow_exactly(&self, command: &str) -> bool {
         let analysis = analyze(command);
-        let mut doing = analysis
+        let doing = analysis
             .parts
             .iter()
             .filter(|part| !kinds::reader(part.means()));
-        let exact = doing.all(|part| {
-            let mut reaches = kinds::reaches(part).into_iter();
-            reaches.any(|reach| reach.tier() == 0)
-        });
+        let doing: Vec<_> = doing.collect();
+        // Of a command that only reads the narrowest scope may be a wide one: `git diff *` for one with a pattern.
+        let exact = !doing.is_empty()
+            && doing.into_iter().all(|part| {
+                let mut reaches = kinds::reaches(part).into_iter();
+                reaches.any(|reach| reach.tier() == 0)
+            });
         let access = Access::Bash {
             command: command.to_owned(),
             folder: String::new(),
@@ -2524,6 +2565,9 @@ impl Gate {
         if *access == Access::Own {
             return Ok(());
         }
+        if let (Some(gate), Access::Network { .. }) = (&self.hosts, access) {
+            return Box::pin(gate.judge_call(tool, access, arguments)).await;
+        }
         // T74b: a Keychain given to this command before and not taken goes; this judgement decides afresh.
         if let Access::Bash { command, .. } = access {
             self.keychain_given
@@ -2836,11 +2880,20 @@ impl Gate {
         }
         // T36c: a role that may edit nothing runs only commands that only read — `git diff --output=…` is a write
         // a prefix rule like `Bash(git diff:*)` would let through.
-        if let (Some(role), Access::Bash { command, .. }) = (&role, access)
-            && !role.rules.iter().any(|rule| rule.kind == RuleKind::Edit)
+        let edits_nothing =
+            |role: &&Arc<Narrowing>| !role.rules.iter().any(|rule| rule.kind == RuleKind::Edit);
+        let only = |bounds: &Arc<Bounds>| {
+            let only = &bounds.only_reading;
+            only.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let only_reads = match self.all_bounds().any(only) {
+            true => Some("whoever judges this work"),
+            false => role.as_ref().filter(edits_nothing).map(|role| &*role.by),
+        };
+        if let (Some(by), Access::Bash { command, .. }) = (only_reads, access)
             && !kinds::reads_only(&analyze(command))
         {
-            let reason = format!("{} only reads: this command is no plain reading", role.by);
+            let reason = format!("{by} only reads: this command is no plain reading");
             self.record(Judgement {
                 tool: tool.to_owned(),
                 target: target.to_owned(),
@@ -3951,6 +4004,19 @@ mod tests {
         for path in ["tests/two.rs", "one.rs", "../tests/one.rs"] {
             assert_eq!(gate.shut(path), None, "{path}");
         }
+        // A subagent in a copy of its own changes it as little, and what is shut there is shut there alone.
+        let copy = gate.for_copy(std::path::Path::new("/copy"));
+        copy.keep_shut(&["tests/two.rs".into()], "another's");
+        assert!(
+            copy.judge("edit_file", &edit("tests/one.rs"))
+                .await
+                .is_err()
+        );
+        assert!(
+            copy.judge("edit_file", &edit("tests/two.rs"))
+                .await
+                .is_err()
+        );
         assert!(gate.judge("edit_file", &edit("tests/two.rs")).await.is_ok());
         gate.keep_shut(&[], "");
         assert!(gate.judge("edit_file", &edit("tests/one.rs")).await.is_ok());
@@ -4746,10 +4812,55 @@ mod tests {
             assert!(gate.judge("bash", &bash(command)).await.is_err());
         }
         // One that no rule names exactly gives nothing wider, and a heavy one is asked about each time.
-        for command in ["cargo test 'a b'", "rm -rf build", "$(cat run)"] {
+        for command in [
+            "cargo test 'a b'",
+            "rm -rf build",
+            "$(cat run)",
+            "git diff -- '*.rs'",
+            "git log --grep 'a b'",
+            "git status",
+        ] {
             assert!(!gate.allow_exactly(command), "{command}");
         }
         assert_eq!(gate.granted().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_check_runs_as_the_plan_names_it_and_its_hosts_are_judged_in_the_approved_mode() {
+        let gate = Gate::new(RuleSet::default(), Mode::Plan, Arc::new(Nobody));
+        let host = Access::Network {
+            host: "example.com".into(),
+        };
+        for (mode, reached) in [(Mode::AcceptEdits, false), (Mode::Auto, true)] {
+            let checks = gate.for_checks(mode);
+            assert!(checks.judge("bash", &bash("make test")).await.is_ok());
+            assert_eq!(
+                checks.judge("web", &host).await.is_ok(),
+                reached,
+                "{mode:?}"
+            );
+        }
+        assert!(gate.judge("bash", &bash("make test")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn where_only_reading_commands_run_files_are_changed_by_the_file_tools_alone() {
+        let gate = Gate::new(RuleSet::default(), Mode::Auto, Arc::new(Nobody));
+        gate.allow_exactly("cargo test --lib");
+        let edit = Access::Edit {
+            path: "tests/a.rs".into(),
+        };
+        // Of its subagents in copies of their own, too, as it stands at each call.
+        let copy = gate.for_copy(std::path::Path::new("/copy"));
+        for (only, runs) in [(false, true), (true, false), (false, true)] {
+            gate.set_only_reading_commands(only);
+            for command in ["cargo test --lib", "sh tests/run.sh"] {
+                assert_eq!(gate.judge("bash", &bash(command)).await.is_ok(), runs);
+                assert_eq!(copy.judge("bash", &bash(command)).await.is_ok(), runs);
+            }
+            assert!(gate.judge("bash", &bash("git diff | head")).await.is_ok());
+            assert!(gate.judge("edit", &edit).await.is_ok());
+        }
     }
 
     #[tokio::test]

@@ -93,6 +93,10 @@ impl Team {
             let _ = reply.send(Err("this window talks to no other".into()));
             return;
         };
+        if self.is_apart(agents[source].id()) {
+            let _ = reply.send(Err(super::FROM_APART.into()));
+            return;
+        }
         if let Err(reason) = self.counts(&mut *agents[source], "messages", answer) {
             let _ = reply.send(Err(reason));
             return;
@@ -255,6 +259,9 @@ impl Team {
             resolve(agents, &letter.to, usize::MAX)
         }
         .ok_or_else(|| format!("there is no pane {}", text::clean(&letter.to)))?;
+        if letter.by != By::Owner && self.is_apart(agents[target].id()) {
+            return Err(super::TO_APART.into());
+        }
         // A model's request: the turn it starts here answers its sender, by a number of this window's.
         let token = match letter.request {
             Some(_) if letter.by == By::Model => {

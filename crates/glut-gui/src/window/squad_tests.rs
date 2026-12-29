@@ -289,6 +289,9 @@ fn a_waiting_teams_word_is_taken_once_its_keys_stood(cx: &mut TestAppContext) {
     assert!(stands(&mut opened));
     // Its members never came: their cards say so, and are no keys.
     assert!(opened.visual.debug_bounds("team-builder-0").is_none());
+    // With nothing built there is nothing to bring over.
+    assert!(opened.visual.debug_bounds("team-take").is_none());
+    assert!(opened.visual.debug_bounds("team-again").is_some());
     opened.clicks("team-drop");
     assert!(stands(&mut opened), "too soon after it stood there");
     settle();

@@ -3409,13 +3409,9 @@ mod tests {
         }
         assert_eq!(tools.running_jobs(), 0);
         assert!(tools.ended_jobs().is_empty());
-        // The shell itself goes on.
-        assert!(
-            bash(&tools, "echo still here")
-                .await
-                .1
-                .contains("still here")
-        );
+        // The shell itself goes on. One word: PowerShell writes a line for each.
+        let (_, text) = bash(&tools, "echo still-here").await;
+        assert!(text.contains("still-here"), "{text}");
     }
 
     #[tokio::test]

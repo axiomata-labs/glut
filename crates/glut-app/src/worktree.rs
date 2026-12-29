@@ -7,7 +7,7 @@
 //! git touches anything (security audit, 2026-10-24). A take-over never brings in what the sandbox keeps the model from
 //! writing (`.envrc`, `.claude`, …): such a branch is the owner's to merge by hand.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -1420,12 +1420,22 @@ fn kept_out(repo: &Repo, changes: &[Change], all: &[&str]) -> Result<Vec<String>
 
 /// What git holds under `ids`, one after the other.
 fn contents<'a>(pin: &Pin, ids: impl Iterator<Item = &'a str>) -> Result<Vec<Vec<u8>>, String> {
+    contents_up_to(pin, ids, MOST_OUTPUT)
+}
+
+/// [`contents`], where git answers with at most `most` bytes.
+fn contents_up_to<'a>(
+    pin: &Pin,
+    ids: impl Iterator<Item = &'a str>,
+    most: u64,
+) -> Result<Vec<Vec<u8>>, String> {
     let ask: String = ids.map(|id| format!("{id}\n")).collect();
     let count = ask.lines().count();
     if count == 0 {
         return Ok(Vec::new());
     }
-    let said = git_alone(pin, &["cat-file", "--batch"], Some(ask.into_bytes()))?;
+    let (command, limit) = alone(pin, &["cat-file", "--batch"]);
+    let said = run_up_to(command, limit, Some(ask.into_bytes()), most)?;
     let unread = || "git cat-file".to_owned();
     let mut rest = said.as_slice();
     let mut all = Vec::new();
@@ -2724,39 +2734,176 @@ fn past_no_junction(pin: &Pin, patch: &[u8]) -> Result<(), String> {
     }
 }
 
-/// Lays what was changed in the copy `from` between `start` and `now` over the copy `to` of the same repository, as a
-/// whole or not at all: checked as what comes into the owner's folder is ([`apply`]). How many files it changed.
+/// What was changed in the copy `from` between `start` and `now`, laid over the tree `onto` in Glut's store of the copy
+/// `into`: the tree that comes of it, as a whole or not at all, checked as what comes into the owner's folder is
+/// ([`apply`]). `kept` stand in it as they are, whatever was changed in them. Only trees are read and written, never a
+/// folder: what a command may still write there has no part in it.
 ///
 /// # Errors
 ///
-/// What the check refuses, or what in `to` stands in the way.
-pub fn carry(from: &Tree, start: &str, now: &str, to: &Tree) -> Result<usize, String> {
-    if start == now {
-        return Ok(0);
-    }
-    let (patch, taking) = match arena_patch(from, start, Some(now)) {
-        Err(reason) if reason == tr!(arena_nothing) => return Ok(0),
-        read => read?,
+/// What the check refuses, or what in `onto` stands in the way.
+pub fn gather(
+    from: &Tree,
+    (start, now): (&str, &str),
+    into: &Tree,
+    onto: &str,
+    kept: &[Kept],
+) -> Result<String, String> {
+    let patch = match arena_patch(from, start, Some(now)) {
+        Err(reason) if reason == tr!(arena_nothing) => Vec::new(),
+        read => read?.0,
     };
-    if patch.is_empty() {
-        return Ok(0);
-    }
-    // The other copy's files, over Glut's own store of it: never its git folder, which a model writes.
-    let there = to.pin();
-    checked(&there)?;
-    past_no_junction(&there, &patch)?;
-    let ends = line_ends(&to.repo.pin());
-    for args in [
-        &["apply", "--check", "--binary", "-"][..],
-        &["apply", "--binary", "-"],
-    ] {
-        let (command, limit) = alone_with(&there, &ends, args);
-        run_bytes(command, limit, Some(patch.clone()))?;
-    }
-    Ok(taking.files.len())
+    gathered(into, onto, patch, kept, &[])
 }
 
-/// A file of a copy as it stood in one of its trees, to be put back ([`put_back`]).
+/// The tree `onto` of the copy `tree` with the files `kept` in it as they are, and none of `gone`.
+///
+/// # Errors
+///
+/// Git's word.
+pub fn hold_in(tree: &Tree, onto: &str, kept: &[Kept], gone: &[Kept]) -> Result<String, String> {
+    gathered(tree, onto, Vec::new(), kept, gone)
+}
+
+fn gathered(
+    into: &Tree,
+    onto: &str,
+    patch: Vec<u8>,
+    kept: &[Kept],
+    gone: &[Kept],
+) -> Result<String, String> {
+    // An index of its own: the store's follows the files of the copy.
+    let index = into.git_dir.join("glut-gathered");
+    let gathers = |args: &[&str], input: Option<Vec<u8>>| {
+        let (mut command, limit) = alone(&into.objects_pin(), args);
+        command.env("GIT_INDEX_FILE", &index);
+        run_bytes(command, limit, input)
+    };
+    gathers(&["read-tree", "--end-of-options", onto], None)?;
+    if !patch.is_empty() {
+        gathers(&["apply", "--cached", "--binary", "-"], Some(patch))?;
+    }
+    // The mode 0 takes a file out.
+    let gone = gone
+        .iter()
+        .map(|file| format!("0 {}\t{}\0", "0".repeat(file.id.len()), file.path));
+    let stand = gone.chain(kept.iter().map(|file| {
+        let mode = if file.runs { "100755" } else { "100644" };
+        format!("{mode} {}\t{}\0", file.id, file.path)
+    }));
+    let stand = stand.collect::<String>();
+    if !stand.is_empty() {
+        let args = ["update-index", "--add", "--replace", "-z", "--index-info"];
+        gathers(&args, Some(stand.into_bytes()))?;
+    }
+    let tree = gathers(&["write-tree"], None)?;
+    Ok(String::from_utf8_lossy(&tree).trim_end().to_owned())
+}
+
+/// The files that differ between the trees `start` and `now` of a copy, as the screen shows their names.
+///
+/// # Errors
+///
+/// Git's word.
+pub fn changed_between(tree: &Tree, start: &str, now: &str) -> Result<Vec<String>, String> {
+    let changes = differs_in(tree, start, now)?;
+    Ok(changes
+        .iter()
+        .map(|change| crate::text::clean(&change.path))
+        .collect())
+}
+
+/// What differs between the trees `start` and `now` of a copy.
+fn differs_in(tree: &Tree, start: &str, now: &str) -> Result<Vec<Change>, String> {
+    let ask: Vec<&str> = RAW_DIFF
+        .into_iter()
+        .chain(["--end-of-options", start, now])
+        .collect();
+    let said = git_alone(&tree.objects_pin(), &ask, None)?;
+    changes_of(&String::from_utf8_lossy(&said))
+}
+
+/// A file of a tree: git's mode, the id of its content and how long that is.
+type Listed = (String, String, u64);
+
+/// The files of the tree `now` of a copy, by their paths as git wrote them.
+fn files_of(tree: &Tree, now: &str) -> Result<BTreeMap<Vec<u8>, Listed>, String> {
+    let ask = ["ls-tree", "-r", "-l", "-z", "--end-of-options", now];
+    let (command, limit) = alone(&tree.objects_pin(), &ask);
+    let listed = run_up_to(command, limit, None, MOST_LISTED)?;
+    // `<mode> <kind> <id> <size>`, a tab, then the path.
+    let entries = listed.split(|byte| *byte == 0);
+    let entries = entries.filter_map(|entry| {
+        let tab = entry.iter().position(|byte| *byte == b'\t')?;
+        let about = String::from_utf8_lossy(&entry[..tab]);
+        let mut about = about.split_whitespace();
+        let (mode, _, id) = (about.next()?, about.next()?, about.next()?);
+        // A repository in its place has none.
+        let size = about.next()?.parse().unwrap_or(0);
+        let path = entry[tab + 1..].to_vec();
+        Some((path, (mode.to_owned(), id.to_owned(), size)))
+    });
+    Ok(entries.collect())
+}
+
+/// The most bytes of files read from git at once.
+const MOST_AT_ONCE: u64 = 64 * 1024 * 1024;
+
+/// Makes the files of the copy `to` those of the tree `now` of the copy `from`, whatever a command made of them: what
+/// differs is written anew and what is none of them goes, through no link ([`glut::own::write_below`]). What git
+/// ignores there stays. The tree `to` holds then, in its own store.
+///
+/// # Errors
+///
+/// Which file could not be laid there.
+pub fn lay(from: &Tree, now: &str, to: &Tree) -> Result<String, String> {
+    let there = snapshot(to)?;
+    if there == now {
+        return Ok(there);
+    }
+    let (want, have) = (files_of(from, now)?, files_of(to, &there)?);
+    let shown = |path: &[u8]| crate::text::clean(&String::from_utf8_lossy(path));
+    let failed = |path: &[u8], why: &dyn std::fmt::Display| format!("{}: {why}", shown(path));
+    let named = |path: &'_ [u8]| -> Result<String, String> {
+        let name = std::str::from_utf8(path).map_err(|err| failed(path, &err))?;
+        Ok(name.to_owned())
+    };
+    // First what goes: a file may stand where a folder was.
+    for path in have.keys().filter(|path| !want.contains_key(*path)) {
+        glut::own::remove_below(&to.place, &named(path)?).map_err(|err| failed(path, &err))?;
+    }
+    let same = |path: &Vec<u8>, file: &Listed| have.get(path).is_some_and(|there| there == file);
+    let mut due: Vec<(&Vec<u8>, &Listed)> = Vec::new();
+    let mut size = 0;
+    let write = |due: &[(&Vec<u8>, &Listed)], size: u64| -> Result<(), String> {
+        let ids = due.iter().map(|(_, (_, id, _))| id.as_str());
+        // Each has a line of its own before it.
+        let most = size + 128 * (due.len() as u64 + 1);
+        let texts = contents_up_to(&from.objects_pin(), ids, most)?;
+        for ((path, (mode, ..)), text) in due.iter().zip(texts) {
+            glut::own::write_below(&to.place, &named(path)?, &text, mode == "100755")
+                .map_err(|err| failed(path, &err))?;
+        }
+        Ok(())
+    };
+    for (path, file) in &want {
+        if same(path, file) {
+            continue;
+        }
+        if LINK_MODES.contains(&file.0.as_str()) {
+            return Err(failed(path, &"a link stands there no more"));
+        }
+        due.push((path, file));
+        size += file.2;
+        if size >= MOST_AT_ONCE {
+            write(&std::mem::take(&mut due), std::mem::take(&mut size))?;
+        }
+    }
+    write(&due, size)?;
+    snapshot(to)
+}
+
+/// A file of a copy as it stood in one of its trees, which stays as it was ([`gather`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     pub path: String,
@@ -2767,7 +2914,7 @@ pub struct Kept {
 
 /// The tests a copy's tree `now` brought, of what changed since `start`: a new file, or a changed one named as tests
 /// are. Not a changed file of another name: tests may stand in the middle of what a builder has to change. With those
-/// kept `before`, as they are now.
+/// kept `before`, as they are now — looked at again beside what was built, a new file too is one by its name alone.
 ///
 /// # Errors
 ///
@@ -2785,14 +2932,10 @@ pub fn tests_among(
     if taking.unclean {
         return Err("a file's name holds characters the screen would not show as written".into());
     }
-    let ask: Vec<&str> = RAW_DIFF
-        .into_iter()
-        .chain(["--end-of-options", start, now])
-        .collect();
-    let said = git_alone(&tree.objects_pin(), &ask, None)?;
-    for change in changes_of(&String::from_utf8_lossy(&said))? {
+    let first = before.is_empty();
+    for change in differs_in(tree, start, now)? {
         let was = before.iter().position(|kept| kept.path == change.path);
-        let brought = was.is_some() || change.new || is_test(&change.path);
+        let brought = was.is_some() || change.new && first || is_test(&change.path);
         if let Some(at) = was {
             before.remove(at);
         }
@@ -2830,21 +2973,6 @@ fn is_test(path: &str) -> bool {
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| matches!(word, "test" | "tests" | "spec" | "specs" | "testing"))
     })
-}
-
-/// Puts `files` back in the copy they are of, whatever became of them there since: no link is followed, and one that
-/// stands in a file's place goes.
-///
-/// # Errors
-///
-/// One cannot be written: which.
-pub fn put_back(tree: &Tree, files: &[Kept]) -> Result<(), String> {
-    let texts = contents(&tree.objects_pin(), files.iter().map(|file| &*file.id))?;
-    for (file, text) in files.iter().zip(texts) {
-        glut::own::write_below(&tree.place, &file.path, &text, file.runs)
-            .map_err(|err| format!("{}: {err}", crate::text::clean(&file.path)))?;
-    }
-    Ok(())
 }
 
 /// Which of `files` the owner's folder holds in another state than its last commit does.
@@ -3356,34 +3484,39 @@ mod tests {
         let named: Vec<&str> = tests.iter().map(|test| &*test.path).collect();
         assert_eq!(named, ["src/check_x.rs", "tests/old.rs"]);
 
+        // Whatever a builder made of them, they stand in the work as they were; what it built stays.
         std::fs::remove_dir_all(tree.place.join("tests")).unwrap();
         write("src/check_x.rs", "passes\n");
         write("src/lib.rs", "built\n");
-        put_back(&tree, &tests).unwrap();
+        write("src/built.rs", "new too\n");
+        let built = snapshot(&tree).unwrap();
+        let work = gather(&tree, (&kept, &built), &tree, &kept, &tests).unwrap();
+        lay(&tree, &work, &tree).unwrap();
         let read = |file: &str| std::fs::read_to_string(tree.place.join(file)).unwrap();
         assert_eq!(read("tests/old.rs"), "old\nand new\n");
         assert_eq!(read("src/check_x.rs"), "new\n");
         assert_eq!(read("src/lib.rs"), "built\n", "the builder's work stays");
         // Looked at again: what the reviewer corrects is kept as it is then, what the builder wrote before is not.
-        write("src/built.rs", "new too\n");
-        let before = snapshot(&tree).unwrap();
         write("src/check_x.rs", "corrected\n");
         write("tests/more.rs", "more\n");
+        write("src/lib.rs", "slipped in\n");
+        write("src/other.rs", "slipped in\n");
         std::fs::remove_file(tree.place.join("tests/old.rs")).unwrap();
         let again = snapshot(&tree).unwrap();
-        let kept = tests_among(&tree, &before, &again, tests.clone()).unwrap();
+        let gone = tests[1..].to_vec();
+        let kept = tests_among(&tree, &work, &again, tests).unwrap();
         let named: Vec<&str> = kept.iter().map(|test| &*test.path).collect();
         assert_eq!(named, ["src/check_x.rs", "tests/more.rs"]);
-        put_back(&tree, &kept).unwrap();
+        // Nothing else of what was written then is part of the work.
+        let work = hold_in(&tree, &work, &kept, &gone).unwrap();
+        lay(&tree, &work, &tree).unwrap();
         assert_eq!(read("src/check_x.rs"), "corrected\n");
-        // A folder that leads elsewhere is not written through.
-        let outside = home.join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::remove_dir_all(tree.place.join("tests")).unwrap();
-        glut::own::link(&outside, tree.place.join("tests")).unwrap();
-        let refused = put_back(&tree, &tests).unwrap_err();
-        assert!(refused.contains("tests/old.rs"), "{refused}");
-        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(read("tests/more.rs"), "more\n");
+        assert_eq!(read("src/lib.rs"), "built\n");
+        for file in ["src/other.rs", "tests/old.rs"] {
+            assert!(!tree.place.join(file).exists(), "{file}");
+        }
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
     #[test]
@@ -3411,32 +3544,75 @@ mod tests {
     }
 
     #[test]
-    fn what_one_builder_made_is_laid_over_the_others_copy_whole_or_not_at_all() {
-        let (home, [(one, start_one), (two, start_two)]) = two_copies("squad-carry");
+    fn what_the_builders_made_is_gathered_whole_or_not_at_all() {
+        let (home, [(one, start_one), (two, start_two)]) = two_copies("squad-gather");
         assert_eq!(start_one, start_two, "both began alike");
-        assert_eq!(carry(&two, &start_two, &start_two, &one).unwrap(), 0);
-        std::fs::write(one.place.join("src/lib.rs"), "one\nof one\n").unwrap();
+        let same = gather(&two, (&start_two, &start_two), &one, &start_one, &[]).unwrap();
+        assert_eq!(same, start_one);
         std::fs::write(two.place.join("src/two.rs"), "of two\n").unwrap();
         std::fs::write(two.place.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(two.place.join("bytes"), [0u8, 159, 146, 150]).unwrap();
         let now = snapshot(&two).unwrap();
-        assert_eq!(carry(&two, &start_two, &now, &one).unwrap(), 2);
-        let read = |tree: &Tree, file: &str| std::fs::read_to_string(tree.place.join(file));
-        assert_eq!(read(&one, "src/two.rs").unwrap(), "of two\n");
-        assert_eq!(read(&one, "a.txt").unwrap(), "changed\n");
-        assert_eq!(read(&one, "src/lib.rs").unwrap(), "one\nof one\n");
+        let work = gather(&two, (&start_two, &now), &one, &start_one, &[]).unwrap();
+        assert_eq!(work, now, "the same files are the same tree");
+        let files = changed_between(&one, &start_one, &work).unwrap();
+        assert_eq!(files, ["a.txt", "bytes", "src/two.rs"]);
+        // No file of the copy whose store it lies in was touched, until it is laid there.
+        assert!(!one.place.join("src/two.rs").exists());
+        assert_eq!(lay(&one, &work, &one).unwrap(), work);
+        let read = |tree: &Tree, file: &str| std::fs::read(tree.place.join(file)).unwrap();
+        assert_eq!(read(&one, "bytes"), read(&two, "bytes"));
+        assert_eq!(read(&one, "a.txt"), b"changed\n");
         // Where both changed the same, nothing comes over.
+        std::fs::write(one.place.join("src/lib.rs"), "one\nof one\n").unwrap();
+        let (before, after) = (work, snapshot(&one).unwrap());
+        let work = gather(&one, (&before, &after), &one, &before, &[]).unwrap();
         std::fs::write(two.place.join("src/lib.rs"), "one\nof two\n").unwrap();
         std::fs::write(two.place.join("src/more.rs"), "more\n").unwrap();
         let later = snapshot(&two).unwrap();
-        let conflict = carry(&two, &now, &later, &one).unwrap_err();
+        let conflict = gather(&two, (&now, &later), &one, &work, &[]).unwrap_err();
         assert!(conflict.contains("src/lib.rs"), "{conflict}");
-        assert!(read(&one, "src/more.rs").is_err());
-        assert_eq!(read(&one, "src/lib.rs").unwrap(), "one\nof one\n");
         // Nor what may not come into the owner's folder either.
         std::fs::create_dir_all(two.place.join(".vscode")).unwrap();
         std::fs::write(two.place.join(".vscode/tasks.json"), "{}").unwrap();
         let planted = snapshot(&two).unwrap();
-        assert!(carry(&two, &now, &planted, &one).is_err());
+        assert!(gather(&two, (&later, &planted), &one, &work, &[]).is_err());
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    fn a_tree_is_laid_into_a_copy_whatever_stands_there_and_through_no_link() {
+        let (home, [(one, start), (two, _)]) = two_copies("squad-lay");
+        let outside = home.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("lib.rs"), "theirs\n").unwrap();
+        let place = &two.place;
+        // A folder led elsewhere, a file where a folder was, one too many, one gone — and what git ignores.
+        std::fs::remove_dir_all(place.join("src")).unwrap();
+        glut::own::link(&outside, place.join("src")).unwrap();
+        std::fs::remove_dir_all(place.join("tests")).unwrap();
+        std::fs::write(place.join("tests"), "no folder\n").unwrap();
+        std::fs::write(place.join("new.txt"), "new\n").unwrap();
+        std::fs::remove_file(place.join("a.txt")).unwrap();
+        std::fs::write(place.join(".gitignore"), "built/\n").unwrap();
+        std::fs::create_dir(place.join("built")).unwrap();
+        std::fs::write(place.join("built/x"), "x").unwrap();
+        lay(&one, &start, &two).unwrap();
+        for file in ["src/lib.rs", "tests/old.rs", "a.txt"] {
+            let laid = std::fs::read(place.join(file)).unwrap();
+            assert_eq!(laid, std::fs::read(one.place.join(file)).unwrap(), "{file}");
+        }
+        assert!(!place.join("new.txt").exists() && place.join("built/x").exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("lib.rs")).unwrap(),
+            "theirs\n"
+        );
+        // A file where the other one has a folder.
+        std::fs::remove_dir_all(one.place.join("tests")).unwrap();
+        std::fs::write(one.place.join("tests"), "a file\n").unwrap();
+        let now = snapshot(&one).unwrap();
+        assert_eq!(lay(&one, &now, &two).unwrap(), now);
+        assert!(place.join("tests").is_file());
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 

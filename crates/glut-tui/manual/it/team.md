@@ -3,7 +3,7 @@ Metti una squadra sui tuoi compiti: questa sessione guida, altri sviluppano, riv
 /team — la scelta: guidata o libera, da uno a tre sviluppatori, quando guarda il critico e il modello di ciascuno; viene ricordata
 /team <task> — la stessa scelta, e la squadra comincia con questo compito; se c'è già, comincia subito
 /team again — la squadra aspetta la tua parola e riprova
-/team take — prende il lavoro così com'è
+/team take — prende il lavoro così com'è, appena qualcosa è costruito
 /team drop — lo lascia stare: nella tua cartella non arriva niente
 /team stop — termina la squadra (prima chiede, se qualcosa andrebbe perso)
 
@@ -13,6 +13,6 @@ Libera, la squadra ha gli stessi agenti pronti, ma Glut non guida: la sessione d
 
 Sopra l'input stanno le tappe e ogni membro con il suo modello, che cosa fa e quanto è costato; un clic lo apre. Chi aspetta non usa token. /budget vale per tutti insieme. La sandbox e i permessi valgono come in ogni sessione, e nessun membro può più della sua guida.
 
-Una squadra guidata ha bisogno di un repository Git con un commit e della sandbox; se manca uno dei due, avviala libera. Ogni nuovo compito comincia in copie nuove.
+Una squadra guidata ha bisogno di un repository Git con un commit e della sandbox; se manca uno dei due, avviala libera. Ogni nuovo compito comincia in copie nuove. Anche le verifiche del piano girano in una copia nuova, senza nulla di ciò che Git ignora: quello che serve, come i pacchetti installati, lo scarica prima una verifica (npm ci).
 
 /team gli upload devono riprendere dopo una connessione persa
