@@ -73,6 +73,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   line, not behind a diff's sign.
 - **On Windows no key gets lost** when two of Glut's sessions or windows turn to the Credential Manager at the same
   moment: it could forget what one had just written, or bring back what one had deleted. They take turns now.
+- **On Windows a program that is not there** ends a command with exit code 127, as in every other shell, and no longer
+  with the 1 of a program that ran and failed.
 
 ## [0.6.1] — 2026-12-28
 

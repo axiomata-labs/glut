@@ -192,7 +192,9 @@ fn a_new_conversation_ends_the_goal_and_a_stop_from_elsewhere_holds_it(cx: &mut 
 
 #[gpui_kit::test]
 fn a_long_command_stands_whole_on_its_card(cx: &mut TestAppContext) {
-    let (mut scripted, _repo) = Scripted::leading("gui-goal-long", Mode::Auto, script(vec![]), cx);
+    let proposed = says("COMMAND: git status\nSHOWS: goal");
+    let asks = vec![(PROPOSES, vec![(0, proposed)])];
+    let (mut scripted, _repo) = Scripted::leading("gui-goal-long", Mode::Auto, asks, cx);
     scripted.says("/goal done.txt says yes");
     scripted.until(|live| !live.asks.is_empty());
     assert!(!scripted.draws("form-whole"), "it stands in its field");
