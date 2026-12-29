@@ -209,7 +209,9 @@ profile as it was (tried 2026-12-29 on 27.2.1, each with the tests' own program,
   `revoke`: left out.
 - **A background `URLSession`** had `nsurlsessiond` fetch from and send to any host, past the run's network gate (the
   gate is a proxy on localhost; everything else is `(deny network*)`, but the daemon is not the command). The lookup is
-  shut; an in-process `URLSession` goes through the gate as before.
+  shut; an in-process `URLSession` goes through the gate as before. **Left open: `trustd`.** It acts on the
+  `caIssuers` address in a certificate the command hands it (the audit of 0.6.2 saw it take one up, and turn down
+  localhost); shut, no TLS works. So never write that nothing gets past the gate.
 
 Beside them, shut by the lookup of the service though no way out was tried: login items and agents, which app opens
 what, simulators, `testmanagerd`. **Apple events** are stopped by the lookup of `com.apple.coreservices.appleevents`;

@@ -10,7 +10,7 @@ use super::Policy;
 use super::tests::{sandboxed, temp, tried};
 
 /// Operations and services that are shut, as the system names them.
-const SHUT: [&str; 35] = [
+const SHUT: [&str; 37] = [
     "lsopen",
     "user-preference-write",
     "hid-control",
@@ -38,11 +38,13 @@ const SHUT: [&str; 35] = [
     "com.apple.locationd.desktop.registration",
     "com.apple.lsd.modifydb",
     "com.apple.nsurlsessiond",
+    "com.apple.nsurlsessiond-launchondemand",
     "com.apple.pasteboard.1",
     "com.apple.photos.service",
     "com.apple.pluginkit.pkd",
     "com.apple.remindd",
     "com.apple.replayd",
+    "com.apple.dt.testmanagerd.control",
     "com.apple.testmanagerd.control",
     "com.apple.xpc.loginitemregisterd",
     "com.apple.xpc.smd",

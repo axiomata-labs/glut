@@ -25,10 +25,11 @@ pub const NEWS: &[Entry] = &[
              to any host past the network gate. These ways are shut now; on Linux and Windows they were not open.",
             "On macOS a command could type into your terminal, and so answer a question of Glut's. And it could use \
              what you had allowed your terminal: microphone, camera, clipboard, calendars, contacts and photos. Both \
-             are over.",
+             are shut now. What is left: if your terminal may record the screen, or has Accessibility or Input \
+             Monitoring, a command may still make use of that. Glut needs none of the three.",
             "So on macOS `pbcopy`, `pbpaste` and `screencapture` run only outside the sandbox now, where you are \
-             asked. The same goes for tests that show a page in WebKit. A hook that uses the clipboard no longer \
-             works.",
+             asked. The same goes for tests that show a page in WebKit. A hook that uses the clipboard or `/dev/tty`, \
+             to ring the bell for example, no longer works.",
         ],
         de: &[
             "Eine Sicherheitsversion für macOS — bitte aktualisieren. Ein Befehl konnte Dienste des Systems für sich \
@@ -37,10 +38,12 @@ pub const NEWS: &[Entry] = &[
              beliebigen Server schicken. Diese Wege sind jetzt zu; unter Linux und Windows standen sie nicht offen.",
             "Unter macOS konnte ein Befehl in dein Terminal tippen und so eine Frage von Glut beantworten. Außerdem \
              konnte er nutzen, was du deinem Terminal erlaubt hattest: Mikrofon, Kamera, Zwischenablage, Kalender, \
-             Kontakte und Fotos. Beides ist vorbei.",
+             Kontakte und Fotos. Beides ist jetzt gesperrt. Was bleibt: Darf dein Terminal den Bildschirm aufnehmen \
+             oder hat es die Rechte „Bedienungshilfen“ oder „Eingabeüberwachung“, kann ein Befehl das womöglich noch \
+             nutzen. Glut braucht keines der drei.",
             "Deshalb laufen `pbcopy`, `pbpaste` und `screencapture` unter macOS nur noch außerhalb der Sandbox, wo du \
              gefragt wirst. Dasselbe gilt für Tests, die eine Seite in WebKit zeigen. Ein Hook, der die \
-             Zwischenablage nutzt, funktioniert nicht mehr.",
+             Zwischenablage oder `/dev/tty` nutzt, etwa für den Signalton, funktioniert nicht mehr.",
         ],
         fr: &[
             "Une version de sécurité pour macOS — mettez à jour, s'il vous plaît. Une commande pouvait faire agir les \
@@ -49,10 +52,12 @@ pub const NEWS: &[Entry] = &[
              le contrôle du réseau. Ces voies sont fermées ; sous Linux et Windows, elles n'étaient pas ouvertes.",
             "Sous macOS, une commande pouvait taper dans votre terminal, et donc répondre à une question de Glut. \
              Elle pouvait aussi utiliser ce que vous aviez permis à votre terminal : micro, caméra, presse-papiers, \
-             calendriers, contacts et photos. C'est fini dans les deux cas.",
+             calendriers, contacts et photos. Dans les deux cas, c'est désormais bloqué. Ce qui reste : si votre \
+             terminal peut enregistrer l'écran, ou dispose des autorisations « Accessibilité » ou « Surveillance de \
+             l'entrée », une commande peut encore en profiter. Glut n'a besoin d'aucune des trois.",
             "Sous macOS, `pbcopy`, `pbpaste` et `screencapture` ne s'exécutent donc plus que hors du bac à sable, où \
              l'on vous demande votre accord. Il en va de même des tests qui affichent une page dans WebKit. Un hook \
-             qui utilise le presse-papiers ne fonctionne plus.",
+             qui utilise le presse-papiers ou `/dev/tty`, par exemple pour la sonnerie, ne fonctionne plus.",
         ],
         it: &[
             "Una versione di sicurezza per macOS — aggiorna, per favore. Un comando poteva far agire al suo posto i \
@@ -61,10 +66,12 @@ pub const NEWS: &[Entry] = &[
              rete. Queste vie ora sono chiuse; su Linux e Windows non erano aperte.",
             "Su macOS un comando poteva scrivere nel tuo terminale, e quindi rispondere a una domanda di Glut. Poteva \
              anche usare ciò che avevi permesso al tuo terminale: microfono, fotocamera, appunti, calendari, contatti \
-             e foto. Ora non può più fare né l'una né l'altra cosa.",
+             e foto. Ora entrambe le cose sono chiuse. Resta questo: se il tuo terminale può registrare lo schermo, o \
+             ha i permessi «Accessibilità» o «Monitoraggio input», un comando può ancora servirsene. A Glut non serve \
+             nessuno dei tre.",
             "Perciò su macOS `pbcopy`, `pbpaste` e `screencapture` vengono eseguiti solo fuori dalla sandbox, dove ti \
              viene chiesto. Lo stesso vale per i test che mostrano una pagina in WebKit. Un hook che usa gli appunti \
-             non funziona più.",
+             o `/dev/tty`, per esempio per il segnale acustico, non funziona più.",
         ],
         es: &[
             "Una versión de seguridad para macOS: actualiza, por favor. Un comando podía hacer que los servicios del \
@@ -73,20 +80,22 @@ pub const NEWS: &[Entry] = &[
              vías ya están cerradas; en Linux y Windows no estaban abiertas.",
             "En macOS, un comando podía escribir en tu terminal y responder así a una pregunta de Glut. También podía \
              usar lo que habías permitido a tu terminal: micrófono, cámara, portapapeles, calendarios, contactos y \
-             fotos. Ya no puede hacer ninguna de las dos cosas.",
+             fotos. Ambas cosas están ya bloqueadas. Lo que queda: si tu terminal puede grabar la pantalla, o tiene \
+             los permisos «Accesibilidad» o «Monitorización de los dispositivos de entrada», un comando aún puede \
+             aprovecharlo. Glut no necesita ninguno de los tres.",
             "Por eso, en macOS, `pbcopy`, `pbpaste` y `screencapture` solo se ejecutan fuera del sandbox, donde se te \
              pregunta. Lo mismo vale para las pruebas que muestran una página en WebKit. Un hook que use el \
-             portapapeles ya no funciona.",
+             portapapeles o `/dev/tty`, por ejemplo para el pitido, ya no funciona.",
         ],
         zh: &[
-            "macOS 安全更新，请尽快升级。命令曾可以让系统自带的服务在沙箱之外替它做事：启动它刚写好的应用、修改其他程序的设置，或绕过网络管控把文件发送到任意服务器。这些途径现已关闭；Linux 和 Windows 上本来就不通。",
-            "在 macOS 上，命令曾可以向你的终端输入内容，从而替你回答 Glut 的提问；还可以使用你授予终端的权限：麦克风、摄像头、剪贴板、日历、通讯录和照片。现在两者都不行了。",
-            "因此，在 macOS 上，`pbcopy`、`pbpaste` 和 `screencapture` 只能在沙箱之外运行，并且会先询问你。在 WebKit 中显示页面的测试也是如此。使用剪贴板的 Hook 不再有效。",
+            "macOS 安全更新，请尽快升级。以前，命令可以让系统自带的服务在沙箱之外替它做事：启动它刚写好的应用、修改其他程序的设置，或绕过网络管控把文件发送到任意服务器。这些途径现已关闭；Linux 和 Windows 上本来就不通。",
+            "以前在 macOS 上，命令可以向你的终端输入内容，从而替你回答 Glut 的提问；还可以使用你授予终端的权限：麦克风、摄像头、剪贴板、日历、通讯录和照片。现在两者均已禁止。仍需注意：如果你的终端拥有“录屏”“辅助功能”或“输入监控”权限，命令仍可能利用它们。Glut 不需要这三项权限。",
+            "因此，在 macOS 上，`pbcopy`、`pbpaste` 和 `screencapture` 只能在沙箱之外运行，并且会先询问你。在 WebKit 中显示页面的测试也是如此。使用剪贴板或 `/dev/tty`（例如用来响铃）的 Hook 将无法再正常工作。",
         ],
         ja: &[
-            "macOS 向けのセキュリティ更新です。アップデートしてください。コマンドがシステムのサービスに、サンドボックスの外で代わりに動作させることができました。書いたばかりのアプリの起動、ほかのプログラムの設定の変更、ネットワークの制御を通らない任意のサーバーへのファイル送信です。これらの抜け道をふさぎました。Linux と Windows では、もともと開いていませんでした。",
-            "macOS では、コマンドがあなたのターミナルに文字を入力し、Glut の質問に答えることができました。また、ターミナルに許可したマイク、カメラ、クリップボード、カレンダー、連絡先、写真も使えました。どちらもできなくなりました。",
-            "そのため macOS では、`pbcopy`、`pbpaste`、`screencapture` はサンドボックスの外でだけ動き、その前に確認があります。WebKit でページを表示するテストも同じです。クリップボードを使う Hook は動かなくなります。",
+            "macOS 向けのセキュリティ更新です。アップデートしてください。コマンドがシステムのサービスに、サンドボックスの外で代わりに動作させることができました。書いたばかりのアプリの起動、ほかのプログラムの設定の変更、ネットワークの制御をすり抜けた、任意のサーバーへのファイル送信です。これらの抜け道をふさぎました。Linux と Windows では、もともと開いていませんでした。",
+            "macOS では、コマンドがあなたのターミナルに文字を入力し、Glut の質問に答えることができました。また、ターミナルに許可したマイク、カメラ、クリップボード、カレンダー、連絡先、写真も使えました。どちらもふさぎました。ただし、ターミナルに画面収録、アクセシビリティ、入力監視のいずれかを許可している場合、コマンドがそれを使える可能性は残ります。Glut にはどれも必要ありません。",
+            "そのため macOS では、`pbcopy`、`pbpaste`、`screencapture` はサンドボックスの外でだけ動き、その前に確認があります。WebKit でページを表示するテストも同じです。クリップボードや `/dev/tty`（ベルを鳴らすなど）を使う Hook は動かなくなります。",
         ],
         pt: &[
             "Uma versão de segurança para o macOS — atualize, por favor. Um comando podia fazer os serviços do \
@@ -95,10 +104,12 @@ pub const NEWS: &[Entry] = &[
              Esses caminhos agora estão fechados; no Linux e no Windows, não estavam abertos.",
             "No macOS, um comando podia digitar no seu terminal e, assim, responder a uma pergunta do Glut. Também \
              podia usar o que você tinha permitido ao seu terminal: microfone, câmera, área de transferência, \
-             calendários, contatos e fotos. Ele não pode mais fazer nenhuma das duas coisas.",
+             calendários, contatos e fotos. As duas coisas agora estão bloqueadas. O que resta: se o seu terminal \
+             pode gravar a tela, ou tem as permissões “Acessibilidade” ou “Monitoração de Entrada”, um comando ainda \
+             pode se aproveitar disso. O Glut não precisa de nenhuma das três.",
             "Por isso, no macOS, `pbcopy`, `pbpaste` e `screencapture` só rodam fora da sandbox, onde você é \
              consultado. O mesmo vale para testes que mostram uma página no WebKit. Um hook que usa a área de \
-             transferência não funciona mais.",
+             transferência ou `/dev/tty`, por exemplo para tocar o sino, não funciona mais.",
         ],
     },
     Entry {

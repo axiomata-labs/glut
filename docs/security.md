@@ -222,30 +222,31 @@ alone) where you have none. What else .NET needs is among [the limits](#known-li
 
 **Read** everything except the owner's secrets: over a hundred and seventy places such as `~/.ssh`, `~/.aws`,
 `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other
-agents' sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, calendars, notes, the photo library,
-password managers, shell histories (see `HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`,
-`*.env` and `.envrc` in the working folder is closed too; on macOS in your whole home folder, so in your other projects
-as well, but for the package caches. In the working folder a command there sees the size and the time of such a file,
-which git needs for its `status`, never a word of it. That goes by where the file lies: a project you let commands write
-in (`sandbox.allowWrite`) can be moved elsewhere by one, and its `.env` read there. A folder you add with `/folder` is
-held like the working one. Where such a name is a link, what it leads to is held as well: the keys behind a linked
-`.env` (in the project or your home folder, not a system file), the folder behind a linked `.claude`. No command changes
-or removes such a link: macOS refuses it, on Linux Glut puts the link back once the command has ended. A new `.env` link
-that appears while a command runs goes to `~/.glut/quarantine`, since it would close what it leads to for every later
-command. One that leads to another project's secret `.env`, where no command writes, stays. Make any other such link
-while no command runs. You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never
-remove. On Linux a covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
+agents' sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, on macOS calendars, notes and the photo
+library, password managers, shell histories (see `HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`,
+`.env.*`, `*.env` and `.envrc` in the working folder is closed too; on macOS in your whole home folder, so in your other
+projects as well, but for the package caches. In the working folder a command there sees the size and the time of such a
+file, which git needs for its `status`, never a word of it. That goes by where the file lies: a project you let commands
+write in (`sandbox.allowWrite`) can be moved elsewhere by one, and its `.env` read there. A folder you add with
+`/folder` is held like the working one. Where such a name is a link, what it leads to is held as well: the keys behind a
+linked `.env` (in the project or your home folder, not a system file), the folder behind a linked `.claude`. No command
+changes or removes such a link: macOS refuses it, on Linux Glut puts the link back once the command has ended. A new
+`.env` link that appears while a command runs goes to `~/.glut/quarantine`, since it would close what it leads to for
+every later command. One that leads to another project's secret `.env`, where no command writes, stays. Make any other
+such link while no command runs. You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may
+add, never remove. On Linux a covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 
 **Start** no program that drives other applications: `osascript`, `open`, `automator`, `shortcuts`, `launchctl` and
 `security` (the Keychain's tool) are refused on macOS, as are `pbcopy`, `pbpaste` and `screencapture`; on Linux
 `systemctl`, `systemd-run`, `crontab` and `at` are covered the same way.
 
-**Have another program act for it.** On macOS a program can ask the system's services to do what it may not do itself,
-and they do it outside the sandbox. A command has no app started and none of the services an app brings along, changes
-no settings of a program (`defaults write`), no login item and no app a file opens with, gets into no program outside
-with a debugger, sends no Apple events and makes up no key presses, and hands no background download or upload to a
-system daemon to fetch or send past the network gate. A debugger still works on what the command itself started. The
-same ways are shut on Linux, where a command reaches no such service, and on Windows (below).
+**Have another program act for it**, in the ways that were found. On macOS a program can ask the system's services to do
+what it may not do itself, and they do it outside the sandbox ([more may be left](#known-limits-and-remaining-risks)). A
+command has no app started and none of the services an app brings along, changes no settings of a program (`defaults
+write`), no login item and no app a file opens with, gets into no program outside with a debugger, sends no Apple events
+and makes up no key presses, and hands no background download or upload to a system daemon to fetch or send past the
+network gate. A debugger still works on what the command itself started. The same ways are shut on Linux, where a
+command reaches no such service, and on Windows (below).
 
 **Use your terminal.** A command neither reads nor writes the terminal Glut runs in, nor closes it, nor any other of
 yours. So it draws no question of its own there, and types no answer to one of Glut's.
@@ -264,8 +265,9 @@ a screen have nobody to ask: there it fails.
 **Signal** only its own processes, and on macOS see the arguments and the environment of those alone: a key in the
 environment of another program of yours stays there. On Linux a command sees no other process at all.
 
-**Reach the network** only through the run's proxy on localhost (below). Other local services — a database, another
-agent's server, Glut's own window sockets — are closed unless you set `sandbox.allowLocalBinding`.
+**Reach the network** only through the run's proxy on localhost (below); on macOS the system's check of certificates is
+[an exception](#known-limits-and-remaining-risks). Other local services — a database, another agent's server, Glut's own
+window sockets — are closed unless you set `sandbox.allowLocalBinding`.
 
 **The Keychain is shut** (macOS). The sandbox denies the Mach services the Keychain is reached through, so `gh`,
 `git`'s credential helper and the like find no stored token. A program on the owner's list (`/keychain`,
@@ -567,6 +569,12 @@ an error. On macOS .NET makes no connection without the Keychain, so a command t
 `dotnet add package`) fails there until you open it (`/keychain open`, for every command of the session) — or run it
 yourself, with a `!` before it; what builds and runs from fetched packages needs neither. `dotnet test` with VSTest
 listens on localhost, which on macOS takes `sandbox.allowLocalBinding`.
+
+**On macOS services are shut by name.** A program there can ask some two thousand services of the system for something.
+Those found to act for a command, or to look at you by your terminal's right, are shut; the others were not tried one by
+one, so there may be more. One stays open on purpose: `trustd` checks certificates, without it no TLS works, and a
+certificate of a command's own may name an address it then asks, past the run's proxy. On Linux a command reaches none
+of the desktop's services at all.
 
 **`curl` on Windows may not learn that a certificate was called back.** Where the server does not hand that along,
 Windows asks for it past every proxy, and the sandbox lets nothing past its own. A certificate Windows knows as called
