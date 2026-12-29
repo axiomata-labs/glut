@@ -55,15 +55,23 @@ jobs:
           $exe = (Get-ChildItem target/debug -Recurse -Filter 'glut-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
           "$exe"
           Push-Location crates/glut
-          $failed = 0
-          foreach ($load in 0, 1) {
-            $beside = if ($load) { Start-Process $exe -PassThru -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP/all.txt" -ArgumentList '--skip', 'vault' }
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            foreach ($round in 1..150) {
-              $said = & $exe vault::tests 2>&1
-              if ($LASTEXITCODE) { $failed++; "round $round, load $load"; $said | Select-String 'panicked|left:|right:|FAILED' }
+          function Left { @(cmdkey /list | Select-String 'glut-test') }
+          "before: $((Left).Count)"
+          foreach ($threads in 1, 8) {
+            foreach ($round in 1..5) {
+              $said = & $exe vault::tests --test-threads $threads 2>&1
+              $left = Left
+              "threads $threads, round ${round}: exit $LASTEXITCODE, left $($left.Count)"
+              $left | Select-Object -First 6 | ForEach-Object { "    $($_.Line.Trim())" }
             }
-            "load ${load}: 150 rounds in $($watch.Elapsed)"
-            if ($beside) { $beside.WaitForExit() }
           }
-          "failed: $failed of 300"
+          $last = (Left).Count
+          foreach ($round in 1..120) {
+            $said = & $exe vault::tests 2>&1
+            $code = $LASTEXITCODE
+            $now = (Left).Count
+            if ($now -ne $last) { "round ${round}: left $last -> $now"; $last = $now }
+            if ($code) { "round ${round}: exit $code"; $said | Where-Object { "$_" -match 'panicked|left:|right:|unwrap|Settings|os error' } | ForEach-Object { "    $_" } | Select-Object -First 8 }
+          }
+          "after: $((Left).Count)"
+          "all entries: $(@(cmdkey /list | Select-String 'Target:').Count)"
