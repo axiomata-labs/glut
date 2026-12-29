@@ -51,6 +51,24 @@ impl hooks::Guest for Plugin {
             )),
         }
     }
+
+    fn open_document(_: String, _: Vec<u8>) -> Result<hooks::Document, hooks::Unreadable> {
+        Err(hooks::Unreadable::Unknown("this one reads no documents".into()))
+    }
+
+    fn read_document(
+        _: String,
+        _: Vec<u8>,
+        _: hooks::Place,
+        _: u32,
+        _: u32,
+    ) -> Result<hooks::Stretch, hooks::Unreadable> {
+        Err(hooks::Unreadable::Unknown("this one reads no documents".into()))
+    }
+
+    fn show_part(_: String, _: Vec<u8>, _: u32, _: u32) -> Result<hooks::Picture, hooks::Unreadable> {
+        Err(hooks::Unreadable::Unknown("this one reads no documents".into()))
+    }
 }
 
 impl page::Guest for Plugin {

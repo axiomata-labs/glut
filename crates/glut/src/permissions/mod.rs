@@ -2296,6 +2296,20 @@ impl Gate {
                 })
     }
 
+    /// Whether a rule shuts out the plugin `id` as a whole, or the run works without plugins at all: then it reads no
+    /// document for the model either.
+    pub fn shuts_out_plugin(&self, id: &str) -> bool {
+        let whole = Access::Plugin {
+            plugin: id.to_owned(),
+            tool: String::new(),
+        };
+        let rules = self
+            .rules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.is_contained() || rules.deny.iter().any(|rule| rule.could_name("", &whole))
+    }
+
     /// Whether every narrowing of the run names this one command by a pattern of its own (`Bash(axiomata-cli board
     /// add:*)`, not a bare `Bash`): the declaration the shell asks before it starts one of its direct programs
     /// outside the sandbox ([`crate::tools::shell::DirectProgram`]). A run nothing narrowed declares no command.

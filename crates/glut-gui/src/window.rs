@@ -434,7 +434,10 @@ pub struct GlutWindow {
     own: Option<bool>,
     /// The pictures over the field, for the next message, and how many are being read.
     pictures: Vec<Picture>,
-    reading_pictures: Vec<attach::Coming>,
+    being_read: Vec<attach::Coming>,
+    /// The documents of the session left last that the message in the field names: sent to another, it takes them
+    /// along.
+    along: Vec<glut::documents::Given>,
     /// Where the pictures shown over the field begin, where there is no room for all of them.
     pictures_from: usize,
     /// The word with a `/` or an `@` being written, and the files that fit one.
@@ -743,7 +746,8 @@ impl GlutWindow {
             hint: None,
             own: None,
             pictures: Vec::new(),
-            reading_pictures: Vec::new(),
+            being_read: Vec::new(),
+            along: Vec::new(),
             pictures_from: 0,
             ask: None,
             found: None,
@@ -1179,6 +1183,7 @@ impl GlutWindow {
             self.hold_draft(&id, asked.take(), cx);
         }
         if let Stage::Talking(live) = left {
+            self.names_along(live.parts.tools.documents(), cx);
             if self.stays(&live, cx) {
                 let draft = self.draft.take();
                 self.put_behind(live, carry, draft);
@@ -1390,7 +1395,7 @@ impl GlutWindow {
             || self.at_work(cx).unread
             || matches!(self.asking, Some(commands::Question::Secrets { .. }))
             || !self.pictures.is_empty()
-            || !self.reading_pictures.is_empty()
+            || !self.being_read.is_empty()
             || self.marking.is_open()
             || !self.input.read(cx).value().trim().is_empty()
             || self.sides.holds_words()
@@ -2671,7 +2676,7 @@ impl GlutWindow {
     /// Tells the panel which session the window shows and how it stands.
     fn tell_panel(&self, cx: &mut Context<Self>) {
         let runs = self.runs();
-        let held = self.held_pictures();
+        let held = self.held_files();
         self.panel
             .update(cx, |panel, cx| panel.show(runs, held, cx));
     }
@@ -2679,25 +2684,35 @@ impl GlutWindow {
     /// The pictures over the field, and over those of the sessions beside it, with what is under a drawing.
     fn images_over_fields(&self) -> impl Iterator<Item = &glut::images::Image> {
         let over = self.pictures.iter().chain(self.sides.pictures());
-        let coming = self.reading_pictures.iter().chain(self.sides.coming());
+        let coming = self.being_read.iter().chain(self.sides.coming());
         let under = coming.filter_map(|coming| Some(&coming.drawn.as_ref()?.under));
         over.flat_map(Picture::images).chain(under)
     }
 
-    /// The files of the pictures the window still needs, whatever session is deleted meanwhile.
-    fn held_pictures(&self) -> Vec<PathBuf> {
+    /// The files the window still needs, whatever session is deleted meanwhile: its pictures, and the documents its
+    /// sessions were given.
+    fn held_files(&self) -> Vec<PathBuf> {
         let over = self.images_over_fields();
         let shown = match &self.stage {
             Stage::Talking(live) => Some(live),
             _ => None,
         };
         let behind = self.behind.iter().map(|one| &one.live);
-        let live = shown.into_iter().chain(behind).flat_map(|live| {
+        let live: Vec<_> = shown.into_iter().chain(behind).collect();
+        let given = live
+            .iter()
+            .flat_map(|live| live.parts.tools.documents().list());
+        let given: Vec<PathBuf> = given.map(|given| given.path).collect();
+        let images = live.into_iter().flat_map(|live| {
             let waits = live.waiting.iter().flat_map(|next| &next.pictures);
             let sent = live.sent().iter().chain(waits).flat_map(Picture::images);
             live.kept.images().chain(sent)
         });
-        over.chain(live).map(|image| image.path.clone()).collect()
+        over.chain(images)
+            .map(|image| image.path.clone())
+            .chain(given)
+            .chain(self.along.iter().map(|given| given.path.clone()))
+            .collect()
     }
 
     /// Takes in how wide the window is: in a narrow one the panel stands folded until the owner calls it.

@@ -192,6 +192,8 @@ pub const TEXTS: Texts = Texts {
     right_command: "command — Glut のゲートを通し、サンドボックス内でコマンドを実行します。モデルと同様に確認されることがあります",
     right_files: "files — Glut のガードと読み取りルールを通してセッションのフォルダーを読みます。書き込みはしません",
     right_draw: "draw — 回答のコードブロックを図などの画像として描きます。見えるのはそのテキストだけです",
+    right_read: "{right} — {kind} ファイルを読みます。モデルが開いたもの、あなたが添付したものを丸ごと受け取り、その文章をモデルに渡します",
+    right_pictures: "pictures — 文書のページをスキャンなどの画像としてモデルに見せます",
     right_storage: "storage — 専用のフォルダーのみ",
     plugin_needs_yes: "変更なし: 確認できる端末がありません — コマンドで指定するには --yes を付けてください",
     plugin_fetching: "{source} を取得中 …",

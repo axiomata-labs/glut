@@ -382,6 +382,10 @@ crate::catalog! {
         right_files: &'static str,
         /// The right `draw`.
         right_draw: &'static str,
+        /// A right to read documents, by its name (`read-pdf`) and the kind it reads (`PDF`).
+        right_read: &'static str,
+        /// The right `pictures`.
+        right_pictures: &'static str,
         /// The right `storage`.
         right_storage: &'static str,
         /// No terminal to ask on.

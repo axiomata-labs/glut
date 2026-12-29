@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 
 use super::{Hands, NAME_COLUMNS, Told, name_of};
 use crate::helpers::TAKE;
+use crate::lent::Lent;
 use crate::own_copy::{Copy, Look};
 use crate::session::{self, Engine, Parts};
 use crate::{text, texts, worktree};
@@ -181,7 +182,8 @@ impl Place {
     }
 
     /// Its tools: the files, the shell, the web and the owner's skills, all in the copy, judged by the session's gate
-    /// as it stands — no server, no Keychain, no folder beside, nothing of the session's own (its agents, its memory).
+    /// as it stands, and the documents the owner gave — no server, no Keychain, no folder beside, nothing of the
+    /// session's own (its agents, its memory).
     async fn tools(&self, parts: &Parts, sandbox: SandboxSettings) -> Result<Toolbox, String> {
         let gate = parts.tools.gate().ok_or("no gate judges its calls")?;
         let dirs = &parts.config.skill_dirs;
@@ -205,6 +207,7 @@ impl Place {
         .map_err(|err| err.to_string())?;
         tools.keychain().set_session_open(false);
         tools.hide(self.hidden.clone());
+        Lent::to_a_copy(&parts.tools).give(&tools);
         Ok(tools)
     }
 

@@ -604,7 +604,7 @@ fn a_draft_keeps_its_pictures_and_their_files(cx: &mut TestAppContext) {
     opened.visual.run_until_parked();
     let pictures = |opened: &mut Opened| {
         opened.view.read_with(opened.visual, |view, _| {
-            (view.pictures.len(), view.held_pictures().len())
+            (view.pictures.len(), view.held_files().len())
         })
     };
     assert_eq!(pictures(&mut opened), (1, 1));

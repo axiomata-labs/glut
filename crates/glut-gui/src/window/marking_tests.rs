@@ -74,7 +74,7 @@ impl Opened<'_> {
 
     fn waiting(&mut self) -> Vec<Picture> {
         self.view.read_with(self.visual, |view, _| {
-            assert!(view.reading_pictures.is_empty());
+            assert!(view.being_read.is_empty());
             view.pictures.clone()
         })
     }

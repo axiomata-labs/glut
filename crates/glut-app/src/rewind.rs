@@ -106,6 +106,7 @@ pub fn branch(
     branch.marks.clone_from(&of.marks);
     branch.todos = todos.to_vec();
     branch.beside = crate::beside::within(&of.beside, conversation);
+    branch.documents.clone_from(&of.documents);
     branch.branch_files = snapshots.then(|| {
         if files {
             format!("before-undo-{}", branch.id)
@@ -138,6 +139,8 @@ pub fn fork(
     fork.cost = None;
     fork.conversation = conversation[..at].to_vec();
     fork.beside = crate::beside::within(&of.beside, &fork.conversation);
+    // The message taken back may name one given with it.
+    fork.documents.clone_from(&of.documents);
     fork.marks = of.marks[..mark].to_vec();
     Some(fork)
 }

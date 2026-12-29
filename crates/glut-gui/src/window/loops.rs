@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use chrono::Local;
 use glut::Mode;
-use glut::folders::Folder;
+use glut_app::lent::Lent;
 use glut_app::looping::{self, Asked, Command, Ended, Limits, Loop};
 use glut_app::prefs::Prefs;
 use glut_app::team::BACKGROUND_ASKED;
@@ -32,8 +32,8 @@ pub(super) struct Round {
     /// The loop of the session it was begun from goes on there: a fresh round has a session of its own. Until that is
     /// made the loop stays where it is, to be seen and stopped.
     pub(super) goes_on: bool,
-    /// The folders beside the working one it may use.
-    folders: Vec<Folder>,
+    /// What the owner lent the session it works for.
+    lent: Lent,
 }
 
 #[cfg(test)]
@@ -46,7 +46,7 @@ impl Round {
         Self {
             asked,
             goes_on: false,
-            folders: Vec::new(),
+            lent: Lent::default(),
         }
     }
 }
@@ -169,13 +169,13 @@ impl GlutWindow {
         };
         let on = On::of(live);
         let mode = live.parts.tools.gate().map(|gate| gate.mode());
-        let folders = live.parts.tools.folders().list();
+        let lent = Lent::of(&live.parts.tools);
         let wanted = Wanted::new(live.folder.clone());
         if let Some(begin) = self.begins.iter_mut().find(|begin| begin.number == number) {
             begin.round = Some(Round {
                 asked,
                 goes_on: from.is_some(),
-                folders,
+                lent,
             });
         }
         self.make_behind(number, wanted, None, on, mode, cx);
@@ -193,7 +193,7 @@ impl GlutWindow {
         let Round {
             asked,
             goes_on,
-            folders,
+            lent,
         } = round;
         // Its loop was stopped meanwhile, or the session it ran in closed: no round is due any more.
         let over = goes_on
@@ -241,10 +241,7 @@ impl GlutWindow {
         {
             gate.set_mode(mode);
         }
-        for folder in folders {
-            // Checked when the owner gave them; the session's tools check each again as they reach it.
-            let _ = live.parts.tools.folders().add(folder);
-        }
+        lent.give(&live.parts.tools);
         live.looped = None;
         let carry = Self::carries(live.kept.id.clone(), Arc::clone(&live.inbox), cx);
         self.put_behind(live, Some(carry), None);

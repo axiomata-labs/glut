@@ -42,6 +42,13 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   command that cannot run here brings another card. You can write in between, `Esc` pauses, and a question of the
   model's waits for you. It stops after 20 rounds, at the limit on the card or your `/budget`, and after three rounds
   that brought nothing new. `/goal` shows how it stands; `/goal pause`, `resume` and `stop` are yours.
+- **Documents, by plugin.** A plugin can read PDFs and other documents for the model now, on every model and on your own
+  machine. `read_file` gives their words page by page; of a long document the model first sees how many pages and which
+  headings it has, then reads what it needs, and a scanned page goes to it as a picture where it sees pictures. Name
+  one with `@`, paste or drag it into the terminal or the window: Glut says what it is, and one from outside your
+  project is copied for the session, so the model can read it and never change it. Subagents, helpers, teams, loops and
+  a goal's critic can read it too. What a plugin may read stands in its rights (`read-pdf`, `pictures`) before you
+  install it, and one that reads documents can neither keep them nor pass them on.
 - **A critic.** Glut brings a fourth role beside `reviewer`, `tester` and `docs`: the reviewer says whether something is
   built right, the critic whether it is the right thing and good enough — at most five points, the weightiest first, and
   a rating. It only reads. `/split as critic` starts one beside you, `/bg as critic` one in the background, best on
@@ -60,7 +67,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `own::remove_below` removes a file under a folder through no link. `RunConfig::counts_waiting` says whether the time a
   run waits for the owner counts towards its `timeout`; it does unless you say otherwise. `glut::snapshot::since` and
   `diff_to` tell what changed since a run kept the folder, and `glut_app::goal` is the whole of `/goal` but for the
-  drawing: a surface implements `goal::Seat`.
+  drawing: a surface implements `goal::Seat`. Documents are `glut::documents`, `glut::plugins::documents` and
+  `Toolbox::documents`; the plugin interface is `glut:plugin@0.1.2`, and plugins built against an earlier one run on.
 
 ### Fixed
 

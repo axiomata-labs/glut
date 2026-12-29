@@ -144,9 +144,11 @@ impl GlutWindow {
             show_toast(Toast::new(t().stood_wait, t().dismiss), cx);
             return self.give_back(words, cx);
         }
-        let Stage::Talking(live) = &self.stage else {
+        if !matches!(self.stage, Stage::Talking(_)) {
             return self.give_back(words, cx);
-        };
+        }
+        let words = self.takes_along(words);
+        let Some(live) = self.live() else { return };
         // `/secrets add` names a format, not a secret; what a command of the owner's own prints is masked for the
         // model as it comes.
         let own = shell::owners_command(&words).is_some();
@@ -174,8 +176,8 @@ impl GlutWindow {
             _ => false,
         };
         // Read in a moment, they would come too late for the message they are meant for.
-        if takes && !self.reading_pictures.is_empty() {
-            self.say(tr!(image_reading), Tone::Heed);
+        if takes && !self.being_read.is_empty() {
+            self.say(tr!(attachment_reading), Tone::Heed);
             self.give_back(words, cx);
             return cx.notify();
         }
@@ -597,6 +599,7 @@ impl GlutWindow {
                 live.talk = Talk::default();
                 live.goal = None;
                 live.kept.conversation.clear();
+                live.parts.tools.documents().set(Vec::new());
                 live.pending.clear();
             }
             Some(live) => {
@@ -1563,6 +1566,20 @@ impl GlutWindow {
 
     /// A word that begins with `/` or `@` is being written in the field, or none any more.
     pub(super) fn asked_for(&mut self, ask: Option<ChatAsk>, cx: &mut Context<Self>) {
+        if ask.is_none()
+            && let Some((_, files)) = &self.found
+        {
+            let field = self.input.read(cx);
+            let written = &field.value()[..field.cursor()];
+            let chosen = files.iter().find(|path| {
+                let before = written.strip_suffix(' ');
+                let before = before.and_then(|written| written.strip_suffix(path.as_str()));
+                before.is_some_and(|written| written.ends_with('@'))
+            });
+            if let Some(path) = chosen.cloned() {
+                self.chose_file(&path, cx);
+            }
+        }
         // A command stands at the very beginning; anywhere else a `/` is one of a path.
         self.ask = ask.filter(|ask| ask.sign != '/' || ask.at == 0);
         self.fit_files();
@@ -1676,6 +1693,7 @@ impl GlutWindow {
             // The list over the field is another one now: Escape closes that first too.
             self.list_left = None;
         }
+        self.still_along(cx);
         let hint = match &self.stage {
             Stage::Talking(live) => {
                 let roles = live.parts.config.agents.list().iter();

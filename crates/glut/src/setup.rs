@@ -118,10 +118,11 @@ pub fn weigh_plugin_allowances(tools: &Toolbox) {
     }
 }
 
-/// Adds the tools of `plugins` to `tools` (glut-plugins step 2), after the rest: what each plugin offers when the
-/// run starts, for the whole run (P4). Returns a line for each tool or plugin left out and why, kept in the plugins'
-/// log too ([`crate::plugins::log`]) — `glut run` prints them, the terminal UI leaves its screen alone. A separate step
-/// rather than an [`Extras`] field, so a host that builds its extras by name (Axiomata) is not changed.
+/// Adds the tools of `plugins` to `tools` (glut-plugins step 2), after the rest: what each plugin offers when the run
+/// starts, for the whole run (P4), and `read_file` the kinds of documents they read. Returns a line for each tool or
+/// plugin left out and why, kept in the plugins' log too ([`crate::plugins::log`]) — `glut run` prints them, the
+/// terminal UI leaves its screen alone. A separate step rather than an [`Extras`] field, so a host that builds its
+/// extras by name (Axiomata) is not changed.
 pub async fn add_plugins(
     tools: &mut Toolbox,
     plugins: Option<Arc<axiomata_plugin::Plugins>>,
@@ -129,13 +130,22 @@ pub async fn add_plugins(
     let Some(plugins) = plugins else {
         return Vec::new();
     };
-    let listed = tokio::task::spawn_blocking(move || crate::plugins::offered(&plugins)).await;
-    let (offered, left_out) = listed.unwrap_or_else(|_| {
+    let listed = tokio::task::spawn_blocking(move || {
+        let (offered, mut left_out) = crate::plugins::offered(&plugins);
+        let (readers, unread) = crate::plugins::documents::Readers::of(plugins);
+        left_out.extend(unread);
+        (offered, readers, left_out)
+    });
+    let (offered, readers, left_out) = listed.await.unwrap_or_else(|_| {
         (
             Vec::new(),
+            None,
             vec!["their tools could not be listed; the run goes on without them".to_owned()],
         )
     });
+    if let Some(readers) = readers {
+        tools.documents().read_by(Arc::new(readers));
+    }
     let left_out: Vec<String> = left_out
         .into_iter()
         .map(|line| format!("left out: {line}"))

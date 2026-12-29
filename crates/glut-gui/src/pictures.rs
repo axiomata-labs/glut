@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use glut::images::{self, Image};
-use glut_app::text;
+use glut_app::{pasted, text};
 use gpui_kit::{App, ClipboardEntry, ClipboardItem, ImageFormat};
 use schimmer::parts::Markup;
 
@@ -160,11 +160,11 @@ fn png_of(bytes: &[u8], format: image::ImageFormat) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// What a paste brings beside text: the files copied in the Finder, a picture alone, or the paths of pictures and
-/// nothing else, one in the owner's `home` by its `~`. `None`: it is text.
+/// What a paste brings beside text: the files copied in the Finder, a picture alone, or paths and nothing else, a
+/// picture's or a document's among them, one in the owner's `home` by its `~`. `None`: it is text.
 pub fn pasted(clipboard: ClipboardItem, home: Option<&Path>) -> Option<Given> {
     if let [ClipboardEntry::String(text)] = clipboard.entries.as_slice() {
-        let paths = glut_app::pasted::image_paths(&text.text, home)?;
+        let paths = pasted::file_paths(&text.text, home)?;
         return Some(Given::of(&paths));
     }
     let mut given = Given::default();
@@ -189,7 +189,9 @@ pub fn pasted(clipboard: ClipboardItem, home: Option<&Path>) -> Option<Given> {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Given {
     pub pictures: Vec<Source>,
-    /// Files that are no pictures, and folders: they go in by their path.
+    /// Glut looks at them before the message names them.
+    pub documents: Vec<PathBuf>,
+    /// Other files, and folders: they go in by their path.
     pub paths: Vec<PathBuf>,
 }
 
@@ -205,6 +207,8 @@ impl Given {
             let picture = images::is_image_name(&path.to_string_lossy()) || redrawn(path).is_some();
             if picture && path.is_file() {
                 self.pictures.push(Source::File(path.clone()));
+            } else if pasted::is_document(path) && path.is_file() {
+                self.documents.push(path.clone());
             } else {
                 self.paths.push(path.clone());
             }
@@ -212,21 +216,7 @@ impl Given {
     }
 
     fn is_empty(&self) -> bool {
-        self.pictures.is_empty() && self.paths.is_empty()
-    }
-}
-
-/// How a message names `path`: as `@` does where it lies in `folder`, else whole — in quotes where a space in it would
-/// part it in two.
-pub fn mention(path: &Path, folder: &Path) -> String {
-    let named = match path.strip_prefix(folder) {
-        Ok(inside) if !inside.as_os_str().is_empty() => format!("@{}", inside.display()),
-        _ => path.display().to_string(),
-    };
-    if named.contains(char::is_whitespace) {
-        format!("\"{named}\" ")
-    } else {
-        format!("{named} ")
+        self.pictures.is_empty() && self.documents.is_empty() && self.paths.is_empty()
     }
 }
 
@@ -362,12 +352,12 @@ pub fn open(path: &Path, cx: &App) {
 
 #[cfg(test)]
 pub mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use glut::images::Image;
     use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, ImageFormat};
 
-    use super::{Given, Source, mention, pasted, room, with_marks, without_marks};
+    use super::{Given, Source, pasted, room, with_marks, without_marks};
 
     pub fn image(number: u32) -> Image {
         Image {
@@ -444,17 +434,6 @@ pub mod tests {
     fn a_file_named_like_a_picture_that_is_none_there_goes_by_its_path() {
         let gone = PathBuf::from("/nowhere/at/all.png");
         assert_eq!(Given::of(std::slice::from_ref(&gone)).paths, [gone]);
-        let folder = Path::new("/project");
-        assert_eq!(
-            mention(Path::new("/project/src/a.rs"), folder),
-            "@src/a.rs "
-        );
-        assert_eq!(mention(Path::new("/project"), folder), "/project ");
-        assert_eq!(
-            mention(Path::new("/project/my notes.md"), folder),
-            "\"@my notes.md\" "
-        );
-        assert_eq!(mention(Path::new("/other/b.rs"), folder), "/other/b.rs ");
     }
 
     #[test]

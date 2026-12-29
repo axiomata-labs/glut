@@ -120,6 +120,7 @@ pub fn subagent(
     session.parent = Some(of.id.clone());
     session.project.clone_from(&of.project);
     session.budget = of.budget_left();
+    session.documents = parts.tools.documents().list();
     session.title = store::title_of(&text::clean(&talk.label));
     session.conversation = freed(talk.messages, &talk.prompt, pane, talk.in_copy);
     // Its session's own role goes before the agent's: what narrows that one narrows whatever it sent out.

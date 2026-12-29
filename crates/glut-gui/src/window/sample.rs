@@ -272,7 +272,7 @@ fn pictures(live: &mut Live, view: &mut GlutWindow) {
     .into_iter()
     .filter_map(|(name, size, hue)| drawn(name, size, hue))
     .collect();
-    view.reading_pictures.push(super::attach::Coming {
+    view.being_read.push(super::attach::Coming {
         id: 0,
         name: Some("after.png".to_owned()),
         drawn: None,

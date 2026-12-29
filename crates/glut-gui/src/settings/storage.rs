@@ -16,8 +16,9 @@ use crate::texts::{fill, t};
 /// The terms the page offers, days; one set by a command stands among them.
 const TERMS: [u32; 7] = [7, 14, 30, 60, 90, 180, 365];
 /// What no term takes away, in the page's order; what else is there is counted under `other`.
-const STAYS: [&str; 9] = [
+const STAYS: [&str; 10] = [
     "images",
+    "documents",
     "exports",
     "plugins",
     "worktrees",
@@ -268,6 +269,7 @@ fn named(kind: &str) -> (&'static str, &'static str) {
         "results" => (texts.storage_results, texts.storage_results_about),
         "lean" => (texts.storage_lean, texts.storage_lean_about),
         "images" => (texts.storage_images, texts.storage_images_about),
+        "documents" => (texts.storage_documents, texts.storage_documents_about),
         "exports" => (texts.storage_exports, texts.storage_exports_about),
         "quarantine" => (texts.storage_quarantine, texts.storage_quarantine_about),
         "arena" => (texts.storage_arena, texts.storage_arena_about),

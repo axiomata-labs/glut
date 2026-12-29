@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::documents;
 use crate::model::ToolCall;
 use crate::paths::{self, Real as _};
 use crate::tools::files::SKILL_PREFIX;
@@ -28,7 +29,8 @@ fn field(tool: &str) -> Option<&'static str> {
 
 /// `path` relative to `folder`, where it is a full path into it; `None` for every other. Read by its parts alone, and
 /// one that steps up (`..`) is left as it is, for the guard to refuse: what it means depends on the links on its way.
-/// So is one into a folder really named `~` or `skill:…`: made relative it would name a folder beside the run or a skill's.
+/// So is one into a folder really named `~`, `skill:…` or `document:…`: made relative it would name a folder beside the
+/// run, a skill's, or a document the session was given.
 fn below(path: &str, folder: &Path) -> Option<String> {
     let path = path.trim_start();
     if !paths::is_full(path) || path.split('/').any(|part| part == "..") {
@@ -44,7 +46,13 @@ fn below(path: &str, folder: &Path) -> Option<String> {
         .1
         .trim_start_matches('/');
     let named = rest.trim_start();
-    if named.starts_with('~') || paths::is_full(named) || named.starts_with(SKILL_PREFIX) {
+    let means_elsewhere = [SKILL_PREFIX, documents::PREFIX];
+    if named.starts_with('~')
+        || paths::is_full(named)
+        || means_elsewhere
+            .iter()
+            .any(|prefix| named.starts_with(prefix))
+    {
         return None;
     }
     Some(if rest.is_empty() { "." } else { rest }.to_owned())
@@ -117,6 +125,7 @@ mod tests {
             "/w/app// ~/Vault/a.md",
             "/w/app/ /etc/passwd",
             "/w/app/skill:demo/a.md",
+            "/w/app/document:a.pdf",
             "",
         ] {
             assert_eq!(below(other, cwd), None, "{other}");

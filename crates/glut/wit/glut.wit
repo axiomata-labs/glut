@@ -6,12 +6,13 @@
 /// command, a question to the owner) does not count against it. A plugin sees no file, no network and no variable
 /// of its own: only what these interfaces hand it, and only with the right named like the interface.
 ///
-/// A plugin built against an older 0.1.x runs unchanged. 0.1.1 added `draws` and `draw`.
-package glut:plugin@0.1.1;
+/// A plugin built against an older 0.1.x runs unchanged. 0.1.1 added `draws` and `draw`, 0.1.2 `open-document`,
+/// `read-document` and `show-part`.
+package glut:plugin@0.1.2;
 
-/// What a plugin offers Glut. Offering tools to the model needs the right `tool`, drawing the right `draw`. Its
-/// manifest names under `provides` what it does: one that only draws lists no tools (`tools` returns none) and leaves
-/// `tools` and `call-tool` out there.
+/// What a plugin offers Glut. Offering tools to the model needs the right `tool`, drawing the right `draw`, reading
+/// documents a right for each kind (`read-pdf`). Its manifest names under `provides` what it does: one that only draws
+/// lists no tools (`tools` returns none) and leaves `tools` and `call-tool` out there.
 interface hooks {
     /// One tool for the model.
     record tool {
@@ -64,6 +65,88 @@ interface hooks {
     /// `foreignObject`, a pattern — is not painted at all, and an address in it leads nowhere. No session is there
     /// meanwhile: a call into Glut is refused.
     draw: func(language: string, source: string, look: look) -> result<string, string>;
+
+    /// What a document is made of.
+    enum part-kind {
+        page,
+        slide,
+        sheet,
+        chapter,
+        section,
+    }
+
+    /// An entry of a document's own table of contents: its words, the part it leads to (from one) and how deep it lies
+    /// (from one).
+    record entry {
+        name: string,
+        part: u32,
+        level: u8,
+    }
+
+    /// What a document is: its title (empty where it says none), how many parts of which kind it has, and its own
+    /// table of contents, at most 500 entries.
+    record document {
+        title: string,
+        kind: part-kind,
+        parts: u32,
+        contents: list<entry>,
+    }
+
+    /// Why a document cannot be read.
+    variant unreadable {
+        /// It asks for a password.
+        locked,
+        /// It is damaged, or no document of this kind: a few words on what is wrong with it.
+        broken(string),
+        /// It is sound, but of a sort the plugin does not read: a few words on which.
+        unknown(string),
+    }
+
+    /// Where to read on: a part, from one, and how many characters of it were read already.
+    record place {
+        part: u32,
+        after: u32,
+    }
+
+    /// The words of a part, or as many as there was room for.
+    record piece {
+        part: u32,
+        /// What the part is called, a sheet's or a chapter's name; empty where it has none.
+        name: string,
+        /// Its words in the order they are read, one line for each of its lines, cells parted by tabs.
+        text: string,
+        /// It has hardly any words and shows something: a scan, a drawing.
+        scanned: bool,
+        /// It has words, and shows something they do not tell.
+        drawn: bool,
+        /// How many characters of the text nobody sees who looks at the part.
+        hidden: u32,
+    }
+
+    /// Consecutive pieces, and where it goes on; none at the document's end.
+    record stretch {
+        pieces: list<piece>,
+        next: option<place>,
+    }
+
+    /// A part as it looks: rows from the top, three bytes a point (red, green, blue).
+    record picture {
+        width: u32,
+        height: u32,
+        points: list<u8>,
+    }
+
+    /// What the document in `bytes` is, a file of `kind` (`pdf`). It says no more than it finds without going through
+    /// all parts. The plugin gets a file the owner or the model named and nothing else: no path, and no session a call
+    /// into Glut would reach. A plugin that holds `storage`, `tool`, `command` or `files` beside gets none: what it
+    /// read must not be kept or come out anywhere else. What it logs meanwhile is dropped.
+    open-document: func(kind: string, bytes: list<u8>) -> result<document, unreadable>;
+    /// The words from `at` up to the end of the part `last`: whole parts while they fit into `most` characters, a part
+    /// alone cut where it does not.
+    read-document: func(kind: string, bytes: list<u8>, at: place, last: u32, most: u32)
+        -> result<stretch, unreadable>;
+    /// The part as a picture whose longer side has at most `side` points. Needs the right `pictures`.
+    show-part: func(kind: string, bytes: list<u8>, part: u32, side: u32) -> result<picture, unreadable>;
 }
 
 /// Commands through Glut's gate, in Glut's sandbox, in the session's working folder. Needs the right `command`.

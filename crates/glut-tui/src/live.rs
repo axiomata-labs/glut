@@ -118,7 +118,11 @@ fn doing_of(name: &str, arguments: &str) -> Doing {
     };
     match name {
         "bash" => Doing::Running(text("command")),
-        "read_file" => Doing::Reading(text("path")),
+        "read_file" => {
+            let path = text("path");
+            let named = glut::documents::named(&path).map(str::to_owned);
+            Doing::Reading(named.unwrap_or(path))
+        }
         "task" => Doing::Agent(text("description")),
         _ => {
             let target = ["path", "pattern", "url", "query", "name"]

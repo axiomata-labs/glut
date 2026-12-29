@@ -56,6 +56,14 @@ impl Input {
         self.lines.join("\n")
     }
 
+    /// Each line as `reads` makes it; the cursor goes to the end of its line.
+    pub fn rewrites(&mut self, reads: impl Fn(&str) -> String) {
+        for line in &mut self.lines {
+            *line = reads(line);
+        }
+        self.col = self.len(self.row);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lines.len() == 1 && self.lines[0].is_empty()
     }

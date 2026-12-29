@@ -24,6 +24,7 @@ use crate::team::{
 use crate::text;
 use crate::transcript::Tone;
 use glut::paths::Real as _;
+use glut_app::lent::Lent;
 
 /// How long a first `/quit` or `/close` stays armed while a pane works: the second within it goes on.
 const ARMED: Duration = Duration::from_secs(10);
@@ -774,8 +775,8 @@ struct Building {
     background: Option<String>,
     /// The kept session it goes on with (TUI9e), by its id.
     restore: Option<String>,
-    /// The loop it runs (T60a), with the folders beside the working one of the pane that started it.
-    looping: Option<(crate::looping::Asked, Vec<glut::folders::Folder>)>,
+    /// The loop it runs (T60a), with what the owner lent the pane that started it.
+    looping: Option<(crate::looping::Asked, Lent)>,
     /// The arena's model it is the pane of (T61), by its place among the members.
     arena: Option<usize>,
     /// What the owner had it begin with, in the background.
@@ -2339,7 +2340,7 @@ impl Panes {
         let looping = looping.map(|asked| {
             launch.gate.mode = Some(app.mode());
             launch.granted = crate::tell::granted(&app.parts);
-            (asked, app.parts.tools.folders().list())
+            (asked, Lent::of(&app.parts.tools))
         });
         app.tell(tr!(pane_starts, n = number));
         let (id, reports) = self.reports_of_one_more();
@@ -2612,11 +2613,8 @@ impl Panes {
         // A background agent stands in no split: it waits for its first message, reached by its name.
         if let Some(name) = building.background {
             app.panel = Some(false);
-            let looping = building.looping.map(|(asked, folders)| {
-                // Checked when the owner gave them; the pane's tools check each again as they reach it.
-                for folder in folders {
-                    let _ = app.parts.tools.folders().add(folder);
-                }
+            let looping = building.looping.map(|(asked, lent)| {
+                lent.give(&app.parts.tools);
                 let limits = app.loop_limits();
                 crate::looping::Loop::new(asked, limits, Arc::clone(&app.parts.loop_link))
             });
@@ -7887,7 +7885,7 @@ mod tests {
         panes.building = Some(Building {
             goes_on: None,
             budget: None,
-            looping: Some((asked, Vec::new())),
+            looping: Some((asked, Lent::default())),
             id: 2,
             number: 2,
             resume: false,

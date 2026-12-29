@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use glut::cli::plugin;
+use glut::plugins::documents::{PICTURES, kind_read};
 use glut::plugins::{COMMAND, DRAW, FILES, TOOL};
 use glut_app::plugins::{self, Shown, one_line, ui};
 use glut_app::{text, tr};
@@ -646,21 +647,28 @@ pub fn right_said(right: &str) -> (String, String) {
         FILES => texts.plugin_right_files,
         DRAW => texts.plugin_right_draw,
         STORAGE => texts.plugin_right_storage,
-        // One Glut knows no words for.
-        _ => return (line.clone(), String::new()),
+        PICTURES => texts.plugin_right_pictures,
+        other => match kind_read(other) {
+            Some(kind) => {
+                let name = fill(texts.plugin_right_read, &[("kind", &kind.to_uppercase())]);
+                return (name, text::sentence(means));
+            }
+            // One Glut knows no words for.
+            None => return (line.clone(), String::new()),
+        },
     };
     (name.to_owned(), text::sentence(means))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{COMMAND, DRAW, FILES, STORAGE, TOOL, right_said};
+    use super::{COMMAND, DRAW, FILES, PICTURES, STORAGE, TOOL, right_said};
 
     #[test]
     fn a_right_has_a_name_and_a_meaning_in_every_language() {
         for lang in glut::lang::Lang::ALL {
             glut::lang::set_for_thread(Some(lang));
-            for right in [TOOL, COMMAND, FILES, DRAW, STORAGE] {
+            for right in [TOOL, COMMAND, FILES, DRAW, STORAGE, "read-pdf", PICTURES] {
                 let (name, means) = right_said(right);
                 assert!(!name.is_empty() && !means.is_empty(), "{lang:?} {right}");
                 assert!(!means.starts_with(right), "{lang:?}: {means}");

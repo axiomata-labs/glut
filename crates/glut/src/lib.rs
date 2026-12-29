@@ -21,6 +21,7 @@ pub mod config;
 #[cfg(windows)]
 pub mod desktop;
 pub(crate) mod diagnostics;
+pub mod documents;
 pub mod editor;
 pub mod edits;
 pub mod error;

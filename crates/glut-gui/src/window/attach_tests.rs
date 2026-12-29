@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use glut::FinishReason;
 use glut::images::Image;
-use glut_app::session::Report;
+use glut_app::plugins::testing::reads;
+use glut_app::session::{Report, outside_for_tests};
 use glut_app::shell::Ran;
 use gpui_kit::{
     ClipboardItem, ExternalPaths, FileDropEvent, ImageFormat, Modifiers, TestAppContext, point, px,
@@ -13,6 +14,7 @@ use gpui_kit::{
 use super::Stage;
 use super::card_tests::Opened;
 use crate::live::Work;
+use crate::pictures::Given;
 use crate::pictures::tests::drawn;
 use crate::talk::{CallState, Said};
 
@@ -91,6 +93,115 @@ fn text_is_pasted_as_ever_and_a_file_goes_in_by_its_path(cx: &mut TestAppContext
     opened.drops(&[folder.join("src/a.rs"), PathBuf::from("/elsewhere/b.txt")]);
     assert_eq!(opened.typed(), "some words @src/a.rs /elsewhere/b.txt ");
     assert_eq!(opened.over_the_field(), 0);
+}
+
+#[gpui_kit::test]
+fn a_dropped_document_goes_in_by_its_name_and_glut_says_what_it_is(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    let dir = outside_for_tests();
+    std::fs::create_dir_all(&dir).unwrap();
+    opened.live(|live| reads(&live.parts.tools, &dir, &["read-pdf"]));
+    let (bill, notes) = (dir.join("My bill.pdf"), dir.join("b.txt"));
+    std::fs::write(&bill, "one\u{c}two").unwrap();
+    opened.writes("What does");
+    opened.drops(&[bill, notes.clone()]);
+    let named = format!("What does {} \"document:My bill.pdf\" ", notes.display());
+    assert_eq!(opened.typed(), named);
+    assert_eq!(opened.told(), "My bill.pdf · 2 pages");
+    assert!(
+        opened
+            .view
+            .read_with(opened.visual, |view, _| view.being_read.is_empty())
+    );
+
+    // It is the session's, on the disk too, and no session deleted takes its copy along.
+    let given = opened.live(|live| {
+        live.keep();
+        live.kept.documents.clone()
+    });
+    assert_eq!(given[0].name, "My bill.pdf");
+    let held = opened
+        .view
+        .read_with(opened.visual, |view, _| view.held_files());
+    assert!(held.contains(&given[0].path));
+}
+
+#[gpui_kit::test]
+fn a_document_taken_back_while_it_is_read_is_nobodys(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    let dir = outside_for_tests();
+    std::fs::create_dir_all(&dir).unwrap();
+    opened.live(|live| reads(&live.parts.tools, &dir, &["read-pdf"]));
+    std::fs::write(dir.join("tax.pdf"), "one").unwrap();
+    let given = Given::of(&[dir.join("tax.pdf")]);
+    opened.view.update_in(opened.visual, |view, window, cx| {
+        view.given(given, window, cx);
+        view.being_read.clear();
+    });
+    opened.visual.run_until_parked();
+    assert_eq!(opened.typed(), "");
+    assert!(opened.live(|live| live.parts.tools.documents().list().is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_message_begun_takes_its_document_into_the_next_session(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    let dir = outside_for_tests();
+    std::fs::create_dir_all(&dir).unwrap();
+    opened.live(|live| reads(&live.parts.tools, &dir, &["read-pdf"]));
+    std::fs::write(dir.join("bill.pdf"), "one").unwrap();
+    opened.drops(&[dir.join("bill.pdf")]);
+    let had = opened.live(|live| live.parts.tools.documents().list());
+    assert_eq!(had.len(), 1);
+    let words = opened.view.update(opened.visual, |view, cx| {
+        let Stage::Talking(live) = &view.stage else {
+            panic!("no session");
+        };
+        let documents = live.parts.tools.documents().clone();
+        view.names_along(&documents, cx);
+        assert!(view.held_files().contains(&had[0].path));
+        documents.set(Vec::new());
+        view.takes_along("sum up document:bill.pdf".into())
+    });
+    assert_eq!(words, "sum up document:bill.pdf");
+    assert_eq!(opened.live(|live| live.parts.tools.documents().list()), had);
+
+    // Rubbed out before it is sent, nothing comes along any more.
+    let left = |opened: &mut Opened| {
+        opened
+            .view
+            .update(opened.visual, |view, _| view.along.len())
+    };
+    opened.view.update(opened.visual, |view, cx| {
+        let Stage::Talking(live) = &view.stage else {
+            panic!("no session");
+        };
+        let documents = live.parts.tools.documents().clone();
+        view.names_along(&documents, cx);
+    });
+    assert_eq!(left(&mut opened), 1);
+    opened.writes("something else");
+    assert_eq!(left(&mut opened), 0);
+}
+
+#[gpui_kit::test]
+fn a_document_chosen_with_at_is_told_of_too(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    let dir = outside_for_tests();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("spec v2.pdf"), "one\u{c}two").unwrap();
+    std::fs::write(dir.join("a.rs"), "fn a() {}").unwrap();
+    opened.live(|live| {
+        live.parts_alone().config.cwd = dir.clone();
+        reads(&live.parts.tools, &dir, &["read-pdf"]);
+    });
+    opened.writes("@spec");
+    opened.visual.run_until_parked();
+    opened.enter();
+    assert_eq!(opened.typed(), "@spec v2.pdf ");
+    assert_eq!(opened.told(), "spec v2.pdf · 2 pages");
+    let given = opened.live(|live| live.parts.tools.documents().list().len());
+    assert_eq!(given, 0, "it stays where it is");
 }
 
 #[gpui_kit::test]
@@ -235,7 +346,7 @@ fn a_picture_that_is_never_read_holds_no_message_for_ever(cx: &mut TestAppContex
         _task: gpui_kit::Task::ready(()),
     };
     opened.view.update(opened.visual, |view, cx| {
-        view.reading_pictures.push(coming(7));
+        view.being_read.push(coming(7));
         cx.notify();
     });
     opened.sends("Look");
@@ -243,7 +354,7 @@ fn a_picture_that_is_never_read_holds_no_message_for_ever(cx: &mut TestAppContex
     // Taken away, the message goes.
     opened.view.update(opened.visual, |view, cx| {
         assert_eq!(view.waiting_pictures(cx).len(), 1);
-        view.reading_pictures.clear();
+        view.being_read.clear();
     });
     opened.enter();
     assert_eq!(opened.sent().0, "Look");
@@ -324,7 +435,7 @@ fn a_deleted_session_leaves_the_pictures_still_needed(cx: &mut TestAppContext) {
     older.save(&home).unwrap();
     let held = opened
         .view
-        .read_with(opened.visual, |view, _| view.held_pictures());
+        .read_with(opened.visual, |view, _| view.held_files());
     assert_eq!(held, std::slice::from_ref(&image.path));
     opened.view.update(opened.visual, |view, cx| {
         view.panel.update(cx, |panel, cx| {
