@@ -257,7 +257,8 @@ fn team_plan_spec(builders: u8) -> ToolSpec {
             },
             "description": format!(
                 "Only where the work falls into parts that share no file: at most {builders}, each built by one \
-                 builder at the same time. Leave it out otherwise — one builder is the rule."
+                 builder at the same time; a file more than one would touch, say an index, is in one part alone. \
+                 Leave it out otherwise — one builder is the rule."
             )
         });
     }

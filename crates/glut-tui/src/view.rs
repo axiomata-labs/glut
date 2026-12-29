@@ -934,8 +934,7 @@ fn draw_plan(frame: &mut Frame, app: &mut App, area: Rect) {
     app.overlay_rows = usize::from(inner.height);
     let modes = app.plan_modes();
     let auto_unsandboxed = !session::sandboxed(&app.parts);
-    // `b` hands the plan over only where there is no question to which pane.
-    let others = (app.others.len() == 1).then(|| app.others[0]);
+    let others = app.builds_elsewhere();
     let (Some(plan), Some(view)) = (&app.plan, &mut app.plan_view) else {
         return;
     };

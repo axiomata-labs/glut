@@ -471,11 +471,7 @@ impl Toolbox {
                 return refused(format!("error: not permitted: {why}"));
             }
             // In plan mode a change waits for the owner's yes: the model is told the way there, not only the no.
-            let in_plan = self
-                .gate
-                .as_ref()
-                .is_some_and(|gate| gate.mode() == crate::permissions::Mode::Plan);
-            if in_plan {
+            if self.gate.as_ref().is_some_and(|gate| gate.is_planning()) {
                 return refused(format!(
                     "error: not permitted in plan mode: {name} changes nothing until the owner approves a plan — \
                      send your plan with {}, and once approved you can carry it out",
@@ -800,6 +796,9 @@ mod tests {
             !ok && text.contains("plan mode") && text.contains(crate::planning::EXIT_PLAN),
             "{text}"
         );
+        tools.gate().unwrap().set_plans(false);
+        let (ok, text) = tools.call("writer", r#"{"path": "a.rs"}"#).await;
+        assert!(!ok && !text.contains(crate::planning::EXIT_PLAN), "{text}");
     }
 
     #[tokio::test]

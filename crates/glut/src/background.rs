@@ -1028,23 +1028,49 @@ pub(crate) struct Apart {
     folder: Mutex<Option<PathBuf>>,
     /// What it spent so far.
     spent: Mutex<Tally>,
-    /// How long it waited for the owner's answers: none of its own time ([`time_is_up`]).
+    waited: Arc<Waited>,
+}
+
+/// How long a run, or a subagent beside it, waited for the owner's answers: none of its own time ([`Deadline`]).
+#[derive(Debug, Default)]
+pub(crate) struct Waited {
     waits: Mutex<Waits>,
     answered: Notify,
 }
 
-/// What a subagent beside the turn asks the owner, one card at a time on the screen, those before it included.
+/// What is asked of the owner, one card at a time on the screen, those before it included.
 #[derive(Debug, Default)]
 struct Waits {
-    /// How many of its questions stand now, and since when one does.
+    /// How many questions stand now, and since when one does.
     open: u32,
     since: Option<Instant>,
     /// How long one stood before.
     so_far: Duration,
 }
 
-/// A question of the current subagent's, until it is answered ([`waits_for_owner`]).
-pub(crate) struct Asks(Arc<Apart>);
+impl Waited {
+    fn waits(&self) -> MutexGuard<'_, Waits> {
+        self.waits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// From here on somebody waits for the owner's word, until what comes back is dropped.
+    pub(crate) fn begins(self: Arc<Self>) -> Asks {
+        let mut waits = self.waits();
+        waits.open += 1;
+        waits.since.get_or_insert_with(Instant::now);
+        drop(waits);
+        Asks(self)
+    }
+
+    /// How long in all, the question that stands now included.
+    fn in_all(&self) -> Duration {
+        let waits = self.waits();
+        waits.so_far + waits.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+}
+
+/// A question to the owner, until it is answered ([`Waited::begins`]).
+pub(crate) struct Asks(Arc<Waited>);
 
 impl Drop for Asks {
     fn drop(&mut self) {
@@ -1059,55 +1085,66 @@ impl Drop for Asks {
     }
 }
 
-/// From here on the current future waits for the owner's word: a subagent beside the turn has nobody who looks at its
-/// card at once, so its time stands still. `None` for a run, whose owner sits at it.
-pub(crate) fn waits_for_owner() -> Option<Asks> {
-    let apart = apart()?;
-    let mut waits = apart.waits();
-    waits.open += 1;
-    waits.since.get_or_insert_with(Instant::now);
-    drop(waits);
-    Some(Asks(apart))
+/// When a run's time is up: later by as long as it waited for the owner, where that is none of its time.
+#[derive(Clone)]
+pub(crate) struct Deadline {
+    at: Instant,
+    /// With how long it had waited when the time began.
+    waited: Option<(Arc<Waited>, Duration)>,
 }
 
-/// Until `deadline`, for a subagent beside the turn later by as long as it waited for the owner.
-pub(crate) async fn time_is_up(deadline: Instant) {
-    let Some(apart) = apart() else {
-        return tokio::time::sleep_until(deadline).await;
-    };
-    loop {
-        // Before the look: an answer that comes between the two wakes it.
-        let answered = apart.answered.notified();
-        match apart.until(deadline) {
-            Some(until) if until <= Instant::now() => return,
-            Some(until) => tokio::time::sleep_until(until).await,
-            None => answered.await,
+impl Deadline {
+    /// `time` from now. `waited`: where the waiting of the run is counted, `None` where that is time as any other. A
+    /// subagent beside the turn has its own.
+    pub(crate) fn after(time: Duration, waited: Option<Arc<Waited>>) -> Self {
+        let waited = apart().map(|apart| Arc::clone(&apart.waited)).or(waited);
+        let waited = waited.map(|waited| {
+            let before = waited.in_all();
+            (waited, before)
+        });
+        Deadline {
+            at: Instant::now() + time,
+            waited,
         }
     }
-}
 
-/// How long the current run has until `deadline` ([`time_is_up`]).
-pub(crate) fn time_left(deadline: Instant) -> Duration {
-    let until = apart().map_or(Some(deadline), |apart| apart.until(deadline));
-    until.map_or(Duration::MAX, |until| {
-        until.saturating_duration_since(Instant::now())
-    })
-}
+    /// `None` while the owner is asked.
+    fn until(&self) -> Option<Instant> {
+        let Some((waited, before)) = &self.waited else {
+            return Some(self.at);
+        };
+        let waits = waited.waits();
+        waits
+            .since
+            .is_none()
+            .then(|| self.at + waits.so_far.saturating_sub(*before))
+    }
 
-/// Whether `deadline` is past for the current run.
-pub(crate) fn is_time_up(deadline: Instant) -> bool {
-    time_left(deadline).is_zero()
-}
+    /// Until the time is up.
+    pub(crate) async fn passes(&self) {
+        let Some((waited, _)) = &self.waited else {
+            return tokio::time::sleep_until(self.at).await;
+        };
+        loop {
+            // Before the look: an answer that comes between the two wakes it.
+            let answered = waited.answered.notified();
+            match self.until() {
+                Some(until) if until <= Instant::now() => return,
+                Some(until) => tokio::time::sleep_until(until).await,
+                None => answered.await,
+            }
+        }
+    }
 
-/// [`is_time_up`] for a thread that runs beside the current future.
-pub(crate) fn time_up(deadline: Instant) -> Box<dyn Fn() -> bool + Send + Sync> {
-    let apart = apart();
-    Box::new(move || {
-        let until = apart
-            .as_ref()
-            .map_or(Some(deadline), |it| it.until(deadline));
-        until.is_some_and(|until| until <= Instant::now())
-    })
+    pub(crate) fn left(&self) -> Duration {
+        self.until().map_or(Duration::MAX, |until| {
+            until.saturating_duration_since(Instant::now())
+        })
+    }
+
+    pub(crate) fn has_passed(&self) -> bool {
+        self.left().is_zero()
+    }
 }
 
 impl Apart {
@@ -1121,19 +1158,13 @@ impl Apart {
             copy_of: OnceLock::new(),
             folder: Mutex::default(),
             spent: Mutex::default(),
-            waits: Mutex::default(),
-            answered: Notify::new(),
+            waited: Arc::default(),
         }
     }
 
-    fn waits(&self) -> MutexGuard<'_, Waits> {
-        self.waits.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `deadline`, moved by the time it waited for the owner; `None` while it does.
-    fn until(&self, deadline: Instant) -> Option<Instant> {
-        let waits = self.waits();
-        waits.since.is_none().then(|| deadline + waits.so_far)
+    /// Where its waiting for the owner is counted.
+    pub(crate) fn waited(&self) -> Arc<Waited> {
+        Arc::clone(&self.waited)
     }
 
     fn spent(&self) -> Tally {
@@ -1395,27 +1426,38 @@ mod tests {
     async fn a_subagents_time_stands_still_while_it_waits_for_the_owner() {
         let apart = Arc::new(Apart::new(started(1, "k"), "k".into(), true));
         let (began, long) = (Instant::now(), Duration::from_millis(150));
-        let deadline = began + Duration::from_millis(60);
+        let own = Duration::from_millis(60);
         let up = as_apart(Arc::clone(&apart), async {
-            let up = time_up(deadline);
-            let (first, second) = (waits_for_owner(), waits_for_owner());
+            // Not the run's waiting: its own.
+            let deadline = Deadline::after(own, Some(Arc::default()));
+            let (first, second) = (apart.waited().begins(), apart.waited().begins());
             let answers = async {
                 tokio::time::sleep(long).await;
-                assert!(!is_time_up(deadline) && !up());
-                assert_eq!(time_left(deadline), Duration::MAX);
+                assert_eq!(deadline.left(), Duration::MAX);
                 drop(first);
-                assert!(!is_time_up(deadline), "another card still stands");
+                assert!(!deadline.has_passed(), "another card still stands");
                 drop(second);
-                assert!(!is_time_up(deadline), "it has its own time left");
+                assert!(!deadline.has_passed(), "it has its own time left");
             };
-            tokio::join!(time_is_up(deadline), answers);
-            up
+            tokio::join!(deadline.passes(), answers);
+            deadline
         })
         .await;
-        assert!(began.elapsed() >= long + Duration::from_millis(60));
-        assert!(up(), "a thread beside it sees the same");
-        // A run of its own has the owner before it.
-        assert!(waits_for_owner().is_none() && is_time_up(deadline));
+        assert!(began.elapsed() >= long + own);
+        assert!(up.has_passed(), "from outside it is the same");
+        // Of a run what it waited before it began is none of it, and where waiting is time as any other, all counts.
+        let waited = Arc::new(Waited::default());
+        let asks = Arc::clone(&waited).begins();
+        tokio::time::sleep(own).await;
+        let (still, strict) = (
+            Deadline::after(own, Some(Arc::clone(&waited))),
+            Deadline::after(own, None),
+        );
+        tokio::time::sleep(long).await;
+        assert!(!still.has_passed() && strict.has_passed());
+        drop(asks);
+        let left = still.left();
+        assert!(left > Duration::ZERO && left <= own, "{left:?}");
     }
 
     #[test]

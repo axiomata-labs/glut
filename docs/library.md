@@ -101,6 +101,8 @@ the `Default` build mode, and no journal, snapshots or result store on disk. All
 a host most often sets:
 
 - `instructions`: text appended to Glut's own system prompt (a role, a project guide).
+- `counts_waiting`: whether the time the run waits for the owner's answers counts towards `timeout` (it does by
+  default; a session somebody comes back to sets `false`).
 - `max_turns`, `timeout`, `max_output_tokens`, `budget` (`Budget { max_tokens, max_usd, prices, paid_usd }`).
 - `compaction` (`Compaction { auto, context_window }`) and `refusals` (`RefusalLimits { repeat, total }`).
 - `hooks` and `sandbox`: the owner's hooks, and the sandbox settings the hooks run under. Both come from

@@ -6,8 +6,9 @@
 
 use glut::planning::{PlanPart, TeamPlan};
 
-use super::line::{Checked, Clash, GOOD_ENOUGH, Open, Part, Report};
+use super::line::{Checked, Clash, GOOD_ENOUGH, Open, Part, Report, Stuck};
 use super::{Place, Seat};
+use crate::worktree::Left;
 
 /// The most bytes of a check's output a builder reads, and of another member's words: their ends.
 const MOST_OUTPUT: usize = 6_000;
@@ -15,6 +16,8 @@ const MOST_SAID: usize = 8_000;
 /// The most files named one by one, tests and those the work changes: a list a builder could push something out of is
 /// none to go by.
 const MOST_NAMED: usize = 40;
+/// The most of the changes that did not go in a builder reads, in bytes.
+const MOST_LEFT: usize = 24 * 1024;
 const MOST_CHANGED: usize = 400;
 
 /// The words an answer ends with, on a line of their own.
@@ -43,10 +46,15 @@ fn points(points: &[String]) -> String {
     points.join("\n")
 }
 
-/// `text`, a model's or a program's, between tags no word in it can close, and never speaking as Glut.
+/// `text`, a model's or a program's, between tags no word in it can close, and never speaking as Glut. Whoever reads
+/// code in it is told what of it is written otherwise.
 fn quoted(tag: &str, text: &str) -> String {
+    let told = match text.contains('<') {
+        true => "\n(A `<` in it is written `&lt;`.)",
+        false => "",
+    };
     let text = glut::planning::unforged(text.replace('<', "&lt;"));
-    format!("<{tag}>\n{}\n</{tag}>", text.trim())
+    format!("<{tag}>\n{}\n</{tag}>{told}", text.trim())
 }
 
 /// The last `most` bytes of `text`, said so where something is left out.
@@ -89,6 +97,14 @@ const IN_THE_COPY: &str = "You work in a copy of the owner's repository where no
 /// Nobody in the team writes to another: what one says goes on through Glut.
 const TO_NOBODY: &str =
     "Your answer is what counts: Glut hands it on, and there is nobody else to write to.";
+
+/// A member's turn ended at its time or its steps, and not because its work was done.
+pub fn go_on() -> String {
+    format!(
+        "Your turn ended at the limit of a turn, your work did not: go on where you stopped. What you were asked \
+         stands as it was, and so does how your answer has to end. {TO_NOBODY}"
+    )
+}
 
 /// The critic looks at a plan before the owner sees it.
 pub fn weigh_plan(plan: &TeamPlan) -> String {
@@ -181,9 +197,18 @@ pub fn over(report: &Report) -> String {
         (false, true) => "It passed the review; the plan named no command to check it with.",
         (false, false) => "It passed the checks and the review.",
     };
+    let judged = report.judged().map(|(part, said)| {
+        let who = match part {
+            Part::Critic => "critic",
+            _ => "reviewer",
+        };
+        let said = quoted(who, &end_of(said, MOST_SAID));
+        format!("\n\nWhat the {who} said of it, which the owner has read:\n{said}")
+    });
+    let judged = judged.unwrap_or_default();
     format!(
         "The team is done with the task. {passed} The work lies in your folder, not committed; the files:\n{}\n\nWhat \
-         the builder said last:\n{}",
+         the builder said last:\n{}{judged}",
         files_of(files),
         quoted("builder", &end_of(&report.built, MOST_SAID))
     )
@@ -261,9 +286,9 @@ fn building(tested: bool) -> String {
         false => String::new(),
     };
     format!(
-        "- Run the commands above yourself before you are done. Glut runs them again after you, in a fresh copy that \
-         holds nothing git ignores: what they need has to be in the work, or be installed by them. Then the reviewer \
-         looks at it.\n\
+        "- Run the commands above yourself before you are done, letter by letter as they stand: the owner allowed \
+         them so, and is asked about any other. Glut runs them again after you, in a fresh copy that holds nothing \
+         git ignores: what they need has to be in the work, or be installed by them. Then the reviewer looks at it.\n\
          - Solve the task, not the tests: something that only makes them pass comes back.{wrong}\n\n\
          End with what you changed, and with what is left open."
     )
@@ -319,33 +344,66 @@ fn found(said: &str) -> String {
 
 /// The parts do not go together: the first builder, whom it comes back to, reads what of it is where.
 fn conflict(clash: &Clash) -> String {
-    let whose = |at: u8| match at {
-        0 => "yours".to_owned(),
-        at => format!("builder {}", at + 1),
-    };
-    let stood: Vec<String> = clash
-        .0
-        .iter()
-        .map(|(at, why)| format!("{}: {why}", whose(*at)))
-        .collect();
-    let mut text = format!(
-        "What was built did not go together, and this stood in the way, by whose part it is:\n{}\n\n",
-        quoted("conflict", &end_of(&stood.join("\n"), MOST_OUTPUT))
-    );
-    text.push_str(match clash.is_the_firsts() {
-        true => {
-            "Your own part is not in the team's work yet: your folder stands as you left it, and what others built is \
-             not in it, though part of the work already — do not build that again. Where a file of yours may not be \
-             in the work, do without it."
-        }
-        false => IN_YOURS,
+    let mut told = vec!["What was built did not go together.".to_owned()];
+    for (at, stuck) in &clash.0 {
+        let whose = match at {
+            0 => "Your own part".to_owned(),
+            at => format!("The part of builder {}", at + 1),
+        };
+        told.push(match stuck {
+            Stuck::Whole(why) => format!(
+                "{whose} did not go in at all, and this stood in the way:\n{}",
+                quoted("conflict", &end_of(why, MOST_OUTPUT))
+            ),
+            Stuck::Files(left) => format!(
+                "{whose} is in, but for its change of these files, where others had changed something too:\n{}\nPut \
+                 these changes in by hand, so that what the others changed there stays true as well.",
+                quoted("changes", &changes(left))
+            ),
+        });
+    }
+    told.push(match clash.is_the_firsts() {
+        true => "Your folder stands as you left it, and what others built is not in it, though part of the work \
+                 already — do not build that again. Where a file of yours may not be in the work, do without it."
+            .to_owned(),
+        false => IN_YOURS.to_owned(),
     });
-    if clash.0.iter().any(|(at, _)| *at > 0) {
-        text.push_str(
-            " The part of another builder that did not go in is in no folder of yours: build it too, by the plan.",
+    let whole = |(at, stuck): &(u8, Stuck)| *at > 0 && matches!(stuck, Stuck::Whole(_));
+    if clash.0.iter().any(whole) {
+        told.push(
+            "What did not go in at all of another builder's part is in no folder of yours: build it too, by the plan."
+                .to_owned(),
         );
     }
-    text
+    told.join("\n\n")
+}
+
+/// The changes `left` out, each whole while there is room for them.
+fn changes(left: &[Left]) -> String {
+    let mut room = MOST_LEFT;
+    let (mut told, mut unshown) = (Vec::new(), Vec::new());
+    for left in left {
+        let len = left.change.len();
+        if len == 0 || len > room {
+            unshown.push(left.path.clone());
+            continue;
+        }
+        room -= len;
+        told.push(left.change.trim_end().to_owned());
+    }
+    if !unshown.is_empty() {
+        let more = unshown.len().saturating_sub(MOST_NAMED);
+        unshown.truncate(MOST_NAMED);
+        if more > 0 {
+            unshown.push(format!("and {more} more"));
+        }
+        told.push(format!(
+            "What was changed in these cannot be shown here. Do in them what the plan asks for, and name them at your \
+             end:\n{}",
+            points(&unshown)
+        ));
+    }
+    told.join("\n")
 }
 
 /// The reviewer looks at the work.
@@ -444,6 +502,13 @@ pub fn verdict(said: &str) -> Option<bool> {
         "rework" | "fail" | "failed" => Some(false),
         _ => None,
     }
+}
+
+/// A judge's words but for the lines Glut reads.
+pub fn without_verdict(said: &str) -> String {
+    let marks = [VERDICT, RATING];
+    let words = |line: &&str| marks.iter().all(|mark| after_last(line, mark).is_none());
+    said.lines().filter(words).collect::<Vec<_>>().join("\n")
 }
 
 /// The critic's rating, 0 to 100.
@@ -568,17 +633,31 @@ mod tests {
 
     #[test]
     fn whom_the_work_comes_back_to_reads_what_of_it_lies_where() {
-        let clash = |parts: &[u8]| {
-            let parts = parts.iter().map(|at| (*at, format!("src/{at}.rs")));
-            open(&Open::Conflict(Clash(parts.collect())))
+        let whole = |at: u8| (at, Stuck::Whole(format!("src/{at}.rs")));
+        let left = |path: &str, change: &str| Left {
+            path: path.into(),
+            change: change.into(),
         };
-        let (mine, theirs, both) = (clash(&[0]), clash(&[1]), clash(&[0, 1]));
-        assert!(mine.contains("yours: src/0.rs") && mine.contains("as you left it"));
-        assert!(theirs.contains("builder 2: src/1.rs") && theirs.contains(IN_YOURS));
+        let files = (
+            1,
+            Stuck::Files(vec![
+                left("list.rs", "+use b;\n"),
+                left("map.bin", ""),
+                left("long.txt", &"+x\n".repeat(MOST_LEFT)),
+            ]),
+        );
+        let clash = |parts: Vec<(u8, Stuck)>| open(&Open::Conflict(Clash(parts)));
+        let (mine, theirs) = (clash(vec![whole(0)]), clash(vec![whole(1)]));
+        assert!(mine.contains("Your own part did not go in") && mine.contains("as you left it"));
+        assert!(theirs.contains("builder 2 did not go in") && theirs.contains("src/1.rs"));
+        let some = clash(vec![files]);
+        assert!(some.contains("builder 2 is in, but for") && some.contains("\n+use b;\n"));
+        assert!(some.contains("cannot be shown here") && some.contains("- map.bin\n- long.txt"));
         for (said, stands, builds) in [
             (&mine, false, false),
             (&theirs, true, true),
-            (&both, false, true),
+            (&some, true, false),
+            (&clash(vec![whole(0), whole(1)]), false, true),
         ] {
             assert_eq!(said.contains(IN_YOURS), stands, "{said}");
             assert_eq!(said.contains("build it too"), builds, "{said}");

@@ -2785,6 +2785,7 @@ pub const TEXTS: Texts = Texts {
         other: "{n} 回戻りました",
     },
     squad_rating: "批評役：{rating} %",
+    squad_remarks: "{name}から成果について：\n\n{said}",
     squad_title: "チーム",
     squad_row_start: "チームを開始",
     squad_row_way: "進め方",

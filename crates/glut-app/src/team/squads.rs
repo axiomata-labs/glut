@@ -32,6 +32,10 @@ use crate::squad::{
 use crate::text::Tone;
 use crate::{roles, tell};
 
+/// How often in a row a member whose turn ended at its time or its steps goes on by itself. The brake of a team's work
+/// is its budget; this one is for a model that does not get anywhere.
+const MOST_GOING_ON: u8 = 5;
+
 impl Team {
     /// The team session `id` leads or sits in.
     pub fn squad_of(&self, id: u64) -> Option<&Squad> {
@@ -465,6 +469,8 @@ impl Team {
         let tools = &agents[member].parts().tools;
         if let Some(gate) = tools.gate() {
             gate.set_mode(mode);
+            // The plan is the lead's: a member that sent one would ask the owner to let it build beside the team.
+            gate.set_plans(false);
             gate.set_only_reading_commands(!builds && built);
             for command in &checks {
                 gate.allow_exactly(command);
@@ -549,15 +555,18 @@ impl Team {
             }
             Do::Join(builders) => {
                 let (copies, work) = (squad.copies.clone(), squad.work.clone());
+                let masks = self.masks_of_hands(agents, mark);
                 self.rests_all(agents, mark);
                 self.job(agents, mark, move || {
-                    let (work, went) = squad::join(&copies, work, builders);
+                    let (work, went) = squad::join(&copies, work, builders, masks.as_ref());
                     drop(copies);
                     Did::Joined(work, went)
                 });
                 None
             }
             Do::Check(commands) => {
+                let masks = self.masks_of_hands(agents, mark);
+                let squad = self.squad(mark)?;
                 let parts = agents[here].parts();
                 let checks = Checks {
                     own: Hold::new(Arc::clone(squad.copies.first()?)),
@@ -568,7 +577,7 @@ impl Team {
                     gate: Arc::clone(parts.tools.gate()?),
                     mode: squad.mode,
                     sandbox: parts.config.sandbox.clone(),
-                    masks: parts.config.masks.clone(),
+                    masks,
                 };
                 self.runs(agents, mark, async { Did::Checked(checks.run().await) });
                 None
@@ -685,6 +694,18 @@ impl Team {
         None
     }
 
+    /// The masks for what goes to whoever the work comes back to: each session numbers what it hides itself, and what
+    /// another's stands for would be another value there. The lead's, where nobody has that place now.
+    fn masks_of_hands(&mut self, agents: &Agents, mark: u64) -> Option<glut::masks::Masks> {
+        let squad = self.squad(mark)?;
+        let first = match squad.seat(Part::Builder(0)).map(|seat| seat.place) {
+            Some(Place::Here(id)) => at(agents, id),
+            _ => None,
+        };
+        let whose = first.or_else(|| at(agents, squad.lead))?;
+        agents[whose].parts().config.masks.clone()
+    }
+
     /// Asks `part` for `text`: at once, or as soon as somebody has its place.
     fn asks(&mut self, agents: &mut Agents, mark: u64, part: Part, text: String) -> Option<Came> {
         // The owner's yes, or what lies there by now, may have changed what it may do.
@@ -748,9 +769,19 @@ impl Team {
         owed: &Owed,
         outcome: &RunOutcome,
     ) {
-        let Back::Squad { part, .. } = owed.back else {
+        let Back::Squad { squad: mark, part } = owed.back else {
             return;
         };
+        let at_a_limit = matches!(
+            outcome.reason,
+            FinishReason::Timeout | FinishReason::MaxTurns
+        );
+        if at_a_limit && self.may_go_on(mark, part, owed.token) {
+            if let Some(came) = self.asks(agents, mark, part, squad::words::go_on()) {
+                self.squad_hears(agents, owed, came);
+            }
+            return;
+        }
         let reply = outcome.answer.as_deref().map(str::trim);
         let came = match (outcome.reason, reply) {
             (FinishReason::Answered, Some(reply)) if !reply.is_empty() => {
@@ -762,6 +793,19 @@ impl Team {
             self.note(&owed.label, "glut", NoteKind::Answer(owed.token), said);
         }
         self.squad_hears(agents, owed, came);
+    }
+
+    /// Whether `part`, asked by `token`, goes on by itself once more; it is counted.
+    fn may_go_on(&mut self, mark: u64, part: Part, token: u32) -> bool {
+        // The owner may have had the work brought over meanwhile, without what this one still does.
+        let squad = self.squad(mark).filter(|squad| squad.line.awaits(part));
+        let seat = squad.and_then(|squad| squad.seat(part));
+        let Some(seat) = seat.filter(|seat| seat.asked == Some(token)) else {
+            return false;
+        };
+        let more = seat.went_on < MOST_GOING_ON;
+        seat.went_on += u8::from(more);
+        more
     }
 
     /// No answer will come of what a member was asked: `why`, for the owner.
@@ -778,7 +822,7 @@ impl Team {
         let seat = self.squad(mark).and_then(|squad| squad.seat(part));
         // One asked something else since answers that alone.
         if let Some(seat) = seat.filter(|seat| seat.asked == Some(owed.token)) {
-            seat.asked = None;
+            (seat.asked, seat.went_on) = (None, 0);
             self.squad_goes(agents, mark, came);
         }
     }

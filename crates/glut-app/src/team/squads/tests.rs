@@ -306,14 +306,19 @@ impl World {
 
     /// The turn of `name` ends with `reply`; none: it was stopped.
     fn answers(&mut self, name: &str, reply: Option<&str>) {
+        let reason = match reply {
+            Some(_) => FinishReason::Answered,
+            None => FinishReason::Cancelled,
+        };
+        self.ends_turn(name, reason, reply);
+    }
+
+    fn ends_turn(&mut self, name: &str, reason: FinishReason, reply: Option<&str>) {
         let agent = self.agent(name);
         agent.works = false;
         let id = agent.id;
         let outcome = RunOutcome {
-            reason: match reply {
-                Some(_) => FinishReason::Answered,
-                None => FinishReason::Cancelled,
-            },
+            reason,
             answer: reply.map(str::to_owned),
             turns: 1,
             usage: Usage::default(),
@@ -481,6 +486,18 @@ async fn a_large_task_goes_through_every_station_and_lands_in_the_owners_folder(
             .iter()
             .all(|agent| agent.mode() == Mode::Plan && agent.began.is_empty())
     );
+    let plans = |agent: &Fake| agent.parts.tools.gate().unwrap().is_planning();
+    let planning: Vec<bool> = world.agents.iter().map(plans).collect();
+    assert_eq!(
+        planning,
+        [true, false, false, false],
+        "and nobody beside it"
+    );
+    let leads = |agent: &Fake| agent.parts.pane_link.may_lead();
+    assert!(
+        !world.agents.iter().any(leads),
+        "whom Glut turns to by the plan, no model starts or gives work"
+    );
 
     // The critic reads the plan before the owner does, and it goes back once.
     world.asks_lead("Build it");
@@ -637,6 +654,16 @@ async fn two_builders_work_apart_and_the_owner_decides_where_nothing_goes_on() {
     assert_ne!(first, second);
     write(&first, "done.txt", "yes\n");
     write(&second, "docs.md", "docs\n");
+    // Whose turn ends at its time goes on by itself, but not for ever.
+    for _ in 0..MOST_GOING_ON {
+        world.ends_turn("builder", FinishReason::Timeout, Some("so far"));
+        let asked = world.until_asked("builder").await;
+        assert!(asked.contains("go on where you stopped"), "{asked}");
+        assert!(
+            world.agents[0].said.is_empty(),
+            "the owner hears nothing of it"
+        );
+    }
     world.answers("builder", Some("text"));
     // One that stopped is waited for by nobody but the owner, who has it tried again.
     world.answers("builder-2", None);
@@ -655,6 +682,22 @@ async fn two_builders_work_apart_and_the_owner_decides_where_nothing_goes_on() {
             .with(|team, agents| team.squad_word(agents, LEAD, Word::Again))
             .is_ok()
     );
+    world.until_asked("builder-2").await;
+    for _ in 0..MOST_GOING_ON {
+        world.ends_turn("builder-2", FinishReason::MaxTurns, None);
+        world.until_asked("builder-2").await;
+    }
+    world.ends_turn("builder-2", FinishReason::MaxTurns, None);
+    world
+        .until("the owner told", |world| !world.agents[0].said.is_empty())
+        .await;
+    let said = world.agents[0].said.pop().unwrap();
+    assert!(
+        said.contains(session::reason(FinishReason::MaxTurns)),
+        "{said}"
+    );
+    let again = world.with(|team, agents| team.squad_word(agents, LEAD, Word::Again));
+    assert!(again.is_ok());
     world.until_asked("builder-2").await;
     world.answers("builder-2", Some("docs"));
     world.until_asked("reviewer").await;

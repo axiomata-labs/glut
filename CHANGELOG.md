@@ -47,12 +47,19 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   terminal in which drawings stand. `RunConfig::talks` keeps what a run's subagents said, once each is done
   (`glut::talks`). `RunConfig::shared_budget_spent` ends a run after its step once others spent the limit they share.
   `Gate::for_checks` judges commands the owner said yes to beforehand, `Gate::set_only_reading_commands` holds a session
-  to commands that read, and `own::remove_below` removes a file under a folder through no link.
+  to commands that read, `Gate::set_plans` says whether what works in Plan mode has a plan of its own to send, and
+  `own::remove_below` removes a file under a folder through no link. `RunConfig::counts_waiting` says whether the time a
+  run waits for the owner counts towards its `timeout`; it does unless you say otherwise.
 
 ### Fixed
 
+- **A question may wait as long as you like.** A turn that had asked you something ended at its time limit when you came
+  back after twenty minutes, and what it was at was lost. In a session the clock stands still now while Glut waits for
+  you; `glut run` counts that time as before.
 - **A plugin installed, switched or removed in a shell** changes what Glut's window draws as soon as you come back to
   it, not first in the next session.
+- **A key's body in a diff is masked too**: three lines or more of it were hidden from a model only where they began a
+  line, not behind a diff's sign.
 - **On Windows no key gets lost** when two of Glut's sessions or windows turn to the Credential Manager at the same
   moment: it could forget what one had just written, or bring back what one had deleted. They take turns now.
 

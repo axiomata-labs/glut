@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 use tokio::sync::Notify;
-use tokio::time::Instant;
 
-use crate::background::{self, Apart, Background, LetGo, Receipt, Returned, Settled, Waiting};
+use crate::background::{
+    self, Apart, Background, Deadline, LetGo, Receipt, Returned, Settled, Waiting,
+};
 use crate::codemode;
 use crate::compact::{self, COMPACTION_FAILED, KEEP_RECENT_TOKENS};
 use crate::config::{Budget, MIN_CONTEXT_WINDOW, RunConfig};
@@ -448,7 +449,8 @@ async fn run_inner<M: ChatModel>(
     sibling: Option<Sibling<'_>>,
 ) -> (RunOutcome, Vec<Message>) {
     let continuing = !matches!(&opening, Opening::Fresh { earlier, .. } if earlier.is_empty());
-    let deadline = Instant::now() + config.timeout;
+    let waited = tools.gate().filter(|_| !config.counts_waiting);
+    let deadline = Deadline::after(config.timeout, waited.map(|gate| gate.waited()));
     // HS8, D1/D3: `task` exists at depth 0 only, and only for a run that offers subagents at all (D7) — a
     // subagent never sees the tool, so nesting deeper than one cannot start; and its name is in the run's
     // tool list from the first turn on.
@@ -497,7 +499,7 @@ async fn run_inner<M: ChatModel>(
         tools,
         cancel,
         stop: &stop,
-        deadline,
+        deadline: deadline.clone(),
         depth,
         offer_task,
         hooks: RunHooks {
@@ -916,7 +918,7 @@ struct Loop<'a, M: ChatModel> {
     tools: &'a Toolbox,
     cancel: &'a Cancel,
     stop: &'a StopFlag,
-    deadline: Instant,
+    deadline: Deadline,
     depth: u32,
     offer_task: bool,
     hooks: RunHooks<'a>,
@@ -1385,7 +1387,7 @@ impl Offer {
         if config.todos {
             specs.push(planning::todo_spec());
         }
-        if depth == 0 && tools.gate().is_some_and(|gate| gate.mode() == Mode::Plan) {
+        if depth == 0 && tools.gate().is_some_and(|gate| gate.is_planning()) {
             specs.push(planning::exit_plan_spec(config.team_plan));
         }
         Offer {
@@ -1769,7 +1771,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         self.background
             .is_some_and(|background| background.waiting() > 0)
             && self.turns < self.config.max_turns
-            && !background::is_time_up(self.deadline)
+            && !self.deadline.has_passed()
             && self.over_budget().is_none()
     }
 
@@ -1937,7 +1939,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         );
         let ended = tokio::select! {
             reply = completion => Ok(reply),
-            () = background::time_is_up(self.deadline) => Err(FinishReason::Timeout),
+            () = self.deadline.passes() => Err(FinishReason::Timeout),
             () = self.cancel.cancelled() => Err(FinishReason::Cancelled),
         };
         drop(on_text);
@@ -1986,7 +1988,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             Window::Unasked => {
                 let asked = tokio::select! {
                     asked = self.model.context_window() => asked,
-                    () = background::time_is_up(self.deadline) => return Err(FinishReason::Timeout),
+                    () = self.deadline.passes() => return Err(FinishReason::Timeout),
                     () = self.cancel.cancelled() => return Err(FinishReason::Cancelled),
                 };
                 let asked = asked.filter(|tokens| *tokens >= MIN_CONTEXT_WINDOW);
@@ -2044,7 +2046,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             Some(done) => done,
             None => tokio::select! {
                 done = prepared.work.get_mut().unwrap_or_else(|poison| poison.into_inner()) => done,
-                () = background::time_is_up(self.deadline) => return None,
+                () = self.deadline.passes() => return None,
                 () = self.cancel.cancelled() => return None,
             },
         };
@@ -2154,7 +2156,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             Some(done) => done,
             None => tokio::select! {
                 done = prepared.work.get_mut().unwrap_or_else(|poison| poison.into_inner()) => done,
-                () = background::time_is_up(self.deadline) => return Err(FinishReason::Timeout),
+                () = self.deadline.passes() => return Err(FinishReason::Timeout),
                 () = self.cancel.cancelled() => return Err(FinishReason::Cancelled),
             },
         };
@@ -2180,7 +2182,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         self.flush_journal(sink);
         let compacted = tokio::select! {
             compacted = compact::compact_older(self.model, &self.messages, keep) => compacted,
-            () = background::time_is_up(self.deadline) => return Err(FinishReason::Timeout),
+            () = self.deadline.passes() => return Err(FinishReason::Timeout),
             () = self.cancel.cancelled() => return Err(FinishReason::Cancelled),
         };
         let compacted = match compacted {
@@ -3310,7 +3312,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         // No step left to take it in — the limit, the budget or the time: the answer stands as it is.
         if self.turns + 1 >= self.config.max_turns
             || self.config.budget.spent(&self.usage).is_some()
-            || background::is_time_up(self.deadline)
+            || self.deadline.has_passed()
         {
             return None;
         }
@@ -3406,7 +3408,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             });
         }
         if name == planning::EXIT_PLAN
-            && let Some(gate) = self.tools.gate().filter(|gate| gate.mode() == Mode::Plan)
+            && let Some(gate) = self.tools.gate().filter(|gate| gate.is_planning())
         {
             return Ok(self.exit_plan(Arc::clone(gate), call, sink).await);
         }
@@ -3448,7 +3450,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             Some((sibling, true, path)) => {
                 let held = tokio::select! {
                     held = sibling.group.hold(path) => held,
-                    () = background::time_is_up(self.deadline) => return Err(FinishReason::Timeout),
+                    () = self.deadline.passes() => return Err(FinishReason::Timeout),
                     () = self.cancel.cancelled() => return Err(FinishReason::Cancelled),
                 };
                 let seen = self.read_at.get(path).copied();
@@ -3468,7 +3470,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         };
         let called = tokio::select! {
             called = self.tools.call_reporting(name, &arguments, self.stop) => called,
-            () = background::time_is_up(self.deadline) => return Err(FinishReason::Timeout),
+            () = self.deadline.passes() => return Err(FinishReason::Timeout),
             () = self.cancel.cancelled() => return Err(FinishReason::Cancelled),
         };
         if let Some((sibling, writes, path)) = shared {
@@ -3562,10 +3564,10 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 arguments
             })
         });
-        let deadline = self.deadline;
+        let deadline = self.deadline.clone();
         tokio::select! {
             joined = job => joined.unwrap_or_else(|err| Err(format!("error: the write could not be prepared: {err}"))),
-            () = background::time_is_up(deadline) => Err("error: the run's time ran out".into()),
+            () = deadline.passes() => Err("error: the run's time ran out".into()),
             () = self.cancel.cancelled() => Err("error: the run was stopped".into()),
         }
     }
@@ -3631,7 +3633,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         // The run's end does not wait for a snapshot: git finishes on its own thread, the run goes without.
         let taken = tokio::select! {
             joined = job => joined.unwrap_or_else(|err| Err(format!("the snapshot task failed: {err}"))),
-            () = background::time_is_up(self.deadline) => return,
+            () = self.deadline.passes() => return,
             () = self.cancel.cancelled() => return,
         };
         match taken {
@@ -4057,7 +4059,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             tokio::task::spawn_blocking(move || servers.lock(&cwd, &policy).as_mut().map(work));
         tokio::select! {
             joined = job => joined.ok().flatten(),
-            () = background::time_is_up(self.deadline) => None,
+            () = self.deadline.passes() => None,
             () = self.cancel.cancelled() => None,
         }
     }
@@ -4232,14 +4234,14 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 Some(slot) => slot,
                 None => return Ok((false, "error: code mode is shut down".into())),
             },
-            () = background::time_is_up(self.deadline) => return Err(FinishReason::Timeout),
+            () = self.deadline.passes() => return Err(FinishReason::Timeout),
             () = self.cancel.cancelled() => return Err(FinishReason::Cancelled),
         };
-        let cancel = self.cancel.clone();
+        let (cancel, deadline) = (self.cancel.clone(), self.deadline.clone());
         let interrupt = codemode::Interrupt {
             stop: Arc::clone(self.stop),
             cancelled: Box::new(move || cancel.is_cancelled()),
-            up: background::time_up(self.deadline),
+            up: Box::new(move || deadline.has_passed()),
         };
         let script = codemode::run(
             code,
@@ -4260,7 +4262,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             if self.cancel.is_cancelled() {
                 return Err(FinishReason::Cancelled);
             }
-            if background::is_time_up(self.deadline) {
+            if self.deadline.has_passed() {
                 return Err(FinishReason::Timeout);
             }
             let Ok(request) = asked.try_recv() else {
@@ -4298,7 +4300,8 @@ impl<'a, M: ChatModel> Loop<'a, M> {
         self.chain = None;
         // One at a time: a plugin's call into Glut waits for its answer.
         let (requests, mut asked) = tokio::sync::mpsc::channel(1);
-        let (tools, stop, cancel, deadline) = (self.tools, self.stop, self.cancel, self.deadline);
+        let (tools, stop, cancel) = (self.tools, self.stop, self.cancel);
+        let deadline = self.deadline.clone();
         let called = crate::plugins::serving(
             requests,
             tools.call_reporting(&call.function.name, &call.function.arguments, stop),
@@ -4322,7 +4325,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                     // The plugin's call may have ended meanwhile (its limit): nobody left to hear the answer.
                     let _ = reply.send(answer);
                 }
-                () = background::time_is_up(deadline) => return Err(FinishReason::Timeout),
+                () = deadline.passes() => return Err(FinishReason::Timeout),
                 () = cancel.cancelled() => return Err(FinishReason::Cancelled),
             }
         }
@@ -4521,7 +4524,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                 let _ = tokio::time::timeout(STOP_GRACE, all_answered(&mut handed)).await;
             }
             () = owner_writes(self.config.inbox.as_ref()) => why = LetGo::OwnerWrote,
-            () = background::time_is_up(self.deadline) => {}
+            () = self.deadline.passes() => {}
         }
         let mut answers = Vec::with_capacity(handed.len());
         for (id, refused, started) in handed {
@@ -4680,7 +4683,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
                     agent.model.as_deref(),
                     agent.effort,
                 );
-                let left = background::time_left(self.deadline).min(MODEL_BUILD_TIMEOUT);
+                let left = self.deadline.left().min(MODEL_BUILD_TIMEOUT);
                 let built = tokio::select! {
                     built = tokio::time::timeout(left, building) => built
                         .unwrap_or_else(|_| Err("its model did not answer in time".to_owned())),
@@ -4770,7 +4773,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             model: self.model,
             tools: self.tools,
             cancel: self.cancel,
-            deadline: self.deadline,
+            deadline: self.deadline.clone(),
             depth: self.depth + 1,
             turn: self.turns,
             timeout: self.config.subagent_timeout,
@@ -4896,7 +4899,7 @@ struct Place<'a, M: ChatModel> {
     model: &'a M,
     tools: &'a Toolbox,
     cancel: &'a Cancel,
-    deadline: Instant,
+    deadline: Deadline,
     depth: u32,
     turn: u32,
     timeout: std::time::Duration,
@@ -4916,7 +4919,7 @@ impl<M: ChatModel> Place<'_, M> {
         let _place = permits.acquire().await;
         let mut config = task.config.clone();
         // From its own start, which may come late: the subagent never outlives the run that started it (D2.3).
-        config.timeout = self.timeout.min(background::time_left(self.deadline));
+        config.timeout = self.timeout.min(self.deadline.left());
         let sibling = Sibling {
             group,
             id: task.id.clone(),
@@ -5354,7 +5357,7 @@ struct RunHooks<'a> {
     session: HookSession,
     config: &'a RunConfig,
     session_id: String,
-    deadline: Instant,
+    deadline: Deadline,
     stop: &'a StopFlag,
     cancel: &'a Cancel,
     gate: Option<Arc<Gate>>,
@@ -5386,7 +5389,7 @@ impl RunHooks<'_> {
         let Some(session) = self.session.get(config, &self.confinement, sink).await else {
             return Ok(HookOutcome::default());
         };
-        let limit = background::time_left(self.deadline);
+        let limit = self.deadline.left();
         let gate = self.gate.clone();
         let hooks = &config.hooks;
         let running = hooks::run_event(
@@ -5394,7 +5397,7 @@ impl RunHooks<'_> {
         );
         let outcome = tokio::select! {
             outcome = running => outcome,
-            () = background::time_is_up(self.deadline) => return Err(FinishReason::Timeout),
+            () = self.deadline.passes() => return Err(FinishReason::Timeout),
             () = self.cancel.cancelled() => return Err(FinishReason::Cancelled),
         };
         Ok(outcome)
@@ -8382,6 +8385,30 @@ mod tests {
         );
     }
 
+    /// The critic of a team did, and asked the owner to let it build.
+    #[tokio::test]
+    async fn who_has_no_plan_of_its_own_is_offered_no_way_to_send_one() {
+        use crate::permissions::{Gate, Mode, RuleSet};
+        let mut tools = toolbox();
+        tools.extend([Box::new(Write) as Box<dyn Tool>]);
+        let gate = Arc::new(Gate::new(RuleSet::default(), Mode::Plan, Arc::new(Yes)));
+        gate.set_plans(false);
+        tools.set_gate(Arc::clone(&gate));
+        let plan = r#"{"plan":"change f"}"#;
+        let model = Script::new(vec![
+            Ok(calls(&[("c1", crate::planning::EXIT_PLAN, plan)])),
+            Ok(text("I only judge")),
+        ]);
+        let mut events = Vec::new();
+        let config = RunConfig::new("/w");
+        run(&config, &model, &tools, "go", &mut events, &Cancel::new()).await;
+        let sent = model.offered.lock().unwrap();
+        assert!(!sent[0].iter().any(|tool| tool == "exit_plan"), "{sent:?}");
+        assert_eq!(gate.mode(), Mode::Plan, "a call all the same does nothing");
+        let told = |event: &Event| matches!(event, Event::ToolResult { ok: false, .. });
+        assert!(events.iter().any(told));
+    }
+
     #[tokio::test]
     async fn a_teams_plan_is_handed_to_the_team_and_its_lead_stays_in_plan_mode() {
         use crate::permissions::{Gate, Mode, RuleSet};
@@ -8421,6 +8448,54 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, Event::ModeChanged { .. }))
         );
+    }
+
+    /// Says yes, but only after a while.
+    struct Late(Duration);
+
+    impl crate::permissions::Asker for Late {
+        fn ask<'a>(
+            &'a self,
+            _: &'a crate::permissions::AskRequest,
+        ) -> crate::permissions::AnswerFuture<'a> {
+            Box::pin(async {
+                tokio::time::sleep(self.0).await;
+                crate::permissions::Answer::Allow
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owner_s_time_is_none_of_the_run_s_where_somebody_comes_back() {
+        use crate::permissions::{Gate, Mode, RuleSet};
+        let ends = async |counts_waiting| {
+            let mut tools = toolbox();
+            tools.extend([Box::new(Write) as Box<dyn Tool>]);
+            let late = Arc::new(Late(Duration::from_secs(3)));
+            tools.set_gate(Arc::new(Gate::new(RuleSet::default(), Mode::Plan, late)));
+            let plan = r#"{"plan":"change f"}"#;
+            let model = Script::new(vec![
+                Ok(calls(&[("c1", crate::planning::EXIT_PLAN, plan)])),
+                Ok(text("built")),
+            ]);
+            let config = RunConfig {
+                timeout: Duration::from_secs(2),
+                counts_waiting,
+                ..RunConfig::new("/w")
+            };
+            run(
+                &config,
+                &model,
+                &tools,
+                "go",
+                &mut Vec::new(),
+                &Cancel::new(),
+            )
+            .await
+        };
+        let (counted, not) = tokio::join!(ends(true), ends(false));
+        assert_eq!(counted.reason, FinishReason::Timeout);
+        assert_eq!(not.reason, FinishReason::Answered);
     }
 
     /// Picks the second mode the `exit_plan` ask offers, and keeps what it was offered.

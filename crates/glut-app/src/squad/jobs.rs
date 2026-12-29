@@ -13,7 +13,7 @@ use glut::permissions::{Access, Answer, AskRequest, Gate, Mode};
 use glut::tools::shell::{ShellOptions, shell_tools};
 use tokio::sync::oneshot;
 
-use super::line::{Checked, Clash};
+use super::line::{Checked, Clash, Stuck};
 use crate::arena::{Took, keep_what_goes};
 use crate::helpers::{TAKE, listed};
 use crate::own_copy::{self, Copy, Look};
@@ -199,7 +199,8 @@ pub fn keep(
     let had = work.tests.clone();
     work.tests = worktree::tests_among(first, before, &now, work.tests)?;
     work.tree = match had.is_empty() {
-        true => worktree::gather(first, (before, &now), first, &work.tree, &work.tests)?,
+        // Nobody else wrote there: all of it fits.
+        true => worktree::gather(first, (before, &now), first, &work.tree, &work.tests)?.0,
         false => {
             let still = |test: &Kept| work.tests.iter().any(|now| now.path == test.path);
             let gone: Vec<Kept> = had.into_iter().filter(|test| !still(test)).collect();
@@ -213,18 +214,29 @@ pub fn keep(
 }
 
 /// Makes what the first `builders` builders changed part of `work`, and lays all of it into the copy of the first,
-/// who goes on with it if it comes back. What went in is not brought again: another try begins with what did not.
-/// With it the files the work changes, or whose part did not go in. Blocks: git runs.
+/// who goes on with it if it comes back. What went in is not brought again: another try begins with what did not. With
+/// it the files the work changes, or what of whose part did not go in, no secret in it as `masks` know them. Blocks:
+/// git runs.
 pub fn join(
     copies: &[Arc<Own>],
     mut work: Work,
     builders: u8,
+    masks: Option<&Masks>,
 ) -> (Work, Result<Vec<String>, Clash>) {
     let mut clash = Clash::default();
     // What is not one builder's fault the first hears of: it is whom the work comes back to.
     let went = join_into(copies, &mut work, builders, &mut clash).map_err(|why| {
-        clash.0.push((0, why));
+        clash.0.push((0, Stuck::Whole(why)));
     });
+    if let Some(masks) = masks {
+        let stuck = clash.0.iter_mut().filter_map(|(_, stuck)| match stuck {
+            Stuck::Files(files) => Some(files),
+            Stuck::Whole(_) => None,
+        });
+        for left in stuck.flatten() {
+            left.change = masks.mask(&left.change, "team part").text;
+        }
+    }
     match went {
         Ok(files) if clash.0.is_empty() => (work, Ok(files)),
         _ => (work, Err(clash)),
@@ -242,12 +254,17 @@ fn join_into(
         let went = worktree::snapshot(copy).and_then(|now| {
             let made = (base.as_str(), now.as_str());
             stays_in(&copies[0], copy, made)?;
-            let tree = worktree::gather(copy, made, first, &work.tree, &work.tests)?;
-            Ok((tree, now))
+            let went = worktree::gather(copy, made, first, &work.tree, &work.tests)?;
+            Ok((went, now))
         });
         match went {
-            Ok((tree, now)) => (work.tree, **base) = (tree, now),
-            Err(why) => clash.0.push((at, why)),
+            Ok(((tree, left), now)) => {
+                (work.tree, **base) = (tree, now);
+                if !left.is_empty() {
+                    clash.0.push((at, Stuck::Files(left)));
+                }
+            }
+            Err(why) => clash.0.push((at, Stuck::Whole(why))),
         }
     }
     // Where its own did not go in, that is nowhere else yet: the first keeps its folder as it is.
@@ -480,13 +497,41 @@ mod tests {
             tests: Vec::new(),
         };
         std::fs::write(own.cwd.join("src/b.txt"), "b").unwrap();
-        let (work, went) = join(&made.copies, work, 2);
+        let (work, went) = join(&made.copies, work, 2, None);
         assert_eq!(went.unwrap(), ["app/src/b.txt"]);
         let top = &made.copies[2].copy.tree.place;
         std::fs::write(top.join("beside.txt"), "b").unwrap();
-        let (_, went) = join(&made.copies, work, 2);
+        let (work, went) = join(&made.copies, work, 2, None);
         let Clash(stood) = went.unwrap_err();
-        assert!(matches!(&stood[..], [(1, why)] if why.contains("../beside.txt")));
+        assert!(
+            matches!(&stood[..], [(1, Stuck::Whole(why))] if why.contains("../beside.txt")),
+            "{stood:?}"
+        );
+        // Both write the same file: the second's change of it is told, no secret in it, and what else it made is in.
+        std::fs::remove_file(top.join("beside.txt")).unwrap();
+        let key = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+        for (at, own) in made.copies[1..].iter().enumerate() {
+            std::fs::write(own.cwd.join("src/list.txt"), format!("{at} {key}\n")).unwrap();
+            std::fs::write(own.cwd.join(format!("src/{at}.txt")), "own\n").unwrap();
+        }
+        let masks = Masks::default();
+        let (work, went) = join(&made.copies, work, 2, Some(&masks));
+        let Clash(stood) = went.unwrap_err();
+        let [(1, Stuck::Files(left))] = &stood[..] else {
+            panic!("{stood:?}");
+        };
+        let [left] = &left[..] else {
+            panic!("{left:?}");
+        };
+        assert_eq!(left.path, "app/src/list.txt");
+        assert!(left.change.contains("+1 ") && !left.change.contains(&key));
+        // The first goes on with all that is in, the second's too.
+        let first = &made.copies[1].cwd;
+        assert!(first.join("src/1.txt").exists());
+        let list = std::fs::read_to_string(first.join("src/list.txt")).unwrap();
+        assert!(list.starts_with("0 "));
+        let (_, went) = join(&made.copies, work, 1, None);
+        assert_eq!(went.unwrap().len(), 4);
         // Without a repository there is no team, and nothing is left of the try.
         let folder = home.join("folder");
         std::fs::create_dir(&folder).unwrap();

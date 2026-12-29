@@ -7858,6 +7858,12 @@ impl App {
         Picker::new(tr!(role_title), items, Some(&current))
     }
 
+    /// The pane `b` hands the plan to: only where there is no question to which, and a team's stays with its team.
+    pub(crate) fn builds_elsewhere(&self) -> Option<u8> {
+        let teams = self.plan.as_ref().is_some_and(|plan| plan.team.is_some());
+        (self.others.len() == 1 && !teams).then(|| self.others[0])
+    }
+
     /// The plan with its task list as another pane gets it to build (T36b); `None` without a plan.
     pub fn plan_to_build(&self) -> Option<String> {
         Some(self.plan.as_ref()?.to_build(&self.todos))
@@ -7940,13 +7946,12 @@ impl App {
                 return;
             }
         }
+        let elsewhere = self.builds_elsewhere();
         let Some(view) = &mut self.plan_view else {
             return;
         };
         let page = self.overlay_rows.saturating_sub(4);
-        // `b` hands the plan over only where there is no question to which pane, and a team's stays with its team.
-        let teams = self.plan.as_ref().is_some_and(|plan| plan.team.is_some());
-        view.elsewhere = (self.others.len() == 1 && !teams).then(|| self.others[0]);
+        view.elsewhere = elsewhere;
         let choice = view.key(key, modes.len(), page);
         use crate::plan::{Choice, State};
         let writes = view.note.is_some();
@@ -13857,6 +13862,18 @@ pub(crate) mod tests {
         app.on_terminal(key(KeyCode::Char('b'), KeyModifiers::NONE));
         assert!(answer.try_recv().is_err(), "alone, b is no choice");
         app.others = vec![2];
+        let offers = |app: &mut App| {
+            let screen = format!("{:?}", drawn(app).backend().buffer());
+            screen.contains(&tr!(plan_build_in, pane = 2))
+        };
+        assert!(offers(&mut app));
+        // A team's plan is its team's to build.
+        app.plan.as_mut().unwrap().team = Some(Default::default());
+        assert!(!offers(&mut app));
+        paused(&mut app);
+        app.on_terminal(key(KeyCode::Char('b'), KeyModifiers::NONE));
+        assert!(answer.try_recv().is_err());
+        app.plan.as_mut().unwrap().team = None;
         paused(&mut app);
         app.on_terminal(key(KeyCode::Char('b'), KeyModifiers::NONE));
         assert_eq!(answer.try_recv().unwrap(), Answer::Deny);

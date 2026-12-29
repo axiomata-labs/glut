@@ -417,13 +417,13 @@ fn a_subagents_question_outlives_the_turn_and_goes_before_what_the_others_bring(
         answer
     };
     scripted.says("go");
-    // Before time passes: the turn's end is not heard yet, however slow the machine.
+    // Before time passes: the turn's end is not heard yet, however slow the machine. It takes its own question along,
+    // which nobody waits for by then, and is no answer to what a subagent asks.
     let own = ask(&mut scripted, "cargo build", None);
+    assert_eq!(scripted.session(|live| live.asks.all().len()), 1);
+    drop(own);
     scripted.until(|live| live.subagents() == 2);
     let mut theirs = ask(&mut scripted, "cargo test", Some("do A"));
-    assert_eq!(scripted.session(|live| live.asks.all().len()), 2);
-    // The turn's end takes its own question along, and is no answer to what a subagent asks.
-    drop(own);
     scripted.until(|live| !live.busy());
     assert_eq!(scripted.session(|live| live.asks.all().len()), 1);
     assert!(matches!(theirs.try_recv(), Err(TryRecvError::Empty)));
