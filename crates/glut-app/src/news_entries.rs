@@ -18,6 +18,90 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.6.2",
+        en: &[
+            "A security release for macOS — please update. A command could have the system's own services act for it, \
+             outside the sandbox: start an app it had just written, change another program's settings, or send a file \
+             to any host past the network gate. These ways are shut now; on Linux and Windows they were not open.",
+            "On macOS a command could type into your terminal, and so answer a question of Glut's. And it could use \
+             what you had allowed your terminal: microphone, camera, clipboard, calendars, contacts and photos. Both \
+             are over.",
+            "So on macOS `pbcopy`, `pbpaste` and `screencapture` run only outside the sandbox now, where you are \
+             asked. The same goes for tests that show a page in WebKit. A hook that uses the clipboard no longer \
+             works.",
+        ],
+        de: &[
+            "Eine Sicherheitsversion für macOS — bitte aktualisieren. Ein Befehl konnte Dienste des Systems für sich \
+             handeln lassen, außerhalb der Sandbox: eine App starten, die er gerade geschrieben hatte, die \
+             Einstellungen eines anderen Programms ändern oder eine Datei an der Netzkontrolle vorbei an einen \
+             beliebigen Server schicken. Diese Wege sind jetzt zu; unter Linux und Windows standen sie nicht offen.",
+            "Unter macOS konnte ein Befehl in dein Terminal tippen und so eine Frage von Glut beantworten. Außerdem \
+             konnte er nutzen, was du deinem Terminal erlaubt hattest: Mikrofon, Kamera, Zwischenablage, Kalender, \
+             Kontakte und Fotos. Beides ist vorbei.",
+            "Deshalb laufen `pbcopy`, `pbpaste` und `screencapture` unter macOS nur noch außerhalb der Sandbox, wo du \
+             gefragt wirst. Dasselbe gilt für Tests, die eine Seite in WebKit zeigen. Ein Hook, der die \
+             Zwischenablage nutzt, funktioniert nicht mehr.",
+        ],
+        fr: &[
+            "Une version de sécurité pour macOS — mettez à jour, s'il vous plaît. Une commande pouvait faire agir les \
+             services du système à sa place, hors du bac à sable : lancer une application qu'elle venait d'écrire, \
+             changer les réglages d'un autre programme ou envoyer un fichier à n'importe quel serveur sans passer par \
+             le contrôle du réseau. Ces voies sont fermées ; sous Linux et Windows, elles n'étaient pas ouvertes.",
+            "Sous macOS, une commande pouvait taper dans votre terminal, et donc répondre à une question de Glut. \
+             Elle pouvait aussi utiliser ce que vous aviez permis à votre terminal : micro, caméra, presse-papiers, \
+             calendriers, contacts et photos. C'est fini dans les deux cas.",
+            "Sous macOS, `pbcopy`, `pbpaste` et `screencapture` ne s'exécutent donc plus que hors du bac à sable, où \
+             l'on vous demande votre accord. Il en va de même des tests qui affichent une page dans WebKit. Un hook \
+             qui utilise le presse-papiers ne fonctionne plus.",
+        ],
+        it: &[
+            "Una versione di sicurezza per macOS — aggiorna, per favore. Un comando poteva far agire al suo posto i \
+             servizi del sistema, fuori dalla sandbox: avviare un'app che aveva appena scritto, cambiare le \
+             impostazioni di un altro programma o inviare un file a qualsiasi server aggirando il controllo della \
+             rete. Queste vie ora sono chiuse; su Linux e Windows non erano aperte.",
+            "Su macOS un comando poteva scrivere nel tuo terminale, e quindi rispondere a una domanda di Glut. Poteva \
+             anche usare ciò che avevi permesso al tuo terminale: microfono, fotocamera, appunti, calendari, contatti \
+             e foto. Ora non può più fare né l'una né l'altra cosa.",
+            "Perciò su macOS `pbcopy`, `pbpaste` e `screencapture` vengono eseguiti solo fuori dalla sandbox, dove ti \
+             viene chiesto. Lo stesso vale per i test che mostrano una pagina in WebKit. Un hook che usa gli appunti \
+             non funziona più.",
+        ],
+        es: &[
+            "Una versión de seguridad para macOS: actualiza, por favor. Un comando podía hacer que los servicios del \
+             sistema actuaran por él, fuera del sandbox: abrir una aplicación que acababa de escribir, cambiar los \
+             ajustes de otro programa o enviar un archivo a cualquier servidor sin pasar por el control de red. Esas \
+             vías ya están cerradas; en Linux y Windows no estaban abiertas.",
+            "En macOS, un comando podía escribir en tu terminal y responder así a una pregunta de Glut. También podía \
+             usar lo que habías permitido a tu terminal: micrófono, cámara, portapapeles, calendarios, contactos y \
+             fotos. Ya no puede hacer ninguna de las dos cosas.",
+            "Por eso, en macOS, `pbcopy`, `pbpaste` y `screencapture` solo se ejecutan fuera del sandbox, donde se te \
+             pregunta. Lo mismo vale para las pruebas que muestran una página en WebKit. Un hook que use el \
+             portapapeles ya no funciona.",
+        ],
+        zh: &[
+            "macOS 安全更新，请尽快升级。命令曾可以让系统自带的服务在沙箱之外替它做事：启动它刚写好的应用、修改其他程序的设置，或绕过网络管控把文件发送到任意服务器。这些途径现已关闭；Linux 和 Windows 上本来就不通。",
+            "在 macOS 上，命令曾可以向你的终端输入内容，从而替你回答 Glut 的提问；还可以使用你授予终端的权限：麦克风、摄像头、剪贴板、日历、通讯录和照片。现在两者都不行了。",
+            "因此，在 macOS 上，`pbcopy`、`pbpaste` 和 `screencapture` 只能在沙箱之外运行，并且会先询问你。在 WebKit 中显示页面的测试也是如此。使用剪贴板的 Hook 不再有效。",
+        ],
+        ja: &[
+            "macOS 向けのセキュリティ更新です。アップデートしてください。コマンドがシステムのサービスに、サンドボックスの外で代わりに動作させることができました。書いたばかりのアプリの起動、ほかのプログラムの設定の変更、ネットワークの制御を通らない任意のサーバーへのファイル送信です。これらの抜け道をふさぎました。Linux と Windows では、もともと開いていませんでした。",
+            "macOS では、コマンドがあなたのターミナルに文字を入力し、Glut の質問に答えることができました。また、ターミナルに許可したマイク、カメラ、クリップボード、カレンダー、連絡先、写真も使えました。どちらもできなくなりました。",
+            "そのため macOS では、`pbcopy`、`pbpaste`、`screencapture` はサンドボックスの外でだけ動き、その前に確認があります。WebKit でページを表示するテストも同じです。クリップボードを使う Hook は動かなくなります。",
+        ],
+        pt: &[
+            "Uma versão de segurança para o macOS — atualize, por favor. Um comando podia fazer os serviços do \
+             sistema agirem por ele, fora da sandbox: abrir um aplicativo que tinha acabado de escrever, mudar os \
+             ajustes de outro programa ou enviar um arquivo a qualquer servidor sem passar pelo controle de rede. \
+             Esses caminhos agora estão fechados; no Linux e no Windows, não estavam abertos.",
+            "No macOS, um comando podia digitar no seu terminal e, assim, responder a uma pergunta do Glut. Também \
+             podia usar o que você tinha permitido ao seu terminal: microfone, câmera, área de transferência, \
+             calendários, contatos e fotos. Ele não pode mais fazer nenhuma das duas coisas.",
+            "Por isso, no macOS, `pbcopy`, `pbpaste` e `screencapture` só rodam fora da sandbox, onde você é \
+             consultado. O mesmo vale para testes que mostram uma página no WebKit. Um hook que usa a área de \
+             transferência não funciona mais.",
+        ],
+    },
+    Entry {
         version: "0.6.1",
         en: &[
             "A security release — please update. A command could move a `.env` into a folder like `target/` or \
