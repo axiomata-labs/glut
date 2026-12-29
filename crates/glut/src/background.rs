@@ -1062,10 +1062,13 @@ impl Waited {
         Asks(self)
     }
 
-    /// How long in all, the question that stands now included.
-    fn in_all(&self) -> Duration {
+    /// How long in all until `now`, the question that stands then included.
+    fn in_all(&self, now: Instant) -> Duration {
         let waits = self.waits();
-        waits.so_far + waits.since.map_or(Duration::ZERO, |since| since.elapsed())
+        let stands = waits
+            .since
+            .map(|since| now.saturating_duration_since(since));
+        waits.so_far + stands.unwrap_or_default()
     }
 }
 
@@ -1098,12 +1101,14 @@ impl Deadline {
     /// subagent beside the turn has its own.
     pub(crate) fn after(time: Duration, waited: Option<Arc<Waited>>) -> Self {
         let waited = apart().map(|apart| Arc::clone(&apart.waited)).or(waited);
+        // One look at the clock for both: what passes between two of them would count twice.
+        let now = Instant::now();
         let waited = waited.map(|waited| {
-            let before = waited.in_all();
+            let before = waited.in_all(now);
             (waited, before)
         });
         Deadline {
-            at: Instant::now() + time,
+            at: now + time,
             waited,
         }
     }
