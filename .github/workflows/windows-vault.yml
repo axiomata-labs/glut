@@ -18,11 +18,52 @@ jobs:
         os: [windows-11-arm, windows-latest]
     name: vault (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: glut
           persist-credentials: false
-      - name: Ask
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: axiomata-labs/Axiomata-Foundation
+          path: Axiomata-Foundation
+          persist-credentials: false
+      - name: Foundation from the checkout beside
+        shell: bash
+        run: |
+          mkdir -p glut/.cargo
+          printf '[patch."https://github.com/axiomata-labs/Axiomata-Foundation"]\naxiomata-files = { path = "../Axiomata-Foundation/crates/axiomata-files" }\n' \
+            > glut/.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: glut
+          cache-on-failure: true
+      - name: build
+        working-directory: glut
         shell: pwsh
-        run: ./probe/vault.ps1
+        run: |
+          cargo test --locked -p glut --lib --no-run
+          if ($LASTEXITCODE) { throw 'no build' }
+      - name: Glut's own tests of it, many times, with the others beside them now and then
+        working-directory: glut
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem target/debug -Recurse -Filter 'glut-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          "$exe"
+          Push-Location crates/glut
+          $failed = 0
+          foreach ($load in 0, 1) {
+            $beside = if ($load) { Start-Process $exe -PassThru -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP/all.txt" -ArgumentList '--skip', 'vault' }
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            foreach ($round in 1..150) {
+              $said = & $exe vault::tests 2>&1
+              if ($LASTEXITCODE) { $failed++; "round $round, load $load"; $said | Select-String 'panicked|left:|right:|FAILED' }
+            }
+            "load ${load}: 150 rounds in $($watch.Elapsed)"
+            if ($beside) { $beside.WaitForExit() }
+          }
+          "failed: $failed of 300"
