@@ -265,7 +265,8 @@ it. What the critic reads and the bounds of its commands are a team's (`Gate::se
 `set_plans(false)`), with the session's guides as they were read when it began.
 
 Git sees only what no `.gitignore` leaves out, and one can leave out itself: so the files a runner goes by are looked
-for in the folder as well, kept as the goal begins (`goal/guides.rs`, `Kept::guides`).
+for in the folder as well, kept as the goal begins (`goal/guides.rs`, `Kept::guides`). A folder with more in it than is
+looked at counts as "could not compare"; one deeper than eight levels, or of fetched code, is not looked into.
 
 **A round is no word of the owner's** (`tell::of_the_goal`): it loosens no message between agents, carries nothing from
 an editor, and what an answer quotes of it cannot end its envelope. Glut turns to the session only once it *rests*
