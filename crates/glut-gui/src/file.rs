@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glut::folders::Folders;
-use glut::images;
+use glut::{documents, images};
 use glut_app::calls::field_of;
 use glut_app::highlight::{self, Kind, Word};
 use glut_app::reading::{Page, Spot, Unread};
@@ -60,7 +60,8 @@ impl Named {
             return None;
         }
         let path = field_of(arguments, "path").filter(|path| !path.trim().is_empty())?;
-        if path.starts_with(SKILL) || images::is_image_name(&path) {
+        let is_text = !images::is_image_name(&path) && documents::kind_of(&path).is_none();
+        if path.starts_with(SKILL) || !is_text {
             return None;
         }
         let number = |key: &str| {
@@ -300,6 +301,8 @@ mod tests {
         for (tool, arguments) in [
             ("bash", r#"{"command":"cat a.rs"}"#),
             (READS, r#"{"path":"skill:x/a.md"}"#),
+            (READS, r#"{"path":"docs/spec.pdf","pages":"2"}"#),
+            (READS, r#"{"path":"document:Bill.pdf"}"#),
             (READS, r#"{"path":"a.png"}"#),
             (WRITES, "{}"),
         ] {

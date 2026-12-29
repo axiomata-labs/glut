@@ -173,6 +173,39 @@ pub mod testing {
         release
     }
 
+    /// The plugin of the tests that reads documents, in `dir`, with `rights`: a "PDF" is text for it, its pages parted
+    /// by form feeds. `!scan` on a page makes it one, `locked` as the whole of it asks for a password.
+    pub fn reader(dir: &Path, rights: &[&str]) -> PathBuf {
+        use glut::plugins::documents::{OPEN_HOOK, READ_HOOK, SHOW_HOOK};
+        use sha2::Digest as _;
+        let wasm: &[u8] = include_bytes!("../../glut/tests/reader.wasm");
+        let release = dir.join("release-reader");
+        std::fs::create_dir_all(&release).expect("a folder");
+        let manifest = serde_json::json!({
+            "id": "reader", "name": "Reader", "version": "0.1.0", "app": "glut", "interface": "0.1.2",
+            "description": "Reads for Glut's tests", "author": "Axiomata", "rights": rights,
+            "provides": [OPEN_HOOK, READ_HOOK, SHOW_HOOK],
+            "sha256": format!("{:x}", sha2::Sha256::digest(wasm)),
+        });
+        std::fs::write(release.join("plugin.json"), manifest.to_string()).expect("written");
+        std::fs::write(release.join("plugin.wasm"), wasm).expect("written");
+        release
+    }
+
+    /// Has the session of `tools` read documents with that plugin, installed in `dir` with `rights`.
+    pub fn reads(tools: &glut::Toolbox, dir: &Path, rights: &[&str]) {
+        let root = dir.join("plugins");
+        let release = reader(dir, rights);
+        let plugins = super::open(root.clone()).expect("the plugins");
+        let offer = plugins
+            .fetch(&release.display().to_string())
+            .expect("fetched");
+        glut::cli::plugin::install_now(&plugins, &root, offer).expect("installed");
+        let (readers, _) = glut::plugins::documents::Readers::of(plugins);
+        let readers = readers.expect("it reads documents");
+        tools.documents().read_by(std::sync::Arc::new(readers));
+    }
+
     /// The plugin of the tests that draws, in `dir`: the language `boxes`, as a box of the ground's colour. `fail` it
     /// cannot draw.
     pub fn drawer(dir: &Path) -> PathBuf {

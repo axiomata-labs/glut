@@ -263,6 +263,21 @@ pub fn png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
+/// `rgb`, three bytes for each of `width` × `height` pixels, as a PNG: a picture a plugin handed over.
+///
+/// # Errors
+///
+/// A message when there are not as many bytes as pixels.
+pub fn png_of_points(width: u32, height: u32, rgb: Vec<u8>) -> Result<Vec<u8>, String> {
+    let picture =
+        image::RgbImage::from_raw(width, height, rgb).ok_or("not as many bytes as pixels")?;
+    let mut png = Vec::new();
+    picture
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|err| err.to_string())?;
+    Ok(png)
+}
+
 /// The part of `png` that begins `top` pixels down and is `high` pixels high, as a PNG: for a terminal that draws no
 /// part of an image itself.
 ///

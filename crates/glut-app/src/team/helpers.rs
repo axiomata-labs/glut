@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use glut::agents::Agent as Role;
-use glut::folders::Folder;
 use glut::permissions::Mode;
 use glut::team::NoteKind;
 
@@ -16,6 +15,7 @@ use super::{
 use crate::beside;
 use crate::helpers::Asked;
 use crate::host::{EngineChoice, Launch, Servers};
+use crate::lent::Lent;
 use crate::mail::Why;
 use crate::own_copy::{Copy, Look};
 use crate::requests::Back;
@@ -93,7 +93,7 @@ pub struct Making {
     /// The role it plays, as its lead has it: a copy is no trusted folder, and knows none of the project's.
     role: Option<Role>,
     launch: Launch,
-    folders: Vec<Folder>,
+    lent: Lent,
     keychain_open: bool,
     /// The lead's project, which the helper's sessions belong to.
     project: PathBuf,
@@ -108,7 +108,7 @@ pub struct Building {
     pub project: PathBuf,
     pub copy: Option<Copy>,
     role: Option<Role>,
-    folders: Vec<Folder>,
+    lent: Lent,
     keychain_open: bool,
     /// What its commands may not read: its lead's repository, for a copy.
     hidden: Vec<PathBuf>,
@@ -159,7 +159,7 @@ impl Making {
             project: self.project,
             copy,
             role: self.role,
-            folders: self.folders,
+            lent: self.lent,
             keychain_open: self.keychain_open,
             hidden,
             left_out,
@@ -181,9 +181,7 @@ impl Building {
         if !self.hidden.is_empty() {
             parts.tools.hide(self.hidden.clone());
         }
-        for folder in &self.folders {
-            let _ = parts.tools.folders().add(folder.clone());
-        }
+        self.lent.clone().give(&parts.tools);
         Ok(plays)
     }
 
@@ -471,7 +469,7 @@ impl Team {
         );
         // A copy of its own holds nothing of the lead's repository, and reaches none of it: no MCP server (they run
         // outside the sandbox), no folder beside it, no Keychain — nor a plugin: what it runs through Glut would run
-        // on the copy's word, outside the lead's view.
+        // on the copy's word, outside the lead's view. What reads documents runs nothing: that is lent.
         launch.servers = if copy { Servers::None } else { servers.clone() };
         launch.plugins = !copy;
         launch.gate.mode = Some(sits.map_or(lead.mode(), |sits| sits.mode));
@@ -483,13 +481,16 @@ impl Team {
                 model: queued.asked.model.clone(),
             };
         }
-        let folders = parts.tools.folders().list();
         let role = queued.asked.role.as_deref();
         let role = role.and_then(|name| parts.config.agents.get(name)).cloned();
         Some(Making {
             role,
             launch,
-            folders: if copy { Vec::new() } else { folders },
+            lent: if copy {
+                Lent::to_a_copy(&parts.tools)
+            } else {
+                Lent::of(&parts.tools)
+            },
             keychain_open: !copy && parts.tools.keychain().is_open(),
             project: lead.project(),
             home: parts.home.clone(),

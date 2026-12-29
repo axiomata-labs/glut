@@ -52,6 +52,17 @@ history, so every adaptive-thinking request but one through OpenCode's gateway s
 "drop_block"` (beta `thinking-binding-controls-2026-08-01`). Never send `budget_tokens` or `thinking: disabled` to them,
 nor `temperature`.
 
+## A server at home is asked more than its list
+
+*`models::seeing_at_home`*
+
+Pictures a model asks for are shown only to one known to see them (`Config::sees_images`), and `/v1/models` of Ollama
+and LM Studio says nothing of it. So a server without a key is asked on its own addresses: `/api/tags` (Ollama 0.40
+tells it there, though its documentation does not say so; an older one at `/api/show`, model by model), LM Studio's
+`/api/v1/models`, then `/api/v0/models`. No answer leaves it unknown, and so does llama.cpp's `multimodal`: said to be
+blind, a model would be refused the pictures the owner attaches, too. The context windows told there are the largest a
+model could have, not the one it runs with: never take them.
+
 ## What an answer cost is written down in one place
 
 *`crates/glut/src/spending.rs`, `Model::set_books`*

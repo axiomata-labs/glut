@@ -76,6 +76,9 @@ pub struct Session {
     /// The goal it works towards (`/goal`): opened again, it stands still until the owner lets it go on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<crate::goal::Kept>,
+    /// The documents the owner gave it from outside its folders: opened again, it reads them still.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<glut::documents::Given>,
 }
 
 fn is_nothing(kept: &glut::background::Kept) -> bool {
@@ -150,6 +153,7 @@ impl Session {
             window: None,
             branch_files: None,
             goal: None,
+            documents: Vec::new(),
         }
     }
 
@@ -209,6 +213,7 @@ impl Session {
         copy.marks.clone_from(&self.marks);
         copy.todos.clone_from(&self.todos);
         copy.beside.clone_from(&self.beside);
+        copy.documents.clone_from(&self.documents);
         copy
     }
 
@@ -333,8 +338,14 @@ impl Session {
         self.conversation.iter().flat_map(|message| &message.images)
     }
 
-    /// Deletes the kept session `id` (T45, `/resume`'s ⌫), and of its images those `keep` does not name — the ones no
-    /// other session, nor the screen, still holds. Returns how many images went.
+    /// The files Glut keeps for this session alone or with others: its images, and the documents it was given.
+    pub fn kept_files(&self) -> impl Iterator<Item = &PathBuf> {
+        let documents = self.documents.iter().map(|given| &given.path);
+        self.images().map(|image| &image.path).chain(documents)
+    }
+
+    /// Deletes the kept session `id` (T45, `/resume`'s ⌫), and of its images and documents those `keep` does not name —
+    /// the ones no other session, nor the screen, still holds. Returns how many images went.
     ///
     /// # Errors
     ///
@@ -365,22 +376,24 @@ impl Session {
         }
         let held: Vec<PathBuf> = others
             .iter()
-            .flat_map(Session::images)
-            .map(|image| image.path.clone())
-            .chain(keep.iter().cloned())
+            .flat_map(Session::kept_files)
+            .chain(keep)
+            .cloned()
             .collect();
+        let (images, documents) = (glut::images::dir(home), glut::documents::dir(home));
         let mut gone = 0;
         let mut seen = Vec::new();
-        for image in session.images() {
-            if held.contains(&image.path) || seen.contains(&image.path) {
+        for file in session.kept_files() {
+            if held.contains(file) || seen.contains(&file) {
                 continue;
             }
-            seen.push(image.path.clone());
-            // Only a file Glut keeps goes: one its references name in the images folder.
-            if image.path.parent() == Some(glut::images::dir(home).as_path())
-                && glut::images::kept_media(&image.path).is_some()
-                && std::fs::remove_file(&image.path).is_ok()
-            {
+            seen.push(file);
+            // Only a file Glut keeps goes: one of its own names, in its own folder.
+            let is_image =
+                file.parent() == Some(images.as_path()) && glut::images::kept_media(file).is_some();
+            let is_document =
+                file.parent() == Some(documents.as_path()) && glut::documents::is_copy(file);
+            if (is_image || is_document) && std::fs::remove_file(file).is_ok() && is_image {
                 gone += 1;
             }
         }

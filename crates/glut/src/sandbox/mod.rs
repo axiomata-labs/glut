@@ -595,7 +595,7 @@ fn glut_state(glut: &Path, root: &Path) -> Vec<PathBuf> {
 }
 
 /// The parts of `~/.glut` that hold what Glut runs with: settings, servers, keys, trust, switches, extensions.
-const GLUT_STATE: [&str; 22] = [
+const GLUT_STATE: [&str; 23] = [
     "settings.json",
     "settings.local.json",
     "mcp.json",
@@ -619,6 +619,8 @@ const GLUT_STATE: [&str; 22] = [
     "schedules",
     // A plugin's state and machine code (its checksum beside it): what Glut loads into its own process.
     "plugins",
+    // Copies of the documents the owner gave: what a session reads is what they gave it.
+    crate::documents::DIR,
 ];
 
 /// [`secrets`] with the second home handed in.

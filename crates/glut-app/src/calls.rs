@@ -28,6 +28,8 @@ const ROW_CHARS: usize = 160;
 const LONGEST_ESCAPE: usize = 12;
 /// The tool that sets down the task list.
 const TODOS: &str = "todo_write";
+/// The tool that reads a file, a document's pages among them.
+const READ: &str = "read_file";
 /// The tool that asks a language server, or renames a symbol across the project.
 const LSP: &str = "lsp";
 /// The tool that has helpers begin.
@@ -110,6 +112,16 @@ pub fn about(name: &str, arguments: &str) -> String {
         let part = |key: &str| field(key).unwrap_or_default();
         return line(&format!("{} → {}", part("symbol"), part("new_name")));
     }
+    if name == READ
+        && let Some(path) = field("path")
+    {
+        // A document by its name, and which of its pages.
+        let named = glut::documents::named(&path).unwrap_or(&path);
+        return line(&match pages(arguments) {
+            Some(pages) => format!("{named} · {pages}"),
+            None => named.to_owned(),
+        });
+    }
     if let Some((key, text)) = KEYS.iter().find_map(|key| Some((*key, field(key)?))) {
         // A plan is known by its first line, without the mark of a heading.
         if key == "plan" {
@@ -132,6 +144,17 @@ pub fn about(name: &str, arguments: &str) -> String {
         }
         _ => line(arguments),
     }
+}
+
+/// The pages of a document a `read_file` call asks for.
+fn pages(arguments: &str) -> Option<String> {
+    let said: Value = serde_json::from_str(arguments).ok()?;
+    let pages = match said.get("pages")? {
+        Value::String(pages) => pages.trim().to_owned(),
+        Value::Number(page) => page.to_string(),
+        _ => return None,
+    };
+    (!pages.is_empty()).then_some(pages)
 }
 
 /// The task list a call sets down, as its row says it: how much of it is done, and what is in hand.
@@ -275,6 +298,11 @@ mod tests {
     #[test]
     fn a_row_says_what_a_call_is_about_and_never_its_raw_arguments() {
         let row = |name: &str, arguments: Value| about(name, &arguments.to_string());
+        let read = json!({"path": "document:Bill.pdf", "pages": "4-9"});
+        assert_eq!(row("read_file", read), "Bill.pdf · 4-9");
+        let one = json!({"path": "docs/spec.pdf", "pages": 3});
+        assert_eq!(row("read_file", one), "docs/spec.pdf · 3");
+        assert_eq!(row("read_file", json!({"path": "a.rs"})), "a.rs");
         let path = json!({"path": "src/a.rs", "old_string": "a", "new_string": "b"});
         assert_eq!(row("edit_file", path), "src/a.rs");
         let tasks = json!({"items": [

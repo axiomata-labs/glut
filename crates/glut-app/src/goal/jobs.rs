@@ -378,10 +378,7 @@ impl Judges {
         );
         let tools = tools.await.map_err(|err| err.to_string())?;
         tools.keychain().set_session_open(false);
-        for folder in parts.tools.folders().list() {
-            // One that went meanwhile is none to read.
-            let _ = tools.folders().add(folder);
-        }
+        crate::lent::Lent::of(&parts.tools).give(&tools);
         Ok(tools)
     }
 

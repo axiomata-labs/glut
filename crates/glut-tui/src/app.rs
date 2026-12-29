@@ -11,6 +11,7 @@ use glut::permissions::settings::NotifyWhen;
 use glut::permissions::{Answer, AskRequest, Mode};
 use glut::providers::Providers;
 use glut::{Cancel, Effort, Event, FinishReason, Message, Usage};
+use glut_app::given::{self, READING_MOST, Taken};
 use glut_app::rewind;
 use tokio::sync::{mpsc, oneshot};
 
@@ -35,13 +36,63 @@ const QUIT_WINDOW: Duration = Duration::from_millis(1500);
 const WHEEL_LINES: usize = 3;
 /// How long a question is on the screen before a key answers it.
 const ASK_SETTLE: Duration = glut_app::ask::SETTLE;
-/// How long a message waits for an image still read beside the screen (T47).
-const ATTACH_WAIT: Duration = Duration::from_secs(10);
-/// An image to read for the message: the dropped file's name (`None`: the clipboard's), and how to read it.
-type Read = (
-    Option<String>,
-    Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>,
-);
+/// How many images and documents are read at once beside the screen.
+const READ_AT_ONCE: usize = 4;
+/// What is read for the message beside the screen.
+enum Read {
+    /// An image: the dropped file's name (`None`: the clipboard's), and how to read it.
+    Image(
+        Option<String>,
+        Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>,
+    ),
+    /// The document at this path; `named` where the message names it already.
+    Document {
+        path: std::path::PathBuf,
+        named: bool,
+    },
+}
+
+impl Read {
+    /// Begins to read it on a thread of its own: where what came of it is told, and what to tell of one that takes too
+    /// long.
+    fn begin(
+        self,
+        parts: &Arc<Parts>,
+        images: Option<bool>,
+    ) -> (std::sync::mpsc::Receiver<Report>, Report) {
+        let (tell, told) = std::sync::mpsc::channel();
+        let slow = tr!(attachment_slow);
+        let late = match &self {
+            Read::Image(name, _) => Report::Attached {
+                name: name.clone(),
+                kept: Err(slow.into()),
+            },
+            Read::Document { path, named } => Report::Document {
+                taken: Taken::unread(parts, path, slow),
+                named: *named,
+            },
+        };
+        let parts = Arc::clone(parts);
+        std::thread::spawn(move || {
+            let _ = tell.send(match self {
+                // A decoder that panics fails its image, and the input is told all the same.
+                Read::Image(name, read) => {
+                    let keeps =
+                        || read().and_then(|bytes| glut::images::keep(&parts.home, &bytes, 0));
+                    let kept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(keeps));
+                    let kept = kept.unwrap_or_else(|_| Err(tr!(image_undecodable).into()));
+                    Report::Attached { name, kept }
+                }
+                Read::Document { path, named } => {
+                    let looks = if named { given::look_at } else { given::take };
+                    let taken = looks(&parts, images, &path);
+                    Report::Document { taken, named }
+                }
+            });
+        });
+        (told, late)
+    }
+}
 
 /// The most characters a card keeps of what a call would do: it is wrapped anew with every frame.
 const ASKED_CALL_CHARS: usize = 8_000;
@@ -487,10 +538,8 @@ pub struct App {
     switch_note: Option<(Switch, usize)>,
     /// The highest image number given in this window (T45), for the input's marks until the message is sent.
     images_given: u32,
-    /// The images still read beside the screen (T47): a message waits for them.
+    /// The images and documents still read beside the screen (T47): a message waits for them.
     attaching: usize,
-    /// Since when the oldest of them is read.
-    attaching_since: Option<Instant>,
     /// The owner's answer to the warning of a key in their message (T58), for the next submit: masked or as it is.
     secrets_answer: Option<bool>,
     /// Whether that warning came from Tab (the message waits as the next turn) rather than Enter.
@@ -772,7 +821,6 @@ impl App {
             working_since: None,
             images_given: 0,
             attaching: 0,
-            attaching_since: None,
             secrets_answer: None,
             secrets_for_queue: false,
             search_texts: false,
@@ -848,6 +896,7 @@ impl App {
         self.engine.model_name().clone_into(&mut self.session.model);
         self.session.cost = self.cost;
         self.session.used_tokens = Some(self.own_spent().tokens);
+        self.session.documents = self.parts.tools.documents().list();
         self.parts.host.kept(&self.conversation);
         if !self.parts.keep_sessions {
             return;
@@ -937,6 +986,7 @@ impl App {
         // Its task list comes back with it (T81): the Plan tab shows it, and the next turn goes on with it.
         self.todos.clone_from(&session.todos);
         self.parts.host.todos(&self.todos);
+        self.documents_are(session.documents.clone());
         self.forget_views();
         self.plan = crate::plan::Plan::of_kept(&session.conversation);
         self.cost = session.cost;
@@ -1586,8 +1636,11 @@ impl App {
         if fresh {
             // The owner's limit is the loop's, not one round's: a new conversation goes on in what is left of it.
             let left = self.budget_left();
+            // The task may name what the owner gave it to read: that is no round's either.
+            let given = self.parts.tools.documents().list();
             self.clear();
             self.session.budget = left;
+            self.documents_are(given);
         }
         match task.strip_prefix('/') {
             Some(command) => self.command(command),
@@ -1952,6 +2005,7 @@ impl App {
         self.talk_anew(Default::default());
         self.conversation.clear();
         self.clear_todos();
+        self.documents_are(Vec::new());
         self.forget_views();
         self.last_turn = None;
         // A new session counts from nothing.
@@ -2907,6 +2961,7 @@ impl App {
                 }
             }
             Report::Attached { name, kept } => self.attached(name, kept),
+            Report::Document { taken, named } => self.document_taken(taken, named),
             // Read off the screen's thread: it opens only where nothing else was opened meanwhile.
             Report::Steps(steps) => {
                 if self.picker.is_none() && self.ask.is_none() {
@@ -3105,9 +3160,9 @@ impl App {
                         search.fresh = true;
                     }
                     None => {
-                        // A paste — a drop — of image files is the images (T45).
+                        // A paste — a drop — of image files is the images (T45), and so for documents.
                         let home = self.parts.home.clone();
-                        match glut_app::pasted::image_paths(&text, Some(&home)) {
+                        match glut_app::pasted::file_paths(&text, Some(&home)) {
                             Some(paths) => {
                                 self.input_selection = None;
                                 self.input_keyed = false;
@@ -3957,14 +4012,9 @@ impl App {
             self.transcript.note(tr!(paste_lost), Tone::Fault);
             return;
         }
-        // A message waits for the images still read — a while, not for good: a clipboard program that hangs leaves
-        // the message free to go without its image.
-        if !text.trim_start().starts_with('/')
-            && self
-                .attaching_since
-                .is_some_and(|since| since.elapsed() < ATTACH_WAIT)
-        {
-            self.say(tr!(image_reading));
+        // A message waits for what is still read — not for good: what takes too long comes back as unread.
+        if !text.trim_start().starts_with('/') && self.attaching > 0 {
+            self.say(tr!(attachment_reading));
             return;
         }
 
@@ -6699,13 +6749,16 @@ impl App {
 
     /// The session `id` deleted with its images no one holds any more; the list again, without it.
     pub(crate) fn delete_session(&mut self, id: &str) {
-        // The images this window still holds stay: the open conversation's, the input's.
+        // The images this window still holds stay: the open conversation's, the input's. So do its documents.
+        let documents = self.parts.tools.documents().list();
+        let documents = documents.into_iter().map(|given| given.path);
         let keep: Vec<std::path::PathBuf> = self
             .conversation
             .iter()
             .flat_map(|message| &message.images)
             .chain(&self.input.images())
             .map(|image| image.path.clone())
+            .chain(documents)
             .collect();
         let tree = self.tree_only_of(id);
         match Session::delete(&self.parts.home, id, &keep) {
@@ -6902,10 +6955,16 @@ impl App {
                     }
                     Some(Pick::Found { id, find, .. }) => self.open_kept(&id, Some(&find)),
                     // The path goes after the `@` typed before the picker opened, in quotes when it has a space.
-                    Some(Pick::File(path)) if path.contains(' ') => {
-                        self.input.insert_text(&format!("\"{path}\" "))
+                    Some(Pick::File(path)) => {
+                        match path.contains(' ') {
+                            true => self.input.insert_text(&format!("\"{path}\" ")),
+                            false => self.input.insert_text(&format!("{path} ")),
+                        }
+                        let path = self.parts.config.cwd.join(path);
+                        if glut_app::pasted::is_document(&path) {
+                            self.attach_beside(vec![Read::Document { path, named: true }]);
+                        }
                     }
-                    Some(Pick::File(path)) => self.input.insert_text(&format!("{path} ")),
                     Some(Pick::Theme(name)) => self.set_theme(&name),
                     Some(Pick::Language(lang)) => self.set_language(lang),
                     Some(Pick::TakeBack(rules)) => self.take_back_always(&rules),
@@ -8405,55 +8464,100 @@ impl App {
 
     /// `⌃V` (T45): the clipboard's image kept and into the message.
     fn attach_clipboard(&mut self) {
-        self.attach_beside(vec![(None, Box::new(crate::pictures::from_clipboard))]);
+        let read = Box::new(crate::pictures::from_clipboard);
+        self.attach_beside(vec![Read::Image(None, read)]);
     }
 
-    /// Image files pasted or dropped (T45), kept and into the message in the order they came.
+    /// Files pasted or dropped (T45), images or documents among them: those are read, kept and into the message in the
+    /// order they came, the others are named in it.
     fn attach_files(&mut self, paths: &[std::path::PathBuf]) {
-        let reads: Vec<Read> = paths
-            .iter()
-            .map(|path| {
+        let mut others = String::new();
+        let mut reads = Vec::new();
+        for path in paths {
+            if glut_app::pasted::is_document(path) {
+                let path = path.clone();
+                reads.push(Read::Document { path, named: false });
+            } else if glut_app::pasted::is_image(path) {
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let path = path.clone();
-                let read: Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send> =
-                    Box::new(move || glut::images::read_file(&path));
-                (Some(name), read)
-            })
-            .collect();
+                let read = Box::new(move || glut::images::read_file(&path));
+                reads.push(Read::Image(Some(name), read));
+            } else {
+                others.push_str(&glut_app::pasted::mention(path, &self.parts.config.cwd));
+            }
+        }
+        if !others.is_empty() {
+            self.name_in_input(&others);
+        }
         self.attach_beside(reads);
     }
 
-    /// The images `reads` give, kept one after the other on a thread of their own (T47): the clipboard's program and
-    /// the decoder take longer than a frame may wait. Each is numbered as it comes into the input.
-    fn attach_beside(&mut self, reads: Vec<Read>) {
+    /// Puts `mention` into the message at the cursor, a word of its own.
+    fn name_in_input(&mut self, mention: &str) {
+        if !self.input.at_word_start() {
+            self.input.insert(' ');
+        }
+        self.input.insert_text(mention);
+    }
+
+    /// What `reads` give, kept on threads of their own (T47): the clipboard's program, the decoder and a plugin take
+    /// longer than a frame may wait. Each is told of in its turn, and one that takes too long as unread, so the message
+    /// that waits for it can go. An image is numbered as it comes into the input.
+    fn attach_beside(&mut self, mut reads: Vec<Read>) {
         self.attaching += reads.len();
-        self.attaching_since.get_or_insert_with(Instant::now);
-        let home = self.parts.home.clone();
         let reports = self.reports.clone();
+        let (parts, images) = (Arc::clone(&self.parts), self.engine.images);
         std::thread::spawn(move || {
-            for (name, read) in reads {
-                // A decoder that panics fails its image, and the input is told all the same.
-                let kept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    read().and_then(|bytes| glut::images::keep(&home, &bytes, 0))
-                }))
-                .unwrap_or_else(|_| Err(tr!(image_undecodable).into()));
-                let _ = reports.send(Report::Attached { name, kept });
+            while !reads.is_empty() {
+                let some = reads.drain(..reads.len().min(READ_AT_ONCE));
+                let some: Vec<_> = some.map(|read| read.begin(&parts, images)).collect();
+                let until = Instant::now() + READING_MOST;
+                for (told, late) in some {
+                    let left = until.saturating_duration_since(Instant::now());
+                    let _ = reports.send(told.recv_timeout(left).unwrap_or(late));
+                }
             }
         });
     }
 
-    /// An image read beside the screen came: into the message, or why not.
-    fn attached(&mut self, name: Option<String>, kept: Result<glut::images::Image, String>) {
-        // The mark lands at the cursor, no key involved: a selection made meanwhile would no longer fit its text.
+    /// What was read beside the screen lands at the cursor now, no key involved: a selection made meanwhile would no
+    /// longer fit its text.
+    fn attaches_one(&mut self) {
         self.input_selection = None;
         self.input_keyed = false;
         self.attaching = self.attaching.saturating_sub(1);
-        if self.attaching == 0 {
-            self.attaching_since = None;
+    }
+
+    /// The conversation goes on with the documents `kept`, and with those a message begun before it names.
+    fn documents_are(&mut self, kept: Vec<glut::documents::Given>) {
+        let documents = self.parts.tools.documents();
+        let had = documents.list();
+        documents.set(kept);
+        let names = given::comes_along(&self.input.text(), had, documents);
+        if names.iter().any(|(was, is)| was != is) {
+            self.input.rewrites(|line| given::renamed(line, &names));
         }
+    }
+
+    /// A document looked at beside the screen came: its name into the message, unless that is there, and what it is.
+    fn document_taken(&mut self, mut taken: Taken, named: bool) {
+        self.attaches_one();
+        if !named {
+            taken = taken.given_to(&self.parts);
+            self.name_in_input(&taken.mention);
+            self.refresh_paths();
+            self.session.documents = self.parts.tools.documents().list();
+        }
+        let (says, tone) = taken.said(self.engine.model_name());
+        self.transcript.note(says, tone);
+    }
+
+    /// An image read beside the screen came: into the message, or why not.
+    fn attached(&mut self, name: Option<String>, kept: Result<glut::images::Image, String>) {
+        self.attaches_one();
         let mut image = match kept {
             Ok(image) => image,
             Err(reason) => {
@@ -11546,6 +11650,74 @@ pub(crate) mod tests {
         app.on_terminal(TermEvent::Paste(format!("see {}", file.display())));
         assert!(app.input.text().starts_with("see "));
         let _ = std::fs::remove_dir_all(&app.parts.home);
+    }
+
+    /// The app of a session that reads PDFs, and a folder that is none of its own.
+    fn reading_app() -> (App, mpsc::UnboundedReceiver<Report>, std::path::PathBuf) {
+        let dir = session::outside_for_tests();
+        let downloads = dir.join("my downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let (mut parts, engine) = session::for_tests();
+        parts.home = dir.join("home");
+        glut_app::plugins::testing::reads(&parts.tools, &dir, &["read-pdf"]);
+        let (send, receive) = mpsc::unbounded_channel();
+        (App::new(Arc::new(parts), engine, send), receive, downloads)
+    }
+
+    #[tokio::test]
+    async fn a_dropped_document_is_the_sessions_and_its_message_names_it() {
+        let (mut app, mut reports, downloads) = reading_app();
+        let bill = downloads.join("Bill.pdf");
+        let (shot, notes) = (downloads.join("shot.png"), downloads.join("notes.txt"));
+        std::fs::write(&bill, "one\u{c}two").unwrap();
+        std::fs::write(&shot, TINY_PNG).unwrap();
+        std::fs::write(&notes, "x").unwrap();
+        let quoted = |path: &std::path::Path| format!("\"{}\"", path.display());
+        type_text(&mut app, "compare");
+        // With a picture and another file in one go: each comes in, in its own way.
+        let dropped = [&bill, &shot, &notes].map(|path| quoted(path)).join(" ");
+        app.on_terminal(TermEvent::Paste(dropped));
+        app.on_terminal(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!app.working(), "the message waits for what is still read");
+        for _ in 0..2 {
+            app.on_report(reports.recv().await.unwrap());
+        }
+        let notes = quoted(&notes);
+        assert_eq!(
+            app.input.text(),
+            format!("compare {notes} document:Bill.pdf [image #1] ")
+        );
+        assert_eq!(app.attaching, 0);
+        let screen = wide_screen(&mut app);
+        assert!(screen.contains("Bill.pdf · 2 pages"), "{screen}");
+        assert_eq!(app.session.documents.len(), 1);
+
+        // It stays the session's when that is opened again, and /clear begins without it.
+        app.conversation.push(Message::user("read it"));
+        app.keep();
+        let kept = Session::load(&app.parts.home, &app.session.id).unwrap();
+        app.input.take();
+        app.clear();
+        assert!(app.parts.tools.documents().list().is_empty());
+        app.open(kept);
+        let given = app.parts.tools.documents().list();
+        assert_eq!(given[0].name, "Bill.pdf");
+        assert_eq!(
+            app.parts.tools.documents().read("Bill.pdf").unwrap().len(),
+            7
+        );
+        app.keep();
+        app.fork(0);
+        assert_eq!(app.parts.tools.documents().list(), given);
+
+        // A message begun with it takes it into the session opened meanwhile, and a round begun anew has it too.
+        app.input.insert_text("sum up document:Bill.pdf");
+        let other = app.new_session();
+        app.open(other);
+        assert_eq!(app.parts.tools.documents().list(), given);
+        app.input.take();
+        app.loop_round("sum up document:Bill.pdf", true);
+        assert_eq!(app.parts.tools.documents().list(), given);
     }
 
     #[test]

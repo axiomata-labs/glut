@@ -854,7 +854,7 @@ async fn handle(
                     .unwrap_or_else(|poison| poison.into_inner())
                     .take();
             }
-            // The images the open sessions hold stay, as the TUI keeps those its screen holds.
+            // The images and documents the open sessions hold stay, as the TUI keeps those its screen holds.
             let keep: Vec<PathBuf> = open
                 .iter()
                 .filter(|live| live.id != id)
@@ -862,8 +862,8 @@ async fn handle(
                     live.kept
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
-                        .images()
-                        .map(|image| image.path.clone())
+                        .kept_files()
+                        .cloned()
                         .collect::<Vec<_>>()
                 })
                 .collect();
@@ -1405,6 +1405,7 @@ async fn open(
         kept.unwrap_or_else(|| store::Session::new(&cwd, &engine.provider, engine.model_name()));
     // A new one has an id of its own: nobody else can hold it.
     let held = held.or_else(|| Held::take(&parts.home, &kept.id, By::Editor).ok().flatten());
+    parts.tools.documents().set(kept.documents.clone());
     let live = Arc::new(Live::new(parts, engine, kept, held, reports));
     // Where the editor offers its files, the tools read an open tab — unsaved changes too — after their own checks,
     // always; a tab with unsaved changes is not changed until the owner saved it (T64b).
@@ -2375,7 +2376,9 @@ fn kind_of(name: &str) -> &'static str {
 fn tool_call(cwd: &Path, id: &str, name: &str, arguments: &str) -> Value {
     let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let text = |field: &str| args.get(field).and_then(Value::as_str);
-    let path = text("path").map(|path| absolute(cwd, path));
+    // A document the session was given lies in no folder of the editor's.
+    let path = text("path").filter(|path| glut::documents::named(path).is_none());
+    let path = path.map(|path| absolute(cwd, path));
     let target = text("command")
         .or(text("path"))
         .or(text("pattern"))

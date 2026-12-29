@@ -27,6 +27,7 @@ use crate::model::ToolSpec;
 use crate::permissions::Access;
 use crate::tools::{CallContext, StopFlag, Tool, ToolFuture};
 
+pub mod documents;
 mod drawing;
 pub use drawing::{DRAW, DRAW_HOOK, DRAWS_HOOK, Drawer, Look, draw, drawers};
 
@@ -36,7 +37,7 @@ pub const PACKAGE: &str = "glut:plugin";
 pub const WIT: &str = include_str!("../wit/glut.wit");
 /// The version of Glut's world this build links; `wit/glut.wit` names the same. A second version is a second
 /// linking, once there is one.
-const INTERFACE: (u64, u64, u64) = (0, 1, 1);
+const INTERFACE: (u64, u64, u64) = (0, 1, 2);
 
 /// The right to offer tools to the model.
 pub const TOOL: &str = "tool";
@@ -83,10 +84,22 @@ pub fn app() -> App {
         name: "glut".into(),
         package: PACKAGE.into(),
         interfaces: vec![Version::new(major, minor, patch)],
-        hooks: [TOOLS_HOOK, CALL_HOOK, DRAWS_HOOK, DRAW_HOOK]
+        hooks: [
+            TOOLS_HOOK,
+            CALL_HOOK,
+            DRAWS_HOOK,
+            DRAW_HOOK,
+            documents::OPEN_HOOK,
+            documents::READ_HOOK,
+            documents::SHOW_HOOK,
+        ]
+        .map(Into::into)
+        .into(),
+        rights: [TOOL, COMMAND, FILES, DRAW, documents::PICTURES]
             .map(Into::into)
-            .into(),
-        rights: [TOOL, COMMAND, FILES, DRAW].map(Into::into).into(),
+            .into_iter()
+            .chain(documents::read_rights())
+            .collect(),
         // Glut's places (`right-tab`, `left-panel`) come with its window (plans step c).
         places: Vec::new(),
         icons: Vec::new(),
@@ -281,6 +294,11 @@ fn change_allowed(
 
 /// Opens the plugins kept under `root` (`~/.glut/plugins`), with Glut's calls linked.
 pub fn open(root: PathBuf, language: &str, log: LogSink) -> axiomata_plugin::Result<Plugins> {
+    let log: LogSink = Arc::new(move |id, level, line| {
+        if !documents::is_unheard() {
+            log(id, level, line);
+        }
+    });
     Plugins::open_with(root, app(), Limits::default(), language, log, link)
 }
 
@@ -1534,6 +1552,7 @@ mod tests {
             stop,
             gate: None,
             report: crate::tools::Report::default(),
+            ..CallContext::default()
         };
         let text = tool
             .call(serde_json::json!({"path": "."}), context)

@@ -54,7 +54,7 @@ nothing of it; [Around the conversation](#around-the-conversation) names the sou
 | Background agents you address | `/bg`, `/send`, `/peek`, `/show` | agent view, `/bg` | `/agents`, `codex queue` | — | background subagents | — | background subagents | — | the model's tools only | tmux |
 | Panes inside the app | up to seven sessions in one window | tmux or iTerm2 | — | — | session tabs | — | — | — | — | — |
 | Cost of each turn; budgets | every turn and tool; the month's sum, with a warning; budgets for a session, runs, loops, plans | session cost; budget with `-p` | tokens; the month's spend where the provider tells it, warnings at 70 % and 85 % | tokens; turn limit | session cost; monthly (Zen) | each reply | plan spend | estimate; turn limit | session cost | session cost |
-| Images | pasted; drawn in the terminal | pasted | pasted; previews | pasted | pasted | pasted | pasted; previews | — | pasted; picker preview | pasted; drawn inline |
+| Images | pasted, dragged in; drawn in the terminal and the window | pasted | pasted; previews | pasted | pasted | pasted | pasted; previews | — | pasted; picker preview | pasted; drawn inline |
 | Rules for this session | `/rule` | — | — | — | — | `/read` a conventions file | — | a file read every turn | — | — |
 | Hand over to a later session | `/handoff` | — | — | — | — | — | — | — | — | example extension |
 | A lost run resumed | from its journal, `glut resume` | saved sessions | saved sessions | saved sessions | saved sessions | chat history | saved sessions | saved sessions | saved sessions | session file; `pi-durable` (exp.) |
@@ -72,20 +72,22 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 - **Hooks that allow or rewrite.** Claude Code, Codex CLI, Cursor CLI and Crush let a hook approve a call or change its
   input. Glut's hooks may only veto — on purpose (the gate stays the one place that allows), but less flexible.
   ([Claude Code](https://code.claude.com/docs/en/hooks), [Crush](https://github.com/charmbracelet/crush/blob/main/docs/hooks/README.md))
-- **Cloud and desktop.** Claude Code, Codex, Cursor and opencode run tasks in the cloud or in a desktop app, and
-  scheduled runs that need no machine of yours. Glut is a terminal program; its plans run on your machine.
+- **The cloud.** Claude Code, Codex, Cursor and opencode run tasks in the cloud, and scheduled runs that need no machine
+  of yours. Glut has a window beside the terminal, for macOS, Linux and Windows, and all of it runs on your machine.
   ([Claude Code](https://code.claude.com/docs/en/scheduled-tasks), [Cursor](https://cursor.com/docs/cli/overview))
-- **PDFs and the voice.** Claude Code and opencode read an attached PDF, Codex CLI holds a conversation by voice. Glut
-  takes pictures and text. ([Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
-  [opencode](https://github.com/anomalyco/opencode/releases/tag/v2.4.6),
-  [Codex](https://github.com/openai/codex/releases/tag/rust-v0.179.0))
+- **The voice.** Codex CLI holds a conversation by voice; Glut takes what you type, paste or drag in.
+  ([Codex](https://github.com/openai/codex/releases/tag/rust-v0.179.0))
+- **PDFs without a plugin.** Claude Code and opencode read an attached PDF as they come. Glut needs its
+  [PDF plugin](https://github.com/axiomata-labs/glut-pdf) for it, which reads on your machine and for every model, a
+  local one too. ([Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
+  [opencode](https://github.com/anomalyco/opencode/releases/tag/v2.4.6))
 - **Policies for organisations.** Gemini CLI's policy engine has admin tiers; Claude Code and Cursor have managed
   settings and enterprise allow-lists. Glut has the owner's settings and a project's, nothing an administrator
   enforces. ([Gemini CLI](https://geminicli.com/docs/reference/policy-engine/),
   [Cursor](https://cursor.com/docs/agent/security/run-modes))
 - **Ecosystem.** Plugins, marketplaces and many hook events in Claude Code, Cursor, opencode and Goose; pi's
   TypeScript extensions, deep enough to add plan mode or subagents; Aider's repo map and leaderboards; Crush's and
-  opencode's breadth of install channels. Glut's WebAssembly plugins are new: two published so far, no marketplace.
+  opencode's breadth of install channels. Glut's WebAssembly plugins are new: three published so far, no marketplace.
 - **A Claude plan.** Claude Code uses a Claude Pro or Max plan; pi offers the sign-in too and warns that it is billed
   as extra usage. Anthropic does not permit third-party tools to offer a Claude.ai login, so Glut uses Anthropic's API
   with a key (and a ChatGPT plan by sign-in).

@@ -62,6 +62,32 @@ impl hooks::Guest for Plugin {
             other => Err(format!("no tool {other}")),
         }
     }
+
+    fn draws() -> Vec<String> {
+        Vec::new()
+    }
+
+    fn draw(_: String, _: String, _: hooks::Look) -> Result<String, String> {
+        Err("this one draws nothing".into())
+    }
+
+    fn open_document(_: String, _: Vec<u8>) -> Result<hooks::Document, hooks::Unreadable> {
+        Err(hooks::Unreadable::Unknown("this one reads no documents".into()))
+    }
+
+    fn read_document(
+        _: String,
+        _: Vec<u8>,
+        _: hooks::Place,
+        _: u32,
+        _: u32,
+    ) -> Result<hooks::Stretch, hooks::Unreadable> {
+        Err(hooks::Unreadable::Unknown("this one reads no documents".into()))
+    }
+
+    fn show_part(_: String, _: Vec<u8>, _: u32, _: u32) -> Result<hooks::Picture, hooks::Unreadable> {
+        Err(hooks::Unreadable::Unknown("this one reads no documents".into()))
+    }
 }
 
 impl page::Guest for Plugin {

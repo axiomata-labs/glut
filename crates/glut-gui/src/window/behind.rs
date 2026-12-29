@@ -1352,7 +1352,7 @@ impl GlutWindow {
             let (words, pictures) = self.end(live, cx);
             if apart {
                 self.pictures.clear();
-                self.reading_pictures.clear();
+                self.being_read.clear();
                 return self.empty_field(cx);
             }
             self.take_in(pictures);

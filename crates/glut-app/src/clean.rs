@@ -1,10 +1,12 @@
 //! Glut cleans its own `~/.glut` (T82, `glut clean`, `/clean`): the snapshots, journals and `lean.jsonl` by the
-//! library's passes, the sessions — with their event logs and long results — and the images no kept session holds by
-//! this one; the exports, the Linux sandbox's quarantine and the plugins are only counted, they are the owner's files.
-//! The owner's terms are in `~/.glut/clean.json` ([`glut::clean::Keep`]); a pass runs on its own once a day as Glut
-//! starts, in the background. Axiomata never touches `~/.glut`: it calls `glut clean --json` and shows what it says.
+//! library's passes, the sessions — with their event logs and long results — and the images and documents no kept
+//! session holds by this one; the exports, the Linux sandbox's quarantine and the plugins are only counted, they are
+//! the owner's files. The owner's terms are in `~/.glut/clean.json` ([`glut::clean::Keep`]); a pass runs on its own
+//! once a day as Glut starts, in the background. Axiomata never touches `~/.glut`: it calls `glut clean --json` and
+//! shows what it says.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -21,20 +23,21 @@ use crate::store::{Session, is_id};
 pub const VERSION: u32 = 1;
 /// How often a pass runs on its own.
 pub const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-/// An image younger than this stays though no kept session names it: one pasted into a draft or a session not yet
-/// saved, in this window or another.
-const IMAGE_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+/// An image or a document younger than this stays though no kept session names it: one pasted into a draft or a session
+/// not yet saved, in this window or another.
+const FILE_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 /// The file whose time says when the last pass ended, in `~/.glut`.
 const MARKER: &str = "cleaned";
 /// The lock one pass at a time holds, in `~/.glut`: two windows starting together sweep once.
 const LOCK: &str = "clean.lock";
 /// The kinds a report lists, in its order: the fixed words of `--json`.
-pub const ITEMS: [&str; 15] = [
+pub const ITEMS: [&str; 16] = [
     "snapshots",
     "journals",
     "sessions",
     "results",
     "images",
+    "documents",
     "exports",
     "lean",
     "quarantine",
@@ -86,7 +89,9 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
     );
     let (sessions, gone) = sessions(home, keep, dry);
     let results = results(home, keep, &gone, dry);
-    let images = images(home, &gone, dry);
+    let shown = Shown::by_sessions(home, &gone);
+    let images = images(home, shown.as_ref(), dry);
+    let documents = documents(home, shown.as_ref(), dry);
     let mut exports = Tally::new("exports", None);
     exports.bytes = glut::clean::size_of(&crate::export::dir(home));
     exports.count = glut::clean::entries_in(&crate::export::dir(home));
@@ -117,6 +122,7 @@ pub fn clean(home: &Path, keep: &Keep, dry: bool) -> Report {
         sessions,
         results,
         images,
+        documents,
         exports,
         lean,
         quarantine,
@@ -370,66 +376,91 @@ fn results(home: &Path, keep: &Keep, gone: &HashSet<String>, dry: bool) -> Tally
     tally
 }
 
-/// The images no kept session holds — the ones `gone` names do not count — nor an unfinished run's journal, once past
-/// their grace; none when the sessions cannot all be read, for one may hold any of them. An image is matched by its
-/// file's name (its hash): a session's path to it may be spelt another way, and is never a path to remove.
-fn images(home: &Path, gone: &HashSet<String>, dry: bool) -> Tally {
-    let mut tally = Tally::new("images", None);
-    let dir = glut::images::dir(home);
-    let files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| entry.path())
-        .collect();
-    for file in &files {
-        tally.bytes += glut::clean::size_of(file);
-        tally.count += 1;
+/// The names of the files the sessions that stay show or read. A name says which one it is, for it is the hash of what
+/// the file holds: a session's path to it may be spelt another way, and is never a path to remove.
+struct Shown {
+    images: HashSet<OsString>,
+    documents: HashSet<OsString>,
+}
+
+impl Shown {
+    /// Those of every session but the ones that are `gone`; none where a session cannot be read: it may hold any.
+    fn by_sessions(home: &Path, gone: &HashSet<String>) -> Option<Self> {
+        let readable = match std::fs::read_dir(Session::dir(home)) {
+            Ok(entries) => entries
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                .count(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(_) => return None,
+        };
+        let mut read = 0;
+        let mut shown = Self {
+            images: HashSet::new(),
+            documents: HashSet::new(),
+        };
+        let name = |path: &PathBuf| path.file_name().map(OsString::from);
+        Session::each(home, |session| {
+            read += 1;
+            if !gone.contains(&session.id) {
+                let images = session.images().filter_map(|image| name(&image.path));
+                shown.images.extend(images);
+                let given = session.documents.iter();
+                shown
+                    .documents
+                    .extend(given.filter_map(|given| name(&given.path)));
+            }
+        });
+        (read == readable).then_some(shown)
     }
-    let readable = match std::fs::read_dir(Session::dir(home)) {
-        Ok(entries) => entries
-            .flatten()
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-            .count(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(_) => return tally,
-    };
-    let mut read = 0;
-    let mut held: HashSet<std::ffi::OsString> = HashSet::new();
-    Session::each(home, |session| {
-        read += 1;
-        if !gone.contains(&session.id) {
-            held.extend(
-                session
-                    .images()
-                    .filter_map(|image| image.path.file_name().map(Into::into)),
-            );
+}
+
+/// The images Glut keeps (T45) that nothing shows any more: no session that stays, and no unfinished run's journal.
+fn images(home: &Path, shown: Option<&Shown>, dry: bool) -> Tally {
+    let journals = shown.and_then(|_| journal_texts(home));
+    let stays = shown.zip(journals).map(|(shown, journals)| {
+        move |name: &OsStr| {
+            shown.images.contains(name)
+                || journals
+                    .iter()
+                    .any(|text| text.contains(&*name.to_string_lossy()))
         }
     });
-    if read != readable {
-        return tally;
-    }
-    let Some(journals) = journal_texts(home) else {
-        return tally;
-    };
+    let is_ours = |file: &Path| glut::images::kept_media(file).is_some();
+    unshown("images", &glut::images::dir(home), is_ours, stays, dry)
+}
+
+/// The documents the owner gave sessions, once no session that stays has them.
+fn documents(home: &Path, shown: Option<&Shown>, dry: bool) -> Tally {
+    let stays = shown.map(|shown| |name: &OsStr| shown.documents.contains(name));
+    let dir = glut::documents::dir(home);
+    unshown("documents", &dir, glut::documents::is_copy, stays, dry)
+}
+
+/// The files of `dir`, counted as `kind`. One goes that Glut keeps there itself (`is_ours`), that is older than
+/// [`FILE_GRACE`] — a session not saved yet may have it — and that does not have to stay; without a word on what
+/// `stays`, none does.
+fn unshown(
+    kind: &'static str,
+    dir: &Path,
+    is_ours: impl Fn(&Path) -> bool,
+    stays: Option<impl Fn(&OsStr) -> bool>,
+    dry: bool,
+) -> Tally {
+    let mut tally = Tally::new(kind, None);
     let now = SystemTime::now();
-    for file in files {
-        let Some(name) = file.file_name() else {
-            continue;
-        };
-        // Only a file Glut keeps goes: named by its hash, of an image's type.
-        if held.contains(name)
-            || journals
-                .iter()
-                .any(|text| text.contains(&*name.to_string_lossy()))
-            || glut::images::kept_media(&file).is_none()
-            || age(&file, now) <= IMAGE_GRACE
-        {
-            continue;
-        }
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for entry in entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())) {
+        let file = entry.path();
         let size = glut::clean::size_of(&file);
-        if dry || std::fs::remove_file(&file).is_ok() {
+        tally.bytes += size;
+        tally.count += 1;
+        let goes = stays
+            .as_ref()
+            .is_some_and(|stays| !stays(&entry.file_name()))
+            && is_ours(&file)
+            && age(&file, now) > FILE_GRACE;
+        if goes && (dry || std::fs::remove_file(&file).is_ok()) {
             tally.freeable_bytes += size;
             tally.freeable_count += 1;
         }
@@ -950,6 +981,64 @@ mod tests {
         assert!(shared.exists());
         assert!(Session::load(&home, &young.id).is_ok());
         assert!(last_run(&home).is_some());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_document_goes_with_the_last_session_it_was_given_to() {
+        let home = home("documents");
+        let given = |name: &str, holds: &str| {
+            let given = glut::documents::keep(&home, holds.as_bytes(), name).unwrap();
+            aged(&given.path, 3);
+            given
+        };
+        let (only, shared, loose) = (
+            given("a.pdf", "a"),
+            given("b.pdf", "b"),
+            given("c.pdf", "c"),
+        );
+        let foreign = glut::documents::dir(&home).join("notes.pdf");
+        std::fs::write(&foreign, "x").unwrap();
+        aged(&foreign, 3);
+        let session = |documents: &[&glut::documents::Given]| {
+            let mut session = Session::new(Path::new("/w"), "p", "m");
+            session.conversation.push(glut::Message::user("read it"));
+            session.documents = documents.iter().map(|&given| given.clone()).collect();
+            session.save(&home).unwrap();
+            session
+        };
+        let (one, other) = (session(&[&only, &shared]), session(&[&shared]));
+        assert_eq!(
+            Session::load(&home, &one.id).unwrap().documents,
+            [only.clone(), shared.clone()]
+        );
+        // A fork reads what its session was given, and so does a copy.
+        assert_eq!(one.copy().documents, one.documents);
+
+        let documents = |dry| {
+            let report = clean(&home, &Keep::default(), dry);
+            let item = report.items.iter().find(|item| item.name == "documents");
+            let item = item.unwrap();
+            (item.count, item.freeable_count)
+        };
+        assert_eq!(documents(true), (4, 1));
+        // One given a moment ago may belong to a session that is not kept yet.
+        aged(&loose.path, 0);
+        assert_eq!(documents(false), (4, 0));
+        aged(&loose.path, 3);
+        // A session that cannot be read may have any of them.
+        let broken = Session::dir(&home).join("20260101-000000000-1.json");
+        std::fs::write(&broken, "{").unwrap();
+        assert_eq!(documents(false), (4, 0));
+        std::fs::remove_file(&broken).unwrap();
+        assert_eq!(documents(false), (4, 1));
+        assert!(!loose.path.exists());
+
+        // A session deleted takes along what no other has, nor the screen.
+        Session::delete(&home, &one.id, std::slice::from_ref(&only.path)).unwrap();
+        assert!(only.path.exists() && shared.path.exists());
+        Session::delete(&home, &other.id, &[]).unwrap();
+        assert!(!shared.path.exists() && foreign.exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 

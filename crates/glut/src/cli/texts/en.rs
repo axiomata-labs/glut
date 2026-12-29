@@ -198,6 +198,8 @@ pub const TEXTS: Texts = Texts {
     right_command: "command — runs commands through Glut's gate, in its sandbox; you may be asked, as for the model's own",
     right_files: "files — reads the session's folders through Glut's guard and read rules, never writes",
     right_draw: "draw — draws code blocks of an answer as pictures, a diagram say; sees their text alone",
+    right_read: "{right} — reads {kind} files: gets each one the model opens or you attach, whole, and gives the model its words",
+    right_pictures: "pictures — shows the model pages of a document as pictures, a scan say",
     right_storage: "storage — a folder of its own, nothing else",
     plugin_needs_yes: "nothing changed: there is no terminal to ask on — add --yes to say it in the command",
     plugin_fetching: "fetching {source} …",

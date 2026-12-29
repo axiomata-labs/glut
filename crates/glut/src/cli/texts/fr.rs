@@ -210,6 +210,8 @@ pub const TEXTS: Texts = Texts {
     right_command: "command — exécute des commandes via le portail de Glut, dans son bac à sable ; on peut te demander, comme pour le modèle",
     right_files: "files — lit les dossiers de la session via la garde et les règles de lecture de Glut, n'écrit jamais",
     right_draw: "draw — dessine des blocs de code d'une réponse en image, par exemple un diagramme ; ne voit que leur texte",
+    right_read: "{right} — lit les fichiers {kind} : reçoit en entier chacun de ceux que le modèle ouvre ou que tu joins, et en donne le texte au modèle",
+    right_pictures: "pictures — montre au modèle des pages d'un document en image, par exemple un scan",
     right_storage: "storage — un dossier à lui, rien d'autre",
     plugin_needs_yes: "rien n'a changé : aucun terminal pour demander — ajoute --yes pour le dire dans la commande",
     plugin_fetching: "récupération de {source} …",

@@ -85,6 +85,10 @@ As the call leaves the model's reply, a resumed run's journal or a script — so
 masks and the snapshots all see the relative one, and the conversation alone keeps what the model wrote. By the path's
 parts, never one with `..`. A new tool with a path field gets its line in `field`.
 
+`skill:…` and `document:…` name what lies in no folder: below the working folder such a path stays as it was written
+(`below`), for relative it would mean the other thing. `read_file` alone opens a `document:`; every other file tool
+refuses it by that name.
+
 ## Folders beside the working one are the owner's word alone
 
 *T60c, `crates/glut/src/folders.rs`*

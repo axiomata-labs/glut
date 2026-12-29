@@ -70,6 +70,9 @@ values they offered; its slash commands (`acp/commands.rs`) run only from a lone
 never from an attachment, a tool result or the model — and share their logic with the TUI through `glut-app`'s
 `said.rs`: change a command there, not twice.
 
+A document from outside the editor's folders it does not take: what an editor sends is a path, and only the owner's own
+hand on Glut's surface (a paste, a drop) copies one into the session (`glut_app::given`).
+
 Glut speaks each editor's protocol version whole (v1 or, once built, v2), never a mix; what v1 alone has is marked `v1
 only`.
 
@@ -128,5 +131,6 @@ has its highlights in `news.rs` in all eight languages (a test reads the changel
 Once a day at the start, by the owner's terms in `~/.glut/clean.json` (written only by the owner's word: `glut clean
 keep`, `/clean keep`, the window's Storage settings). A new kind of data Glut keeps there gets its line in the report
 (`clean::ITEMS`, `--json` is read by Axiomata — add, never rename) and a rule for when it goes; a dry run removes
-nothing; in the window, cleaning up now or a shorter term takes sessions only after a yes that names their number (the
+nothing; what sessions name (`images/`, `documents/`) goes once none names it any more, a day after it was made at the
+earliest; in the window, cleaning up now or a shorter term takes sessions only after a yes that names their number (the
 daily pass follows the terms and asks nothing); what a session's JSON names is never a path to delete.

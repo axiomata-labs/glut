@@ -492,7 +492,6 @@ glut::catalog! {
         queue_held_own: &'static str,
         pictures_more: &'static str,
         pictures_rest: &'static str,
-        picture_slow: &'static str,
         /// Stands where a picture is still being read.
         picture_reading: &'static str,
         /// Takes a picture out of the message.
@@ -1299,6 +1298,10 @@ glut::catalog! {
         plugin_right_files: &'static str,
         /// The right to draw code blocks.
         plugin_right_draw: &'static str,
+        /// To read documents of a kind, `{kind}`.
+        plugin_right_read: &'static str,
+        /// To show the model pages of a document.
+        plugin_right_pictures: &'static str,
         /// The right to keep something of its own.
         plugin_right_storage: &'static str,
         /// The key that takes an allowance back.
@@ -1397,6 +1400,8 @@ glut::catalog! {
         storage_lean_about: &'static str,
         storage_images: &'static str,
         storage_images_about: &'static str,
+        storage_documents: &'static str,
+        storage_documents_about: &'static str,
         storage_exports: &'static str,
         storage_exports_about: &'static str,
         storage_quarantine: &'static str,

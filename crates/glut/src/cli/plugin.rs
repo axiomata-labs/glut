@@ -14,6 +14,7 @@ use clap::{Subcommand, ValueEnum};
 
 use crate::permissions::printable;
 use crate::plugins;
+use crate::plugins::documents::{PICTURES, kind_read};
 
 #[derive(Subcommand)]
 pub enum PluginCommand {
@@ -558,8 +559,12 @@ pub fn right_line(right: &str) -> String {
         plugins::COMMAND => say!(right_command).to_owned(),
         plugins::FILES => say!(right_files).to_owned(),
         plugins::DRAW => say!(right_draw).to_owned(),
+        PICTURES => say!(right_pictures).to_owned(),
         axiomata_plugin::manifest::STORAGE => say!(right_storage).to_owned(),
-        other => printable(other),
+        other => match kind_read(other) {
+            Some(kind) => say!(right_read, right = other, kind = kind.to_uppercase()),
+            None => printable(other),
+        },
     }
 }
 
@@ -818,6 +823,9 @@ mod tests {
     fn a_right_and_a_folder_are_said_in_the_owner_s_words() {
         crate::lang::set_for_thread(Some(crate::lang::Lang::En));
         assert!(right_line(plugins::COMMAND).starts_with("command — "));
+        assert!(right_line("read-pdf").starts_with("read-pdf — reads PDF files"));
+        assert!(right_line(PICTURES).starts_with("pictures — "));
+        assert_eq!(right_line("read-exe"), "read-exe");
         assert_eq!(
             right_line("x\u{1b}[2J"),
             "x [2J",

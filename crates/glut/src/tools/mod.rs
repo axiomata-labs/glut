@@ -3,6 +3,7 @@
 //! A tool answers with text either way: what it found, or what went wrong. An error is not the end of the run —
 //! it goes back to the model, which can correct its call (a wrong path, an ambiguous edit).
 
+mod documents;
 pub mod editor;
 pub mod files;
 pub mod glut_files;
@@ -46,6 +47,16 @@ pub struct CallContext {
     /// Where a tool says more about its answer than the text: a `bash` chain where each part's output lies (Glut lean,
     /// N7).
     pub report: Report,
+    pub sees: Sees,
+}
+
+/// What the model gets to see of an answer, for a tool that decides by it: a page as words or as a picture.
+#[derive(Debug, Clone, Default)]
+pub struct Sees {
+    /// Whether an image beside the answer reaches it; `None` where nobody knows.
+    pub images: Option<bool>,
+    /// What is hidden from it in every answer.
+    pub masks: Option<crate::masks::Masks>,
 }
 
 /// One part of a chain's output (Glut lean, N7): the command as the model wrote it and where its output lies in the
@@ -138,6 +149,8 @@ pub trait Tool: Send + Sync {
             Access::Read { .. } | Access::Network { .. }
         )
     }
+    /// The tool joined a toolbox whose session was given `documents`.
+    fn shares(&self, _documents: &crate::documents::Documents) {}
     /// A tool that keeps a folder between calls (the shell) starts its next call in the run's folder again.
     fn back_to_top(&self) {}
     /// The folder the tool's next call starts in (the shell's): where the gate reads what a command's glob would find.
@@ -206,6 +219,8 @@ pub struct Toolbox {
     confinement: crate::sandbox::Confinement,
     /// The editor the file tools ask about its open files (T64b), when Glut is an editor's agent.
     editor: crate::editor::Editor,
+    /// The documents the owner gave from outside the folders.
+    documents: crate::documents::Documents,
 }
 
 impl Toolbox {
@@ -280,6 +295,11 @@ impl Toolbox {
         &self.folders
     }
 
+    /// The documents the owner gave from outside the folders: one given here is read at the next call.
+    pub fn documents(&self) -> &crate::documents::Documents {
+        &self.documents
+    }
+
     /// The editor the file tools ask about its open files (T64b): set here, every file tool of the box asks it at its
     /// next call.
     pub fn editor(&self) -> &crate::editor::Editor {
@@ -302,7 +322,9 @@ impl Toolbox {
 
     /// Adds `tools`.
     pub fn extend(&mut self, tools: impl IntoIterator<Item = Box<dyn Tool>>) {
-        self.tools.extend(tools.into_iter().map(Arc::from));
+        let tools = tools.into_iter().map(Arc::<dyn Tool>::from);
+        let tools = tools.inspect(|tool| tool.shares(&self.documents));
+        self.tools.extend(tools);
         self.tie_here();
     }
 
@@ -452,6 +474,17 @@ impl Toolbox {
 
     /// [`Self::call_until`] with what the tool reported beside its text (Glut lean, N7).
     pub async fn call_reporting(&self, name: &str, arguments: &str, stop: &StopFlag) -> Called {
+        self.call_seen(name, arguments, stop, Sees::default()).await
+    }
+
+    /// [`Self::call_reporting`] for a model that `sees` this much of the answer.
+    pub async fn call_seen(
+        &self,
+        name: &str,
+        arguments: &str,
+        stop: &StopFlag,
+        sees: Sees,
+    ) -> Called {
         let refused = |text: String| Called {
             ok: false,
             text,
@@ -541,6 +574,7 @@ impl Toolbox {
             stop: Arc::clone(stop),
             gate: self.gate.clone(),
             report: report.clone(),
+            sees,
         };
         const ERROR: &str = "error: ";
         let (ok, text, shift) = match tool.call(parsed, context).await {

@@ -402,9 +402,9 @@ it by what it can reach.
   every result are the plugin's own text: cleaned of control characters, masked and quoted like any tool's result. A
   plugin offers at most 16 tools; a tool whose name, description or schema does not fit is left out with a note.
 - **Rights, read again at every call.** A plugin has only the rights the owner granted (`tool`, `command`, `files`,
-  `draw`, `storage`); a component that imports an interface whose right its manifest does not ask for is refused when
-  it is fetched. Glut reads the granted rights from disk at every tool call and again before each call into Glut, so a
-  right taken back, from another window too, holds from the next call.
+  `draw`, `read-…`, `pictures`, `storage`); a component that imports an interface whose right its manifest does not ask
+  for is refused when it is fetched. Glut reads the granted rights from disk at every tool call and again before each
+  call into Glut, so a right taken back, from another window too, holds from the next call.
 - **Limits.** One tool call may call into Glut at most 64 times and keep Glut busy for at most 15 minutes in all; the
   plugin's own clock stands still meanwhile. A command or path past its size, and an answer past 1 MiB, is refused
   whole, never cut.
@@ -425,6 +425,16 @@ it by what it can reach.
   no command to write, so a Glut built and run inside a git project draws nothing. What a drawing shows is the plugin's:
   it can look like a part of Glut. A terminal is handed pixels alone, as a PNG that Glut writes itself; the one line of
   words is the reason why a block was not drawn, cleaned as every text of a plugin's.
+- **A document is a stranger's file too.** With a right such as `read-pdf` a plugin gets the whole of a document the
+  model opens or you attach. Glut reads the file itself, with every check a text file gets: the folders, your `Read`
+  rules, the secrets no tool opens. The plugin gets the bytes, never a path, and no session: a call into Glut is refused
+  meanwhile. It cannot pass on what it read: it has no network and no file, forgets everything after each call, and one
+  that also holds `storage`, `tool`, `command` or `files` reads no document. What it gives back is quoted and masked as
+  any tool's result, each page under a line of Glut's own that text in the document cannot imitate, and characters
+  nobody sees on the page are counted there: a document may try to give the model orders. A picture of a page is made
+  of the pixels the plugin hands over, as a PNG Glut writes itself; a page whose words hold a secret is not shown as
+  one, but what stands in a scan alone, Glut cannot tell. Your copies in `~/.glut/documents` are written by no command,
+  and Glut reads one only if it still is what you gave.
 - **Lasting allowances.** "Always" on a plugin's card keeps a rule for that plugin alone, in
   `~/.glut/plugins/<id>/glut-allowed.json` — never among the session's rules, where it would let the model's own
   commands through too. Its scope is at most `prog sub *`, and none is offered for a heavy command. It is bound to the

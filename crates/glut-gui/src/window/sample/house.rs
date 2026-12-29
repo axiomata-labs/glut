@@ -53,6 +53,7 @@ fn report(clean: bool) -> Report {
         ("results", 148_000_000, 47_000_000),
         ("lean", 212_000, 0),
         ("images", 31_800_000, 900_000),
+        ("documents", 12_400_000, 0),
         ("exports", 420_000, 0),
         ("plugins", 18_600_000, 0),
         ("worktrees", 1_260_000_000, 0),

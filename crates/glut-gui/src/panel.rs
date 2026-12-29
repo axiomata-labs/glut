@@ -138,8 +138,8 @@ pub struct SessionsPanel {
     /// Each deletion's wait for its hint, by its number; undone, it is dropped, and the sessions stay.
     hints: HashMap<u64, (Vec<String>, Task<()>)>,
     deletions: u64,
-    /// The pictures the window still needs, which go with no session deleted: over its field, waiting, in its
-    /// conversation.
+    /// The files the window still needs, which go with no session deleted: pictures over its field, waiting, in its
+    /// conversation, and documents its sessions were given.
     held: Vec<PathBuf>,
     /// The lists being read; a newer reading replaces it.
     reading: Option<Task<()>>,

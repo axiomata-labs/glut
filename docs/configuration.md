@@ -677,6 +677,8 @@ more than 64 MiB. Installing grants the rights shown. A plugin may ask for these
 | `command` | Run a command through the gate and the sandbox, in the session's working folder |
 | `files` | Read a file or list a folder of the session's folders, through the guard and the read rules |
 | `draw` | Draw code blocks of an answer as pictures: it gets the block's text and Glut's colours |
+| `read-pdf` | Read PDF files: it gets each one the model opens or you attach, whole, and gives back its words; the same for `read-docx`, `read-xlsx`, `read-pptx`, `read-odt`, `read-ods` and `read-epub` |
+| `pictures` | Show the model pages of such a document as pictures, a scan say |
 | `storage` | Keep data in a folder of its own, `<id>/data/` |
 
 | Command | What it does |
@@ -695,13 +697,25 @@ more than 64 MiB. Installing grants the rights shown. A plugin may ask for these
 `--yes` says yes in the command. Without a terminal and without `--yes` nothing changes: piped input is not taken as an
 answer. A Glut already open sees an installed, updated, switched or removed plugin in its next session; what it draws
 changes in open ones too, at the latest when you come back to Glut. A right of Glut's (`tool`, `command`, `files`,
-`draw`) taken back holds from the plugin's next call, in open sessions too; a right given and `storage` count from the
-next session.
+`draw`, `read-…`, `pictures`) taken back holds from the plugin's next call, in open sessions too; a right given and
+`storage` count from the next session.
 
 **Drawings in the terminal.** Ghostty, kitty, WezTerm and iTerm2 show what a plugin with the right `draw` makes of a
 code block, in the theme's colours; every other terminal, and tmux, shows the source. A click on the drawing shows the
 source and back, in the reading view (Ctrl+X ↑) `⏎` does. `/images blocks` and `/images off` show the source always.
 Of one answer the first 32 blocks are drawn.
+
+**Documents.** With a plugin that has a `read-…` right the model reads such files with `read_file`, page by page, on
+every model, and nothing is sent to anybody but the model you talk to. A document of up to 10 pages is read whole; of a
+longer one the model first sees how many pages and which headings it has, then reads what it needs. A page that is a
+scan or a drawing goes to the model as a picture where the plugin has the right `pictures` and the model sees pictures,
+at most four in one answer; else Glut says that there is one. A page that holds a secret is not shown as a picture.
+Glut reads files of up to 32 MiB; one locked with a password it does not open.
+
+Name one with `@`, paste or drag it into the terminal or the window. One from outside the session's folders Glut copies
+into `~/.glut/documents`; the model knows it as `document:<name>` and can read it, never change it. Only one that a
+plugin can read is copied. Your message then says what it is (`Bill.pdf · 12 pages`), or that a plugin is missing.
+An editor that shows Glut (`glut acp`) names files of its project; one from elsewhere it cannot give.
 
 **Updates.** Once a day the terminal UI looks for newer releases of your plugins beside Glut's own; `updateCheck`
 (`/update off`) stops both. An update that asks for no new right installs itself where `glut plugin auto` allowed it;
@@ -864,6 +878,7 @@ These are Glut's own records. You do not configure them; `glut clean` and `/clea
 | `lean.jsonl` | What output compaction saved, for `glut gain` |
 | `version.json` | The version whose news you saw, the newest one Glut heard of and when it last asked (`/news`, `/update`) |
 | `images/` | Images sent to a model, scaled and kept once by content hash |
+| `documents/` | Copies of the documents you gave a session from outside its folders, kept once by content hash; no command writes there |
 | `exports/` | Sessions written out by `/export` |
 | `handoffs/` | Notes written by `/handoff write` |
 | `layouts/` | Pane layouts per project folder, offered by `glut -c` |

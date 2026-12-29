@@ -1,11 +1,16 @@
 //! What the owner gives the field beside words: pictures from the clipboard, dropped on the conversation or picked in
-//! the system's dialog wait over the field for the next message; any other file goes in by its path, as `@` names it.
+//! the system's dialog wait over the field for the next message; a document goes in by its name once Glut looked at it
+//! (`glut_app::given`), any other file by its path, as `@` names it.
 
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use glut::documents::Documents;
 use glut::images::Image;
+use glut_app::given::{self, READING_MOST, Taken};
+use glut_app::session::Parts;
 use glut_app::text::{self, Tone};
-use glut_app::tr;
+use glut_app::{pasted, tr};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Paste;
 use gpui_kit::*;
@@ -25,15 +30,14 @@ const DROP_EDGE: f32 = 2.;
 const DROP_CORNER: f32 = 18.;
 /// How strongly that edge shows.
 const DROP_INK: f32 = 0.5;
-/// The longest a picture may take to be read.
-const READING_MOST: Duration = Duration::from_secs(20);
 /// The room a picture takes over the field, with that round it, px.
 const PICTURE_HIGH: f32 = 50.;
 const PICTURE_WIDE: f32 = 230.;
 /// The most cells of what is written that a resting field shows.
 const RESTING_CELLS: usize = 60;
 
-/// A picture being read, or painted with what the owner drew on it; dropped, it is not waited for any more.
+/// A picture or a document being read, or a picture painted with what the owner drew on it; dropped, it is not waited
+/// for any more.
 pub(super) struct Coming {
     pub id: u64,
     pub name: Option<String>,
@@ -114,24 +118,167 @@ impl GlutWindow {
         let paths: String = given
             .paths
             .iter()
-            .map(|path| text::clean(&pictures::mention(path, &folder)))
+            .map(|path| text::clean(&pasted::mention(path, &folder)))
             .collect();
         if !paths.is_empty() {
-            self.block_goes(cx);
-            self.input.update(cx, |field, cx| {
-                let (before, at) = (field.value(), field.cursor());
-                let joined = before[..at].chars().last().is_none_or(char::is_whitespace);
-                field.insert(
-                    format!("{}{paths}", if joined { "" } else { " " }),
-                    window,
-                    cx,
-                );
-            });
-            self.typed(cx);
+            self.names_in_field(&paths, window, cx);
         }
         self.input.focus_handle(cx).focus(window, cx);
         self.read_pictures(given.pictures, cx);
+        self.read_documents(given.documents, cx);
         cx.notify();
+    }
+
+    /// Puts `mention` into the message where the cursor stands, a word of its own.
+    fn names_in_field(&mut self, mention: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.block_goes(cx);
+        self.input.update(cx, |field, cx| {
+            let (before, at) = (field.value(), field.cursor());
+            let joined = before[..at].chars().last().is_none_or(char::is_whitespace);
+            let joint = if joined { "" } else { " " };
+            field.insert(format!("{joint}{mention}"), window, cx);
+        });
+        self.typed(cx);
+    }
+
+    /// Has Glut look at the documents off the window's thread: each is named in the message once it did.
+    fn read_documents(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            let id = asks::number();
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            let looked = self.look_at(path, given::take, cx);
+            let task = cx.spawn(async move |this, cx| {
+                if let Some(taken) = looked.await {
+                    this.update(cx, |view, cx| view.document_read(id, taken, cx))
+                        .ok();
+                }
+            });
+            self.being_read.push(Coming {
+                id,
+                name: name.map(|name| text::clean(&name)),
+                drawn: None,
+                _task: task,
+            });
+        }
+    }
+
+    /// Has Glut look at the document at `path` for the session in the window, as `looks` does; `None` where there is
+    /// none.
+    fn look_at(
+        &mut self,
+        path: PathBuf,
+        looks: fn(&Parts, Option<bool>, &Path) -> Taken,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Taken>> {
+        let Some(live) = self.live() else {
+            return Task::ready(None);
+        };
+        let (parts, images) = (Arc::clone(&live.parts), live.engine.images);
+        let executor = cx.background_executor().clone();
+        cx.background_spawn(async move {
+            let of = Arc::clone(&parts);
+            let at = path.clone();
+            let looks = executor.spawn(async move { looks(&of, images, &at) });
+            let looked = looks.with_timeout(READING_MOST, &executor).await;
+            Some(looked.unwrap_or_else(|_| Taken::unread(&parts, &path, tr!(attachment_slow))))
+        })
+    }
+
+    /// Glut looked at document `id`: its name goes into the message it was given to, and what it is stands in that
+    /// session's conversation.
+    fn document_read(&mut self, id: u64, taken: Taken, cx: &mut Context<Self>) {
+        let Some((of, _)) = self.came(id) else {
+            return;
+        };
+        let live = match &of {
+            Some(of) => self.live_of(of),
+            None => self.live(),
+        };
+        let Some(live) = live else { return };
+        let taken = taken.given_to(&live.parts);
+        self.says_what_it_is(of.as_deref(), &taken, cx);
+        let mention = text::clean(&taken.mention);
+        match of {
+            Some(of) => self.sides.names_in(&of, &mention),
+            None => self.in_window(cx, move |view, window, cx| {
+                view.names_in_field(&mention, window, cx);
+            }),
+        }
+    }
+
+    /// Says in the session `of`, the window's own for `None`, what Glut found looking at a document.
+    fn says_what_it_is(&mut self, of: Option<&str>, taken: &Taken, cx: &mut Context<Self>) {
+        let live = match of {
+            Some(of) => self.live_of(of),
+            None => self.live(),
+        };
+        if let Some(live) = live {
+            let (says, tone) = taken.said(live.engine.model_name());
+            live.talk.say(says, tone);
+        }
+        cx.notify();
+    }
+
+    /// The owner chose the file `path` of the session's folder from the list of `@`: of a document Glut says at once
+    /// what it is.
+    pub(super) fn chose_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live() else {
+            return;
+        };
+        let path = live.parts.config.cwd.join(path);
+        if !pasted::is_document(&path) {
+            return;
+        }
+        let of = live.kept.id.clone();
+        let looked = self.look_at(path, given::look_at, cx);
+        cx.spawn(async move |this, cx| {
+            if let Some(taken) = looked.await {
+                this.update(cx, |view, cx| {
+                    view.says_what_it_is(Some(&of), &taken, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Keeps those of `documents`, of the session left, that what stands in the field names.
+    pub(super) fn names_along(&mut self, documents: &Documents, cx: &App) {
+        self.along.splice(0..0, documents.list());
+        self.still_along(cx);
+    }
+
+    /// Lets go of what the field no longer names: a document of the same name in the next message is another.
+    pub(super) fn still_along(&mut self, cx: &App) {
+        if !self.along.is_empty() {
+            let words = self.field_words(cx);
+            self.along.retain(|given| words.contains(&given.address()));
+        }
+    }
+
+    /// `words` as the owner sends them to the session in the window, which has the documents they name from here on.
+    pub(super) fn takes_along(&mut self, words: String) -> String {
+        let along = std::mem::take(&mut self.along);
+        let Some(live) = self.live() else {
+            return words;
+        };
+        let names = given::comes_along(&words, along, live.parts.tools.documents());
+        given::renamed(&words, &names)
+    }
+
+    /// Takes out what was being read as `id`, and the session it is for where the window left that meanwhile. `None`:
+    /// the owner took it back.
+    fn came(&mut self, id: u64) -> Option<(Option<String>, Coming)> {
+        match self.being_read.iter().position(|one| one.id == id) {
+            Some(at) => Some((None, self.being_read.remove(at))),
+            // Given to a session the window left meanwhile, it stays that one's.
+            None => {
+                let (of, coming) = self.sides.read_for(id)?;
+                Some((Some(of), coming))
+            }
+        }
     }
 
     /// Reads and keeps the pictures off the window's thread; each stands over the field as it comes, in the order they
@@ -140,7 +287,7 @@ impl GlutWindow {
         for source in sources {
             let (id, name, home) = (asks::number(), source.name(), self.home.clone());
             let task = self.read_as(id, move || source.keep(&home), cx);
-            self.reading_pictures.push(Coming {
+            self.being_read.push(Coming {
                 id,
                 name: name.map(|name| text::clean(&name)),
                 drawn: None,
@@ -153,7 +300,7 @@ impl GlutWindow {
     pub(super) fn read_marked(&mut self, id: u64, drawn: Drawn, cx: &mut Context<Self>) {
         let (paints, home) = (drawn.clone(), self.home.clone());
         let task = self.read_as(id, move || paints.keep(&home), cx);
-        self.reading_pictures.push(Coming {
+        self.being_read.push(Coming {
             id,
             name: Some(drawn.called()),
             drawn: Some(drawn),
@@ -174,8 +321,9 @@ impl GlutWindow {
             .background_spawn(async move { keep() })
             .with_timeout(READING_MOST, &executor);
         cx.spawn(async move |this, cx| {
-            // A disk that is not there answers nobody: no message waits for it for ever.
-            let kept = read.await.unwrap_or_else(|_| Err(t().picture_slow.into()));
+            let kept = read
+                .await
+                .unwrap_or_else(|_| Err(tr!(attachment_slow).into()));
             this.update(cx, |view, cx| view.picture_read(id, kept, cx))
                 .ok();
         })
@@ -183,16 +331,9 @@ impl GlutWindow {
 
     /// Picture `id` was read, or why not.
     fn picture_read(&mut self, id: u64, kept: Result<Image, String>, cx: &mut Context<Self>) {
-        // Given to a session the window left meanwhile, it stays that one's.
-        let at = self.reading_pictures.iter().position(|one| one.id == id);
-        let (of, coming) = match at {
-            Some(at) => (None, self.reading_pictures.remove(at)),
-            None => match self.sides.read_for(id) {
-                Some((of, coming)) => (Some(of), coming),
-                None => return,
-            },
+        let Some((of, Coming { name, drawn, .. })) = self.came(id) else {
+            return;
         };
-        let Coming { name, drawn, .. } = coming;
         cx.notify();
         let live = match &of {
             Some(of) => self.live_of(of),
@@ -276,7 +417,7 @@ impl GlutWindow {
                     })
             })
             .collect();
-        shown.extend(self.reading_pictures.iter().map(|coming| {
+        shown.extend(self.being_read.iter().map(|coming| {
             let (id, view) = (coming.id, cx.entity().downgrade());
             let name = coming.name.clone();
             let name = name.unwrap_or_else(|| texts.picture_pasted.to_owned());
@@ -285,7 +426,7 @@ impl GlutWindow {
                 .icon(IconName::File)
                 .on_remove(texts.picture_remove, move |_, cx| {
                     view.update(cx, |view, cx| {
-                        view.reading_pictures.retain(|coming| coming.id != id);
+                        view.being_read.retain(|coming| coming.id != id);
                         cx.notify();
                     })
                     .ok();
@@ -341,7 +482,7 @@ impl GlutWindow {
         let asks = !self.letter_stands()
             && matches!(&self.stage, Stage::Talking(live) if !live.asks.is_empty());
         let written = self.input.read(cx).value();
-        let pictures = self.pictures.len() + self.reading_pictures.len();
+        let pictures = self.pictures.len() + self.being_read.len();
         let long = written.contains('\n') || text::text_width(&written) > RESTING_CELLS;
         self.rests = asks && (long || pictures > 0);
         if !self.rests {

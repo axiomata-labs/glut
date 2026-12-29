@@ -70,7 +70,7 @@ impl Opened<'_> {
         let given = pictures::pasted(ClipboardItem::new_image(&picture), None).expect("a picture");
         self.view.update_in(self.visual, |view, window, cx| {
             view.given(given, window, cx);
-            assert_eq!(view.reading_pictures.len(), 1);
+            assert_eq!(view.being_read.len(), 1);
             then(view, cx);
         });
         self.visual.run_until_parked();
@@ -223,6 +223,30 @@ fn a_picture_still_being_read_stays_with_the_session_it_was_given_to(cx: &mut Te
     });
     opened.visual.run_until_parked();
     assert_eq!((opened.shown(), opened.pictures()), (ids[0].clone(), 1));
+}
+
+#[gpui_kit::test]
+fn a_document_still_being_read_stays_with_the_session_it_was_given_to(cx: &mut TestAppContext) {
+    let mut opened = Opened::talking(cx);
+    let ids = opened.wide(1);
+    opened.writes("look at");
+    let downloads = glut_app::session::outside_for_tests();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let bill = downloads.join("left.pdf");
+    std::fs::write(&bill, "one").unwrap();
+    let given = pictures::Given::of(std::slice::from_ref(&bill));
+    opened.view.update_in(opened.visual, |view, window, cx| {
+        view.given(given, window, cx);
+        assert_eq!(view.being_read.len(), 1);
+        view.split_key(Where::Beside, cx);
+    });
+    opened.visual.run_until_parked();
+    assert_eq!(opened.shown(), ids[1]);
+    assert!(!opened.told().contains("/plugins add"), "{}", opened.told());
+    assert_eq!(opened.typed(), "");
+    opened.brings(&ids[0]);
+    assert_eq!(opened.typed(), format!("look at {} ", bill.display()));
+    assert!(opened.told().contains("/plugins add"), "{}", opened.told());
 }
 
 #[gpui_kit::test]

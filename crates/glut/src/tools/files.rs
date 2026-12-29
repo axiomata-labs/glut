@@ -5,18 +5,19 @@
 //! refused there, not here. The file system work is blocking, so each call runs on tokio's blocking pool.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 
 use axiomata_files::{
     EntryKind, FilesError, LinkPolicy, MAX_READ_BYTES, MAX_WRITE_BYTES, Root, SearchQuery, Version,
-    index_files, list_dir, make_dir, read_text, search, write_text,
+    index_files, list_dir, make_dir, read_bytes, read_text, search, write_text,
 };
 use globset::Glob;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{CallContext, Tool, ToolFuture};
+use crate::documents::{self, Documents};
 use crate::edits::{self, Unclear};
 use crate::error::HarnessError;
 use crate::folders::Folders;
@@ -247,6 +248,7 @@ pub fn file_tools(
         Box::new(FileTool {
             places: places.clone(),
             kind,
+            documents: OnceLock::new(),
         }) as Box<dyn Tool>
     })
     .collect())
@@ -281,6 +283,11 @@ impl Places {
     /// cannot be opened.
     fn locate(&self, path: &str) -> Result<Located, String> {
         let path = rel(path);
+        if documents::named(path).is_some() {
+            return Err(format!(
+                "{path} is a document the user gave this session: only read_file takes it"
+            ));
+        }
         if let Some((name, inside)) = skill_path(path) {
             let (root, inside) = self.skills.find(name, inside)?;
             return Ok(Located {
@@ -461,7 +468,7 @@ fn fixed_part(pattern: &str) -> Option<String> {
     (!fixed.is_empty()).then(|| fixed.join("/"))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Read,
     Write,
@@ -474,6 +481,36 @@ enum Kind {
 struct FileTool {
     places: Places,
     kind: Kind,
+    /// What the session was given and what reads it, once the tool is in its toolbox.
+    documents: OnceLock<Documents>,
+}
+
+impl FileTool {
+    /// The spec of `read_file` with what the plugins of this session read, or as it is where they read nothing.
+    fn reads_documents(&self, mut spec: ToolSpec) -> ToolSpec {
+        let readers = self.documents.get().and_then(Documents::readers);
+        let kinds: Vec<String> = readers
+            .into_iter()
+            .flat_map(|readers| readers.kinds())
+            .map(str::to_uppercase)
+            .collect();
+        if self.kind != Kind::Read || kinds.is_empty() {
+            return spec;
+        }
+        spec.description.push_str(&format!(
+            " Reads documents too ({}): from the start, a long one's table of contents first, then what pages names.",
+            kinds.join(", ")
+        ));
+        spec.parameters["properties"]["pages"] = json!({
+            "type": "string",
+            "description": "Of a document: 3, 4-9, 8- or 2,5-7."
+        });
+        spec.parameters["properties"]["pictures"] = json!({
+            "type": "boolean",
+            "description": "Those pages as pictures too, four at most: drawings, tables that lost their shape."
+        });
+        spec
+    }
 }
 
 impl Tool for FileTool {
@@ -546,11 +583,15 @@ impl Tool for FileTool {
                 json!({"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}),
             ),
         };
-        ToolSpec {
+        self.reads_documents(ToolSpec {
             name: name.into(),
             description: description.into(),
             parameters,
-        }
+        })
+    }
+
+    fn shares(&self, documents: &Documents) {
+        let _ = self.documents.set(documents.clone());
     }
 
     fn access(&self, arguments: &Value) -> Access {
@@ -590,10 +631,8 @@ impl Tool for FileTool {
     }
 
     fn call(&self, arguments: Value, context: CallContext) -> ToolFuture<'_> {
-        let CallContext {
-            stop, gate, report, ..
-        } = context;
         let places = self.places.clone();
+        let documents = self.documents.get().cloned().unwrap_or_default();
         let kind = self.kind;
         // A plugin reads through the same locate and guard, and gets the text and the names alone (plugins step 3).
         let plain = crate::permissions::plugin().is_some();
@@ -601,12 +640,15 @@ impl Tool for FileTool {
             tokio::task::spawn_blocking(move || match kind {
                 Kind::Read if plain => read_plain(&places, parse(arguments)?),
                 Kind::List if plain => names(&places, parse(arguments)?),
-                Kind::Read => read(&places, parse(arguments)?, &report),
+                Kind::Read => read(&places, parse(arguments)?, &documents, &context),
                 Kind::Write => write(&places, parse(arguments)?),
                 Kind::Edit => edit(&places, parse(arguments)?),
                 Kind::List => list(&places, parse(arguments)?),
-                Kind::Grep => grep(&places, parse(arguments)?, &stop, gate.as_deref()),
-                Kind::Glob => glob(&places, parse(arguments)?, gate.as_deref()),
+                Kind::Grep => {
+                    let gate = context.gate.as_deref();
+                    grep(&places, parse(arguments)?, &context.stop, gate)
+                }
+                Kind::Glob => glob(&places, parse(arguments)?, context.gate.as_deref()),
             })
             .await
             .unwrap_or_else(|err| Err(format!("the tool failed: {err}")))
@@ -677,9 +719,61 @@ struct ReadArgs {
     /// Glut lean, N5: the declarations instead of the lines.
     #[serde(default)]
     outline: bool,
+    /// Which parts of a document; a model may well send a number.
+    #[serde(default)]
+    pages: Option<Value>,
+    #[serde(default)]
+    pictures: bool,
 }
 
-fn read(places: &Places, args: ReadArgs, report: &super::Report) -> Result<String, String> {
+impl ReadArgs {
+    /// What is asked of a document.
+    ///
+    /// # Errors
+    ///
+    /// For the model: lines are asked for, which a document has none of.
+    fn of_document(self) -> Result<super::documents::Asked, String> {
+        if self.offset.is_some_and(|offset| offset > 1) {
+            return Err("a document is read by pages, not by lines: pages=\"3-5\"".into());
+        }
+        Ok(super::documents::Asked {
+            pages: match self.pages {
+                None | Some(Value::Null) => None,
+                Some(Value::String(pages)) => Some(pages),
+                Some(pages) => Some(pages.to_string()),
+            },
+            pictures: self.pictures,
+            outline: self.outline,
+        })
+    }
+}
+
+/// [`read`] of a document: one the session was given, or one in the run's folders that a plugin reads.
+fn read_document(
+    name: &str,
+    kind: &str,
+    bytes: Vec<u8>,
+    args: ReadArgs,
+    documents: &Documents,
+    context: &CallContext,
+) -> Result<String, String> {
+    let name = crate::permissions::printable(name);
+    let readers = documents.readers().map(|readers| &**readers);
+    super::documents::read(readers, (&name, kind), bytes, &args.of_document()?, context)
+}
+
+fn read(
+    places: &Places,
+    args: ReadArgs,
+    documents: &Documents,
+    context: &CallContext,
+) -> Result<String, String> {
+    // Only what the session was given opens: its list knows the names, and the copy's hash is checked.
+    if let Some(name) = documents::named(rel(&args.path)).map(str::to_owned) {
+        let bytes = documents.read(&name)?;
+        let kind = documents::kind_of(&name).unwrap_or_default();
+        return read_document(&name, kind, bytes, args, documents, context);
+    }
     // K4: a skill's folder is a read-only root beside the working folder; T60c: the owner's folders beside it too.
     let at = places.locate(&args.path)?;
     guard_resolved(&at.root, &at.inside, &PRIVATE_DIRS, &[])?;
@@ -696,8 +790,12 @@ fn read(places: &Places, args: ReadArgs, report: &super::Report) -> Result<Strin
             ));
         }
         let (width, height) = crate::images::dimensions(&bytes).unwrap_or((0, 0));
-        report.image(bytes);
+        context.report.image(bytes);
         return Ok(format!("an image, {width}×{height}: {path}"));
+    }
+    if let Some(kind) = documents::kind_of(path) {
+        let bytes = read_bytes(root, path, documents::MOST_BYTES).map_err(describe)?;
+        return read_document(path, kind, bytes, args, documents, context);
     }
     // The root's verdict on the path first, as ever; then the editor's tab, unsaved changes too (T64b).
     let disk = read_text(root, path, MAX_READ_BYTES)

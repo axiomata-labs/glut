@@ -191,6 +191,8 @@ pub const TEXTS: Texts = Texts {
     right_command: "command — 通过 Glut 的关卡在其沙箱中运行命令；可能会询问你，就像模型自己的命令一样",
     right_files: "files — 通过 Glut 的守卫和读取规则读取会话的文件夹，从不写入",
     right_draw: "draw — 把回答中的代码块画成图片，例如图表；只能看到其中的文字",
+    right_read: "{right} — 读取 {kind} 文件：模型打开的或你附加的每个文件都会完整地交给它，由它把文字交给模型",
+    right_pictures: "pictures — 把文档的页面作为图片给模型看，例如扫描件",
     right_storage: "storage — 一个专属文件夹，别无其他",
     plugin_needs_yes: "未作更改：没有可以询问的终端 — 加上 --yes 在命令中表示同意",
     plugin_fetching: "正在获取 {source} …",

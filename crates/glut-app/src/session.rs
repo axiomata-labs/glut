@@ -109,6 +109,11 @@ pub enum Report {
         name: Option<String>,
         kept: Result<glut::images::Image, String>,
     },
+    /// A document the owner gave the input, looked at beside the screen; `named` where the message names it already.
+    Document {
+        taken: crate::given::Taken,
+        named: bool,
+    },
     /// A step's change (`/steps`): its turn, and the diff or why there is none.
     Diff(u32, Result<String, String>),
     /// The steps that changed files (`/steps`), read off the screen's thread; `None` without snapshots.
@@ -1423,9 +1428,8 @@ fn framed(parts: &Parts, named: &str, span: &str, text: &str) -> String {
 }
 
 /// Where `path` really leads and how the run names it — relative below the working folder, whole in a folder beside
-/// it — where the model may be told of it at all: inside the run's folders (judged where it really leads, links and
-/// `..` resolved), held back by no read rule and no read-deny path of the sandbox.
-fn readable(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
+/// it —, where that is inside the run's folders: judged where it really leads, links and `..` resolved.
+pub(crate) fn within(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
     let real = path.real().ok()?;
     let cwd = parts.config.cwd.real().ok()?;
     let named = match real.strip_prefix(&cwd) {
@@ -1438,6 +1442,13 @@ fn readable(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
                 .then(|| glut::paths::text(&real))?
         }
     };
+    Some((real, named))
+}
+
+/// [`within`], where the model may be told of the file at all: held back by no read rule and no read-deny path of the
+/// sandbox.
+fn readable(parts: &Parts, path: &Path) -> Option<(PathBuf, String)> {
+    let (real, named) = within(parts, path)?;
     let held = parts
         .tools
         .gate()
@@ -1849,6 +1860,22 @@ fn tests_folder() -> PathBuf {
     folder
 }
 
+/// The name of a new folder outside the one the test sessions work in, gone with the test: on Linux the temporary
+/// folder is that one.
+#[cfg(any(test, feature = "testing"))]
+pub fn outside_for_tests() -> PathBuf {
+    let at = if std::env::temp_dir().starts_with("/tmp") {
+        PathBuf::from("/var/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    // Numbered, not timed: macOS's clock counts microseconds, and two tests at once got the same folder.
+    let number = TEST_HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = at.join(format!("glut-tui-test-{}-{number}", std::process::id()));
+    glut::own::goes_with_the_test(&folder);
+    folder
+}
+
 /// A session that talks to nothing, for the screen's tests.
 #[cfg(any(test, feature = "testing"))]
 pub fn for_tests() -> (Parts, Engine) {
@@ -1866,21 +1893,9 @@ pub fn for_tests() -> (Parts, Engine) {
         effort: None,
         versioned: true,
     };
-    // A folder of its own per test session: a test that sets a window or an editor writes there, never in /tmp.
-    // Numbered, not timed: macOS's clock counts microseconds, and two tests at once got the same folder.
-    // Outside the working folder `/tmp` (Linux's temporary folder is it): a home inside it would make every
-    // folder of the home a part of the working one.
-    let home = if std::env::temp_dir().starts_with("/tmp") {
-        PathBuf::from("/var/tmp")
-    } else {
-        std::env::temp_dir()
-    }
-    .join(format!(
-        "glut-tui-test-{}-{}",
-        std::process::id(),
-        TEST_HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    glut::own::goes_with_the_test(&home);
+    // A folder of its own per test session: a test that sets a window or an editor writes there, never in /tmp. A home
+    // inside the working folder would make every folder of the home a part of it.
+    let home = outside_for_tests();
     let parts = Parts {
         home,
         config: RunConfig::new(tests_folder()),

@@ -544,8 +544,10 @@ glut::catalog! {
         ended_budget: &'static str,
         /// A paste that lost its mark to an edit.
         paste_lost: &'static str,
-        /// Enter while an image is still being read.
-        image_reading: &'static str,
+        /// Enter while an image or a document is still being read.
+        attachment_reading: &'static str,
+        /// Why a picture or a document was not read: it took longer than Glut waits.
+        attachment_slow: &'static str,
         /// A command that waits for the turn: `{name}`.
         command_waits: &'static str,
         /// A `!cmd` while Glut works.
@@ -1158,6 +1160,35 @@ glut::catalog! {
         image_attached_named: &'static str,
         /// An image from the clipboard attached: `{image}`.
         image_attached: &'static str,
+        /// How many pages a document has that the owner gave the field: `{n}`. As the next four, it stands behind its
+        /// name.
+        document_pages: Plural,
+        /// `{n}` slides.
+        document_slides: Plural,
+        /// `{n}` sheets of a table.
+        document_sheets: Plural,
+        /// `{n}` chapters.
+        document_chapters: Plural,
+        /// `{n}` sections.
+        document_sections: Plural,
+        /// A document whose pages are pictures without words: `{what}` its name and its pages.
+        document_scan: &'static str,
+        /// The same where the model `{model}` sees no images.
+        document_scan_unseen: &'static str,
+        /// A scan, where Glut does not know whether the model sees images: `{what}`, `{model}`.
+        document_scan_unknown: &'static str,
+        /// The same where its plugin makes no pictures of the pages.
+        document_scan_unshown: &'static str,
+        /// A document that asks for a password.
+        document_locked: &'static str,
+        /// A document that cannot be read: `{reason}` why, in English.
+        document_unreadable: &'static str,
+        /// A document whose plugin the owner's rules shut out.
+        document_shut_out: &'static str,
+        /// A document of a kind one of Glut's own plugins reads, and it is not installed: `{plugin}` its repository.
+        document_plugin: &'static str,
+        /// A document of a kind no installed plugin reads.
+        document_no_plugin: &'static str,
         /// An image opened in the system's viewer: `{n}`.
         image_opens: &'static str,
         /// An image Glut does not keep: `{n}`.

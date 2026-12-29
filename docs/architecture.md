@@ -161,6 +161,9 @@ Below are the parts of the diagram in the order they act.
   only that plugin's lasting allowances (`<id>/glut-allowed.json`) are weighed. `plugins/drawing.rs` asks a plugin
   with the right `draw` for a code block as SVG; `glut-app`'s `drawings.rs` has a process of its own paint it, for the
   window (`glut-gui`'s `diagram.rs`) and for a terminal that draws images (`glut-tui`'s `diagrams.rs`).
+  `plugins/documents.rs` asks a plugin with a right such as `read-pdf` for a document's pages (`Readers`, one per
+  toolbox in `Toolbox::documents`); `tools/documents.rs` makes the answer of `read_file` of them, and `documents.rs`
+  keeps those the owner gave from outside the session's folders (`document:<name>`).
   `cli::plugin` holds the functions `glut plugin` and the Plugins tab share.
 
 ## The terminal UI
@@ -241,8 +244,8 @@ run.
 - `snapshots/`: the shadow git stores for `glut undo`, each with `aside/<run>/<step>/`: what a command took that no
   snapshot holds (`snapshot/aside.rs`).
 - `lean.jsonl`: the savings counted for `glut gain`.
-- `sessions/`, `results/`, `images/`, `exports/`: the kept TUI sessions, their relocated long results, images and
-  exports.
+- `sessions/`, `results/`, `images/`, `documents/`, `exports/`: the kept sessions, their relocated long results, images,
+  copies of the documents they were given, and exports.
 - `sessions.open/`: a lock per session that is open (`held.rs`); `session-marks.json`: names and pins (`marks.rs`).
 - `sessions.d/`: the window sockets.
 - `schedules.json`, `schedules/`: the plans and their run logs.

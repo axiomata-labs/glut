@@ -188,11 +188,11 @@ pub trait Tool: Send + Sync {
 - Return the whole text. Do not cut it: the loop bounds a result once, as it enters the conversation
   (`results::bounded`), and keeps the whole in the result store.
 
-`Toolbox::new()` starts empty. `extend` adds tools, `set_gate` puts every call under a gate (without a gate, every
-call runs), and `withdraw(name)` removes a tool. `folders()`, `keychain()`, `editor()` and `confinement()` are shared
-state that the tools and the gate need to have in common. Take clones of them from the toolbox before building tools
-that use them. `setup::toolbox(cwd, catalog, gate, servers, sandbox, extras, sink)` builds the standard set in its one
-order: the file tools, `editor`, `web_fetch`, optionally `web_search`, `skill`, `memory` and `glut_file`, then the
+`Toolbox::new()` starts empty. `extend` adds tools, `set_gate` puts every call under a gate (without a gate, every call
+runs), and `withdraw(name)` removes a tool. `folders()`, `documents()`, `keychain()`, `editor()` and `confinement()` are
+shared state that the tools and the gate need to have in common. Take clones of them from the toolbox before building
+tools that use them. `setup::toolbox(cwd, catalog, gate, servers, sandbox, extras, sink)` builds the standard set in its
+one order: the file tools, `editor`, `web_fetch`, optionally `web_search`, `skill`, `memory` and `glut_file`, then the
 gate, the MCP servers and the shell. All of Glut's callers use it so they cannot drift apart.
 
 `task`, `codemode`, `lsp`, `read_full_result`, `todo_write` and `exit_plan` are not `Tool`s. The loop answers them
@@ -248,6 +248,12 @@ shared host's types (`Plugins`, `Installed`, `Offer`, `Checked`, `LogSink`, `Sou
   toolbox call outside a run gets every call into Glut refused.
 - `plugins::{allowed, keep_allowed, take_back_allowed, clear_allowed}` read and change a plugin's lasting allowances,
   `plugins::page` and `handle` draw and drive its own page, and `plugins::log` returns the plugins' latest log lines.
+- `Toolbox::documents()` holds what reads documents (`setup::add_plugins` sets it from the plugins with a `read-…`
+  right; `Documents::read_by` by hand) and the documents a session was given. `documents::keep(home, bytes, name)`
+  copies one into `<home>/documents`, `Documents::add` gives it to the session, and `read_file` reads it as
+  `document:<name>`. Keep `Documents::list()` with a session and hand it to `Documents::set` when you go on with it. A
+  page shown as a picture reaches the model only where `RunConfig::images_home` is set and `sees_images` is
+  `Some(true)`.
 - `cli::Command::Plugin` is `glut plugin`; `cli::plugin` holds the functions it shares with the terminal UI's Plugins
   tab (`back`, `switch`, …). A `match` over `cli::Command` needs the arm.
 

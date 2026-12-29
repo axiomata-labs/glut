@@ -403,6 +403,10 @@ impl Live {
         }
         set_cache(&parts.home, &engine);
         let providers = provider_ids(&parts.home);
+        // One that works for another was lent some already.
+        for given in &kept.documents {
+            parts.tools.documents().add(given.clone());
+        }
         let subagents = kept.beside.clone();
         let goal = kept.goal.clone();
         let goal = goal.map(|goal| glut_app::goal::Pursuit::opened(goal, &parts.home));
@@ -1691,6 +1695,7 @@ impl Live {
         self.saves += 1;
         self.unkept = false;
         self.note_subagents();
+        self.kept.documents = self.parts.tools.documents().list();
         // The model the next opening starts with is the one it ended on.
         self.kept.provider.clone_from(&self.engine.provider);
         self.engine.model_name().clone_into(&mut self.kept.model);

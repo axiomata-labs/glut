@@ -458,6 +458,18 @@ impl Masks {
         kinds
     }
 
+    /// Whether `part` of `whole` holds a secret: one it shows by itself, or one that only the rest of `whole` tells to
+    /// be one.
+    pub(crate) fn holds_one(&self, part: &str, whole: &str) -> bool {
+        let rules = self.rules();
+        let seen = self.seen();
+        let of_whole = || hits(&rules, &seen, whole).into_iter();
+        let mut values = of_whole().map(|hit| &whole[hit.start..hit.end]);
+        let shows =
+            |value: &str| value.chars().count() >= MIN_LEARNED_CHARS && part.contains(value);
+        rules.on && (!hits(&rules, &seen, part).is_empty() || values.any(shows))
+    }
+
     /// The arguments of a write with each placeholder's value put back — only in the text a file is given
     /// ([`WRITTEN_FIELDS`]) and only where `holds` says the file written already holds that value, so nothing leaves
     /// that was not there. A placeholder the file holds as it is (a doc or a test that shows one) stays as written.

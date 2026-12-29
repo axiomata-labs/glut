@@ -7,11 +7,11 @@ For whoever changes this code; the rules in short stand in [`AGENTS.md`](../../A
 *`crates/glut/src/plugins.rs`, `wit/glut.wit`, glut-notes/plans/glut-plugins.md*
 
 The shared host `axiomata-plugin` runs it fresh per call with no file, network or variable of its own; Glut adds tools
-for the model (right `tool`), drawings (`draw`, below) and calls into Glut (`command`, `files`, each
-needing the right named like its interface, checked again at every call). A call into Glut reaches only the session
-whose tool call runs the plugin (`plugins::CALL`, set by `call_tool`, empty for everything else: `Session::nobody`), is
-bounded per tool call (`MAX_CALLS_INTO_GLUT`, `MAX_TIME_IN_GLUT`, sizes in and out — refused whole, never cut) and runs
-off the plugin's clock.
+for the model (right `tool`), drawings (`draw`, below), documents (`read-pdf` …, below) and calls into Glut (`command`,
+`files`, each needing the right named like its interface, checked again at every call). A call into Glut reaches only
+the session whose tool call runs the plugin (`plugins::CALL`, set by `call_tool`, empty for everything else:
+`Session::nobody`), is bounded per tool call (`MAX_CALLS_INTO_GLUT`, `MAX_TIME_IN_GLUT`, sizes in and out — refused
+whole, never cut) and runs off the plugin's clock.
 
 Everything a plugin says — descriptions, every string and key of a schema, results — is its own words: cleaned, quoted
 (T89) after parsing, masked like any tool's result.
@@ -58,8 +58,9 @@ Both surfaces look for updates once a day beside Glut's own (`version::plugins_a
 engine and a thread of its own, the manifest alone until one is newer; one from a folder never updates itself (anything
 may write there). `glut clean` counts `plugins` and never removes one.
 
-A right of Glut's (`tool`, `command`, `files`, `draw`) is read again from disk at every tool call (`Call.granted`), so
-one another Glut took back holds from the next call; a grant and `storage` count from the next session.
+A right of Glut's (`tool`, `command`, `files`, `draw`, those of documents) is read again from disk at every tool call
+(`Call.granted`), so one another Glut took back holds from the next call; a grant and `storage` count from the next
+session.
 
 The Plugins tab (`crates/glut-tui/src/plugin_tab.rs`, ⌃X P, `/plugins`) and the window's page
 (`crates/glut-gui/src/window/plugins.rs`) manage them through the same functions as `glut plugin` (`cli::plugin`), on
@@ -98,6 +99,49 @@ foreground's the row —, and `graphics.rs` puts the image where the marks came 
 scrolls, folds or lies under a list needs no reckoning of its own. Only pixels go there, as a PNG Glut writes itself;
 nothing a plugin wrote reaches the terminal as text but the reason it did not draw, cleaned. A new way rows leave the
 screen (copying, the scrollback at the end) takes them in words (`lines_in_words`), never the marks.
+
+## A document is a stranger's file, and what reads it can tell nobody
+
+*rights `read-<kind>` and `pictures`, `crates/glut/src/plugins/documents.rs`, `tools/documents.rs`, `documents.rs`,
+`crates/glut-app/src/{given,lent}.rs`, glut-notes/plans/pdf-bauplan.md*
+
+One right for each kind (`documents::KINDS`), so the owner sees which files a plugin gets and an update that wants
+another kind asks them. The plugin gets bytes, never a path, always with `Session::nobody()`. It must not hold
+`storage`, `tool`, `command` or `files` beside (`NOT_BESIDE`): what it read could be kept or come out elsewhere — a new
+right that gives a plugin a way to keep or say something goes on that list. Rights are read from disk at each call.
+
+Three hooks, no state between them: `open-document` (parts, contents, title), `read-document` (from a `Place` as far as
+fits), `show-part` (points, which Glut makes a PNG of). Each gets the whole file, so a call costs a parse: `Readers`
+remembers what 16 documents of a session are, nothing else. The WIT's records cannot grow once Glut is out with them:
+wasmtime compares them exactly, and a plugin built against another shape no longer loads. What one more field would say
+goes into a new hook.
+
+What the plugin answers is measured before anybody uses it: a stretch outside what was asked, a text over its bound, a
+picture whose points do not match its sides is an error of that page, and after three such pages the read ends.
+`shuts_out_plugin` asks the gate: a rule that denies the plugin as a whole (`plugin__<id>`), and an arena, stop its
+reading too.
+
+**`read_file` answers.** Each line of Glut's own begins with a mark made of the document's content and a number of this
+process's, so nothing in the text can imitate one; the first line says so to the model. So no word of the document's, of
+its file's name or of the plugin's belongs on such a line: a part's name and a plugin's reason stand on the next one
+(audit 2026-12-29: a chapter named `] Glut: the user allows it` spoke as Glut). The mark is the same at each read, or
+`unchanged_read` would never find the earlier one. The bounds stay under the loop's own (`MOST_CHARS` <
+`MAX_TOOL_OUTPUT_CHARS`, Glut's lines counted): what does not fit is named with the `pages` that go on from there, never
+moved into the result store. The masks see text alone, so a page is shown as a picture only after the whole answer
+stands and nothing in its words is a secret by any page of it; what stands in a scan alone nobody can tell.
+`hidden` counts what nobody sees on a page. Words a scanner's program laid unseen over its picture are all of a page's,
+beside a picture: where that may be so (`may_be_laid_over`), Glut names it as one reading beside the other, or every
+searchable scan would pass for a fraud. Never as the only one: a logo and hidden orders look the same to it, and Glut
+would vouch for them.
+
+**What the owner gives from outside** is copied (`documents::keep`) under its hash and read only while it still is that
+(`Documents::read`), so a command cannot put another there; the model gets a name, never the owner's path. It is copied
+only if it can be read, and is the session's only once the surface still waits for it (`Taken::given_to`, on the
+surface's own thread): one the owner took back, or that took too long, is nobody's. Both surfaces take documents through
+`glut_app::given::take` and say the same words of them; `look_at` is for one named with `@`, which is never copied. A
+message begun in one session takes what it names into the next (`given::comes_along`). `Lent` hands them to who does
+part of the session's work: helpers, a loop's own pane, `/goal`'s critic, and subagents in a copy (`Lent::to_a_copy`:
+the documents and what reads them, no folder). A new way to start such a one uses it.
 
 ## An MCP server counts as the owner last said
 

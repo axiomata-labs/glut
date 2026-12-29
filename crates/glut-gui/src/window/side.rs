@@ -112,7 +112,7 @@ pub(crate) enum To {
 struct Draft {
     words: String,
     pictures: Vec<Picture>,
-    /// Pictures for it that are still being read.
+    /// Pictures and documents for it that are still being read.
     reading: Vec<Coming>,
 }
 
@@ -362,6 +362,15 @@ impl Sides {
         if draft.is_empty() {
             self.drafts.remove(id);
         }
+    }
+
+    /// `mention` goes into the words begun for the session `id`, at their end.
+    pub(super) fn names_in(&mut self, id: &str, mention: &str) {
+        let words = &mut self.drafts.entry(id.to_owned()).or_default().words;
+        if !words.is_empty() && !words.ends_with(char::is_whitespace) {
+            words.push(' ');
+        }
+        words.push_str(mention);
     }
 
     /// The pictures that wait with the words begun for others.
@@ -932,7 +941,7 @@ impl GlutWindow {
     pub(super) fn begun_here(&self, cx: &App) -> bool {
         self.sides.apart()
             && !(self.pictures.is_empty()
-                && self.reading_pictures.is_empty()
+                && self.being_read.is_empty()
                 && self.field_words(cx).trim().is_empty())
     }
 
@@ -944,7 +953,7 @@ impl GlutWindow {
         let draft = Draft {
             words,
             pictures: std::mem::take(&mut self.pictures),
-            reading: std::mem::take(&mut self.reading_pictures),
+            reading: std::mem::take(&mut self.being_read),
         };
         if draft.is_empty() {
             return self.vim_anew();
@@ -955,7 +964,7 @@ impl GlutWindow {
 
     /// What stands in the field once all that is due in it is done: whoever goes on from one session to the next in one
     /// go takes along what is each one's.
-    fn field_words(&self, cx: &App) -> String {
+    pub(super) fn field_words(&self, cx: &App) -> String {
         let stands = self.input.read(cx).value().to_string();
         self.due.iter().fold(stands, |stands, due| match due {
             Due::Empties => String::new(),
@@ -991,7 +1000,7 @@ impl GlutWindow {
                 reading,
             } = draft;
             self.take_in(pictures);
-            self.reading_pictures.extend(reading);
+            self.being_read.extend(reading);
             if !words.is_empty() {
                 self.give_back(words, cx);
             }

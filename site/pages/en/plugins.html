@@ -1,6 +1,6 @@
 <h1 id="plugins">Plugins</h1>
-<p class="lead">A plugin gives Glut something it does not have by itself: a new tool for the model, or diagrams in an
-  answer. You choose which one you want and what it may do.</p>
+<p class="lead">A plugin gives Glut something it does not have by itself: a new tool for the model, diagrams in an
+  answer, or PDFs it can read. You choose which one you want and what it may do.</p>
 
 <h2 id="mermaid">Mermaid: diagrams in the answer</h2>
 <p>Ask how something works, and the answer shows it. Where the model writes a Mermaid block, Glut puts the
@@ -17,6 +17,23 @@
     0.7.0 on: in Ghostty, kitty, WezTerm and iTerm2. Other terminals show the source.</li>
   <li>Its one right: <code>draw</code>.</li>
   <li><a href="https://github.com/axiomata-labs/glut-mermaid">Source on GitHub</a></li>
+</ul>
+
+<h2 id="pdf">PDF: documents the model can read</h2>
+<p>Drag a bill, a manual or a paper into Glut, or name it with <code>@</code>. The model reads it page by page: columns
+  one after the other, tables row by row. Of a long document it first sees how many pages and which headings there are,
+  and then reads what it needs. A scanned page goes to it as a picture, if the model sees pictures.</p>
+<pre class="example">› What does @bill.pdf come to, and what is it for?
+● read_file bill.pdf
+● 183.26 €: repairing a bicycle, two inner tubes and an hour and a half of work.</pre>
+<p>It works with every model, a local one too, and the PDF is read on your own machine. Words that nobody sees on the
+  page, white on white for instance, are counted, and Glut tells the model: what somebody hid in a file does not pass for
+  what stands in it.</p>
+<pre>glut plugin add axiomata-labs/glut-pdf</pre>
+<ul>
+  <li>Works in the terminal and in the window, from Glut 0.7.0 on.</li>
+  <li>Its rights: <code>read-pdf</code>, <code>pictures</code>. It can neither keep a document nor pass it on.</li>
+  <li><a href="https://github.com/axiomata-labs/glut-pdf">Source on GitHub</a></li>
 </ul>
 
 <h2 id="test-summary">Test summary: only what failed</h2>
@@ -57,6 +74,9 @@ Failing tests:
   <tr><td><code>files</code></td><td>Read files of the project, as far as your rules let Glut read them.</td></tr>
   <tr><td><code>command</code></td><td>Run a command: in the sandbox, and asked like one of the model's own.</td></tr>
   <tr><td><code>draw</code></td><td>Turn code blocks of an answer into pictures.</td></tr>
+  <tr><td><code>read-pdf</code></td><td>Read the PDF files the model opens or you attach. Such a right exists for each
+    kind of document.</td></tr>
+  <tr><td><code>pictures</code></td><td>Show the model pages of such a document as pictures.</td></tr>
   <tr><td><code>storage</code></td><td>Keep data of its own.</td></tr>
 </table>
 <p>More in the <a href="{{root}}docs/security.html#plugins">security model</a> and in the

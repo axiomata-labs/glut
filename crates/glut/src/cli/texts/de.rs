@@ -208,6 +208,8 @@ pub const TEXTS: Texts = Texts {
     right_command: "command — führt Befehle durch Gluts Gate aus, in seiner Sandbox; du wirst ggf. gefragt, wie beim Modell selbst",
     right_files: "files — liest die Ordner der Session durch Gluts Wächter und Leseregeln, schreibt nie",
     right_draw: "draw — zeichnet Codeblöcke einer Antwort als Bild, etwa ein Diagramm; sieht nur deren Text",
+    right_read: "{right} — liest {kind}-Dateien: bekommt jede, die das Modell öffnet oder du anhängst, als Ganzes und gibt dem Modell ihren Text",
+    right_pictures: "pictures — zeigt dem Modell Seiten eines Dokuments als Bild, etwa einen Scan",
     right_storage: "storage — ein eigener Ordner, sonst nichts",
     plugin_needs_yes: "nichts geändert: kein Terminal zum Fragen — mit --yes sagst du es im Befehl",
     plugin_fetching: "hole {source} …",
