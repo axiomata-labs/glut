@@ -3,12 +3,15 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::marker::PhantomData;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 
-use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
+use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::Credentials::{
     CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW,
     CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW,
 };
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 use super::SecretStore;
 use crate::error::HarnessError;
@@ -20,6 +23,45 @@ const MOST: usize = CRED_MAX_CREDENTIAL_BLOB_SIZE as usize;
 const IN_PARTS: &str = "\0in-parts ";
 /// How often a secret is read again whose parts another program was just replacing.
 const TRIES: usize = 5;
+
+/// What every Glut of the owner's takes before it turns to the Credential Manager, by the name they share.
+const TURN: &str = r"Local\glut-credential-manager";
+/// How long a call waits for its turn before it goes without: nobody holds it for long, unless something is wrong.
+const PATIENCE_MS: u32 = 5_000;
+
+/// The only one of the owner's Gluts at the Credential Manager, until dropped. What two do there at once is not safe
+/// from each other: an entry deleted by one comes back with what the other writes, and one just written goes (seen on
+/// Windows 11, 2026-12-29: two threads with names of their own, in most of their runs).
+struct Turn {
+    mutex: OwnedHandle,
+    /// It is the thread's that took it.
+    _here: PhantomData<*const ()>,
+}
+
+impl Turn {
+    /// Waits for it; `None` where there is none to have. The store works as it did without.
+    fn take() -> Option<Self> {
+        let name = wide(OsStr::new(TURN));
+        // SAFETY: the name ends with a zero; the handle is ours alone.
+        let mutex = unsafe {
+            let made = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            (!made.is_null()).then(|| OwnedHandle::from_raw_handle(made))?
+        };
+        // SAFETY: the handle is open. One whose program ended while it had its turn is as good.
+        let waited = unsafe { WaitForSingleObject(mutex.as_raw_handle(), PATIENCE_MS) };
+        matches!(waited, WAIT_OBJECT_0 | WAIT_ABANDONED).then_some(Turn {
+            mutex,
+            _here: PhantomData,
+        })
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: this thread has it, as `_here` keeps it from any other.
+        unsafe { ReleaseMutex(self.mutex.as_raw_handle()) };
+    }
+}
 
 /// The Credential Manager's entries `<service>:<account>`.
 pub(super) struct Vault {
@@ -239,6 +281,7 @@ fn pieces(text: &str) -> Vec<&str> {
 
 impl SecretStore for Vault {
     fn get(&self, account: &str) -> Result<Option<String>, HarnessError> {
+        let _turn = Turn::take();
         for _ in 0..TRIES {
             let Some(kept) = read(&self.target(account), account).map_err(Self::fail)? else {
                 return Ok(None);
@@ -254,6 +297,7 @@ impl SecretStore for Vault {
     }
 
     fn set(&self, account: &str, secret: &str) -> Result<(), HarnessError> {
+        let _turn = Turn::take();
         let target = self.target(account);
         let before = read(&target, account).map_err(Self::fail)?;
         if secret.len() <= MOST && !secret.starts_with(IN_PARTS) {
@@ -278,6 +322,7 @@ impl SecretStore for Vault {
     }
 
     fn delete(&self, account: &str) -> Result<(), HarnessError> {
+        let _turn = Turn::take();
         let target = self.target(account);
         if read(&target, account).map_err(Self::fail)?.is_some() {
             delete(&target).map_err(Self::fail)?;
@@ -294,6 +339,7 @@ impl SecretStore for Vault {
     }
 
     fn accounts(&self) -> Result<Vec<String>, HarnessError> {
+        let _turn = Turn::take();
         let names = names(&self.target("")).map_err(Self::fail)?;
         let mut accounts: Vec<String> = names.iter().map(|name| unmarked(name)).collect();
         accounts.sort();
@@ -325,6 +371,38 @@ mod tests {
         }
     }
 
+    /// The entries that hold parts of the account's secret.
+    fn parts(store: &Vault, account: &str) -> Vec<String> {
+        let _turn = Turn::take();
+        names(&store.parts_of(account)).unwrap()
+    }
+
+    #[test]
+    fn what_many_do_at_once_neither_comes_back_nor_goes() {
+        let long = "x".repeat(2 * MOST);
+        let mut at_once = Vec::new();
+        for at in 0..4 {
+            let long = long.clone();
+            at_once.push(std::thread::spawn(move || {
+                let own = Own::new(&format!("many-{at}"));
+                let store = &own.0;
+                store.set("stays", "here").unwrap();
+                for _ in 0..12 {
+                    store.set("goes", &long).unwrap();
+                    assert_eq!(store.get("goes").unwrap().as_deref(), Some(&*long));
+                    store.delete("goes").unwrap();
+                    assert_eq!(store.get("stays").unwrap().as_deref(), Some("here"));
+                }
+                own
+            }));
+        }
+        let all: Vec<Own> = at_once.into_iter().map(|one| one.join().unwrap()).collect();
+        for own in &all {
+            assert_eq!(own.0.accounts().unwrap(), ["stays"]);
+            assert!(parts(&own.0, "goes").is_empty());
+        }
+    }
+
     #[test]
     fn a_secret_is_kept_replaced_and_forgotten_however_long_it_is() {
         let own = Own::new("keep");
@@ -338,14 +416,14 @@ mod tests {
             store.set(account, secret).unwrap();
             assert_eq!(store.get(account).unwrap().as_deref(), Some(secret));
         }
-        assert!(names(&store.parts_of(account)).unwrap().is_empty());
+        assert!(parts(store, account).is_empty());
         store.set("other@host", &long).unwrap();
         assert_eq!(
             store.accounts().unwrap(),
             ["openrouter@openrouter.ai", "other@host"]
         );
         store.delete("other@host").unwrap();
-        assert!(names(&store.parts_of("other@host")).unwrap().is_empty());
+        assert!(parts(store, "other@host").is_empty());
         assert_eq!(store.accounts().unwrap(), [account]);
     }
 
