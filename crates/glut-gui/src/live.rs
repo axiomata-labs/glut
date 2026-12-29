@@ -3,6 +3,7 @@
 //! and the terminal keep theirs (`crates/glut-tui/src/acp/mod.rs`, `app.rs`).
 
 pub mod aside;
+mod goal;
 mod limits;
 mod onward;
 mod rewind;
@@ -88,6 +89,8 @@ pub enum Work {
     Switching,
     /// The files go back to an earlier state.
     Restoring,
+    /// Glut looks at what was built for the owner's goal (`/goal`).
+    Looking,
 }
 
 /// What the owner wrote while Glut worked, to go once it is done: a message, or a command that has to wait.
@@ -186,6 +189,8 @@ pub struct Live {
     /// The loop whose rounds it runs, and what became of the last one.
     pub looping: Option<Box<Loop>>,
     pub looped: Option<String>,
+    /// The goal it works towards (`/goal`).
+    pub goal: Option<glut_app::goal::Pursuit>,
     pub parts: Arc<Parts>,
     pub engine: Engine,
     pub kept: store::Session,
@@ -399,11 +404,17 @@ impl Live {
         set_cache(&parts.home, &engine);
         let providers = provider_ids(&parts.home);
         let subagents = kept.beside.clone();
+        let goal = kept.goal.clone();
+        let goal = goal.map(|goal| glut_app::goal::Pursuit::opened(goal, &parts.home));
+        if let Some(goal) = &goal {
+            talk.say(goal.stands_still(), Tone::Heed);
+        }
         let mut live = Self {
             folder,
             tree,
             looping: None,
             looped: None,
+            goal,
             parts: Arc::new(parts),
             engine,
             kept,
@@ -662,8 +673,11 @@ impl Live {
     /// The owner answered the server's question on the card.
     pub fn answer_server(&mut self, reply: elicit::Reply) {
         if let Some((asked, answer)) = self.take_server() {
-            self.talk
-                .say(forms::answered(&asked.server, &reply), Tone::Quiet);
+            // What came of a goal's card, the goal says.
+            if asked.server != glut_app::goal::ASKER {
+                self.talk
+                    .say(forms::answered(&asked.server, &reply), Tone::Quiet);
+            }
             let _ = answer.send(reply);
         }
     }
@@ -721,7 +735,11 @@ impl Live {
 
     /// The turn is over and nothing follows it by itself: where it ended with a question, an answer is suggested.
     pub fn suggest_reply(&mut self, runtime: &Handle) {
-        if self.busy() || self.awaits() || !self.waiting.is_empty() || self.budget_over().is_some()
+        if self.follows_goal()
+            || self.busy()
+            || self.awaits()
+            || !self.waiting.is_empty()
+            || self.budget_over().is_some()
         {
             return;
         }
@@ -982,7 +1000,9 @@ impl Live {
     /// model picked meanwhile is none, unless what waits goes on after it.
     pub fn still_works(&self) -> bool {
         let waits = !self.waiting.is_empty() && self.hold == Hold::Free;
-        self.awaits() || self.busy() && (self.work != Some(Work::Switching) || waits)
+        self.awaits()
+            || self.follows_goal()
+            || self.busy() && (self.work != Some(Work::Switching) || waits)
     }
 
     /// A list stands there for the owner to pick from: what waits is meant for what they pick.
@@ -1687,6 +1707,9 @@ impl Live {
     /// sandbox's check after a command run there as they drop. Blocks the calling thread, which must be no
     /// runtime's; the task that carried the reports must be gone.
     pub fn wind_down(mut self, runtime: &Handle) -> Result<(), String> {
+        // It stands kept with the session. A look at the work ends here, for nobody reads what comes of it.
+        self.goal = None;
+        glut_app::goal::Seat::looks(&mut self, false);
         if let Some(cancel) = &self.cancel {
             cancel.cancel();
         }
@@ -1771,7 +1794,7 @@ fn without_panes(report: Report) -> Option<Report> {
             let _ = reply.send(Err(NO_PANES.to_owned()));
             None
         }
-        Report::Squad(..) => None,
+        Report::Squad(..) | Report::Goal(..) => None,
         other => Some(other),
     }
 }

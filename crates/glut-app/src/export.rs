@@ -240,8 +240,8 @@ pub fn headless(
 
 /// What `glut export` names.
 enum Source {
-    Session(crate::store::Session),
-    Run(glut::journal::Recorded),
+    Session(Box<crate::store::Session>),
+    Run(Box<glut::journal::Recorded>),
 }
 
 /// A file (a session's `.json`, a journal's `.jsonl`), else a session's id, else an unfinished run's.
@@ -255,17 +255,17 @@ fn source(what: &str, home: &Path) -> Result<Source, String> {
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .unwrap_or_default();
-                glut::journal::read_back(dir, run).map(Source::Run)
+                glut::journal::read_back(dir, run).map(|run| Source::Run(Box::new(run)))
             }
-            _ => crate::store::read(path).map(Source::Session),
+            _ => crate::store::read(path).map(|session| Source::Session(Box::new(session))),
         };
     }
     if let Ok(session) = crate::store::Session::load(home, what) {
-        return Ok(Source::Session(session));
+        return Ok(Source::Session(Box::new(session)));
     }
     let runs = home.join(glut::providers::DIR).join("runs");
     glut::journal::read_back(&runs, what)
-        .map(Source::Run)
+        .map(|run| Source::Run(Box::new(run)))
         .map_err(|_| tr!(export_unknown, what = crate::text::clean(what)))
 }
 
@@ -685,7 +685,7 @@ fn who_said(message: &Message) -> (String, Cow<'_, str>) {
     };
     let who = match told.from {
         From::Pane(pane) => tr!(export_other, who = pane),
-        From::Team => tr!(export_glut).to_owned(),
+        From::Team | From::Goal(..) => tr!(export_glut).to_owned(),
         From::Window(window, By::Model) => tr!(export_other, who = window),
         From::Window(window, By::Owner) => tr!(export_passed, who = window),
         From::Window(_, By::Notice) => tr!(export_glut).to_owned(),

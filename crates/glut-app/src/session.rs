@@ -93,6 +93,8 @@ pub enum Report {
     },
     /// What Glut did beside the surface for the owner's team (`/team`) with that mark, come to its end.
     Squad(u64, Box<crate::squad::Did>),
+    /// What Glut did beside the surface for the owner's goal (`/goal`) with that mark, come to its end.
+    Goal(u64, Box<crate::goal::jobs::Did>),
     /// The owner's `!cmd` (for the model, `to_model`) or `!!cmd` (for the owner alone) ended.
     Shell {
         /// The stream's block of it.
@@ -1315,7 +1317,8 @@ async fn with_editor(
     prompt: String,
     reports: &mpsc::UnboundedSender<Report>,
 ) -> String {
-    if parts.loop_link.left().is_some() {
+    // The owner did not write these words: what is open in their editor belongs to none of them.
+    if parts.loop_link.left().is_some() || crate::tell::is_goal(&prompt) {
         return prompt;
     }
     let Some(files) = parts

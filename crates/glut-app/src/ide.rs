@@ -500,11 +500,13 @@ pub(crate) mod tests {
     pub(crate) async fn editor(token: &'static str) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let both = Arc::new(tokio::sync::Barrier::new(2));
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
+                let both = Arc::clone(&both);
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     loop {
@@ -550,11 +552,20 @@ pub(crate) mod tests {
                                     "readBuffer" => tool(
                                         json!({"loaded": true, "path": "/w/a.rs", "text": "unsaved\n", "dirty": true}),
                                     ),
-                                    // As a person does: a while later — and with their own text for this one.
+                                    // As a person does: a while later, or once they saw both files of a change — and
+                                    // with their own text for some.
                                     "openDiff" => {
-                                        tokio::time::sleep(std::time::Duration::from_millis(1500))
-                                            .await;
-                                        if message["params"]["arguments"]["newText"] == "b" {
+                                        let text = &message["params"]["arguments"]["newText"];
+                                        match text.as_str() {
+                                            Some("one of two" | "two of two") => {
+                                                both.wait().await;
+                                            }
+                                            _ => {
+                                                let later = std::time::Duration::from_millis(1500);
+                                                tokio::time::sleep(later).await;
+                                            }
+                                        }
+                                        if text == "b" || text == "one of two" {
                                             tool(json!({"outcome": "accepted"}))
                                         } else {
                                             tool(json!({"outcome": "accepted", "text": "mine\n"}))
@@ -619,35 +630,36 @@ pub(crate) mod tests {
             (2, 4, "fn a()")
         );
         assert_eq!(read.as_deref(), Some("unsaved\n"));
-        let alone = std::time::Instant::now();
         let outcome = bridge
             .open_diff("ask-1", Path::new("/w/a.rs"), Some("a"), "b", "a.rs", true)
             .await;
-        let alone = alone.elapsed();
         assert_eq!(outcome, Outcome::Accepted(None));
         // T91: a rename's diffs wait for the owner side by side, each on its own connection; the owner's text comes
-        // back with an accept.
-        let started = std::time::Instant::now();
-        let (first, second) = tokio::join!(
-            bridge.open_diff("ask-2", Path::new("/w/a.rs"), Some("a"), "b", "a.rs", false),
-            bridge.open_diff(
-                "ask-3",
-                Path::new("/w/b.rs"),
-                Some("a"),
-                "c\n",
-                "b.rs",
-                true
-            ),
-        );
+        // back with an accept. The editor answers neither before it has both: one after the other, they never end.
+        let both = async {
+            tokio::join!(
+                bridge.open_diff(
+                    "ask-2",
+                    Path::new("/w/a.rs"),
+                    Some("a"),
+                    "one of two",
+                    "a.rs",
+                    false
+                ),
+                bridge.open_diff(
+                    "ask-3",
+                    Path::new("/w/b.rs"),
+                    Some("a"),
+                    "two of two",
+                    "b.rs",
+                    true
+                ),
+            )
+        };
+        let both = tokio::time::timeout(std::time::Duration::from_secs(60), both).await;
+        let (first, second) = both.expect("one waited for the other");
         assert_eq!(first, Outcome::Accepted(None));
         assert_eq!(second, Outcome::Accepted(Some("mine\n".into())));
-        // Side by side they take about as long as one; one after the other, twice as long (the editor waits 1.5 s
-        // for each, however slow the machine is otherwise).
-        assert!(
-            started.elapsed() < alone + std::time::Duration::from_millis(1000),
-            "one after the other: {:?} against {alone:?} alone",
-            started.elapsed()
-        );
     }
 
     #[test]

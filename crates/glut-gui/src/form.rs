@@ -23,6 +23,8 @@ use crate::window::asks::Press;
 
 /// The most options of a choice that stand under one another; more of them wait in a menu.
 const MOST_RADIOS: usize = 5;
+/// The most characters of a text that surely stand in its field at once.
+const ONE_LINE: usize = 40;
 /// A menu's width, px.
 const PICKER_WIDTH: f32 = 260.;
 /// The most models listed at once; a part of a name narrows them.
@@ -314,7 +316,12 @@ fn input(control: &Control, cx: &App) -> Input {
 }
 
 /// The card of a server's form or page.
-pub fn server(asked: &elicit::Asked, draft: Option<&Draft>, look: &Look<'_>) -> AnyElement {
+pub fn server(
+    asked: &elicit::Asked,
+    draft: Option<&Draft>,
+    look: &Look<'_>,
+    cx: &App,
+) -> AnyElement {
     let title = forms::title(asked);
     let about = fill(
         t().form_about,
@@ -322,7 +329,7 @@ pub fn server(asked: &elicit::Asked, draft: Option<&Draft>, look: &Look<'_>) -> 
     );
     match &asked.what {
         elicit::What::Page { message, url } => page(title, about, message, url, look),
-        elicit::What::Form(form) => fields(title, about, form, draft, look),
+        elicit::What::Form(form) => fields(title, about, form, draft, look, cx),
         // Declined before it gets a card.
         elicit::What::Secret { .. } => div().into_any_element(),
     }
@@ -380,6 +387,7 @@ fn fields(
     form: &elicit::Form,
     draft: Option<&Draft>,
     look: &Look<'_>,
+    cx: &App,
 ) -> AnyElement {
     let texts = t();
     let (controls, problem): (&[Control], _) = match draft.map(|draft| &draft.what) {
@@ -399,7 +407,7 @@ fn fields(
         .map(|(at, (field, control))| {
             let wrong = problem.is_some_and(|(wrong, _)| *wrong == at);
             let name = label(field);
-            let drawn = look.part(at + 1, drawn(at, &name, field, control, wrong, look));
+            let drawn = look.part(at + 1, drawn(at, &name, field, control, wrong, look, cx));
             FormField::new(name, drawn)
                 .required(field.required)
                 .when_some(field.description.as_ref(), |shown, about| {
@@ -455,6 +463,7 @@ fn drawn(
     control: &Control,
     wrong: bool,
     look: &Look<'_>,
+    cx: &App,
 ) -> AnyElement {
     let name = SharedString::from(name.to_owned());
     let id = |part: &str| SharedString::from(format!("form-{part}-{at}"));
@@ -472,10 +481,23 @@ fn drawn(
         .iter()
         .map(|option| text::clean(&option.label).replace('\n', " "));
     match control {
-        Control::Text(state) => TextField::new(state)
-            .name(name)
-            .invalid(wrong)
-            .into_any_element(),
+        Control::Text(state) => {
+            let field = TextField::new(state).name(name).invalid(wrong);
+            // A field is one line, and what is sent is what the owner saw: a long one stands whole under it.
+            let whole = plain(&state.read(cx).value());
+            let whole = (whole.chars().count() > ONE_LINE).then(|| {
+                div()
+                    .debug_selector(|| "form-whole".into())
+                    .text_xs()
+                    .font_family(look.mono.clone())
+                    .child(words(id("whole"), whole))
+            });
+            v_flex()
+                .gap_1()
+                .child(field)
+                .children(whole)
+                .into_any_element()
+        }
         Control::Bool(on) => div()
             .flex()
             .child(

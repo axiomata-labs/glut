@@ -6,6 +6,8 @@
 //! start a turn at, what waits for the owner, which answer reaches whom. A surface only begins turns and shows words.
 
 mod begin;
+#[cfg(test)]
+pub(crate) mod fake;
 mod helpers;
 mod purse;
 mod send;

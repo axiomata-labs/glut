@@ -622,7 +622,7 @@ fn another_model_picked_while_glut_works_waits_for_the_turns_end(cx: &mut TestAp
         "not begun beside it"
     );
     // The key that stops still stops the turn.
-    opened.view.update(opened.visual, |view, _| view.stop());
+    opened.view.update(opened.visual, |view, cx| view.stop(cx));
     assert!(turn.cancel.is_cancelled());
     opened.ends(FinishReason::Cancelled);
     opened.work_ends();

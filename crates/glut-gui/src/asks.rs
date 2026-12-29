@@ -191,6 +191,16 @@ impl Asks {
         }
     }
 
+    /// Takes off the cards of `server`: what it asked for is not wanted any more.
+    pub fn withdraw(&mut self, server: &str) {
+        let first = self.open.front().map(|open| open.number);
+        self.open
+            .retain(|open| !matches!(&open.what, What::Server(asked, _) if asked.server == server));
+        if self.open.front().map(|open| open.number) != first {
+            self.restart();
+        }
+    }
+
     /// Takes off the messages of other agents but the one kept at `note`; whether that one stands here.
     pub fn take_waits(&mut self, note: Option<usize>) -> bool {
         self.open.retain(|open| match &open.what {

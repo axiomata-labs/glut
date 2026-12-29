@@ -67,7 +67,7 @@ pub enum Bad {
 }
 
 /// What the session spent so far: its cost from the start, and its tokens as a token budget counts them.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spent {
     /// The session's cost in USD, where its models' prices are known.
     pub usd: Option<f64>,

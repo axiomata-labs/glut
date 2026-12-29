@@ -14,14 +14,14 @@ const YES: KeyCode = KeyCode::Char('y');
 const NO: KeyCode = KeyCode::Char('n');
 
 /// A pane whose session leads in a repository of its own, its model and its subagents on a script.
-struct Lead {
-    panes: Panes,
+pub(super) struct Lead {
+    pub(super) panes: Panes,
     inlets: Inlets,
-    repo: PathBuf,
+    pub(super) repo: PathBuf,
 }
 
 /// The lead sends `A` to edit and says so, then does `next` as it is back; `A` does `works`.
-type Script = Vec<(&'static str, Vec<(u64, Value)>)>;
+pub(super) type Script = Vec<(&'static str, Vec<(u64, Value)>)>;
 
 fn script(next: Vec<Value>, works: Vec<Value>) -> Script {
     let first = [sends_to_edit(&["A"]), says("Started.")];
@@ -48,7 +48,7 @@ fn is_back(app: &App) -> bool {
 }
 
 impl Lead {
-    async fn new(name: &str, mode: Mode, script: Script) -> Self {
+    pub(super) async fn new(name: &str, mode: Mode, script: Script) -> Self {
         let made = testing::session(script.into_iter().collect()).await;
         let (mut parts, engine, send, reports) = made;
         let repo = testing::in_a_repository(name, &mut parts, &send, mode, &["task"]).await;
@@ -62,12 +62,12 @@ impl Lead {
         }
     }
 
-    fn app(&mut self) -> &mut App {
+    pub(super) fn app(&mut self) -> &mut App {
         &mut self.panes.list[0].app
     }
 
     /// Lets the session go on until `done`, as the screen's loop does: what is due begins.
-    async fn until(&mut self, done: impl Fn(&App) -> bool) {
+    pub(super) async fn until(&mut self, done: impl Fn(&App) -> bool) {
         let host: Arc<dyn Host> = Arc::new(crate::Standalone);
         let began = Instant::now();
         while !done(self.app()) {
@@ -103,12 +103,12 @@ impl Lead {
         assert!(self.app().ask.is_none());
     }
 
-    fn press(&mut self, code: KeyCode) {
+    pub(super) fn press(&mut self, code: KeyCode) {
         let key = KeyEvent::new(code, KeyModifiers::NONE);
         self.app().on_terminal(crossterm::event::Event::Key(key));
     }
 
-    fn draws(&mut self) -> String {
+    pub(super) fn draws(&mut self) -> String {
         let backend = ratatui::backend::TestBackend::new(140, 40);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let app = self.app();
@@ -158,7 +158,7 @@ impl Lead {
         last.unwrap_or_default()
     }
 
-    fn tidy(mut self) {
+    pub(super) fn tidy(mut self) {
         let _ = std::fs::remove_dir_all(self.app().parts.home.parent().unwrap());
     }
 }

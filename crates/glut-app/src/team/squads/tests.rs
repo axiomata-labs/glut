@@ -10,126 +10,16 @@ use super::*;
 use crate::beside::testing::{self, Script, calls};
 use crate::budget::{Budget, Spent};
 use crate::host::Servers;
-use crate::mail::{Delivered, Mail, Stands, Step};
-use crate::session::{Before, Engine, Parts, TurnInput};
+use crate::mail::Step;
+use crate::session::{Before, TurnInput};
 use crate::squad::Critic;
 use crate::team::Agent;
+use crate::team::fake::Fake;
 use crate::team::helpers::Helper;
 
 /// What only hangs takes: Windows on a busy machine takes a minute for a few commands in the sandbox.
 const HANGS: Duration = Duration::from_secs(180);
 const LEAD: u64 = 1;
-
-/// A session a test answers for: what it was begun on, and what it was told.
-struct Fake {
-    id: u64,
-    name: Option<String>,
-    role: Option<String>,
-    parts: Arc<Parts>,
-    engine: Engine,
-    mail: Mail,
-    reports: mpsc::UnboundedSender<Report>,
-    began: Vec<String>,
-    said: Vec<String>,
-    works: bool,
-    /// Something of the owner's is open in it, and what waits behind that.
-    open: bool,
-    held: Vec<String>,
-    /// Words of the owner's that wait in it.
-    written: usize,
-    /// The mark of its conversation, its limit and what it spent.
-    session: String,
-    budget: Option<Budget>,
-    spent: Spent,
-}
-
-impl Agent for Fake {
-    fn id(&self) -> u64 {
-        self.id
-    }
-    fn number(&self) -> u8 {
-        self.id as u8
-    }
-    fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-    fn in_background(&self) -> bool {
-        self.name.is_some()
-    }
-    fn shown(&self) -> String {
-        self.label()
-    }
-    fn role(&self) -> Option<&str> {
-        self.role.as_deref()
-    }
-    fn plays(&mut self, role: Option<String>) {
-        self.role = role;
-    }
-    fn parts(&self) -> &Arc<Parts> {
-        &self.parts
-    }
-    fn engine(&self) -> &Engine {
-        &self.engine
-    }
-    fn folder(&self) -> String {
-        String::new()
-    }
-    fn project(&self) -> PathBuf {
-        self.parts.config.cwd.clone()
-    }
-    fn place(&mut self) -> (Option<String>, Option<PathBuf>) {
-        (None, None)
-    }
-    fn mail(&self) -> &Mail {
-        &self.mail
-    }
-    fn mail_mut(&mut self) -> &mut Mail {
-        &mut self.mail
-    }
-    fn stands(&self) -> Stands {
-        Stands {
-            turn: self.works,
-            works: self.works,
-            open: self.open,
-        }
-    }
-    fn waits_for_owner(&self) -> bool {
-        false
-    }
-    fn owners_waiting(&self) -> usize {
-        self.written
-    }
-    fn reports(&self) -> mpsc::UnboundedSender<Report> {
-        self.reports.clone()
-    }
-    fn begin(&mut self, message: String) {
-        self.mail.begins(&message);
-        self.began.push(message);
-        self.works = true;
-    }
-    fn hold(&mut self, message: String, _why: Why) {
-        assert!(self.open, "held: {message}");
-        self.held.push(message);
-    }
-    fn deliver(&mut self, _text: String) -> Delivered {
-        Delivered::Now
-    }
-    fn says(&mut self, said: String, _tone: Tone) {
-        self.said.push(said);
-    }
-    fn session(&self) -> &str {
-        &self.session
-    }
-    fn budget(&self) -> Option<Budget> {
-        self.budget
-    }
-    fn set_budget(&mut self, limit: Option<Budget>) {
-        self.budget = limit;
-    }
-    fn used(&self) -> Spent {
-        self.spent
-    }
-}
 
 /// A window with a lead in a repository, whose model answers by a script, and the members a test plays.
 struct World {
@@ -150,24 +40,7 @@ impl World {
             testing::in_a_repository(name, &mut made.0, &made.2, Mode::AcceptEdits, &[]).await;
         let (mut parts, engine, reports, heard) = made;
         parts.config.agents = Arc::new(glut::agents::Catalog::default().with_glut_own());
-        let lead = Fake {
-            id: LEAD,
-            name: None,
-            role: None,
-            parts: Arc::new(parts),
-            engine,
-            mail: Mail::default(),
-            reports,
-            began: Vec::new(),
-            said: Vec::new(),
-            works: false,
-            open: false,
-            held: Vec::new(),
-            written: 0,
-            session: "lead".into(),
-            budget: None,
-            spent: Spent::default(),
-        };
+        let lead = Fake::new(LEAD, parts, engine, reports);
         World {
             team: Team::new(true),
             agents: vec![lead],
@@ -242,22 +115,9 @@ impl World {
             self.next += 1;
             let id = self.next;
             self.agents.push(Fake {
-                id,
                 name: Some(building.queued.asked.name.clone()),
                 role,
-                parts: Arc::new(parts),
-                engine,
-                mail: Mail::default(),
-                reports: mpsc::unbounded_channel().0,
-                began: Vec::new(),
-                said: Vec::new(),
-                works: false,
-                open: false,
-                held: Vec::new(),
-                written: 0,
-                session: format!("s{id}"),
-                budget: None,
-                spent: Spent::default(),
+                ..Fake::new(id, parts, engine, mpsc::unbounded_channel().0)
             });
             if !self.with(|team, agents| team.helper_ready(agents, id, building)) {
                 self.agents.pop();
@@ -1048,22 +908,8 @@ async fn a_team_has_one_limit_whoever_it_is_set_in() {
     let (parts, engine) = session::for_tests();
     let (reports, _) = mpsc::unbounded_channel();
     world.agents.push(Fake {
-        id: own.id,
         name: Some("scout".into()),
-        role: None,
-        parts: Arc::new(parts),
-        engine,
-        mail: Mail::default(),
-        reports,
-        began: Vec::new(),
-        said: Vec::new(),
-        works: false,
-        open: false,
-        held: Vec::new(),
-        written: 0,
-        session: "scout".into(),
-        budget: None,
-        spent: Spent::default(),
+        ..Fake::new(own.id, parts, engine, reports)
     });
     world.team.helpers.push(own);
     world.settles();

@@ -75,11 +75,6 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 - **Cloud and desktop.** Claude Code, Codex, Cursor and opencode run tasks in the cloud or in a desktop app, and
   scheduled runs that need no machine of yours. Glut is a terminal program; its plans run on your machine.
   ([Claude Code](https://code.claude.com/docs/en/scheduled-tasks), [Cursor](https://cursor.com/docs/cli/overview))
-- **A goal worked on until it is met.** `/goal` in Claude Code, Codex CLI and opencode lets the agent go on turn after
-  turn until a condition holds. Glut's `/loop` repeats a task, and ends when the model says it is done.
-  ([Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
-  [Codex](https://github.com/openai/codex/releases/tag/rust-v0.178.0),
-  [opencode](https://github.com/anomalyco/opencode/releases/tag/v2.4.6))
 - **PDFs and the voice.** Claude Code and opencode read an attached PDF, Codex CLI holds a conversation by voice. Glut
   takes pictures and text. ([Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
   [opencode](https://github.com/anomalyco/opencode/releases/tag/v2.4.6),
@@ -256,8 +251,13 @@ Glut is young and has one maintainer. Things the others do that Glut does not:
 
 ### Work that comes back
 
-- **Glut**: `/loop` repeats a task until it is done; `/schedule` runs a plan while Glut is closed (launchd, systemd),
-  with its own rules, budget and time limit; `glut run` writes its events as JSON lines.
+- **Glut**: `/goal` works round after round until a command Glut runs itself passes, or a critic agrees, never on the word
+  of the model that builds; `/loop` repeats a task until it is done; `/schedule` runs a plan while Glut is closed
+  (launchd, systemd), with its own rules, budget and time limit; `glut run` writes its events as JSON lines.
+- **Goals elsewhere**: Claude Code, Codex CLI and opencode have a `/goal` that goes on turn after turn until a condition
+  holds. ([Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
+  [Codex](https://github.com/openai/codex/releases/tag/rust-v0.178.0),
+  [opencode](https://github.com/anomalyco/opencode/releases/tag/v2.4.6))
 - **Claude Code**: `/loop`, desktop scheduled tasks, cloud routines; `claude -p`.
   ([scheduled tasks](https://code.claude.com/docs/en/scheduled-tasks))
 - **Codex CLI**: `codex exec`; recurring automations in the app, not the CLI.

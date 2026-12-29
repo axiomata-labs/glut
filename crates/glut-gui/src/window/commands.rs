@@ -548,6 +548,7 @@ impl GlutWindow {
             "btw" => self.btw(rest, cx),
             "arena" => self.arena_command(rest, cx),
             "team" => self.team_command(rest, cx),
+            "goal" => self.goal_command(rest, cx),
             "bg" => self.begin_behind(rest, false, cx),
             "loop" => self.loop_command(rest, cx),
             "schedule" => self.schedule_command(rest, cx),
@@ -588,15 +589,23 @@ impl GlutWindow {
         Ok(())
     }
 
-    /// `/clear`: a new session — where nothing was sent yet, only what Glut said goes.
+    /// `/clear`: a new session — where nothing was sent yet, only what Glut said goes. The goal of the one left ends: it
+    /// would work on where nobody looks.
     fn clear(&mut self, cx: &mut Context<Self>) {
         match self.live() {
             Some(live) if live.kept.title.is_empty() && !live.busy() => {
                 live.talk = Talk::default();
+                live.goal = None;
                 live.kept.conversation.clear();
                 live.pending.clear();
             }
-            _ => self.new_session(cx),
+            Some(live) => {
+                if live.goal.is_some() {
+                    let _ = self.goal_command("stop", cx);
+                }
+                self.new_session(cx);
+            }
+            None => self.new_session(cx),
         }
     }
 

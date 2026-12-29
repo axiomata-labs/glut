@@ -97,7 +97,7 @@ const fn command(
 }
 
 /// Every command, grouped by topic in [`Topic::ALL`]'s order, the most used first inside a topic.
-pub const COMMANDS: [Command; 77] = [
+pub const COMMANDS: [Command; 78] = [
     command(Topic::Session, "clear", "", "start a new session"),
     command(
         Topic::Session,
@@ -258,6 +258,13 @@ pub const COMMANDS: [Command; 77] = [
         "[<task>|again|take|drop|stop]",
         "a team on your tasks: this session leads and plans, others build, review and doubt — guided by Glut from plan \
          to review, or free; /team alone chooses, /team stop ends it",
+    ),
+    command(
+        Topic::Panes,
+        "goal",
+        "[<goal>|pause|resume|stop]",
+        "work round after round until a goal is reached — a command Glut runs itself decides, or the critic, never the \
+         model that built; /goal alone shows how it stands, Esc or /goal pause pauses it",
     ),
     command(
         Topic::Panes,

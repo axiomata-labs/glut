@@ -370,6 +370,8 @@ pub enum Request {
     ArenaCard,
     /// `/team`: the owner's team, led by the asking pane.
     Team(TeamAsk),
+    /// `/goal`, and what followed it.
+    Goal(String),
     /// `/arena say <text>`: a follow-up to every model of the free arena that answered.
     ArenaSay(String),
     /// `/arena judge`: a model's comment on the solutions, after the owner's pick.
@@ -1160,6 +1162,15 @@ impl Panes {
             let masks = self.list[at].app.parts.config.masks.clone();
             arena.hears(id, &mut report, masks.as_ref());
         }
+        let looked = self.list[at].app.is_looked_at();
+        let (report, tiding) = glut_app::goal::hears(&mut self.list[at], report);
+        let Some(report) = report else {
+            self.goal_rests(at, looked);
+            if let Some(tiding) = tiding {
+                self.goal_told(at, tiding);
+            }
+            return;
+        };
         let occasion = self.occasion(at, &report);
         let tile = Tiled::of(&report);
         // How a loop's round ended is the loop's to judge once its agent rests (T60a).
@@ -1195,6 +1206,15 @@ impl Panes {
         app.panel_stands() && app.tab == crate::app::Tab::Agents
     }
 
+    /// Whether the end of a turn there is no news: a loop's round, told only where the owner asked for it (T60a), or
+    /// one the goal goes on from.
+    fn quiet_end(&self, at: usize) -> bool {
+        let pane = &self.list[at];
+        let looped = pane.looping.as_ref();
+        looped.is_some_and(|looping| !looping.asked.notify)
+            || pane.app.goal.as_ref().is_some_and(|goal| goal.follows())
+    }
+
     /// A tile for what the pane at `at` reported (T69), unless the owner sees it already: a question of any pane but
     /// the active one; the end of a background agent's turn, or of a pane drawn nowhere (held as a tab); a subagent of
     /// a pane on the screen that ended.
@@ -1205,12 +1225,7 @@ impl Panes {
             return;
         }
         let pane = &self.list[at];
-        // A loop's round that ended is told only when the owner asked for it (T60a): its end is the loop's.
-        let quiet_loop = pane
-            .looping
-            .as_ref()
-            .is_some_and(|looping| !looping.asked.notify);
-        if quiet_loop && matches!(tiled, Tiled::Ended { .. }) {
+        if self.quiet_end(at) && matches!(tiled, Tiled::Ended { .. }) {
             return;
         }
         let who = self.shown_label(at);
@@ -1309,12 +1324,8 @@ impl Panes {
         }
         let choice = crate::notify::choice();
         // A queued message started the next turn: the work is not done. A loop's round is told as its tile is.
-        let quiet_loop = self.list[at]
-            .looping
-            .as_ref()
-            .is_some_and(|looping| !looping.asked.notify);
         let app = &self.list[at].app;
-        if !occasion.is_ask() && (app.working() || app.goes_on() || quiet_loop) {
+        if !occasion.is_ask() && (app.working() || app.goes_on() || self.quiet_end(at)) {
             return;
         }
         let who = (self.list.len() > 1).then(|| {
@@ -1759,6 +1770,7 @@ impl Panes {
         self.step_beside(Instant::now());
         self.step_arena(host);
         self.step_teams();
+        self.step_goals();
         // A lead's helpers, one built at a time (#142).
         if self.building.is_none() && self.restoring.is_none() && !self.team.queue.is_empty() {
             self.start_helper(host);
@@ -1893,6 +1905,7 @@ impl Panes {
                 Request::ArenaEnd(sure) => self.end_arena(sure),
                 Request::ArenaCard => self.open_card(),
                 Request::Team(asked) => self.team_asked(asked),
+                Request::Goal(rest) => self.goal_asked(&rest),
                 Request::ArenaSay(text) => self.arena_say(&text),
                 Request::ArenaJudge => self.arena_judge(),
                 Request::ArenaBench(asked) => self.start_bench(asked),
@@ -4836,11 +4849,14 @@ fn numbers(numbers: &[u8]) -> String {
     text::listed(&words)
 }
 
+mod goal;
 mod squad;
 pub use squad::TeamAsk;
 
 #[cfg(test)]
 mod copies_tests;
+#[cfg(test)]
+mod goal_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

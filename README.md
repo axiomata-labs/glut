@@ -63,6 +63,9 @@ each other, plans that run while you sleep, and your editor at hand.
 - **A team for a task.** `/team`: one session leads, one to three build, one reviews, one doubts, each on the model you
   pick. Glut takes the task from a plan you approve through tests, building, checks and review, and brings it into your
   folder at the end — or you let them work freely and write to each yourself.
+- **A goal to work towards.** `/goal every test passes`: the model works round after round, and after each Glut looks for
+  itself — it runs the command you agreed on, or lets a critic read the work. The model that builds never decides that
+  it is done. Glut stops at your limit, or when three rounds brought nothing new.
 - **An arena for models.** The same task on two to four models, blind by default, each in a confined copy of your
   repository; compare time, cost, tokens and diffs, take the winner. A test bench of fixed tasks scores models over
   repeated runs.

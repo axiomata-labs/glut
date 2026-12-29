@@ -99,14 +99,14 @@ impl GlutWindow {
             && self.works_in_sight(cx)
             && !window.has_focused_input(cx);
         if stops {
-            self.stop_here();
+            self.stop_here(cx);
         }
         stops
     }
 
-    fn stop_here(&mut self) {
+    fn stop_here(&mut self, cx: &mut Context<Self>) {
         (self.list_left, self.escaped) = (None, None);
-        self.stop();
+        self.stop(cx);
     }
 
     /// Escape while Glut works on the session shown stops it, as in the terminal; and whether it did. A list open over
@@ -124,7 +124,7 @@ impl GlutWindow {
             self.list_left = Some(written);
             return false;
         }
-        self.stop_here();
+        self.stop_here(cx);
         true
     }
 

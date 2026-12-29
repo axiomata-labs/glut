@@ -44,6 +44,9 @@ mod find_tests;
 mod gallery;
 #[cfg(test)]
 mod gallery_tests;
+mod goal;
+#[cfg(test)]
+mod goal_tests;
 mod hints;
 mod house;
 #[cfg(test)]
@@ -655,6 +658,8 @@ impl GlutWindow {
         let settings = cx.new(|_| SettingsPage::new());
         // The tree's slab is drawn by the window: a pick or a fold draws it again.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // Whatever changed here may be what a goal waited for: a question answered, words taken back.
+        cx.observe_self(Self::step_goals).detach();
         let panel = cx.new(|cx| SessionsPanel::new(home.clone(), window, cx));
         let thinking = Prefs::load(&home).thinking.unwrap_or_default();
         let vim = Self::vim_of(&home);
@@ -1855,7 +1860,12 @@ impl GlutWindow {
     }
 
     /// The stop key: the turn under way is called off.
-    fn stop(&mut self) {
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.live().is_some_and(|live| live.is_looked_at()) {
+            // What Glut looks at is the goal's: that stands still, until the owner lets it go on.
+            let _ = self.goal_command("pause", cx);
+            return;
+        }
         if let Stage::Talking(live) = &self.stage
             && let Some(cancel) = &live.cancel
         {
@@ -2275,7 +2285,7 @@ impl GlutWindow {
                 .ok();
         })
         .on_stop(move |_, cx| {
-            stop.update(cx, |view, _| view.stop()).ok();
+            stop.update(cx, |view, cx| view.stop(cx)).ok();
         })
         .on_interject(texts.interject, move |words, _, cx| {
             joins
@@ -2335,6 +2345,7 @@ impl GlutWindow {
                 }),
             self.loop_over_field(live, cx)
                 .filter(|_| !(asks && self.low)),
+            self.goal_over(live, cx).filter(|_| !(asks && self.low)),
             self.team_over(live, self.low || asks && self.tight, cx)
                 .filter(|_| !(asks && self.low)),
             self.subagents_over(live, cx)

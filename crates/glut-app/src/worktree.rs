@@ -3003,7 +3003,7 @@ pub fn tests_among(
 
 /// Whether a file is called as tests are, by its own name or a folder's: `tests/x.rs`, `x_test.go`, `x.spec.ts`,
 /// `XTests.swift`.
-fn is_test(path: &str) -> bool {
+pub(crate) fn is_test(path: &str) -> bool {
     let words = |part: &str| {
         // `XTests` is two words, as `x_tests` is.
         let mut spaced = String::new();

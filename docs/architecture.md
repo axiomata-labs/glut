@@ -203,6 +203,9 @@ The program `glut` (`crates/glut-tui`) is a screen over the library. Its layers,
   member is asked; `squad/jobs.rs` does Glut's own part (copies, the tests kept, the parts joined, the checks, the
   taking over); `team/squads.rs` joins them to a window's sessions, `team/purse.rs` counts one limit for all.
   `squad/view.rs` is what both surfaces draw.
+- **Goal** (`goal.rs`, `goal/`): the owner's `/goal`, round after round in one session until a command Glut runs passes
+  or the critic agrees. `goal/line.rs` is its state machine, `goal/jobs.rs` runs the command and the critic,
+  `goal/prints.rs` sees whether a round brought anything new, `goal/weaker.rs` whether the check itself was changed.
 - **Editors** (`acp/`): `glut acp` speaks the Agent Client Protocol (v1) as JSON-RPC over stdin and stdout, for Zed,
   JetBrains, Neovim (CodeCompanion) and Emacs. No turn begins by itself in v1, so a prompt stays open until the
   subagents its turns sent are back.

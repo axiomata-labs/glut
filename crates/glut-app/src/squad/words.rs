@@ -42,14 +42,14 @@ fn plan_of(plan: &TeamPlan) -> String {
     text
 }
 
-fn points(points: &[String]) -> String {
+pub(crate) fn points(points: &[String]) -> String {
     let points: Vec<String> = points.iter().map(|point| format!("- {point}")).collect();
     points.join("\n")
 }
 
 /// `text`, a model's or a program's, between tags no word in it can close, and never speaking as Glut. Whoever reads
 /// code in it is told what of it is written otherwise.
-fn quoted(tag: &str, text: &str) -> String {
+pub(crate) fn quoted(tag: &str, text: &str) -> String {
     let told = match text.contains('<') {
         true => "\n(A `<` in it is written `&lt;`.)",
         false => "",
@@ -59,7 +59,7 @@ fn quoted(tag: &str, text: &str) -> String {
 }
 
 /// The last `most` bytes of `text`, said so where something is left out.
-fn end_of(text: &str, most: usize) -> String {
+pub(crate) fn end_of(text: &str, most: usize) -> String {
     if text.len() <= most {
         return text.to_owned();
     }
@@ -443,7 +443,7 @@ pub fn review(plan: &TeamPlan, report: &Report) -> String {
 }
 
 /// How a judge of the work says what the owner reads of it.
-fn for_owner() -> String {
+pub(crate) fn for_owner() -> String {
     format!(
         "Is there something the owner should know though it stops nothing — a surprise, a risk, what is left open —, \
          say it on the line before, in one or two plain sentences, `{OWNER} <what>`, in the language the owner reads: \
@@ -500,28 +500,47 @@ pub fn weigh_work(plan: &TeamPlan, report: &Report) -> String {
 }
 
 /// What stands after the last `mark` that begins a line of `said`, bare of what models put around it.
-fn after_last<'a>(said: &'a str, mark: &str) -> Option<&'a str> {
-    let bare = |line: &'a str| {
-        line.trim_start_matches(|c: char| c.is_whitespace() || "*_`#>-".contains(c))
-    };
-    let mut lines = said.lines().rev().map(bare);
-    lines.find_map(|line| {
-        let head = line.get(..mark.len())?;
+pub(crate) fn after_last<'a>(said: &'a str, mark: &str) -> Option<&'a str> {
+    marked(said, mark).map(|(_, rest)| without_its_end(bare(rest)))
+}
+
+/// The same for what is read or run as it stands: only what the mark itself wears goes, before the rest or behind it —
+/// `**OWNER:** …`, `**OWNER: …**`.
+pub(crate) fn told_after<'a>(said: &'a str, mark: &str) -> Option<&'a str> {
+    let (dress, rest) = marked(said, mark)?;
+    let bare = rest
+        .strip_prefix(dress)
+        .or_else(|| rest.trim_end().strip_suffix(dress));
+    Some(bare.unwrap_or(rest).trim())
+}
+
+fn bare(line: &str) -> &str {
+    line.trim_start_matches(|c: char| c.is_whitespace() || "*_`#>-".contains(c))
+}
+
+/// The last line of `said` that begins with `mark`: what the mark wears, and the rest behind it.
+fn marked<'a>(said: &'a str, mark: &str) -> Option<(&'a str, &'a str)> {
+    said.lines().rev().find_map(|line| {
+        let begins = bare(line);
+        let head = begins.get(..mark.len())?;
+        let before = &line[..line.len() - begins.len()];
+        let dress = before.trim_end_matches(['*', '_', '`']).len();
         head.eq_ignore_ascii_case(mark)
-            .then(|| without_its_end(bare(&line[mark.len()..])))
+            .then(|| (&before[dress..], &begins[mark.len()..]))
     })
 }
 
+/// What models put around a word or a line.
+const DRESSES: [&str; 5] = ["**", "__", "`", "*", "_"];
+
 /// `said` without the end of a dress that began before it: one that begins in it is its own.
 fn without_its_end(said: &str) -> &str {
-    ["**", "__", "`", "*", "_"]
-        .iter()
-        .fold(said.trim_end(), |said, dress| {
-            let bare = said
-                .strip_suffix(dress)
-                .filter(|_| said.matches(dress).count() % 2 == 1);
-            bare.unwrap_or(said).trim_end()
-        })
+    DRESSES.iter().fold(said.trim_end(), |said, dress| {
+        let bare = said
+            .strip_suffix(dress)
+            .filter(|_| said.matches(dress).count() % 2 == 1);
+        bare.unwrap_or(said).trim_end()
+    })
 }
 
 /// The reviewer's verdict, from the last line that gives one: whether the work passes. `None`: it gave none.
@@ -541,7 +560,7 @@ pub fn noted(said: &str) -> Option<&str> {
         "", "none", "nothing", "na", "no", "keine", "nichts", "aucun", "rien", "nessuno", "niente",
         "ninguno", "nada", "nenhum", "无", "没有", "なし",
     ];
-    after_last(said, OWNER).filter(|note| {
+    told_after(said, OWNER).filter(|note| {
         let word: String = note.chars().filter(|c| c.is_alphanumeric()).collect();
         !NOTHING.contains(&word.to_lowercase().as_str())
     })
@@ -556,7 +575,7 @@ pub fn rating(said: &str) -> Option<u8> {
 
 /// What a builder says is wrong with a test.
 pub fn tests_wrong(said: &str) -> Option<String> {
-    let why = after_last(said, TESTS)?;
+    let why = told_after(said, TESTS)?;
     let lower = why.to_ascii_lowercase();
     let words = lower.split(|c: char| !c.is_alphanumeric() && c != '_');
     let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
@@ -610,6 +629,11 @@ mod tests {
                 Some("It needs a **key**"),
             ),
             ("`OWNER: see a_b_`", Some("see a_b_")),
+            (
+                "OWNER: `one` and `two` lie in `three`",
+                Some("`one` and `two` lie in `three`"),
+            ),
+            ("OWNER: **Mind** the key", Some("**Mind** the key")),
             (
                 "OWNER: Nothing checks the size.",
                 Some("Nothing checks the size."),

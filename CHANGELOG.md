@@ -34,6 +34,14 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   without the tests first and the critic. Your word on a team — `/team again`, `take`, `drop`, `stop` — counts in every
   session of it. *Free*, the same agents stand ready, the session gives out the work, and you write to each. `/budget`
   is one limit for the whole team.
+- **A goal.** `/goal <what is to be reached>` lets the model work round after round until it is reached, in the terminal
+  and in the window. The model proposes a command that shows it; you see it on a card, change it or leave it out, and say
+  yes once. Glut runs it itself before the first round and after each, and the goal is reached once it passes. Without a
+  command the critic reads the work and decides, with both it reads once the command passes: never the model that built
+  it. Where tests or their settings were changed on the way, or Glut cannot tell, the critic always has to agree. A
+  command that cannot run here brings another card. You can write in between, `Esc` pauses, and a question of the
+  model's waits for you. It stops after 20 rounds, at the limit on the card or your `/budget`, and after three rounds
+  that brought nothing new. `/goal` shows how it stands; `/goal pause`, `resume` and `stop` are yours.
 - **A critic.** Glut brings a fourth role beside `reviewer`, `tester` and `docs`: the reviewer says whether something is
   built right, the critic whether it is the right thing and good enough — at most five points, the weightiest first, and
   a rating. It only reads. `/split as critic` starts one beside you, `/bg as critic` one in the background, best on
@@ -50,7 +58,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   `Gate::for_checks` judges commands the owner said yes to beforehand, `Gate::set_only_reading_commands` holds a session
   to commands that read, `Gate::set_plans` says whether what works in Plan mode has a plan of its own to send, and
   `own::remove_below` removes a file under a folder through no link. `RunConfig::counts_waiting` says whether the time a
-  run waits for the owner counts towards its `timeout`; it does unless you say otherwise.
+  run waits for the owner counts towards its `timeout`; it does unless you say otherwise. `glut::snapshot::since` and
+  `diff_to` tell what changed since a run kept the folder, and `glut_app::goal` is the whole of `/goal` but for the
+  drawing: a surface implements `goal::Seat`.
 
 ### Fixed
 

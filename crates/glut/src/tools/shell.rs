@@ -104,10 +104,19 @@ const TIMED_OUT: &str = "[timed out after ";
 const MAX_BEGUN_LINE: usize = 4 * 1024;
 /// How the note begins under what a command wrote that goes on in the background past its time limit.
 const GOES_ON: &str = "[still running after ";
+/// What names it there.
+const GOES_ON_AS: &str = "it goes on in the background as ";
 /// The shell when `$SHELL` names none that can be used.
 const FALLBACK_SHELL: &str = "/bin/sh";
 /// The longest command PowerShell is handed, in the 16-bit units Windows counts: it takes no longer variable.
 const MAX_FOR_POWERSHELL: usize = 32_000;
+
+/// The background job a command went on as past its time limit, read from what it answered: the note is its last line.
+pub fn went_on_as(answer: &str) -> Option<&str> {
+    let note = answer.lines().next_back()?.strip_prefix(GOES_ON)?;
+    let (_, id) = note.split_once(GOES_ON_AS)?;
+    id.split_once('.').map(|(id, _)| id)
+}
 
 /// Which shell runs the commands, and how the session should start.
 #[derive(Debug, Clone)]
@@ -1070,7 +1079,7 @@ impl Session {
                     };
                     // One line, as every note of Glut's: what shortens an output keeps it whole.
                     text.push_str(&format!(
-                        "{GOES_ON}{} s: it goes on in the background as {id}. bash_output reads what it writes from \
+                        "{GOES_ON}{} s: {GOES_ON_AS}{id}. bash_output reads what it writes from \
                          here on (with wait_secs it waits for the end), kill_shell stops it.{told} The next command \
                          starts in the folder this one started in]",
                         limit.as_secs()
@@ -3262,6 +3271,13 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("You are told"), "nobody would: {text}");
+        assert_eq!(went_on_as(&text), Some("bg1"));
+        let printed = format!("{note}\ndone");
+        assert_eq!(
+            went_on_as(&printed),
+            None,
+            "a command that prints it has ended"
+        );
         assert_eq!((tools.running_jobs(), tools.jobs_started()), (1, 1));
         let (_, text) = tools.call("bash_output", r#"{"id":"bg1"}"#).await;
         assert_eq!(

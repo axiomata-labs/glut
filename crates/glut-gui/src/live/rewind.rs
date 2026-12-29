@@ -108,6 +108,7 @@ impl Live {
                 if let Some(run) = run {
                     // A conversation that stays is told: the model must not trust what it read of the files before.
                     self.restore(run, None, rewind::files_back(&target.prompt));
+                    self.pauses_goal();
                 }
                 return Ok(None);
             }
@@ -117,6 +118,7 @@ impl Live {
         let branch = self.branch_off(at, files)?;
         let (message, images) = rewind::message_at(&self.kept.conversation, at);
         self.cut(mark, at);
+        self.pauses_goal();
         self.talk.say(tr!(rewound), Tone::Fine);
         if let Some(branch) = branch {
             self.talk.say(tr!(rewound_branch), Tone::Quiet);

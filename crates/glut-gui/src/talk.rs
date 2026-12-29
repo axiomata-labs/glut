@@ -230,6 +230,8 @@ impl Letter {
         let (from, by, text) = match from {
             From::Pane(number) => (another(number), By::Model, text),
             From::Team => ("Glut".to_owned(), By::Notice, text),
+            // The owner set the goal: which round begins is all the news.
+            From::Goal(..) => ("Glut".to_owned(), By::Notice, tell::shown(message)?),
             // Glut's word about another names it as the models do.
             From::Window(from, By::Notice) => {
                 let named = |text: &str| {

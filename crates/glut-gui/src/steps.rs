@@ -1296,6 +1296,7 @@ impl Drawing<'_> {
             Some(Work::HandingOff) => self.texts.work_handing_off.to_owned(),
             Some(Work::Switching) => self.texts.work_switching.to_owned(),
             Some(Work::Restoring) => self.texts.work_restoring.to_owned(),
+            Some(Work::Looking) => self.texts.work_looking.to_owned(),
             None => {
                 let tokens = text::tokens_short(talk.tokens() as usize).to_string();
                 facts.push(fill(self.texts.live_tokens, &[("n", &tokens)]));
