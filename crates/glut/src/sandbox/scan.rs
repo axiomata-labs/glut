@@ -1415,6 +1415,21 @@ mod tests {
         dir.real().unwrap()
     }
 
+    /// Writes the empty file `path`, which no search knows: secrets are known by their number, and that of one another
+    /// test removed goes to the next file made on Linux.
+    fn write_unknown(path: &Path) {
+        std::fs::write(path, "").unwrap();
+        let aside = folder();
+        for taken in 0.. {
+            if !is_known(path) {
+                break;
+            }
+            // It keeps its number while the next one is made.
+            std::fs::rename(path, aside.join(taken.to_string())).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_closed_folder_is_opened_through_no_link() {
@@ -1462,7 +1477,7 @@ mod tests {
             "venv/.env",
             "a/environment",
         ] {
-            std::fs::write(root.join(file), "").unwrap();
+            write_unknown(&root.join(file));
         }
         // A link to a folder named so closes nothing, one to a file closes that — which `.env` itself is already.
         crate::own::link(std::env::temp_dir(), root.join("a/.env.dir")).unwrap();
@@ -1674,7 +1689,7 @@ mod tests {
             "node_modules/@of/.env",
             "node_modules/@of/one/.env",
         ] {
-            std::fs::write(root.join(file), "").unwrap();
+            write_unknown(&root.join(file));
         }
         make("a/venv/own.git");
         let before = search(&root, &[], &[]);
@@ -1710,7 +1725,7 @@ mod tests {
         let deep = "venv/a/b/c/.env";
         for file in ["web/.env", deep, "node_modules/some/.env"] {
             std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
-            std::fs::write(root.join(file), "").unwrap();
+            write_unknown(&root.join(file));
         }
         assert_eq!(search(&root, &[], &[]).env_files.len(), 3, "no mark yet");
         std::fs::write(root.join("node_modules/.package-lock.json"), "").unwrap();
@@ -1726,6 +1741,17 @@ mod tests {
         std::fs::rename(root.join("new"), root.join(deep)).unwrap();
         assert!(search(&root, &[], &[]).env_files.contains(&root.join(deep)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_written_for_a_test_is_none_a_search_knows() {
+        let root = folder();
+        let file = root.join("plain");
+        std::fs::write(&file, "").unwrap();
+        secrets().numbers.insert(number_at(&file).unwrap());
+        assert!(is_known(&file));
+        write_unknown(&file);
+        assert!(!is_known(&file));
     }
 
     #[cfg(unix)]
