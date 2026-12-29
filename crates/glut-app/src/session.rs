@@ -1022,9 +1022,14 @@ pub fn turn(
         };
         // T63: a summary the turn made ahead and never put in comes back, for the next message.
         config.hand_on_prepared = true;
+        // Whoever comes back to a question an hour later still finds the turn at work.
+        config.counts_waiting = false;
         config.pane_tools = parts.pane_link.offered();
         config.team_tools = parts.pane_link.may_lead();
         config.team_plan = parts.pane_link.team_plan();
+        // Who only plans for a team finishes no step itself: its list would stand open for good, beside the team's
+        // stations.
+        config.todos &= config.team_plan.is_none();
         config.notes = Some(parts.glut_notes.clone());
         config.loop_tool = parts.loop_link.on();
         // A loop's round ends as its loop says, never asked to go on (T73); nor is a turn while an answer it asked

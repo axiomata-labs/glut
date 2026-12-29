@@ -2734,21 +2734,29 @@ fn past_no_junction(pin: &Pin, patch: &[u8]) -> Result<(), String> {
     }
 }
 
+/// A file whose change did not fit into a tree, for something else stood at its place by then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    pub path: String,
+    /// What was changed in it, as git's `diff` shows it; empty where that shows nothing to read.
+    pub change: String,
+}
+
 /// What was changed in the copy `from` between `start` and `now`, laid over the tree `onto` in Glut's store of the copy
-/// `into`: the tree that comes of it, as a whole or not at all, checked as what comes into the owner's folder is
-/// ([`apply`]). `kept` stand in it as they are, whatever was changed in them. Only trees are read and written, never a
-/// folder: what a command may still write there has no part in it.
+/// `into`: the tree that comes of it, checked as what comes into the owner's folder is ([`apply`]), and the files whose
+/// change did not fit there — all others are in it. `kept` stand in it as they are, whatever was changed in them. Only
+/// trees are read and written, never a folder: what a command may still write there has no part in it.
 ///
 /// # Errors
 ///
-/// What the check refuses, or what in `onto` stands in the way.
+/// What the check refuses: nothing went in.
 pub fn gather(
     from: &Tree,
     (start, now): (&str, &str),
     into: &Tree,
     onto: &str,
     kept: &[Kept],
-) -> Result<String, String> {
+) -> Result<(String, Vec<Left>), String> {
     let patch = match arena_patch(from, start, Some(now)) {
         Err(reason) if reason == tr!(arena_nothing) => Vec::new(),
         read => read?.0,
@@ -2762,7 +2770,23 @@ pub fn gather(
 ///
 /// Git's word.
 pub fn hold_in(tree: &Tree, onto: &str, kept: &[Kept], gone: &[Kept]) -> Result<String, String> {
-    gathered(tree, onto, Vec::new(), kept, gone)
+    gathered(tree, onto, Vec::new(), kept, gone).map(|(tree, _)| tree)
+}
+
+/// A patch of git's, one file each. A line of its own begins with these words only where the next file's does: what it
+/// quotes of a file has a sign before it, and what it packs has no blanks.
+fn by_file(patch: &[u8]) -> Vec<&[u8]> {
+    const BEGINS: &[u8] = b"diff --git ";
+    let starts = patch.windows(BEGINS.len()).enumerate();
+    let starts = starts.filter(|(at, here)| {
+        *here == BEGINS
+            && at
+                .checked_sub(1)
+                .is_none_or(|before| patch[before] == b'\n')
+    });
+    let mut cuts: Vec<usize> = starts.map(|(at, _)| at).collect();
+    cuts.push(patch.len());
+    cuts.windows(2).map(|cut| &patch[cut[0]..cut[1]]).collect()
 }
 
 fn gathered(
@@ -2771,7 +2795,7 @@ fn gathered(
     patch: Vec<u8>,
     kept: &[Kept],
     gone: &[Kept],
-) -> Result<String, String> {
+) -> Result<(String, Vec<Left>), String> {
     // An index of its own: the store's follows the files of the copy.
     let index = into.git_dir.join("glut-gathered");
     let gathers = |args: &[&str], input: Option<Vec<u8>>| {
@@ -2780,8 +2804,31 @@ fn gathered(
         run_bytes(command, limit, input)
     };
     gathers(&["read-tree", "--end-of-options", onto], None)?;
-    if !patch.is_empty() {
-        gathers(&["apply", "--cached", "--binary", "-"], Some(patch))?;
+    let applies = ["apply", "--cached", "--binary", "-"];
+    let mut left = Vec::new();
+    if !patch.is_empty() && gathers(&applies, Some(patch.clone())).is_err() {
+        // One may make room for another: a folder goes, and a file gets its name.
+        let mut stays = by_file(&patch);
+        loop {
+            let before = stays.len();
+            stays.retain(|change| gathers(&applies, Some(change.to_vec())).is_err());
+            if stays.is_empty() || stays.len() == before {
+                break;
+            }
+        }
+        for change in stays {
+            let named = gathers(&["apply", "--numstat", "-z", "-"], Some(change.to_vec()))?;
+            let named = String::from_utf8_lossy(&named);
+            let path = named.splitn(3, '\t').nth(2).unwrap_or_default();
+            let path = path.trim_end_matches('\0').to_owned();
+            if kept.iter().any(|file| file.path == path) {
+                continue;
+            }
+            let text = std::str::from_utf8(change).unwrap_or_default();
+            let packed = text.contains("\nGIT binary patch\n");
+            let change = if packed { "" } else { text }.to_owned();
+            left.push(Left { path, change });
+        }
     }
     // The mode 0 takes a file out.
     let gone = gone
@@ -2797,7 +2844,7 @@ fn gathered(
         gathers(&args, Some(stand.into_bytes()))?;
     }
     let tree = gathers(&["write-tree"], None)?;
-    Ok(String::from_utf8_lossy(&tree).trim_end().to_owned())
+    Ok((String::from_utf8_lossy(&tree).trim_end().to_owned(), left))
 }
 
 /// The files that differ between the trees `start` and `now` of a copy, as the screen shows their names.
@@ -3490,7 +3537,8 @@ mod tests {
         write("src/lib.rs", "built\n");
         write("src/built.rs", "new too\n");
         let built = snapshot(&tree).unwrap();
-        let work = gather(&tree, (&kept, &built), &tree, &kept, &tests).unwrap();
+        let (work, left) = gather(&tree, (&kept, &built), &tree, &kept, &tests).unwrap();
+        assert!(left.is_empty());
         lay(&tree, &work, &tree).unwrap();
         let read = |file: &str| std::fs::read_to_string(tree.place.join(file)).unwrap();
         assert_eq!(read("tests/old.rs"), "old\nand new\n");
@@ -3544,16 +3592,17 @@ mod tests {
     }
 
     #[test]
-    fn what_the_builders_made_is_gathered_whole_or_not_at_all() {
+    fn what_the_builders_made_is_gathered_but_for_what_stands_in_the_way() {
         let (home, [(one, start_one), (two, start_two)]) = two_copies("squad-gather");
         assert_eq!(start_one, start_two, "both began alike");
         let same = gather(&two, (&start_two, &start_two), &one, &start_one, &[]).unwrap();
-        assert_eq!(same, start_one);
+        assert_eq!(same, (start_one.clone(), Vec::new()));
         std::fs::write(two.place.join("src/two.rs"), "of two\n").unwrap();
         std::fs::write(two.place.join("a.txt"), "changed\n").unwrap();
         std::fs::write(two.place.join("bytes"), [0u8, 159, 146, 150]).unwrap();
         let now = snapshot(&two).unwrap();
-        let work = gather(&two, (&start_two, &now), &one, &start_one, &[]).unwrap();
+        let (work, left) = gather(&two, (&start_two, &now), &one, &start_one, &[]).unwrap();
+        assert!(left.is_empty());
         assert_eq!(work, now, "the same files are the same tree");
         let files = changed_between(&one, &start_one, &work).unwrap();
         assert_eq!(files, ["a.txt", "bytes", "src/two.rs"]);
@@ -3563,15 +3612,57 @@ mod tests {
         let read = |tree: &Tree, file: &str| std::fs::read(tree.place.join(file)).unwrap();
         assert_eq!(read(&one, "bytes"), read(&two, "bytes"));
         assert_eq!(read(&one, "a.txt"), b"changed\n");
-        // Where both changed the same, nothing comes over.
+        // Where both changed the same place, that file is left, and what was changed in it told.
         std::fs::write(one.place.join("src/lib.rs"), "one\nof one\n").unwrap();
         let (before, after) = (work, snapshot(&one).unwrap());
-        let work = gather(&one, (&before, &after), &one, &before, &[]).unwrap();
+        let (work, _) = gather(&one, (&before, &after), &one, &before, &[]).unwrap();
         std::fs::write(two.place.join("src/lib.rs"), "one\nof two\n").unwrap();
-        std::fs::write(two.place.join("src/more.rs"), "more\n").unwrap();
+        // The words a patch's next file begins with, in one and in none.
+        std::fs::write(two.place.join("src/more.rs"), "diff --git a/x b/x\n").unwrap();
+        std::fs::write(two.place.join("bytes"), [1u8, 0, 255]).unwrap();
         let later = snapshot(&two).unwrap();
-        let conflict = gather(&two, (&now, &later), &one, &work, &[]).unwrap_err();
-        assert!(conflict.contains("src/lib.rs"), "{conflict}");
+        let (most, left) = gather(&two, (&now, &later), &one, &work, &[]).unwrap();
+        let [Left { path, change }] = &left[..] else {
+            panic!("{left:?}");
+        };
+        assert_eq!(path, "src/lib.rs");
+        assert!(change.contains("\n+of two\n") && !change.contains("more.rs"));
+        let files = changed_between(&one, &work, &most).unwrap();
+        assert_eq!(files, ["bytes", "src/more.rs"], "all else went in");
+        // One nothing can be read of is named all the same.
+        std::fs::write(one.place.join("bytes"), [2u8, 0, 254]).unwrap();
+        let other = snapshot(&one).unwrap();
+        let (work_too, _) = gather(&one, (&after, &other), &one, &work, &[]).unwrap();
+        let (_, left) = gather(&two, (&now, &later), &one, &work_too, &[]).unwrap();
+        let told: Vec<_> = left
+            .iter()
+            .map(|left| (&*left.path, left.change.is_empty()))
+            .collect();
+        assert_eq!(told, [("bytes", true), ("src/lib.rs", false)]);
+        // Beside what is left, a file goes, one gets the name of a folder, and one is made to run.
+        std::fs::create_dir(two.place.join("sub")).unwrap();
+        for name in ["gone.txt", "sub/in.txt", "tool.sh"] {
+            std::fs::write(two.place.join(name), "x\n").unwrap();
+        }
+        let with = snapshot(&two).unwrap();
+        let (onto, _) = gather(&two, (&later, &with), &one, &work, &[]).unwrap();
+        std::fs::remove_file(two.place.join("gone.txt")).unwrap();
+        std::fs::remove_dir_all(two.place.join("sub")).unwrap();
+        std::fs::write(two.place.join("sub"), "a file\n").unwrap();
+        std::fs::write(two.place.join("src/lib.rs"), "one\nof two again\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            two.place.join("tool.sh"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let last = snapshot(&two).unwrap();
+        let (tree, left) = gather(&two, (&with, &last), &one, &onto, &[]).unwrap();
+        let told: Vec<_> = left.iter().map(|left| &*left.path).collect();
+        assert_eq!(told, ["src/lib.rs"]);
+        let changed = changed_between(&one, &onto, &tree).unwrap();
+        let tool: &[&str] = if cfg!(unix) { &["tool.sh"] } else { &[] };
+        assert_eq!(changed, [&["gone.txt", "sub", "sub/in.txt"], tool].concat());
         // Nor what may not come into the owner's folder either.
         std::fs::create_dir_all(two.place.join(".vscode")).unwrap();
         std::fs::write(two.place.join(".vscode/tasks.json"), "{}").unwrap();

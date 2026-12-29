@@ -331,6 +331,9 @@ pub struct RunConfig {
     pub instructions: Option<String>,
     pub max_turns: u32,
     pub timeout: Duration,
+    /// Whether the time a run waits for the owner's answer to a question counts towards [`Self::timeout`], as it does
+    /// by default: nobody may ever answer. `false` in a session somebody comes back to.
+    pub counts_waiting: bool,
     /// Passed to the model as `max_tokens`; `None` leaves it to the API.
     pub max_output_tokens: Option<u32>,
     /// More folders of skills beside the owner's `~/.glut/skills` and, in a trusted folder, the project's
@@ -535,6 +538,7 @@ impl RunConfig {
             instructions: None,
             max_turns: DEFAULT_MAX_TURNS,
             timeout: DEFAULT_TIMEOUT,
+            counts_waiting: true,
             max_output_tokens: None,
             skill_dirs: Vec::new(),
             hooks: Hooks::default(),

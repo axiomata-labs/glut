@@ -1513,6 +1513,8 @@ pub struct Gate {
     /// One question at a time: the proxy's connections can ask while a command runs, and two prompts in one terminal
     /// would mix their answers.
     asking: Arc<tokio::sync::Mutex<()>>,
+    /// How long the session's own questions stood, those of the subagents beside its turn aside.
+    waited: Arc<crate::background::Waited>,
     /// The whole arguments of the call the open question is about (T91), while it is open: an edit's diff in the
     /// editor needs its text, which the call's event carries cut. Never an event's, a journal's or the model's.
     asked_arguments: Arc<Mutex<Option<serde_json::Value>>>,
@@ -1598,6 +1600,8 @@ struct Bounds {
     only_reading: std::sync::atomic::AtomicBool,
     /// Files nobody changes, and why ([`Gate::keep_shut`]).
     shut: Mutex<Option<(Vec<String>, String)>>,
+    /// It has no plan to send ([`Gate::set_plans`]).
+    never_plans: std::sync::atomic::AtomicBool,
 }
 
 /// A plugin's call into Glut marked as running ([`Gate::running_plugin`]), until dropped.
@@ -1625,6 +1629,7 @@ impl Gate {
             mode: Arc::new(Mutex::new(mode)),
             asker,
             asking: Arc::default(),
+            waited: Arc::default(),
             asked_arguments: Arc::default(),
             asked_reason: Arc::default(),
             asked_rename: Arc::default(),
@@ -1668,6 +1673,7 @@ impl Gate {
             rules: Arc::clone(&self.rules),
             mode: Arc::clone(&self.mode),
             asking: Arc::clone(&self.asking),
+            waited: Arc::clone(&self.waited),
             asked_arguments: Arc::clone(&self.asked_arguments),
             asked_reason: Arc::clone(&self.asked_reason),
             asked_rename: Arc::clone(&self.asked_rename),
@@ -1715,6 +1721,19 @@ impl Gate {
     pub fn set_only_reading_commands(&self, only: bool) {
         let only_reading = &self.bounds.only_reading;
         only_reading.store(only, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether what works here in Plan mode may send the owner a plan, as it may unless said otherwise. Who only judges
+    /// what others plan and build, or waits for the owner's yes to another's plan, has none of its own.
+    pub fn set_plans(&self, plans: bool) {
+        let never = &self.bounds.never_plans;
+        never.store(!plans, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the way out of Plan mode is a plan of its own now ([`Self::set_plans`]).
+    pub fn is_planning(&self) -> bool {
+        let never = &self.bounds.never_plans;
+        self.mode() == Mode::Plan && !never.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Its own bounds, and those of the gates it comes from.
@@ -2380,6 +2399,17 @@ impl Gate {
         !self.is_contained() && self.asker.present()
     }
 
+    /// Where the waiting of the run for the owner is counted ([`crate::RunConfig::counts_waiting`]).
+    pub(crate) fn waited(&self) -> Arc<crate::background::Waited> {
+        Arc::clone(&self.waited)
+    }
+
+    /// From here on whoever's call is judged waits for the owner's word: a run, or a subagent beside it.
+    fn waits_for_owner(&self) -> crate::background::Asks {
+        let apart = crate::background::apart().map(|apart| apart.waited());
+        apart.unwrap_or_else(|| self.waited()).begins()
+    }
+
     /// Why an ask was refused unasked.
     fn nobody(&self) -> &'static str {
         if self.is_contained() {
@@ -2452,7 +2482,7 @@ impl Gate {
             unsandboxed: false,
             note: None,
         };
-        let _waits = crate::background::waits_for_owner();
+        let _waits = self.waits_for_owner();
         let _one_at_a_time = self.asking.lock().await;
         let _shown = Shown::set(&self.asked_rename, rename.cloned());
         let _where = Shown::set(&self.asked_copy, self.copy.clone());
@@ -2468,7 +2498,7 @@ impl Gate {
             return Reply::Decline;
         }
         asked.from = subagent().map(|(_, label)| label);
-        let _waits = crate::background::waits_for_owner();
+        let _waits = self.waits_for_owner();
         let _one_at_a_time = self.asking.lock().await;
         tokio::time::timeout(WAIT, self.asker.fill(&asked))
             .await
@@ -2702,7 +2732,7 @@ impl Gate {
                     unsandboxed,
                     note,
                 };
-                let _waits = crate::background::waits_for_owner();
+                let _waits = self.waits_for_owner();
                 let _one_at_a_time = match self.asking.try_lock() {
                     Ok(free) => free,
                     Err(_) => {

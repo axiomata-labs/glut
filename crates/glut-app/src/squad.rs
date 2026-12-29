@@ -22,7 +22,7 @@ use tokio::task::AbortHandle;
 pub use chosen::{Asks, Row, rows, words as words_for};
 pub(crate) use jobs::{Brings, Checks, Hold, SHUT, Work, join, keep, let_go, make};
 pub use jobs::{Did, Made, Own};
-pub use line::{Clash, Critic, Part, Report, Stand, Station, Word};
+pub use line::{Clash, Critic, Part, Report, Stand, Station, Stuck, Word};
 pub use view::{Member, Stage, View};
 
 use crate::arena::Took;
@@ -137,6 +137,8 @@ pub struct Seat {
     pub(crate) due: Option<String>,
     /// The number of what it was asked and has not answered yet.
     pub(crate) asked: Option<u32>,
+    /// How often it was told to go on with that, its turn having ended at a limit of a turn's.
+    pub(crate) went_on: u8,
 }
 
 /// A lead's question about its plan, which the owner has not seen yet.
@@ -199,6 +201,7 @@ impl Squad {
             place: Place::Empty,
             due: None,
             asked: None,
+            went_on: 0,
         });
         Squad {
             mark,

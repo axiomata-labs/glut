@@ -192,21 +192,26 @@ were kept (`Work::tests`), and `worktree::lay` writes the result into a folder f
 holds the tree and nothing git ignores, and `squad::Brings` brings over the tree that was checked and read
 (`Look::now`). So nothing written meanwhile, by a job left running or a member that goes on, is ever taken: never read a
 member's folder again after `gather`. No `git apply` runs in a folder a model writes to: a new way to change the work
-makes a tree (`gather`, `hold_in`). Known: `gather` runs `git add` over a builder's live folder, with Glut's own index
-and settings.
+makes a tree (`gather`, `hold_in`). Where two builders changed the same place, only that file stays out and goes to the
+first as a diff (`Stuck::Files`); all else of both is in. What goes to a member is masked with its own session's masks
+(`masks_of_hands`): each numbers what it hides itself. Known: a change that is no text, or too long to show, is only
+named to it. Known: `gather` runs `git add` over a builder's live folder, with Glut's own index and settings.
 
 Who builds does not judge: the reviewer's tests are shut for the builders twice (`Toolbox::keep_shut`: the gate for the
 file tools, the sandbox for commands). Once something is built, the commands of reviewer and critic only read
 (`Gate::set_only_reading_commands`), in every mode and whatever rule allows more, their subagents' in copies too:
-`Gate::for_copy` keeps the bounds of the gate it comes from. Members of a guided team send no messages and get none,
-from this window or another (`Team::is_apart`, `LinkState::apart`): a builder must not be able to talk to who judges it.
-Glut runs the checks in a shell of its own with the builder's confinement and `Gate::for_checks`: the commands as
-`auto`, for the owner said yes to each, their hosts in the mode of the yes. A check that went on in the background at
-its time limit has not passed (`Checks::one`). A builder can still weaken what a check calls (`package.json`, a new
-`conftest.py`), or leave something in a package cache or the temporary folder: that is told to the reviewer or in
-`security.md`, not prevented. A private home for the checks would shut it out, and fetch every package anew at each
-check. Known too: a judge whose session was closed, and that comes anew while something built lies on the desk, reads
-the `AGENTS.md` that lies there.
+`Gate::for_copy` keeps the bounds of the gate it comes from. Members other than the lead have no plan of their own
+(`Gate::set_plans`): a critic in Plan mode once asked the owner to let it build. The lead of a guided team is offered no
+helpers (`may_lead`) and keeps no task list: it only plans, Glut turns to the members. A member whose turn ends at its
+time or its steps is told to go on, up to `MOST_GOING_ON` times in a row, before the owner hears of it. Members of a
+guided team send no messages and get none, from this window or another (`Team::is_apart`, `LinkState::apart`): a builder
+must not be able to talk to who judges it. Glut runs the checks in a shell of its own with the builder's confinement and
+`Gate::for_checks`: the commands as `auto`, for the owner said yes to each, their hosts in the mode of the yes. A check
+that went on in the background at its time limit has not passed (`Checks::one`). A builder can still weaken what a check
+calls (`package.json`, a new `conftest.py`), or leave something in a package cache or the temporary folder: that is told
+to the reviewer or in `security.md`, not prevented. A private home for the checks would shut it out, and fetch every
+package anew at each check. Known too: a judge whose session was closed, and that comes anew while something built lies
+on the desk, reads the `AGENTS.md` that lies there.
 
 `rests_all` ends what members left running before each of these steps. The end of a team calls its jobs off (`runs`) and
 sets `over`, which `Brings` reads right before it writes. An `Own` goes with its last holder, and never on the runtime's

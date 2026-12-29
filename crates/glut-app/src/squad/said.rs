@@ -1,8 +1,9 @@
 //! A team in the owner's words: its stations, who is who, why it waits, what became of a task.
 
-use super::line::{Clash, Open, Part, Report, Stand, Station};
+use super::line::{Clash, Open, Part, Report, Stand, Station, Stuck};
+use super::words;
 use crate::arena::Took;
-use crate::text::{clean, cut};
+use crate::text::{clean, cut, revealed};
 use crate::texts::t;
 
 /// The most of a member's words, or a check's last ones, the owner reads in Glut's: the whole stands in its session.
@@ -57,6 +58,15 @@ fn end_of(said: &str) -> String {
     }
 }
 
+/// The beginning of a judge's words, where what weighs most stands.
+fn start_of(said: &str) -> String {
+    let said = clean(said.trim());
+    match said.floor_char_boundary(MOST_SAID) {
+        to if to < said.len() => format!("{} …", &said[..to]),
+        _ => said,
+    }
+}
+
 impl Open {
     fn said(&self) -> String {
         match self {
@@ -72,9 +82,23 @@ impl Open {
                 tr!(squad_open_found, name = part.shown(), said = end_of(said))
             }
             Open::Conflict(Clash(parts)) => {
-                let parts = parts
-                    .iter()
-                    .map(|(at, why)| format!("{}: {}", Part::Builder(*at).shown(), end_of(why)));
+                let parts = parts.iter().map(|(at, stuck)| {
+                    let what = match stuck {
+                        Stuck::Whole(why) => end_of(why),
+                        Stuck::Files(left) => {
+                            let paths = left
+                                .iter()
+                                .take(MOST_FILES)
+                                .map(|left| revealed(&left.path));
+                            let mut paths: Vec<String> = paths.collect();
+                            if left.len() > MOST_FILES {
+                                paths.push("…".to_owned());
+                            }
+                            paths.join(", ")
+                        }
+                    };
+                    format!("{}: {what}", Part::Builder(*at).shown())
+                });
                 let parts: Vec<String> = parts.collect();
                 tr!(squad_open_conflict, why = parts.join("\n\n"))
             }
@@ -120,7 +144,7 @@ impl Report {
         let mut named: Vec<String> = files
             .iter()
             .take(MOST_FILES)
-            .map(|file| format!("- {}", clean(file)))
+            .map(|file| format!("- {}", revealed(file)))
             .collect();
         if files.len() > MOST_FILES {
             named.push("- …".to_owned());
@@ -144,6 +168,14 @@ impl Report {
         }
         if let Some(rating) = self.rating {
             lines.push(tr!(squad_rating, rating = rating));
+        }
+        // What is worth knowing though it stopped nothing, as whoever judged it wrote it for the owner.
+        if let Some((part, said)) = self.judged() {
+            let said = words::without_verdict(said);
+            if !said.is_empty() {
+                let said = start_of(&said);
+                lines.push(tr!(squad_remarks, name = part.shown(), said = said));
+            }
         }
         let told = took.map(Took::told).unwrap_or_default();
         if !told.is_empty() {
@@ -207,6 +239,20 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("82") && said.contains("run-7"), "{said}");
+        // What a judge let through but wrote down is read too, the critic's before the reviewer's, but for Glut's line.
+        report.reviewed = "Fine.\n**VERDICT: pass**".into();
+        let told = report.said(None);
+        assert!(
+            told.contains("Fine.") && !told.contains("VERDICT"),
+            "{told}"
+        );
+        report.weighed = format!("1. A name is shadowed.\n{}\nRATING: 82", "x".repeat(5_000));
+        let told = report.said(None);
+        assert!(told.contains("1. A name is shadowed.") && told.contains("x …"));
+        assert!(
+            !told.contains("Fine.") && !told.contains("RATING"),
+            "{told}"
+        );
         report.not_passed = true;
         assert!(report.said(None).contains(tr!(squad_not_passed)));
     }

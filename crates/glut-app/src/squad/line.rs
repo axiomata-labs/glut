@@ -8,6 +8,7 @@
 use glut::planning::{PlanPart, TeamPlan};
 
 use super::words;
+use crate::worktree::Left;
 
 /// How often the work goes back to a builder before the owner decides.
 pub const MOST_ROUNDS: u8 = 2;
@@ -129,14 +130,36 @@ pub enum Open {
     NoVerdict(Part, String),
 }
 
-/// What the builders made does not go together: whose part did not become part of the work, and why.
+/// What the builders made does not go together: what did not become part of the work, by whose part it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Clash(pub Vec<(u8, String)>);
+pub struct Clash(pub Vec<(u8, Stuck)>);
+
+/// What of a builder's part did not go in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stuck {
+    /// Nothing of it did, and why.
+    Whole(String),
+    /// Its change of these files, where others had changed something too; all else of it did.
+    Files(Vec<Left>),
+}
+
+impl Report {
+    /// Who judged the work last, and their words: the critic's where it was asked.
+    pub fn judged(&self) -> Option<(Part, &str)> {
+        let judged = [
+            (Part::Critic, &*self.weighed),
+            (Part::Reviewer, &*self.reviewed),
+        ];
+        judged.into_iter().find(|(_, said)| !said.is_empty())
+    }
+}
 
 impl Clash {
-    /// The first builder's own did not: it is nowhere but in its folder, which stands as it was left.
+    /// Nothing of the first builder's own went in: it is nowhere but in its folder, which stands as it was left.
     pub fn is_the_firsts(&self) -> bool {
-        self.0.iter().any(|(at, _)| *at == 0)
+        self.0
+            .iter()
+            .any(|(at, stuck)| *at == 0 && matches!(stuck, Stuck::Whole(_)))
     }
 }
 
@@ -170,6 +193,8 @@ pub struct Report {
     /// What the builder and the reviewer said last.
     pub built: String,
     pub reviewed: String,
+    /// What the critic said last of the work.
+    pub weighed: String,
     /// The owner brought it over although it had not passed.
     pub not_passed: bool,
 }
@@ -346,6 +371,16 @@ impl Line {
             | (Phase::Testing | Phase::Reviewing, Part::Reviewer) => true,
             (Phase::Building(left), Part::Builder(at)) => left.contains(&at),
             _ => false,
+        }
+    }
+
+    /// Whether what `part` says still counts: it has something to do, or goes on while the line stands for another.
+    pub fn awaits(&self, part: Part) -> bool {
+        match (&self.phase, part) {
+            (Phase::Standing(again), Part::Builder(at)) => {
+                matches!(&**again, Again::Step(Phase::Building(left), _) if left.contains(&at))
+            }
+            _ => self.is_on(part),
         }
     }
 
@@ -638,6 +673,9 @@ impl Line {
         };
         self.reminded = false;
         self.report.reviewed.clone_from(&said);
+        // What the critic said was of the work before this.
+        self.report.weighed.clear();
+        self.report.rating = None;
         match passes {
             false => self.back(Open::Found(Part::Reviewer, said)),
             true if self.weighs() => {
@@ -659,6 +697,7 @@ impl Line {
         };
         self.reminded = false;
         self.report.rating = Some(rating);
+        self.report.weighed = said.to_owned();
         match rating < GOOD_ENOUGH {
             true => self.back(Open::Found(Part::Critic, said.to_owned())),
             false => self.take(),
@@ -960,7 +999,7 @@ mod tests {
         assert!(!line.is_on(Part::Builder(1)) && line.is_on(BUILDER));
         assert!(line.takes(said(Part::Builder(1), "again")).is_empty());
         assert_eq!(line.takes(said(BUILDER, "a done")), [Do::Join(2)]);
-        let clash = Clash(vec![(1, "src/a.rs".into())]);
+        let clash = Clash(vec![(1, Stuck::Whole("src/a.rs".into()))]);
         let does = line.takes(Came::Joined(Err(clash)));
         assert!(matches!(&does[..], [Do::Ask(BUILDER, why)] if why.contains("src/a.rs")));
         // From then on there is one builder.
@@ -984,6 +1023,11 @@ mod tests {
         ));
         // What nobody asked for changes nothing.
         assert!(line.takes(checks(true)).is_empty() && line.stands());
+        // The other still works, and its answer counts until the owner has brought over what there is.
+        assert!(line.awaits(BUILDER) && !line.is_on(BUILDER) && !line.awaits(Part::Reviewer));
+        let mut taken = line.clone();
+        taken.takes(Came::Owner(Word::Take));
+        assert!(!taken.awaits(BUILDER) && !taken.awaits(Part::Builder(1)));
         let does = line.takes(Came::Owner(Word::Again));
         assert_eq!(asked(&does), [Part::Builder(1)], "the other one goes on");
         let silent = |at| Came::Silent(Part::Builder(at), "it was stopped".into());
@@ -1019,7 +1063,7 @@ mod tests {
         line.takes(said(Part::Builder(1), "b"));
         line.takes(Came::Silent(BUILDER, "it was stopped".into()));
         assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Join(2)]);
-        let clash = || Came::Joined(Err(Clash(vec![(1, "src/a.rs".into())])));
+        let clash = || Came::Joined(Err(Clash(vec![(1, Stuck::Whole("src/a.rs".into()))])));
         let conflict = |does: &[Do]| matches!(does, [Do::Stand(Stand::Rounds(Open::Conflict(_)))]);
         assert!(conflict(&line.takes(clash())));
         // Once more is a round on what stood in the way.

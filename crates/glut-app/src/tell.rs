@@ -436,10 +436,11 @@ impl Link {
         self.state().awaits
     }
 
-    /// Whether `start_helpers` and `take_work` are offered: never to a contained pane.
+    /// Whether `start_helpers` and `take_work` are offered: never to a contained pane, nor to who plans for a guided
+    /// team, whose members Glut turns to by the plan.
     pub fn may_lead(&self) -> bool {
         let state = self.state();
-        state.lead && !state.contained
+        state.lead && !state.contained && state.team_plan.is_none()
     }
 
     /// What this pane's model said it works on.

@@ -18,6 +18,13 @@ A chain (`a && b; c`) runs with a random mark printed before each part (`output:
 only place Glut touches a command: the gate, the hooks and the events see the command and the output as written, never
 the marks; keep it that way when changing either side.
 
+## A run's time
+
+A run's time is a `background::Deadline`, never a bare `Instant`: where `RunConfig::counts_waiting` is off (every
+session of `glut-app`), it moves by as long as a question to the owner stood, which the gate counts (`Gate::waited`; a
+subagent beside the turn counts its own). A new way to ask the owner goes through `Gate::waits_for_owner`. `glut run`
+leaves it on: there nobody may ever answer, and `--timeout-secs` has to hold.
+
 ## Glut ends what refusals keep repeating, and compacts itself
 
 *Glut robust*

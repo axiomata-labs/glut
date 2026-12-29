@@ -2592,6 +2592,8 @@ glut::catalog! {
         squad_rounds: Plural,
         /// The critic's last rating: `{rating}` of 100.
         squad_rating: &'static str,
+        /// What `{name}`, who judged the work, wrote of it: `{said}`.
+        squad_remarks: &'static str,
         /// The title of the choice `/team` opens.
         squad_title: &'static str,
         /// The line that starts the team.

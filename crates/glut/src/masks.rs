@@ -41,10 +41,11 @@ const FORMATS: [(&str, &str); 33] = [
         "private key",
         r"-----BEGIN[A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END[A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)",
     ),
-    // A key's body read without its first line (`sed -n 2,20p`): three lines or more of base64 at a PEM's width.
+    // A key's body read without its first line (`sed -n 2,20p`): three lines or more of base64 at a PEM's width, a
+    // diff's sign before each or none.
     (
         "key material",
-        r"(?m)(?:^[A-Za-z0-9+/]{60,80}={0,2}\r?\n){3,}",
+        r"(?m)(?:^[ \-]?[A-Za-z0-9+/]{60,80}={0,2}\r?\n){3,}",
     ),
     ("anthropic key", r"sk-ant-[A-Za-z0-9_\-]{20,}"),
     ("openrouter key", r"sk-or-v1-[A-Za-z0-9]{32,}"),
@@ -1075,6 +1076,11 @@ mod tests {
             "{}",
             masked(&body)
         );
+        // As a diff shows it: what stands around a change, what goes and what comes.
+        for sign in [' ', '-', '+'] {
+            let told = masked(&format!("{sign}{line}\n{sign}{line}\n{sign}{line}\n"));
+            assert!(told.starts_with("‹secret 1: key material"), "{told}");
+        }
         assert_eq!(
             masked(&format!("{line}\n")),
             format!("{line}\n"),
