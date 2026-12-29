@@ -31,8 +31,9 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   work by the reviewer and closed to the builders; the building, in copies of your repository; the plan's checks, run by
   Glut in a fresh copy; the review, in a folder no builder writes to. After at most two rounds of putting right you
   decide, and exactly what was checked comes into your folder, only at the end. A small task takes the short way,
-  without the tests first and the critic. *Free*, the same agents stand ready, the session gives out the work, and you
-  write to each. `/budget` is one limit for the whole team.
+  without the tests first and the critic. Your word on a team — `/team again`, `take`, `drop`, `stop` — counts in every
+  session of it. *Free*, the same agents stand ready, the session gives out the work, and you write to each. `/budget`
+  is one limit for the whole team.
 - **A critic.** Glut brings a fourth role beside `reviewer`, `tester` and `docs`: the reviewer says whether something is
   built right, the critic whether it is the right thing and good enough — at most five points, the weightiest first, and
   a rating. It only reads. `/split as critic` starts one beside you, `/bg as critic` one in the background, best on

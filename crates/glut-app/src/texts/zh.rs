@@ -2647,7 +2647,7 @@ pub const TEXTS: Texts = Texts {
         other: "退回 {n} 次",
     },
     squad_rating: "评论者：{rating} %",
-    squad_remarks: "{name}对成果的意见：\n\n{said}",
+    squad_remarks: "{name}指出：{said}",
     squad_title: "团队",
     squad_row_start: "启动团队",
     squad_row_way: "工作方式",

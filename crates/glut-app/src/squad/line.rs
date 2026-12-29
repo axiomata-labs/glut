@@ -244,8 +244,8 @@ pub struct Line {
     /// How often this plan went back to the lead.
     plans: u8,
     round: u8,
-    /// A verdict was asked for once more.
-    reminded: bool,
+    /// What a judge said without a verdict, for which it was asked once more.
+    reminded: Option<String>,
     /// What builders say is wrong with a test, until whoever wrote it has read it.
     wrong: Vec<String>,
     /// What the line did last, for a step that is tried again, and what each member was asked last.
@@ -273,7 +273,7 @@ impl Line {
             plan: TeamPlan::default(),
             plans: 0,
             round: 0,
-            reminded: false,
+            reminded: None,
             wrong: Vec::new(),
             last: Vec::new(),
             asked: Vec::new(),
@@ -415,7 +415,8 @@ impl Line {
             self.last.clone_from(&next);
         }
         // A reminder is none of its own: who is asked anew reads the whole question.
-        let reminds = self.reminded && matches!(self.phase, Phase::Reviewing | Phase::Weighing);
+        let reminds =
+            self.reminded.is_some() && matches!(self.phase, Phase::Reviewing | Phase::Weighing);
         for step in next.iter().filter(|_| !reminds) {
             if let Do::Ask(part, text) = step {
                 self.asked.retain(|(asked, _)| asked != part);
@@ -486,7 +487,7 @@ impl Line {
                     false => self.back(Open::Checks(checks)),
                 }
             }
-            (Phase::Reviewing, Came::Answer(Part::Reviewer, said)) => self.reviewed(said),
+            (Phase::Reviewing, Came::Answer(Part::Reviewer, said)) => self.reviewed(&said),
             (Phase::Weighing, Came::Answer(Part::Critic, said)) => self.weighed(&said),
             (Phase::Taking, Came::Taken(Ok(files))) => {
                 self.report.files = Some(files);
@@ -657,21 +658,30 @@ impl Line {
     }
 
     fn review(&mut self) -> Vec<Do> {
-        self.reminded = false;
+        self.reminded = None;
         let asks = words::review(&self.plan, &self.report);
         self.go(Phase::Reviewing, vec![Do::Ask(Part::Reviewer, asks)])
     }
 
-    fn reviewed(&mut self, said: String) -> Vec<Do> {
+    /// All a judge said, and whether it was asked for its verdict once more: that answer alone may leave out why.
+    fn in_full(&mut self, said: &str) -> (String, bool) {
+        match self.reminded.take() {
+            Some(first) if first.trim() == said.trim() => (first, true),
+            Some(first) => (format!("{first}\n\n{said}"), true),
+            None => (said.to_owned(), false),
+        }
+    }
+
+    fn reviewed(&mut self, said: &str) -> Vec<Do> {
+        let (said, reminded) = self.in_full(said);
         let Some(passes) = words::verdict(&said) else {
             // Once more, then the owner decides.
-            if self.reminded {
+            if reminded {
                 return self.asks_owner(Open::NoVerdict(Part::Reviewer, said));
             }
-            self.reminded = true;
+            self.reminded = Some(said);
             return vec![Do::Ask(Part::Reviewer, words::ask_verdict())];
         };
-        self.reminded = false;
         self.report.reviewed.clone_from(&said);
         // What the critic said was of the work before this.
         self.report.weighed.clear();
@@ -687,19 +697,19 @@ impl Line {
     }
 
     fn weighed(&mut self, said: &str) -> Vec<Do> {
-        let Some(rating) = words::rating(said) else {
+        let (said, reminded) = self.in_full(said);
+        let Some(rating) = words::rating(&said) else {
             // As with the reviewer: words without a number let nothing through.
-            if self.reminded {
-                return self.asks_owner(Open::NoVerdict(Part::Critic, said.to_owned()));
+            if reminded {
+                return self.asks_owner(Open::NoVerdict(Part::Critic, said));
             }
-            self.reminded = true;
+            self.reminded = Some(said);
             return vec![Do::Ask(Part::Critic, words::ask_rating())];
         };
-        self.reminded = false;
         self.report.rating = Some(rating);
-        self.report.weighed = said.to_owned();
+        self.report.weighed.clone_from(&said);
         match rating < GOOD_ENOUGH {
-            true => self.back(Open::Found(Part::Critic, said.to_owned())),
+            true => self.back(Open::Found(Part::Critic, said)),
             false => self.take(),
         }
     }
@@ -731,7 +741,10 @@ impl Line {
     }
 
     fn owner_said(&mut self, again: Again, word: Word) -> Vec<Do> {
-        self.reminded = false;
+        // Only a reminder that is tried again still knows what it is about.
+        if !matches!((&word, &again), (Word::Again, Again::Step(..))) {
+            self.reminded = None;
+        }
         // The owner's word to bring it over holds until it is there, whatever stands in the way.
         if !matches!(again, Again::Step(Phase::Taking, _)) {
             self.report.not_passed = false;
@@ -1104,6 +1117,7 @@ mod tests {
         );
         // Who comes in its place, or is asked again later, reads all of it.
         assert_eq!(line.asked(Part::Reviewer), Some(whole.as_str()));
+        let mut short = line.clone();
         let does = line.takes(said(Part::Reviewer, "looks good"));
         assert!(
             matches!(
@@ -1112,6 +1126,17 @@ mod tests {
             ),
             "{does:?}"
         );
+        // One that then gives nothing but its verdict has said why before, also where the owner had to ask again.
+        short.takes(Came::Silent(Part::Reviewer, "no network".into()));
+        assert_eq!(
+            asked(&short.takes(Came::Owner(Word::Again))),
+            [Part::Reviewer]
+        );
+        let does = short.takes(said(Part::Reviewer, "VERDICT: rework"));
+        let [Do::Ask(Part::Builder(0), why)] = &does[..] else {
+            panic!("{does:?}");
+        };
+        assert!(why.contains("looks good"), "{why}");
     }
 
     #[test]

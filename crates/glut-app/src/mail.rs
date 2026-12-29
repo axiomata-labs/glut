@@ -88,6 +88,8 @@ pub struct Mail {
     held_since: Option<Instant>,
     /// Those that follow the turn under way, with what their sender could do then.
     waiting: Vec<(String, Sender)>,
+    /// The request among them that follows the turn even where it does not finish ([`Self::follows_anyhow`]).
+    onward: Option<u32>,
     /// The request the turn under way answers, by this window's number for it — or, that turn over, the one its
     /// subagents still work for (#135): the answer is what the session says last.
     pub answering: Option<u32>,
@@ -152,6 +154,11 @@ impl Mail {
         })
     }
 
+    /// The request `token`, which waits for the turn under way, tells the session to go on where that stops at a limit.
+    pub(crate) fn follows_anyhow(&mut self, token: u32) {
+        self.onward = Some(token);
+    }
+
     /// What follows a turn that ended, `answered` or not, in a session that can do what `mine` says: what is held now,
     /// then the one message the next turn begins on, if any. Nothing yet while a request is still being answered.
     pub fn after_turn(&mut self, answered: bool, mine: &Sender) -> Vec<Step> {
@@ -159,6 +166,7 @@ impl Mail {
         if self.answering.is_some() {
             return steps;
         }
+        let onward = self.onward.take();
         if answered {
             while !self.waiting.is_empty() {
                 // An answer goes first, whatever the session was granted meanwhile: it asked.
@@ -180,8 +188,13 @@ impl Mail {
         }
         // Behind a turn that did not finish nobody begins the next: the asker of a request hears so and asks again if
         // it still needs it, anything else waits for the owner, shown.
+        let mut next = None;
         for (message, _) in std::mem::take(&mut self.waiting) {
             if let Some(token) = tell::request_of(&message) {
+                if onward == Some(token) {
+                    next = Some(Step::Send(message));
+                    continue;
+                }
                 self.declined.push((token, Unanswered::Unfinished));
                 continue;
             }
@@ -192,6 +205,7 @@ impl Mail {
             };
             steps.push(Step::Hold { message, why });
         }
+        steps.extend(next);
         steps
     }
 
@@ -542,6 +556,17 @@ mod tests {
             ]
         );
         assert!(mail.is_empty() && mail.take_declined().is_empty());
+        // But the one that says to go on is what follows such a turn, once.
+        for (token, follows) in [(5, true), (6, false)] {
+            takes(&mut mail, &request(token), true, TURN);
+            if follows {
+                mail.follows_anyhow(token);
+            }
+            let steps = mail.after_turn(false, &sender(&[]));
+            let sent = follows.then(|| Step::Send(request(token)));
+            assert_eq!(steps, sent.into_iter().collect::<Vec<_>>());
+        }
+        assert_eq!(mail.take_declined(), [(6, Unanswered::Unfinished)]);
     }
 
     #[test]

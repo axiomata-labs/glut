@@ -154,7 +154,8 @@ impl Live {
         let Some(answered) = self.seat.answered.take() else {
             return;
         };
-        // A session at its budget begins nothing more until the owner raises it.
+        // A session at its budget begins nothing more until the owner raises it — but a team's word to go on, whose
+        // turn ends before its first step and tells the team why.
         let answered = answered && self.budget_over().is_none();
         let mine = Sender::of(&self.parts);
         for step in self.seat.mail.after_turn(answered, &mine) {

@@ -314,9 +314,7 @@ impl World {
     }
 
     fn ends_turn(&mut self, name: &str, reason: FinishReason, reply: Option<&str>) {
-        let agent = self.agent(name);
-        agent.works = false;
-        let id = agent.id;
+        let id = self.agent(name).id;
         let outcome = RunOutcome {
             reason,
             answer: reply.map(str::to_owned),
@@ -327,10 +325,13 @@ impl World {
             prepared: None,
         };
         let done = Report::Done(outcome, Vec::new());
+        // As at a surface: the team hears of it first, then the turn is over there.
         self.with(|team, agents| team.hears(agents, id, done, &Standing::default()));
         let agent = self.agent(name);
+        agent.works = false;
         let sender = agent.sender();
-        for step in agent.mail.after_turn(reply.is_some(), &sender) {
+        let answered = reason == FinishReason::Answered;
+        for step in agent.mail.after_turn(answered, &sender) {
             if let Step::Send(message) = step {
                 agent.begin(message);
             }
@@ -675,13 +676,11 @@ async fn two_builders_work_apart_and_the_owner_decides_where_nothing_goes_on() {
         said.contains(tr!(squad_words)) && said.contains(tr!(stopped)),
         "{said}"
     );
-    let refused = world.with(|team, agents| team.squad_word(agents, 2, Word::Again));
+    let refused = world.with(|team, agents| team.squad_word(agents, 99, Word::Again));
     assert_eq!(refused, Err(tr!(squad_none).to_owned()));
-    assert!(
-        world
-            .with(|team, agents| team.squad_word(agents, LEAD, Word::Again))
-            .is_ok()
-    );
+    // The owner may be reading at a member when they say it.
+    let said = world.with(|team, agents| team.squad_word(agents, 2, Word::Again));
+    assert!(said.is_ok());
     world.until_asked("builder-2").await;
     for _ in 0..MOST_GOING_ON {
         world.ends_turn("builder-2", FinishReason::MaxTurns, None);

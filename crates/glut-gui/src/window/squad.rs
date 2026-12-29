@@ -74,7 +74,7 @@ impl GlutWindow {
         };
         match Asks::read(rest) {
             Asks::Choose(task) => self.choose_team(lead, task, cx),
-            Asks::End => self.ask_team_end(lead, cx),
+            Asks::End => self.ask_team_end(self.team.lead_of(lead), cx),
             Asks::Word(word) => self.team_word(lead, word, cx),
         }
     }

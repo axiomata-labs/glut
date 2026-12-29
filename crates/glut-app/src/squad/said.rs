@@ -8,6 +8,8 @@ use crate::texts::t;
 
 /// The most of a member's words, or a check's last ones, the owner reads in Glut's: the whole stands in its session.
 const MOST_SAID: usize = 1_200;
+/// The most characters of what a judge of the work wrote for the owner.
+const MOST_NOTED: usize = 500;
 /// The most files named one by one.
 const MOST_FILES: usize = 12;
 
@@ -55,15 +57,6 @@ fn end_of(said: &str) -> String {
     match from {
         0 => said,
         from => format!("… {}", &said[from..]),
-    }
-}
-
-/// The beginning of a judge's words, where what weighs most stands.
-fn start_of(said: &str) -> String {
-    let said = clean(said.trim());
-    match said.floor_char_boundary(MOST_SAID) {
-        to if to < said.len() => format!("{} …", &said[..to]),
-        _ => said,
     }
 }
 
@@ -169,13 +162,14 @@ impl Report {
         if let Some(rating) = self.rating {
             lines.push(tr!(squad_rating, rating = rating));
         }
-        // What is worth knowing though it stopped nothing, as whoever judged it wrote it for the owner.
-        if let Some((part, said)) = self.judged() {
-            let said = words::without_verdict(said);
-            if !said.is_empty() {
-                let said = start_of(&said);
-                lines.push(tr!(squad_remarks, name = part.shown(), said = said));
-            }
+        let judges = [
+            (Part::Critic, &self.weighed),
+            (Part::Reviewer, &self.reviewed),
+        ];
+        let noted = |(part, said): (Part, &String)| Some((part, words::noted(said)?.to_owned()));
+        if let Some((part, said)) = judges.into_iter().find_map(noted) {
+            let said = cut(&clean(&said), MOST_NOTED);
+            lines.push(tr!(squad_remarks, name = part.shown(), said = said));
         }
         let told = took.map(Took::told).unwrap_or_default();
         if !told.is_empty() {
@@ -239,20 +233,17 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("82") && said.contains("run-7"), "{said}");
-        // What a judge let through but wrote down is read too, the critic's before the reviewer's, but for Glut's line.
-        report.reviewed = "Fine.\n**VERDICT: pass**".into();
+        // Of what let it through the owner reads the line written for them, the critic's before the reviewer's.
+        report.reviewed = "Fine.\nOWNER: It needs Python 3.12.\n**VERDICT: pass**".into();
+        report.weighed = "Good.\nRATING: 82".into();
         let told = report.said(None);
-        assert!(
-            told.contains("Fine.") && !told.contains("VERDICT"),
-            "{told}"
-        );
-        report.weighed = format!("1. A name is shadowed.\n{}\nRATING: 82", "x".repeat(5_000));
+        let line = |part: Part, said: &str| tr!(squad_remarks, name = part.shown(), said = said);
+        assert!(told.contains(&line(Part::Reviewer, "It needs Python 3.12.")));
+        assert!(!told.contains("Fine.") && !told.contains("Good."), "{told}");
+        report.weighed = "Good.\n**OWNER:** A name is shadowed.\nRATING: 82".into();
         let told = report.said(None);
-        assert!(told.contains("1. A name is shadowed.") && told.contains("x …"));
-        assert!(
-            !told.contains("Fine.") && !told.contains("RATING"),
-            "{told}"
-        );
+        assert!(told.contains(&line(Part::Critic, "A name is shadowed.")));
+        assert!(!told.contains("3.12"), "{told}");
         report.not_passed = true;
         assert!(report.said(None).contains(tr!(squad_not_passed)));
     }

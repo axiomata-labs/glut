@@ -24,6 +24,7 @@ const MOST_CHANGED: usize = 400;
 const VERDICT: &str = "VERDICT:";
 const RATING: &str = "RATING:";
 const TESTS: &str = "TESTS:";
+const OWNER: &str = "OWNER:";
 
 /// The plan as every member reads it: what to build, when it is done, what Glut checks it with.
 fn plan_of(plan: &TeamPlan) -> String {
@@ -202,8 +203,12 @@ pub fn over(report: &Report) -> String {
             Part::Critic => "critic",
             _ => "reviewer",
         };
+        let read = match noted(said) {
+            Some(_) => format!("; the owner has read only its `{OWNER}` line"),
+            None => ", which the owner has not read".to_owned(),
+        };
         let said = quoted(who, &end_of(said, MOST_SAID));
-        format!("\n\nWhat the {who} said of it, which the owner has read:\n{said}")
+        format!("\n\nWhat the {who} said of it{read}:\n{said}")
     });
     let judged = judged.unwrap_or_default();
     format!(
@@ -428,11 +433,21 @@ pub fn review(plan: &TeamPlan, report: &Report) -> String {
          - Look for what only pretends to be done: a value written in for a test, an error passed over in silence, a \
            point left out.\n\
          - Name only what has to change before the owner gets it, with the file and the line, and what goes wrong. \
-           Everything else is a remark.\n\n{TO_NOBODY} {}",
+           Everything else is a remark.\n\n{TO_NOBODY} {} {}",
         plan_of(plan),
         changed(report),
         quoted("builder", &end_of(&report.built, MOST_SAID)),
-        ask_verdict()
+        ask_verdict(),
+        for_owner()
+    )
+}
+
+/// How a judge of the work says what the owner reads of it.
+fn for_owner() -> String {
+    format!(
+        "Is there something the owner should know though it stops nothing — a surprise, a risk, what is left open —, \
+         say it on the line before, in one or two plain sentences in the language of the plan: `{OWNER} <what>`. The \
+         owner reads that line alone: no praise, no list, and no such line where there is nothing."
     )
 }
 
@@ -474,24 +489,38 @@ pub fn weigh_work(plan: &TeamPlan, report: &Report) -> String {
     format!(
         "The work stands in your folder; {passed}. Look at it as the critic: is it what the owner asked for, and is it \
          good?\n\n{}\n\n{}\n\nWhat the reviewer says — its words:\n{}\n\n\
-         {TO_NOBODY} {}",
+         {TO_NOBODY} {} {}",
         plan_of(plan),
         changed(report),
         quoted("reviewer", &end_of(&report.reviewed, MOST_SAID)),
-        ask_rating()
+        ask_rating(),
+        for_owner()
     )
 }
 
 /// What stands after the last `mark` that begins a line of `said`, bare of what models put around it.
 fn after_last<'a>(said: &'a str, mark: &str) -> Option<&'a str> {
-    let bare =
-        |line: &'a str| line.trim_matches(|c: char| c.is_whitespace() || "*_`#>-".contains(c));
+    let bare = |line: &'a str| {
+        line.trim_start_matches(|c: char| c.is_whitespace() || "*_`#>-".contains(c))
+    };
     let mut lines = said.lines().rev().map(bare);
     lines.find_map(|line| {
         let head = line.get(..mark.len())?;
         head.eq_ignore_ascii_case(mark)
-            .then(|| bare(&line[mark.len()..]))
+            .then(|| without_its_end(bare(&line[mark.len()..])))
     })
+}
+
+/// `said` without the end of a dress that began before it: one that begins in it is its own.
+fn without_its_end(said: &str) -> &str {
+    ["**", "__", "`", "*", "_"]
+        .iter()
+        .fold(said.trim_end(), |said, dress| {
+            let bare = said
+                .strip_suffix(dress)
+                .filter(|_| said.matches(dress).count() % 2 == 1);
+            bare.unwrap_or(said).trim_end()
+        })
 }
 
 /// The reviewer's verdict, from the last line that gives one: whether the work passes. `None`: it gave none.
@@ -504,11 +533,17 @@ pub fn verdict(said: &str) -> Option<bool> {
     }
 }
 
-/// A judge's words but for the lines Glut reads.
-pub fn without_verdict(said: &str) -> String {
-    let marks = [VERDICT, RATING];
-    let words = |line: &&str| marks.iter().all(|mark| after_last(line, mark).is_none());
-    said.lines().filter(words).collect::<Vec<_>>().join("\n")
+/// What a judge of the work wrote for the owner.
+pub fn noted(said: &str) -> Option<&str> {
+    // `OWNER: none`, as some models close, in the languages Glut speaks.
+    const NOTHING: [&str; 17] = [
+        "", "none", "nothing", "na", "no", "keine", "nichts", "aucun", "rien", "nessuno", "niente",
+        "ninguno", "nada", "nenhum", "无", "没有", "なし",
+    ];
+    after_last(said, OWNER).filter(|note| {
+        let word: String = note.chars().filter(|c| c.is_alphanumeric()).collect();
+        !NOTHING.contains(&word.to_lowercase().as_str())
+    })
 }
 
 /// The critic's rating, 0 to 100.
@@ -558,6 +593,33 @@ mod tests {
             ("looks good", None),
         ] {
             assert_eq!(verdict(said), passes, "{said}");
+        }
+    }
+
+    #[test]
+    fn what_a_judge_wrote_for_the_owner_is_a_line_of_its_own_that_says_something() {
+        for (said, note) in [
+            (
+                "fine\nOWNER: Run `make all`\nVERDICT: pass",
+                Some("Run `make all`"),
+            ),
+            ("**OWNER: It needs a key.**", Some("It needs a key.")),
+            (
+                "***OWNER:*** It needs a **key**",
+                Some("It needs a **key**"),
+            ),
+            ("`OWNER: see a_b_`", Some("see a_b_")),
+            (
+                "OWNER: Nothing checks the size.",
+                Some("Nothing checks the size."),
+            ),
+            ("OWNER: none", None),
+            ("**OWNER:** N/A.", None),
+            ("OWNER: nichts", None),
+            ("OWNER:", None),
+            ("the OWNER: nobody", None),
+        ] {
+            assert_eq!(noted(said), note, "{said}");
         }
     }
 
@@ -682,6 +744,11 @@ mod tests {
         }];
         assert!(over(&report).contains("the checks"));
         assert!(weigh_work(&plan, &report).contains("the checks pass"));
+        // Nor that the owner read what they did not.
+        report.weighed = "Slow.\nRATING: 80".into();
+        assert!(over(&report).contains("the owner has not read"));
+        report.weighed = "Slow.\nOWNER: It is slow.\nRATING: 80".into();
+        assert!(over(&report).contains("has read only its `OWNER:` line"));
     }
 
     #[test]

@@ -42,6 +42,12 @@ impl Team {
         self.squads.iter().find(|squad| squad.part_of(id).is_some())
     }
 
+    /// The session that leads the team of session `id`; `id` itself where it sits in none. The owner speaks to a team
+    /// from any session of it.
+    pub fn lead_of(&self, id: u64) -> u64 {
+        self.squad_of(id).map_or(id, |squad| squad.lead)
+    }
+
     fn squad(&mut self, mark: u64) -> Option<&mut Squad> {
         self.squads.iter_mut().find(|squad| squad.mark == mark)
     }
@@ -255,12 +261,13 @@ impl Team {
         self.squads.push(squad);
     }
 
-    /// The owner's word where the team session `lead` leads waits for it.
+    /// The owner's word, said in session `id`, where the team of that waits for it.
     ///
     /// # Errors
     ///
     /// It waits for none, for the owner.
-    pub fn squad_word(&mut self, agents: &mut Agents, lead: u64, word: Word) -> Result<(), String> {
+    pub fn squad_word(&mut self, agents: &mut Agents, id: u64, word: Word) -> Result<(), String> {
+        let lead = self.lead_of(id);
         let squad = self.led_by(lead).ok_or(tr!(squad_none))?;
         if !squad.is_guided() || !squad.line.stands() {
             return Err(tr!(squad_waits_not).into());
@@ -779,6 +786,12 @@ impl Team {
         if at_a_limit && self.may_go_on(mark, part, owed.token) {
             if let Some(came) = self.asks(agents, mark, part, squad::words::go_on()) {
                 self.squad_hears(agents, owed, came);
+                return;
+            }
+            // That turn is still ending: what waits behind one that did not finish would be declined.
+            let asked = self.squad(mark).and_then(|squad| squad.seat(part)?.asked);
+            if let (Some(token), Some(here)) = (asked, at(agents, owed.pane)) {
+                agents[here].mail_mut().follows_anyhow(token);
             }
             return;
         }
