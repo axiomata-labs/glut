@@ -144,15 +144,18 @@ impl Panes {
     }
 
     fn end_team(&mut self, sure: bool) {
-        let lead = self.list[self.active].id;
-        if self.team_here().is_none() {
+        let lead = self.team.lead_of(self.list[self.active].id);
+        if self.team.squad_of(lead).is_none() {
             return self.active().tell(crate::text::sentence(tr!(squad_none)));
         }
         if !sure && self.team.squad_would_lose(lead) {
             return self.ask_team_ends(TeamAsk::EndSure);
         }
         self.with_team(|team, agents, _| team.ends_squad(agents, lead));
-        self.active().tell(tr!(squad_ended));
+        // The one it was said in may go with the team.
+        if let Some(pane) = self.list.iter_mut().find(|pane| pane.id == lead) {
+            pane.app.tell(tr!(squad_ended));
+        }
     }
 
     /// Asked before a team ends that has something to lose; `then` is the yes.
@@ -170,8 +173,8 @@ impl Panes {
     }
 
     fn team_word(&mut self, word: Word) {
-        let lead = self.list[self.active].id;
-        let said = self.with_team(|team, agents, _| team.squad_word(agents, lead, word));
+        let here = self.list[self.active].id;
+        let said = self.with_team(|team, agents, _| team.squad_word(agents, here, word));
         if let Err(reason) = said {
             self.active().tell(crate::text::sentence(&reason));
         }

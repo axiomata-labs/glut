@@ -1540,7 +1540,8 @@ impl App {
     fn after_turn(&mut self, answered: bool) {
         // A session at its budget (`/budget`) sends nothing more until the owner raises it: like a turn that did not
         // answer, an asker of a request hears so and the rest waits for the owner, shown; the host's first message
-        // stays for when the limit lets it go.
+        // stays for when the limit lets it go. Only a team's word to go on begins a turn, which ends before its first
+        // step and tells the team why.
         if self.budget_reached() {
             let steps = self.mail.after_turn(false, &Sender::of(&self.parts));
             for step in steps {

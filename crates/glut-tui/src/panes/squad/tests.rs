@@ -215,12 +215,13 @@ async fn the_keys_go_to_the_lead_where_a_member_goes_under_them() {
     window.types("");
     window.asks(TeamAsk::Row(Row::Start));
     assert!(window.told().contains(tr!(squad_not_here)));
-    window
-        .panes
-        .with_team(|team, agents, _| team.ends_squad(agents, 1));
+    // But its team ends there, which its lead tells.
+    window.types("stop");
+    window.asks(TeamAsk::EndSure);
     window.panes.settle(&window.host);
     assert_eq!(window.panes.list.len(), 1);
     assert_eq!(window.panes.list[window.panes.active].id, 1);
+    assert_eq!(window.told(), tr!(squad_ended));
     assert_eq!(window.panes.grid.main, 1);
 }
 

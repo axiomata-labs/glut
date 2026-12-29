@@ -203,7 +203,9 @@ file tools, the sandbox for commands). Once something is built, the commands of 
 `Gate::for_copy` keeps the bounds of the gate it comes from. Members other than the lead have no plan of their own
 (`Gate::set_plans`): a critic in Plan mode once asked the owner to let it build. The lead of a guided team is offered no
 helpers (`may_lead`) and keeps no task list: it only plans, Glut turns to the members. A member whose turn ends at its
-time or its steps is told to go on, up to `MOST_GOING_ON` times in a row, before the owner hears of it. Members of a
+time or its steps is told to go on, up to `MOST_GOING_ON` times in a row, before the owner hears of it. The team hears
+of a turn's end before the surface does, so that word waits behind a turn that did not finish, where all else is
+declined or held: `Mail::follows_anyhow` lets it through. A test plays that order, or it proves nothing. Members of a
 guided team send no messages and get none, from this window or another (`Team::is_apart`, `LinkState::apart`): a builder
 must not be able to talk to who judges it. Glut runs the checks in a shell of its own with the builder's confinement and
 `Gate::for_checks`: the commands as `auto`, for the owner said yes to each, their hosts in the mode of the yes. A check
