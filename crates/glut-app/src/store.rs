@@ -649,7 +649,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!(
             "glut-sessions-{}-{}",
             std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            glut::own::never_twice()
         ));
         glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();

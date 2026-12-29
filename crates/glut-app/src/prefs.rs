@@ -674,10 +674,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!(
             "glut-prefs-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|at| at.as_nanos())
-                .unwrap_or_default()
+            glut::own::never_twice()
         ));
         glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();

@@ -225,7 +225,7 @@ mod tests {
         std::env::temp_dir().join(format!(
             "glut-memory-{tag}-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ))
     }
 

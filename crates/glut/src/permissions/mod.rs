@@ -4291,7 +4291,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "glut-allowed-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&root);
         crate::plugins::testing::as_installed(&root, "test");
@@ -5092,7 +5092,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!(
             "glut-gate-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&base);
         let (home, project) = (base.join("home"), base.join("project"));

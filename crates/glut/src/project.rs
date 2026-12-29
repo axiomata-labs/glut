@@ -352,7 +352,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-project-{tag}-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();

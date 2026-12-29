@@ -14017,7 +14017,7 @@ pub(crate) mod tests {
         let home = std::env::temp_dir().join(format!(
             "glut-tui-keychain-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            glut::own::never_twice()
         ));
         glut::own::goes_with_the_test(&home);
         std::fs::create_dir_all(&home).unwrap();

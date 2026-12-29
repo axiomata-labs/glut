@@ -2492,7 +2492,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-test-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
@@ -2572,7 +2572,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-keychain-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2673,7 +2673,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-confined-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         let root = dir.join("clone");
@@ -2873,7 +2873,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-scratch-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
@@ -3490,7 +3490,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!(
             "glut-home-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&home);
         std::fs::create_dir_all(home.join("bin")).unwrap();
@@ -3829,7 +3829,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-direct-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
@@ -3977,7 +3977,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-required-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
@@ -4025,7 +4025,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "glut-shell-sandbox-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::own::never_twice()
         ));
         crate::own::goes_with_the_test(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
