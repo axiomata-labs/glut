@@ -1,6 +1,7 @@
 <h1 id="plugins">Plugins</h1>
-<p class="lead">Ein Plugin gibt Glut etwas, das es von sich aus nicht hat: ein neues Werkzeug für das Modell oder
-  Diagramme in einer Antwort. Du entscheidest, welches du willst und was es darf.</p>
+<p class="lead">Ein Plugin gibt Glut etwas, das es von sich aus nicht hat: ein neues Werkzeug für das Modell,
+  Diagramme in einer Antwort oder PDFs, die das Modell lesen kann. Du entscheidest, welches du willst und was es
+  darf.</p>
 
 <h2 id="mermaid">Mermaid: Diagramme in der Antwort</h2>
 <p>Frag, wie etwas funktioniert, und die Antwort zeigt es dir. Wo das Modell einen Mermaid-Block schreibt, steht
@@ -18,6 +19,25 @@
     Ghostty, kitty, WezTerm und iTerm2. Andere Terminals zeigen den Quelltext.</li>
   <li>Sein einziges Recht: <code>draw</code>.</li>
   <li><a href="https://github.com/axiomata-labs/glut-mermaid">Quelltext auf GitHub</a></li>
+</ul>
+
+<h2 id="pdf">PDF: Dokumente, die das Modell lesen kann</h2>
+<p>Zieh eine Rechnung, ein Handbuch oder einen Fachartikel in Glut, oder nenne die Datei mit <code>@</code>. Das Modell
+  liest sie Seite für Seite: Spalten nacheinander, Tabellen Zeile für Zeile. Bei einem langen Dokument erfährt das
+  Modell zuerst, wie viele Seiten und welche Überschriften es gibt, und liest dann, was es braucht. Eine gescannte
+  Seite bekommt das Modell als Bild, wenn es Bilder sehen kann.</p>
+<pre class="example">› Welcher Betrag steht in @rechnung.pdf, und wofür?
+● read_file rechnung.pdf
+● 183,26 €: eine Fahrradreparatur, zwei Schläuche und anderthalb Stunden Arbeit.</pre>
+<p>Das geht mit jedem Modell, auch mit einem lokalen, und gelesen wird das PDF auf deinem eigenen Rechner. Wörter, die
+  auf der Seite niemand sieht, zum Beispiel weiß auf weiß, werden gezählt, und Glut sagt es dem Modell: Was jemand in einer
+  Datei versteckt hat, geht nicht als ihr Inhalt durch.</p>
+<pre>glut plugin add axiomata-labs/glut-pdf</pre>
+<ul>
+  <li>Läuft im Terminal und im Fenster, ab Glut 0.7.0.</li>
+  <li>Seine Rechte: <code>read-pdf</code>, <code>pictures</code>. Es kann ein Dokument weder aufbewahren noch
+    weitergeben.</li>
+  <li><a href="https://github.com/axiomata-labs/glut-pdf">Quelltext auf GitHub</a></li>
 </ul>
 
 <h2 id="test-summary">Test summary: nur, was fehlgeschlagen ist</h2>
@@ -59,6 +79,9 @@ Failing tests:
   <tr><td><code>files</code></td><td>Dateien des Projekts lesen, soweit deine Regeln Glut das erlauben.</td></tr>
   <tr><td><code>command</code></td><td>Einen Befehl ausführen: in der Sandbox und mit denselben Fragen wie bei einem Befehl des Modells.</td></tr>
   <tr><td><code>draw</code></td><td>Codeblöcke einer Antwort als Bild zeichnen.</td></tr>
+  <tr><td><code>read-pdf</code></td><td>Die PDF-Dateien lesen, die das Modell öffnet oder du anhängst. So ein Recht
+    gibt es für jede Art von Dokument.</td></tr>
+  <tr><td><code>pictures</code></td><td>Dem Modell Seiten eines solchen Dokuments als Bild zeigen.</td></tr>
   <tr><td><code>storage</code></td><td>Eigene Daten aufbewahren.</td></tr>
 </table>
 <p>Mehr dazu im <a href="{{root}}docs/security.html#plugins">Sicherheitsmodell</a> und in der
