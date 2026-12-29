@@ -304,7 +304,8 @@ fn cmd() -> PathBuf {
 /// it looks for in Windows' settings alone. A command that does not read as PowerShell is said so and not run at all;
 /// else how it went is kept as its last line, since nothing after it could tell any more. In PowerShell 5.1 a program's
 /// words on its error channel count as a failure where the command took them for its output (`2>&1`): there the
-/// program's own exit code decides.
+/// program's own exit code decides. A program that is not there ends it with 127, as every other shell has it: what
+/// PowerShell says about it differs by version and language.
 const IN_POWERSHELL: &str = r#"[Console]::OutputEncoding=$OutputEncoding=[Text.UTF8Encoding]::new($false)
 $ProgressPreference='SilentlyContinue'
 if($PSStyle){$PSStyle.OutputRendering='PlainText'}
@@ -318,6 +319,7 @@ if($env:AXH_CWD_FILE){[IO.File]::WriteAllText($env:AXH_CWD_FILE,$ExecutionContex
 if($GlutWent){exit 0}
 if($LASTEXITCODE){exit $LASTEXITCODE}
 if($Error.Count -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*'){exit 0}
+if($Error.Count -and "$($Error[0].FullyQualifiedErrorId)" -eq 'CommandNotFoundException'){exit 127}
 exit 1"#;
 
 /// `word` as a shell takes it whole.
@@ -3645,6 +3647,16 @@ mod tests {
         // What a script stands in begins no comment and leaves no quote open.
         assert_eq!(IN_POWERSHELL.matches('\'').count() % 2, 0);
         assert!(!IN_POWERSHELL.contains('#'));
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_not_there_ends_a_command_with_127_in_every_shell() {
+        let (_dir, tools) = setup(own_shell(), &[]);
+        let (ok, text) = bash(&tools, "no-such-program-here --all").await;
+        assert!(!ok && text.contains("no-such-program-here"), "{text}");
+        assert!(text.trim_end().ends_with("[exit code 127]"), "{text}");
+        let (ok, text) = bash(&tools, "no-such-program-here; echo on").await;
+        assert!(ok && text.contains("on\n"), "{text}");
     }
 
     #[test]

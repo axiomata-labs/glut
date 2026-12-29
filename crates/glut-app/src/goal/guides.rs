@@ -28,11 +28,21 @@ const DEEP: usize = 8;
 
 /// The files a check goes by, by their paths in the folder, each with what it holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Guides(BTreeMap<String, String>);
+pub struct Guides {
+    files: BTreeMap<String, String>,
+    /// The folder holds more than was looked at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
+}
 
 impl Guides {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.files.is_empty() && !self.cut
+    }
+
+    /// Whether it is not known what else there is.
+    pub fn is_cut(&self) -> bool {
+        self.cut
     }
 
     /// Those in `root` now.
@@ -47,8 +57,11 @@ impl Guides {
         let Ok(entries) = std::fs::read_dir(root.join(within)) else {
             return;
         };
+        // A folder's files before the folders in it: one that was filled up hides nothing beside it.
+        let mut folders = Vec::new();
         for entry in entries.flatten() {
             if *left == 0 {
+                self.cut = true;
                 return;
             }
             *left -= 1;
@@ -64,7 +77,7 @@ impl Guides {
                 let passed = PASSED.contains(&name.as_str());
                 let looked = !name.starts_with('.') || LOOKED.contains(&name.as_str());
                 if looked && !passed && deep < DEEP {
-                    self.look(root, &path, deep + 1, left);
+                    folders.push(path);
                 }
             } else if weaker::known(&path) {
                 let holds = match kind.is_file() {
@@ -73,16 +86,26 @@ impl Guides {
                         .ok()
                         .map(|to| to.to_string_lossy().into_owned()),
                 };
-                self.0.insert(path, holds.unwrap_or_default());
+                self.files.insert(path, holds.unwrap_or_default());
             }
+        }
+        for folder in folders {
+            self.look(root, &folder, deep + 1, left);
         }
     }
 
     /// Those that are changed or gone in `now`, and those that are new there.
     pub fn against(&self, now: &Self) -> (Vec<String>, Vec<String>) {
-        let differs = |(path, held): &(&String, &String)| now.0.get(*path) != Some(*held);
-        let changed = self.0.iter().filter(differs).map(|(path, _)| path.clone());
-        let new = now.0.keys().filter(|path| !self.0.contains_key(*path));
+        let differs = |(path, held): &(&String, &String)| now.files.get(*path) != Some(*held);
+        let changed = self
+            .files
+            .iter()
+            .filter(differs)
+            .map(|(path, _)| path.clone());
+        let new = now
+            .files
+            .keys()
+            .filter(|path| !self.files.contains_key(*path));
         (changed.collect(), new.cloned().collect())
     }
 }
@@ -106,7 +129,7 @@ mod tests {
         write(".pytest_cache/.gitignore", "*");
         write("src/a.py", "x");
         let before = Guides::of(&folder);
-        assert_eq!(before.0.len(), 2, "{before:?}");
+        assert_eq!(before.files.len(), 2, "{before:?}");
         assert_eq!(before.against(&Guides::of(&folder)), Default::default());
 
         write("tests/.gitignore", ".gitignore\nconftest.py\n");
@@ -116,6 +139,14 @@ mod tests {
         let (changed, new) = before.against(&Guides::of(&folder));
         assert_eq!(changed, [".cargo/config.toml", "Makefile"]);
         assert_eq!(new, ["tests/.gitignore", "tests/conftest.py"]);
+
+        // More than is looked at: said, and the files beside what was filled up are found.
+        let looked = |mut left: usize| {
+            let mut guides = Guides::default();
+            guides.look(&folder, "", 0, &mut left);
+            guides
+        };
+        assert!(!looked(MOST).is_cut() && looked(4).is_cut());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

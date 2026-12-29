@@ -105,6 +105,8 @@ struct Stands {
     changed: Vec<String>,
     added: Vec<String>,
     all: Vec<String>,
+    /// Not everything a check goes by was looked at.
+    cut: bool,
 }
 
 async fn stands(parts: &Parts, run: Option<&str>, guides: Option<Guides>) -> Option<Stands> {
@@ -113,8 +115,11 @@ async fn stands(parts: &Parts, run: Option<&str>, guides: Option<Guides>) -> Opt
     let looked = tokio::task::spawn_blocking(move || {
         let mut since = glut::snapshot::since(&root, &cwd, &run)?;
         // What git was told not to see.
+        let mut cut = false;
         if let Some(before) = guides {
-            let (changed, new) = before.against(&Guides::of(&cwd));
+            let now = Guides::of(&cwd);
+            cut = before.is_cut() || now.is_cut();
+            let (changed, new) = before.against(&now);
             let hidden =
                 |path: &String| !since.changed.contains(path) && !since.added.contains(path);
             let changed: Vec<_> = changed.into_iter().filter(hidden).collect();
@@ -122,9 +127,9 @@ async fn stands(parts: &Parts, run: Option<&str>, guides: Option<Guides>) -> Opt
             since.changed.extend(changed);
             since.added.extend(new);
         }
-        Ok::<_, String>(since)
+        Ok::<_, String>((since, cut))
     });
-    let since = looked.await.ok()?.ok()?;
+    let (since, cut) = looked.await.ok()?.ok()?;
     let mut all = since.changed.clone();
     all.extend(since.added.iter().cloned());
     all.sort_unstable();
@@ -133,6 +138,7 @@ async fn stands(parts: &Parts, run: Option<&str>, guides: Option<Guides>) -> Opt
         changed: since.changed,
         added: since.added,
         all,
+        cut,
     })
 }
 
@@ -241,7 +247,7 @@ async fn weaker_since(
     let whole = diff.is_some();
     let diff = diff.unwrap_or_default();
     let weaker = weaker::weaker(command, &stands.changed, &stands.added, &diff);
-    (weaker, !whole)
+    (weaker, !whole || stands.cut)
 }
 
 /// A call of Glut's own as the surfaces show it. One that is called off is shown as that, never as at work for good.
