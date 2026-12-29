@@ -3,6 +3,32 @@
 All notable changes to Glut. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a minor version may change what it does.
 
+## [Unreleased]
+
+A security release for macOS: five ways out of the sandbox are closed. Linux and Windows had them shut already.
+
+### Fixed
+
+- **On macOS no command has another program act for it.** The tools that do so (`open`, `osascript`) were refused, but a
+  program a command had built, or a script, could ask the system's services itself. So it could have an app it had just
+  written started outside the sandbox, or a service such an app brings along; write the settings of any other program
+  (`defaults write`); and get into a running program of yours with a debugger, where macOS's developer mode is on. All
+  of it is shut, and with it login items, the choice of the app a file opens with, Apple events and made-up key presses.
+  A debugger works as before on what the command itself started.
+- **On macOS no command uses your terminal.** It could read and write the one Glut runs in and type into it, and so
+  answer a question of Glut's, and read what you typed in another.
+- **On macOS a command no longer hears and sees with your terminal's rights.** Whoever had let their terminal use the
+  microphone, the camera or the clipboard had let every command of a model's use them too. Microphone, camera,
+  clipboard, the services for screen recording, calendars, reminders, contacts, photos, location and home are shut to
+  commands now, and the folders of calendars, reminders, notes, photos, voice memos and calls with them. [What stays
+  open](docs/security.md) if your terminal may record the screen or control the computer is said there.
+
+### Changed
+
+- **`pbcopy`, `pbpaste` and `screencapture` run only outside the sandbox** on macOS, where you are asked. So do tests
+  that show a page in WebKit or compile Metal code while they run. A hook runs in the sandbox too: one that used the
+  clipboard, or rang the bell through `/dev/tty`, no longer does.
+
 ## [0.6.1] — 2026-12-28
 
 A security release: two ways past the sandbox to a `.env` are closed.

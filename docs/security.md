@@ -220,25 +220,45 @@ alone) where you have none. What else .NET needs is among [the limits](#known-li
   `/Volumes`.
 - `~/.glut` is never writable to a command.
 
-**Read** everything except the owner's secrets: about a hundred and fifty places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
-`~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other agents'
-sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, password managers, shell histories (see
-`HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder
-is closed too; on macOS in your whole home folder, so in your other projects as well, but for the package caches. In
-the working folder a command there sees the size and the time of such a file, which git needs for its `status`, never
-a word of it. That goes by where the file lies: a project you let commands write in (`sandbox.allowWrite`) can be moved
-elsewhere by one, and its `.env` read there. A folder you add with `/folder` is held like the working one.
-Where such a name is a link, what it leads to is held as well: the keys behind a linked `.env` (in the project or your
-home folder, not a system file), the folder behind a linked `.claude`. No command changes or removes such a link: macOS
-refuses it, on Linux Glut puts the link back once the command has ended. A new `.env` link that appears while a command
-runs goes to `~/.glut/quarantine`, since it would close what it leads to for every later command. One that leads to
-another project's secret `.env`, where no command writes, stays. Make any other such link while no command runs.
-You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
-covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
+**Read** everything except the owner's secrets: over a hundred and seventy places such as `~/.ssh`, `~/.aws`,
+`~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other
+agents' sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, calendars, notes, the photo library,
+password managers, shell histories (see `HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`,
+`*.env` and `.envrc` in the working folder is closed too; on macOS in your whole home folder, so in your other projects
+as well, but for the package caches. In the working folder a command there sees the size and the time of such a file,
+which git needs for its `status`, never a word of it. That goes by where the file lies: a project you let commands write
+in (`sandbox.allowWrite`) can be moved elsewhere by one, and its `.env` read there. A folder you add with `/folder` is
+held like the working one. Where such a name is a link, what it leads to is held as well: the keys behind a linked
+`.env` (in the project or your home folder, not a system file), the folder behind a linked `.claude`. No command changes
+or removes such a link: macOS refuses it, on Linux Glut puts the link back once the command has ended. A new `.env` link
+that appears while a command runs goes to `~/.glut/quarantine`, since it would close what it leads to for every later
+command. One that leads to another project's secret `.env`, where no command writes, stays. Make any other such link
+while no command runs. You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never
+remove. On Linux a covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 
 **Start** no program that drives other applications: `osascript`, `open`, `automator`, `shortcuts`, `launchctl` and
-`security` (the Keychain's tool) are refused on macOS; on Linux `systemctl`, `systemd-run`, `crontab` and `at` are
-covered the same way.
+`security` (the Keychain's tool) are refused on macOS, as are `pbcopy`, `pbpaste` and `screencapture`; on Linux
+`systemctl`, `systemd-run`, `crontab` and `at` are covered the same way.
+
+**Have another program act for it.** On macOS a program can ask the system's services to do what it may not do itself,
+and they do it outside the sandbox. A command has no app started and none of the services an app brings along, changes
+no settings of a program (`defaults write`), no login item and no app a file opens with, gets into no program outside
+with a debugger, sends no Apple events and makes up no key presses. A debugger still works on what the command itself
+started. The same ways are shut on Linux, where a command reaches no such service, and on Windows (below).
+
+**Use your terminal.** A command neither reads nor writes the terminal Glut runs in, nor any other of yours. So it draws
+no question of its own there, and types no answer to one of Glut's.
+
+**Use what your terminal may.** On macOS a right you gave your terminal holds for all that is started in it. Shut to a
+command are the microphone and the camera, and the services for the clipboard, screen recording, calendars, reminders,
+contacts, photos, your location and your home. Two rights still reach it, if you gave them to your terminal: where that
+may record the screen, a program made for it can ask the window server itself for a picture; and what *Accessibility*
+and *Input Monitoring* allow is not known to be shut in full. A terminal needs neither of the three for Glut. On Linux a
+command reaches neither clipboard, screen, sound nor camera, on Windows no clipboard.
+
+What needs one of these — a test that drives a window, a simulator, a copy to the clipboard, a page in WebKit, Metal
+code compiled while the program runs — the model asks you to run outside the sandbox. A hook of yours and a run without
+a screen have nobody to ask: there it fails.
 
 **Signal** only its own processes, and on macOS see the arguments and the environment of those alone: a key in the
 environment of another program of yours stays there. On Linux a command sees no other process at all.

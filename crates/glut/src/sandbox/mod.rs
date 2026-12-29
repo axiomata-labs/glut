@@ -34,6 +34,8 @@ pub mod linux;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/lists.rs"]
 mod lists;
+#[cfg(all(test, target_os = "macos"))]
+mod outside_tests;
 pub mod places;
 pub mod proxy;
 mod rules;
@@ -98,7 +100,7 @@ const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 /// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
 /// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
 /// secrets of its agent sessions), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 162] = [
+const HOME_SECRETS: [&str; 174] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -143,6 +145,19 @@ const HOME_SECRETS: [&str; 162] = [
     "Library/Mail",
     "Library/Messages",
     "Library/Application Support/AddressBook",
+    // The owner's days, notes, pictures and calls: macOS guards them, but not from a terminal it gave the whole disk.
+    "Library/Calendars",
+    "Library/Group Containers/group.com.apple.calendar",
+    "Library/Reminders",
+    "Library/Group Containers/group.com.apple.reminders",
+    "Library/Group Containers/group.com.apple.notes",
+    "Library/Group Containers/group.com.apple.VoiceMemos.shared",
+    "Library/Containers/com.apple.mail",
+    "Pictures/Photos Library.photoslibrary",
+    "Library/Application Support/CallHistoryDB",
+    "Library/HomeKit",
+    "Library/Biome",
+    "Library/Suggestions",
     // Linux's (T59): the desktop's keyrings and password store, browsers and chat as they keep them there.
     ".local/share/keyrings",
     ".password-store",
@@ -333,11 +348,11 @@ const GIT_FOLDERS_PATTERN: &str = "(/modules/[^/]+)*(/modules|/worktrees(/[^/]+)
 const ENV_FILES_PATTERN: &str =
     "(\\.[eE][nN][vV](\\..*)?|[^/]*\\.[eE][nN][vV]|\\.[eE][nN][vV][rR][cC](\\..*)?)";
 
-/// Programs that drive other applications through Apple Events or Launch Services — `tell app "Terminal" to do
-/// script` would run anything outside the sandbox. Seatbelt's `appleevent-send`, `lsopen` and `mach-lookup` rules do
-/// not stop them (tried on macOS 2026-10-13); refusing to start them does, also through a link, and a copy of such a
-/// system program is killed by macOS itself.
-const APPLE_EVENT_TOOLS: [&str; 7] = [
+/// macOS's own programs through which a command would act outside the sandbox or look at the owner — `tell app
+/// "Terminal" to do script` would run anything there. What a program of the command's own could ask for in their place
+/// is shut by [`NOT_BY_OTHERS`]; refusing to start these says so in plain words, also through a link, and a copy of
+/// such a system program is killed by macOS itself.
+const OUTSIDE_TOOLS: [&str; 10] = [
     "/usr/bin/osascript",
     "/usr/bin/osacompile",
     "/usr/bin/open",
@@ -347,7 +362,40 @@ const APPLE_EVENT_TOOLS: [&str; 7] = [
     "/bin/launchctl",
     // The Keychain's own tool reaches Glut's stored keys and sign-ins past the read-deny list (PV4's audit).
     "/usr/bin/security",
+    "/usr/bin/pbcopy",
+    "/usr/bin/pbpaste",
+    "/usr/sbin/screencapture",
 ];
+
+/// What no command has another program do for it. A program built or a script run in the sandbox can ask macOS's
+/// services itself, and what they do is done outside (how each was tried: `docs/agents/sandbox.md`):
+///
+/// - Launch Services starts an app the command has just written, launchd the service such an app brings in its own
+///   bundle; neither has a sandbox. A service is found in the bundle that asks first, so a name of Apple's let through
+///   would be the name to take: none is.
+/// - The preferences service writes the settings of every program, the command the terminal starts with among them;
+///   others keep what starts at login and which app opens a file.
+/// - A debugger gets into any program of the user's that is not hardened, and runs code there.
+/// - The terminal Glut runs in takes key presses from whoever may read it: a command could answer Glut's own questions.
+/// - Apple events, and key presses and clicks made up, drive what the owner has let their terminal drive.
+/// - Xcode's services start programs in a simulator and drive apps for a test.
+///
+/// And what looks at the owner by a right their terminal was given: microphone, camera, screen, clipboard, calendars,
+/// contacts, photos, the place, the home. One operation the system does not know would refuse the whole profile, so the
+/// newer ones ask first.
+const NOT_BY_OTHERS: &str = r##"(deny lsopen user-preference-write hid-control authorization-right-obtain)
+(deny mach-lookup (xpc-service-name-regex #"."))
+(deny mach-lookup (global-name-regex #"^com\.apple\.(AddressBook|CalendarAgent|CoreSimulator|FolderActionsDispatcher|backgroundtaskmanagement[a-z]*|calaccessd|contactsd|coreservices\.(appleevents|sharedfilelistd|uasharedpasteboard[a-z]*|uauseractivitypasteboardclient)|(dt\.)?testmanagerd|homed|locationd|lsd\.modifydb|pasteboard|photos\.service|pluginkit|remindd|replayd|xpc\.(loginitemregisterd|smd))(\.|$)"))
+(deny file-read-data (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(deny mach-priv-task-port)
+(allow mach-priv-task-port (target same-sandbox))
+(if (defined? 'mach-task-read) (deny mach-task-read))
+(if (defined? 'mach-task-read) (allow mach-task-read (target same-sandbox)))
+(if (defined? 'mach-task-inspect) (deny mach-task-inspect))
+(if (defined? 'mach-task-inspect) (allow mach-task-inspect (target same-sandbox)))
+(if (defined? 'device-microphone) (deny device-microphone))
+(if (defined? 'device-camera) (deny device-camera))
+"##;
 
 /// An arena model's confinement (T61): once set, its commands write their own folder alone — no shared temporary
 /// folder or package cache, no git folder but the one below it — with their temporary files and caches in a private
@@ -1104,7 +1152,7 @@ impl Policy {
         for file in &self.writable_files {
             out.push_str(&format!("  (literal {})\n", quoted(file)));
         }
-        out.push_str("  (regex #\"^/dev/(null|tty|zero|fd/[0-9]+|stdout|stderr)$\"))\n");
+        out.push_str("  (regex #\"^/dev/(null|zero|fd/[0-9]+|stdout|stderr)$\"))\n");
         if self.reads {
             // Also where the folder lies in one that is written (the temporary one), and what is written lies in it.
             out.push_str("(deny file-write*\n");
@@ -1325,10 +1373,11 @@ impl Policy {
         }
         // Driving other applications: not from here.
         out.push_str("(deny process-exec\n");
-        for tool in APPLE_EVENT_TOOLS {
+        for tool in OUTSIDE_TOOLS {
             out.push_str(&format!("  (literal \"{tool}\")\n"));
         }
         out.push_str(")\n");
+        out.push_str(NOT_BY_OTHERS);
         // Signals only within the sandbox: a command may stop what it started, never the owner's other programs.
         // (`(target others)` does not do this — tried on macOS 2026-10-13; `same-sandbox` does.)
         out.push_str("(deny signal)\n(allow signal (target same-sandbox))\n");
@@ -1633,14 +1682,14 @@ pub(crate) mod tests {
 
     /// Whether the scripts here run in a sandbox: `sh` runs them. What they try, PowerShell tries on Windows
     /// (`crates/glut-tui/tests/windows_sandbox.rs`).
-    fn tried() -> bool {
+    pub(super) fn tried() -> bool {
         cfg!(unix) && available()
     }
 
     /// Runs `script` with `sh` in the sandbox of `policy`, in its working folder, as Glut runs a command there — on
     /// Linux with the search before it and what it made that the sandbox refuses moved away after, the note of that
     /// appended ([`scan::Watch`]); stdout and stderr together.
-    fn sandboxed(policy: &Policy, script: &str) -> String {
+    pub(super) fn sandboxed(policy: &Policy, script: &str) -> String {
         sandboxed_relayed(policy, script, None)
     }
 
@@ -3332,7 +3381,7 @@ pub(crate) mod tests {
         let open = sandboxed(&policy, ask);
         assert!(open.contains("rc=0") && !open.contains("-50"), "{open}");
         // TLS trust is no Keychain business: it stays where it was.
-        assert!(!policy.profile().contains("mach-lookup"));
+        assert!(!policy.profile().contains(crate::keychain::MACH_SERVICES[0]));
     }
 
     #[test]
