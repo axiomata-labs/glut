@@ -238,6 +238,72 @@ for its limit asks its `Purse`, not only its own.
 A free team is the same members and nothing of the line: each builder in a copy of its own, their work over
 `take_work`, the lead told once who is there.
 
+## A goal is reached when something other than its builder says so
+
+*`crates/glut-app/src/goal.rs`, `goal/{line,jobs,words,prints,weaker,guides,card,said}.rs`; joined to the surfaces by
+`goal::Seat` in `glut-tui/src/panes/goal.rs` and `glut-gui/src/{live,window}/goal.rs`*
+
+`/goal` works round after round in the session it is set in. `goal/line.rs` is the whole way as a state machine without a
+side effect (`Line::takes(Came) -> Do`): a new reason to stop is a change there with a test there. `goal.rs` does what it
+says, `goal/jobs.rs` what Glut does beside the surface; each job comes back as `Report::Goal(mark, Did)`, with the `mark`
+of its goal, for one that was stopped meanwhile must not be answered into the next. A `Job` that is dropped is called off
+with all it started.
+
+**The model that builds never says that the goal is reached.** The command on the card does, run by Glut in the
+session's own shell, and where there is none, or the owner wants both, the critic. The critic also reads where the
+command passed before anything was built, and where something changed that the command rests on (`weaker.rs`: tests
+changed or skipped, a runner's settings changed or new, the script it calls). **"Could not compare" is never "nothing
+changed"** (`Checked::blind`: no snapshot, a folder git cannot read whole, a change too large to look through; code git
+shows as no text counts as touched): the critic reads then too, and the owner is told. What is compared is the folder as
+it stood *before* the command ran (`snapshot::diff_to`), for what it runs may put back what it was bent with. Three ends
+of a command are kept apart: passed, failed, and *could not run* (no such program, no such tool behind `python -m` or
+`cargo`, a no of the gate, its time limit, on which it would go on in the background — believed only where
+`jobs_started` went up, for a command can print that line itself). Only the second begins a round; the third brings
+another card (`Pursuit::proposes`), at once before the first round and by `/goal resume` later, or the model would work
+against a check that says nothing. In a later round a program that is gone counts as failed: the work may have broken
+it. What the critic reads and the bounds of its commands are a team's (`Gate::set_only_reading_commands`,
+`set_plans(false)`), with the session's guides as they were read when it began.
+
+Git sees only what no `.gitignore` leaves out, and one can leave out itself: so the files a runner goes by are looked
+for in the folder as well, kept as the goal begins (`goal/guides.rs`, `Kept::guides`).
+
+**A round is no word of the owner's** (`tell::of_the_goal`): it loosens no message between agents, carries nothing from
+an editor, and what an answer quotes of it cannot end its envelope. Glut turns to the session only once it *rests*
+(`Seat::rests`): no turn, no message or letter waiting, no question open, no subagent out. The owner goes first, then
+letters, then subagents, then the goal. While Glut looks (`Seat::looks`) the session counts as busy, so what the owner
+writes waits; it goes on right after the look, and the look is forgotten (`forget_look`), for the folder is another by
+then. Known trap: a session that looks must also say that it has a turn (`stands().turn`), or a helper's letter is taken
+for one the owner has to begin a turn on.
+
+A goal takes its next step in `goal::steps`, called whenever something changed: after every report and key in the
+terminal, by the window's own observer (`GlutWindow::new`). A new way a session comes to rest needs no call of its own
+there. A turn that ends while `Pursuit::follows` is no end: no notice, no suggested answer, no "done".
+
+A stop holds the goal in `Pursuit::ended`, the moment the turn is over and not at the next rest: the owner's next
+message or a subagent's word begins a turn of its own, whose end would pass for the round's. Whatever stops a session —
+⎋, Ctrl+C, "stop" on the agents' page, `/clear` — must also reach a goal where no turn runs: at a look, and between a
+round and its subagents' end (`Pursuit::follows`, not whether Glut looks). One the owner agreed to and that has not
+begun stands still as well, and `/goal resume` begins it. A question of the model's (`QUESTION:`) is answered by a
+message of the owner's alone (`is_answered`), not by a turn that a letter began.
+
+Progress is what was not there before: the tree of the folder, taken before the command writes anything itself, and what
+the command printed as a set of lines without numbers, times and paths (`prints.rs`). Going back and forth between two
+states is none.
+
+The owner's yes to the card allows the command word for word (`Gate::allow_exactly`), for the model too and beyond the
+goal's end, as an "always" for this session does; a heavy command, or one the gate cannot read, is asked about each time.
+A limit on the card is the session's `/budget` while the goal lasts, and goes with it only if it is still the same.
+
+**The whole command stands before the owner**, on the card and in `/goal`: a form that showed only the end of a long
+value let a proposal hide its beginning. The terminal's form wraps it under its field; where the card is lower than the
+text, ⏎ goes through it part by part, and Send works once every row was there (`OpenForm::was_drawn`). A row must never
+be wider than the card, or its end is cut without a mark (`text::cell_width` and U+FE0F); what `text::clean` drops goes
+neither into the field nor into the command, and a proposal holds nothing but plain spaces, letters and signs
+(`card::is_seen`).
+
+It stands still, never goes on, whenever the ground changed: opened again, rewound, in Plan mode, in a guided team.
+`/clear` ends it.
+
 ## A loop repeats the owner's words, never more
 
 *T60a, `crates/glut-app/src/looping.rs`*

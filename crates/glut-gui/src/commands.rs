@@ -12,7 +12,7 @@ use crate::talk::{Does, Entry, List, Part};
 use crate::texts::{fill, t};
 
 /// The commands of the catalogue the window does; the rest the terminal alone has so far.
-pub const HERE: [&str; 68] = [
+pub const HERE: [&str; 69] = [
     "panel",
     "meter",
     "agents",
@@ -24,6 +24,7 @@ pub const HERE: [&str; 68] = [
     "btw",
     "arena",
     "team",
+    "goal",
     "projects",
     "folder",
     "compact",

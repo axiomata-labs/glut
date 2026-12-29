@@ -383,6 +383,8 @@ glut::catalog! {
         work_handing_off: &'static str,
         work_switching: &'static str,
         work_restoring: &'static str,
+        /// Glut looks at what was built for the owner's goal.
+        work_looking: &'static str,
         rewind_here: &'static str,
         rewind_go: &'static str,
         rewind_fork: &'static str,
@@ -999,6 +1001,8 @@ glut::catalog! {
         loop_short: &'static str,
         /// Ends the loop, on a key with little room.
         loop_end_short: &'static str,
+        /// The key that pauses the goal.
+        goal_pause: &'static str,
         /// The plans' page: runs while Glut is closed.
         page_plans: &'static str,
         about_schedule: &'static str,

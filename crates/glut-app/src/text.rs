@@ -282,7 +282,12 @@ pub fn text_width(text: &str) -> usize {
 
 /// A character's cells.
 pub fn cell_width(c: char) -> usize {
-    c.width().unwrap_or(0)
+    match c {
+        // Makes a narrow sign before it a picture of two cells. Counted as nothing, a row of them ran over the edge of
+        // its card, and what stood behind was not seen.
+        '\u{fe0f}' => 1,
+        c => c.width().unwrap_or(0),
+    }
 }
 
 /// `line` as runs of spaces and runs of everything else, in order — a run of Chinese or Japanese parted where a row

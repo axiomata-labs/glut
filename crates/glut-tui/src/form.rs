@@ -6,9 +6,11 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use glut::mcp::elicit::{Asked, Field, Form, Input, Kind, MAX_VALUE_CHARS, Problem, Reply, What};
+use glut_app::text::cell_width;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use tokio::sync::oneshot;
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::theme;
 use crate::transcript::{clean, cut, wrap};
@@ -34,6 +36,11 @@ pub struct OpenForm {
     problem: Option<(usize, Problem)>,
     /// The fields the card has shown so far: ⏎ sends only once every one was on the screen, its default with it.
     seen: Vec<bool>,
+    /// How many rows of each field's text the card has shown without a gap, drawn this wide.
+    read: Vec<usize>,
+    width: usize,
+    /// The first row in sight of a text longer than the card; none: its end is, where one types.
+    top: Option<usize>,
     /// ⏎ found a field not yet shown, which now has the keys.
     unseen: bool,
     /// The owner began with ⇥, ↑↓ or ⏎: until then nothing typed goes into a field — what was typed for the input as
@@ -46,8 +53,8 @@ pub struct Drawn {
     pub lines: Vec<Line<'static>>,
     /// The rows that must stay in sight: the field with the keys, what is said under it — or a page's host.
     pub keep: std::ops::Range<usize>,
-    /// The row of each field.
-    pub fields: Vec<usize>,
+    /// The rows of each field.
+    pub fields: Vec<std::ops::Range<usize>>,
 }
 
 /// What a key did to the card.
@@ -61,6 +68,44 @@ pub enum Step {
     Answered(Reply),
     /// `o` on a page: open it, then the server hears an accept.
     Open,
+}
+
+/// `text` where it no longer fits into `cells`.
+fn split_at(text: &str, cells: usize) -> (&str, &str) {
+    let mut used = 0;
+    let over = text.char_indices().find(|(_, c)| {
+        used += cell_width(*c);
+        used > cells
+    });
+    text.split_at(over.map_or(text.len(), |(at, _)| at))
+}
+
+/// What of a field's `text` did not fit into the `first` cells beside its name, row by row and as it was typed: what is
+/// sent is what the owner saw. The rows from `hidden` on tell that more stands under them.
+fn rest_of(text: &str, first: usize, width: usize, hidden: usize) -> Vec<Line<'static>> {
+    let mut left = split_at(text, first).1;
+    let mut rows = Vec::new();
+    while !left.is_empty() {
+        // One cell for the cursor behind the last.
+        let (row, more) = split_at(left, width.saturating_sub(5).max(4));
+        let before = match rows.len() + 1 >= hidden && !more.is_empty() {
+            true => Span::styled("  ↓ ", theme::glow()),
+            false => Span::raw("    "),
+        };
+        rows.push(Line::from(vec![before, Span::raw(row.to_owned())]));
+        left = more;
+    }
+    rows
+}
+
+impl Drawn {
+    /// The rows a card of `most` shows: what must stay in sight is among them.
+    pub fn window(&self, most: usize) -> std::ops::Range<usize> {
+        let first = (self.keep.end.saturating_sub(most))
+            .min(self.keep.start)
+            .min(self.lines.len().saturating_sub(most));
+        first..first + most
+    }
 }
 
 impl OpenForm {
@@ -87,6 +132,9 @@ impl OpenForm {
             focus: 0,
             problem: None,
             seen: Vec::new(),
+            read: Vec::new(),
+            width: 0,
+            top: Some(0),
             unseen: false,
             armed: false,
         }
@@ -95,6 +143,37 @@ impl OpenForm {
     /// Whether the owner began to fill in the form.
     pub fn armed(&self) -> bool {
         self.armed || self.is_page()
+    }
+
+    /// The rows `window` of `drawn` were on the screen, `width` wide. A text longer than the card counts as seen once
+    /// each of its rows was there, from the first on.
+    pub fn was_drawn(&mut self, drawn: &Drawn, window: &std::ops::Range<usize>, width: usize) {
+        if self.width != width {
+            // Its rows break elsewhere now.
+            (self.width, self.read) = (width, Vec::new());
+        }
+        self.read.resize(drawn.fields.len(), 0);
+        let mut whole = Vec::new();
+        for (at, rows) in drawn.fields.iter().enumerate() {
+            let from = window.start.max(rows.start) - rows.start;
+            let to = window.end.min(rows.end).saturating_sub(rows.start);
+            let read = &mut self.read[at];
+            *read = (*read).min(rows.len());
+            if from <= *read {
+                *read = (*read).max(to);
+            }
+            if *read >= rows.len() {
+                whole.push(at);
+            }
+        }
+        self.shown(whole);
+    }
+
+    /// The keys go to the field `at`, whose text stands there from where it was read to.
+    fn goes_to(&mut self, at: usize) {
+        self.focus = at;
+        let seen = self.seen.get(at).copied().unwrap_or(false);
+        self.top = (!seen).then(|| self.read.get(at).copied().unwrap_or(0));
     }
 
     /// The fields at `fields` were on the screen.
@@ -112,6 +191,12 @@ impl OpenForm {
     pub fn paste(&mut self, text: &str) {
         if !self.armed {
             return;
+        }
+        // More than one types: it is looked at like what stood there, from the row it goes on in.
+        if let (Some(seen), Some(read)) =
+            (self.seen.get_mut(self.focus), self.read.get_mut(self.focus))
+        {
+            (*seen, *read) = (false, read.saturating_sub(1));
         }
         for c in text.chars() {
             self.type_char(if c == '\n' || c == '\r' || c == '\t' {
@@ -211,7 +296,7 @@ impl OpenForm {
                 if let Some(at) =
                     (0..count).find(|at| !self.seen.get(*at).copied().unwrap_or(false))
                 {
-                    self.focus = at;
+                    self.goes_to(at);
                     self.unseen = true;
                     self.problem = None;
                     return Step::Filled;
@@ -221,12 +306,12 @@ impl OpenForm {
                     // ⇥ in the input means "after this turn": what the owner went on writing may be a message to Glut,
                     // so ⏎ in a field sends nothing. It goes on to Send.
                     Ok(_) => {
-                        self.focus = count;
+                        self.goes_to(count);
                         self.unseen = false;
                         Step::Filled
                     }
                     Err((at, problem)) => {
-                        self.focus = at;
+                        self.goes_to(at);
                         self.problem = Some((at, problem));
                         self.unseen = false;
                         Step::Filled
@@ -234,11 +319,11 @@ impl OpenForm {
                 }
             }
             KeyCode::Tab | KeyCode::Down if count > 0 => {
-                self.focus = (self.focus + 1) % (count + 1);
+                self.goes_to((self.focus + 1) % (count + 1));
                 Step::Filled
             }
             KeyCode::BackTab | KeyCode::Up if count > 0 => {
-                self.focus = (self.focus + count) % (count + 1);
+                self.goes_to((self.focus + count) % (count + 1));
                 Step::Filled
             }
             KeyCode::Left | KeyCode::Right => {
@@ -251,6 +336,7 @@ impl OpenForm {
                 if let Some(Input::Text(text)) = self.inputs.get_mut(self.focus) {
                     text.pop();
                     self.problem = None;
+                    self.top = None;
                 }
                 Step::Filled
             }
@@ -311,10 +397,13 @@ impl OpenForm {
     fn type_char(&mut self, c: char) {
         if let Some(Input::Text(text)) = self.inputs.get_mut(self.focus)
             && text.chars().count() < MAX_VALUE_CHARS
+            // What the card would not show does not go into it.
             && !c.is_control()
+            && !clean(c.encode_utf8(&mut [0; 4])).is_empty()
         {
             text.push(c);
             self.problem = None;
+            self.top = None;
         }
     }
 
@@ -381,13 +470,40 @@ impl OpenForm {
                 );
                 let mut keep = lines.len()..lines.len() + 1;
                 let mut fields = Vec::new();
+                // Where a text goes on under what is in sight of it.
+                let mut pages = None;
                 for (at, field) in form.fields.iter().enumerate() {
                     let focused = at == self.focus;
-                    fields.push(lines.len());
+                    let begins = lines.len();
                     if focused {
-                        keep.start = lines.len();
+                        keep.start = begins;
                     }
                     lines.push(self.field_line(at, field, focused, width));
+                    // So much of a text at once: under it what is said of the field with the keys, two rows and one.
+                    let room = most.saturating_sub(4).max(1);
+                    if let Some(Input::Text(text)) = self.inputs.get(at) {
+                        let first = self.room(field, width);
+                        let text = clean(text).replace('\n', " ");
+                        let rows = 1 + rest_of(&text, first, width, usize::MAX).len();
+                        let last = rows.saturating_sub(room);
+                        let top = self.top.unwrap_or(last).min(last);
+                        let hidden = match focused {
+                            true => top + room,
+                            false => usize::MAX,
+                        };
+                        lines.extend(rest_of(&text, first, width, hidden));
+                        if focused {
+                            keep.start = begins + top;
+                            pages = (top < last).then_some(begins + top + room);
+                        }
+                    }
+                    if focused
+                        && matches!(self.inputs.get(at), Some(Input::Text(_)))
+                        && let Some(last) = lines.last_mut()
+                    {
+                        last.push_span(Span::styled("▏", theme::glow()));
+                    }
+                    fields.push(begins..lines.len());
                     if focused && let Some(description) = &field.description {
                         lines.extend(
                             wrap(description, width.saturating_sub(4))
@@ -413,7 +529,7 @@ impl OpenForm {
                         )));
                     }
                     if focused {
-                        keep.end = lines.len();
+                        keep.end = pages.unwrap_or(lines.len());
                     }
                 }
                 let on_send = self.on_send();
@@ -445,6 +561,13 @@ impl OpenForm {
         }
     }
 
+    /// The cells right of the name of `field`, one of them the cursor's.
+    fn room(&self, field: &Field, width: usize) -> usize {
+        let label = cut(&clean(field.label()), (width / 3).max(8));
+        let used = 2 + label.width() + if field.required { 2 } else { 0 } + 2;
+        width.saturating_sub(used + 1).max(4)
+    }
+
     fn field_line(&self, at: usize, field: &Field, focused: bool, width: usize) -> Line<'static> {
         let marker = if focused { "› " } else { "  " };
         let required = if field.required { " *" } else { "" };
@@ -460,22 +583,12 @@ impl OpenForm {
                 },
             ),
         ];
-        let used: usize = spans.iter().map(|span| span.content.chars().count()).sum();
-        let room = width.saturating_sub(used).max(4);
+        let room = self.room(field, width);
         let cursor = self.cursors.get(at).copied().unwrap_or_default();
         match (&field.kind, self.inputs.get(at)) {
+            // As much as the row holds; what is left stands under it.
             (_, Some(Input::Text(text))) => {
-                let shown = clean(text);
-                // The end of what is typed stays in sight: a long text shows its tail.
-                let count = shown.chars().count();
-                let tail: String = shown
-                    .chars()
-                    .skip(count.saturating_sub(room.saturating_sub(1)))
-                    .collect();
-                spans.push(Span::raw(tail));
-                if focused {
-                    spans.push(Span::styled("▏", theme::glow()));
-                }
+                spans.push(Span::raw(split_at(&clean(text), room).0.to_owned()));
             }
             (_, Some(Input::Bool(value))) => {
                 spans.push(Span::raw(if *value { "[x]" } else { "[ ]" }));
@@ -589,6 +702,130 @@ mod tests {
         for c in text.chars() {
             form.key(press(KeyCode::Char(c)));
         }
+    }
+
+    /// What runs by the owner's yes must have been before their eyes, not only its end.
+    #[test]
+    fn a_long_text_stands_whole_and_a_gap_in_it_too() {
+        let long = format!(
+            "cp stub.rs lib.rs ||{}make 試験 && {}",
+            " ".repeat(70),
+            "cargo test; ".repeat(12)
+        );
+        let (form, _answer) = open(json!({"message": "The goal", "requestedSchema": {
+            "type": "object",
+            "properties": {"check": {"type": "string", "default": long.trim_end()}, "ok": {"type": "boolean"}},
+        }}));
+        for width in [40, 76] {
+            let drawn = form.lines(width, 16);
+            let rows = &drawn.lines[drawn.fields[0].clone()];
+            assert!(rows.iter().all(|row| row.width() <= width), "{rows:?}");
+            let mut rows = rows.iter().map(ToString::to_string);
+            let first = rows.next().unwrap();
+            let first = first.split_once("check: ").unwrap().1.to_owned();
+            let shown = rows.fold(first, |shown, row| shown + &row[4..]);
+            assert_eq!(shown.trim_end_matches('▏'), long.trim_end());
+            assert_eq!(drawn.fields[1].len(), 1);
+        }
+    }
+
+    /// A card lower than the text: ⏎ goes through it part by part, and sends only once all of it was there.
+    #[test]
+    fn a_text_longer_than_the_card_is_gone_through_before_it_is_sent() {
+        let long: String = (0..120).map(|at| format!("{at:03}-")).collect();
+        let (mut form, _answer) = open(json!({"message": "The goal", "requestedSchema": {
+            "type": "object",
+            "properties": {"check": {"type": "string", "default": long.clone()}},
+        }}));
+        let (width, most) = (40, 6);
+        let mut shown = std::collections::BTreeSet::new();
+        let mut draw = |form: &mut OpenForm| {
+            let drawn = form.lines(width, most);
+            let window = drawn.window(most);
+            form.was_drawn(&drawn, &window, width);
+            for row in &drawn.lines[window.start..window.end.min(drawn.lines.len())] {
+                let row = row.to_string();
+                shown.extend((0..120).filter(|at| row.contains(&format!("{at:03}"))));
+            }
+        };
+        let enter = press(KeyCode::Enter);
+        draw(&mut form);
+        assert_eq!(form.key(enter), Step::Filled);
+        let mut pages = 0;
+        while !form.on_send() {
+            // Drawn again and again, it stays where it is.
+            draw(&mut form);
+            draw(&mut form);
+            assert_eq!(form.key(enter), Step::Filled);
+            pages += 1;
+            assert!(pages < 40, "it never ends");
+        }
+        assert!(pages > 3);
+        draw(&mut form);
+        assert!(
+            shown.len() > 105,
+            "each number that no row parts: {}",
+            shown.len()
+        );
+        assert!(matches!(form.key(enter), Step::Answered(Reply::Accept(_))));
+
+        // What the owner writes at its end is in sight, and shows nothing of its middle.
+        let (mut form, _answer) = open(json!({"message": "The goal", "requestedSchema": {
+            "type": "object",
+            "properties": {"check": {"type": "string", "default": long}},
+        }}));
+        let draw = |form: &mut OpenForm| {
+            let drawn = form.lines(width, most);
+            let window = drawn.window(most);
+            form.was_drawn(&drawn, &window, width);
+            let end = window.end.min(drawn.lines.len());
+            let rows = drawn.lines[window.start..end].iter();
+            rows.map(ToString::to_string).collect::<String>()
+        };
+        draw(&mut form);
+        form.key(press(KeyCode::Tab));
+        typed(&mut form, "x&&y");
+        assert!(draw(&mut form).contains("x&&y"));
+        form.key(enter);
+        assert!(form.unseen && !form.on_send());
+
+        // Neither does what they paste, once it is longer than the card.
+        let (mut form, _answer) = open(json!({"message": "The goal", "requestedSchema": {
+            "type": "object", "properties": {"check": {"type": "string"}},
+        }}));
+        draw(&mut form);
+        form.key(enter);
+        draw(&mut form);
+        form.paste("make");
+        draw(&mut form);
+        form.key(enter);
+        assert!(form.on_send(), "it stood there whole");
+        form.key(press(KeyCode::BackTab));
+        form.paste(&" && make test".repeat(30));
+        draw(&mut form);
+        form.key(enter);
+        assert!(form.unseen && !form.on_send());
+    }
+
+    /// A picture of two cells is counted as two: no row runs over the edge of the card, where it would be cut.
+    #[test]
+    fn a_row_of_pictures_stays_within_the_card() {
+        let sky = "\u{2601}\u{fe0f}".repeat(60);
+        let (form, _answer) = open(json!({"message": "x", "requestedSchema": {
+            "type": "object", "properties": {"check": {"type": "string", "default": sky}},
+        }}));
+        let drawn = form.lines(40, 16);
+        assert!(drawn.lines.iter().all(|line| line.width() <= 40));
+    }
+
+    #[test]
+    fn what_the_card_would_not_show_does_not_go_into_it() {
+        let (mut form, _answer) = open(json!({"message": "x", "requestedSchema": {
+            "type": "object", "properties": {"check": {"type": "string"}},
+        }}));
+        form.key(press(KeyCode::Tab));
+        form.paste("make\u{202e}\u{200b} test\n");
+        assert_eq!(form.inputs[0], Input::Text("make test ".into()));
     }
 
     #[test]

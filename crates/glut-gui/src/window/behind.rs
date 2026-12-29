@@ -254,7 +254,9 @@ pub(super) fn set_up_as(live: &mut Live, rights: Rights) {
 /// How `live` stands by itself.
 pub(super) fn state_of(live: &Live) -> State {
     let held = !live.busy() && live.hold == Hold::Word && !live.waiting.is_empty();
-    if !live.asks.is_empty() || held || live.waits_for_window() {
+    let goal = live.goal.as_ref();
+    let asked = goal.is_some_and(|goal| goal.follows() && !goal.goes_on());
+    if !live.asks.is_empty() || held || live.waits_for_window() || asked && !live.busy() {
         State::Waiting
     } else if live.busy() || live.runs_own() || live.subagents() > 0 || live.awaits() {
         State::Working
@@ -276,6 +278,7 @@ fn holds(live: &Live, changes: Option<&Changes>, cx: &App) -> bool {
         || !live.seat.mail.is_empty()
         || live.parts.tools.running_jobs() > 0
         || live.looping.is_some()
+        || live.follows_goal()
         || changes.is_some_and(|changes| changes.holds_words(cx))
 }
 
@@ -366,6 +369,9 @@ impl GlutWindow {
 
     /// A report of the running session `id`; one that ended has nothing to say any more.
     pub(super) fn report_of(&mut self, id: &str, report: Report, cx: &mut Context<Self>) {
+        let Some(report) = self.goal_hears(id, report, cx) else {
+            return;
+        };
         let Some(report) = self.heard(id, report, cx) else {
             return;
         };
@@ -976,6 +982,10 @@ impl GlutWindow {
             return self.end_loop(id, &LoopEnded::Stopped, cx);
         }
         live.stop_all();
+        // Its next step may wait for a subagent alone, and it would go on once that is stopped.
+        if live.follows_goal() {
+            self.pauses_goal(id, cx);
+        }
         cx.notify();
     }
 

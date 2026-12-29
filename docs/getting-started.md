@@ -153,6 +153,7 @@ other editors with the Agent Client Protocol start Glut as `glut acp`.
 - More agents: `⌃X 2` splits a second pane, `/bg` starts an agent in the background, `/send` writes to another pane.
 - `/team` puts a team on a task: this session leads, others build, review and doubt, and Glut takes the work from the
   plan you approve to your folder.
+- `/goal` works round after round until a goal is reached, which a command Glut runs or the critic decides.
 - `/arena` gives one task to several models and lets you take the best result.
 - `/loop` repeats a task until it is done; `/schedule` runs one while Glut is closed.
 - `/mcp`, `/skill`, `/role` and [configuration](configuration.md) for tools, skills and agents of your own.

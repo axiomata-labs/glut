@@ -24,6 +24,9 @@ const CLOSE_SESSION: &str = "</session_message>";
 /// How what Glut asks a member of the owner's team (`/team`) is wrapped.
 const OPEN_TEAM: &str = "<team_task ";
 const CLOSE_TEAM: &str = "</team_task>";
+/// The same for a round of the owner's goal (`/goal`).
+const OPEN_GOAL: &str = "<goal_round number=\"";
+const CLOSE_GOAL: &str = "</goal_round>";
 /// The most of a message's text, in bytes: a note between panes, not a file.
 pub const MOST_BYTES: usize = 16_000;
 /// The most of its head and of its tail an ask shows.
@@ -81,7 +84,7 @@ pub fn from_window(message: &str) -> Option<&str> {
 /// A wrapping's opening tag, up to its `>`: only Glut writes it, and nothing of the sender's text stands in it (a
 /// pane's number, a window's address without `"`, `<` or `>`).
 fn opening(message: &str) -> Option<&str> {
-    let opens = [OPEN, OPEN_SESSION, OPEN_TEAM];
+    let opens = [OPEN, OPEN_SESSION, OPEN_TEAM, OPEN_GOAL];
     if !opens.iter().any(|open| message.starts_with(open)) {
         return None;
     }
@@ -163,11 +166,24 @@ pub fn asked_in_team(text: &str, request: u32) -> String {
     format!("{}{mark}>\n{text}\n{CLOSE_TEAM}", OPEN_TEAM.trim_end())
 }
 
+/// What Glut says to the model as round `round` of `most` of the owner's goal begins. `text` is Glut's own, as in
+/// [`asked_in_team`].
+pub fn of_the_goal(text: &str, round: u32, most: u32) -> String {
+    format!("{OPEN_GOAL}{round}\" of=\"{most}\">\n{text}\n{CLOSE_GOAL}")
+}
+
+/// Whether `message` begins a round of the owner's goal: Glut's word, not theirs.
+pub fn is_goal(message: &str) -> bool {
+    message.starts_with(OPEN_GOAL)
+}
+
 /// Whom a message came from that is no word of the owner's here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum From<'a> {
     /// Glut, which takes a task through the owner's team.
     Team,
+    /// Glut, as a round of the owner's goal begins: which, and of how many at most.
+    Goal(u32, u32),
     /// The model of another session of this window, by its number.
     Pane(u8),
     /// Another Glut window, by its address, and who spoke there — or Glut itself, about a request.
@@ -187,6 +203,11 @@ pub fn read(message: &str) -> Option<Told<'_>> {
     use crate::sessions::By;
     let (from, rest, close) = if let Some(rest) = message.strip_prefix(OPEN_TEAM) {
         (From::Team, rest, CLOSE_TEAM)
+    } else if let Some(rest) = message.strip_prefix(OPEN_GOAL) {
+        let (round, rest) = rest.split_once("\" of=\"")?;
+        let (most, _) = rest.split_once('"')?;
+        let from = From::Goal(round.parse().ok()?, most.parse().ok()?);
+        (from, rest, CLOSE_GOAL)
     } else if let Some(rest) = message.strip_prefix(OPEN_SESSION) {
         let (from, rest) = rest.split_once('"')?;
         let sender = rest.split_once("sender=\"").map(|(_, rest)| rest);
@@ -269,6 +290,8 @@ pub fn shown(message: &str) -> Option<String> {
     };
     Some(match from {
         From::Team => tr!(from_team, text = text),
+        // What Glut tells the model each time is no news to the owner, who set the goal.
+        From::Goal(round, most) => tr!(goal_line_round, round = round, most = most),
         From::Pane(pane) => tr!(from_pane_model, pane = pane, text = text),
         From::Window(from, By::Owner) => tr!(from_session_owner, session = from, text = text),
         From::Window(from, By::Notice) => tr!(from_session_notice, session = from, text = text),
@@ -382,6 +405,15 @@ impl Link {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .apart = apart;
+    }
+
+    /// Whether this session sits in the owner's guided team ([`Self::set_apart`]).
+    pub fn is_apart(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.apart
     }
 
     /// Whether this pane is kept apart ([`Self::contain`]).

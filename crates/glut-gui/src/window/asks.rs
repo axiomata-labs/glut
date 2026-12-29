@@ -268,7 +268,7 @@ impl GlutWindow {
                 card::plan(gate, draft.and_then(Draft::note), &look)
             }
             What::Gate(gate) => card::gate(gate, &look),
-            What::Server(asked, _) => form::server(asked, draft, &look),
+            What::Server(asked, _) => form::server(asked, draft, &look, cx),
             What::Model(_) => form::model(draft, &look, cx),
             What::Waits(waits) => card::waits(waits, &look),
         }

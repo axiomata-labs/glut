@@ -160,6 +160,8 @@ enum Busy {
     Compacting,
     Switching,
     HandingOff,
+    /// Glut looks at what was built for the owner's goal (`/goal`).
+    Looking,
 }
 
 /// A switch the owner goes round with one key, its notes one line (`⇧⇥`, `⌃T`).
@@ -265,6 +267,8 @@ pub struct App {
     pub help: Option<crate::helpbox::HelpBox>,
     /// The loop this session ran, ended, as its card says it (T60a): `↻ ended 2/2`.
     pub loop_ended: Option<String>,
+    /// The goal it works towards (`/goal`).
+    pub goal: Option<glut_app::goal::Pursuit>,
     /// `glut_file`'s `pick_model` waiting for the owner's pick (T37c).
     model_pick: Option<oneshot::Sender<Option<(String, String)>>>,
     /// When its list came up: keys before [`ASK_SETTLE`] has passed do not pick from it.
@@ -659,6 +663,7 @@ impl App {
             runs: crate::runs::Board::default(),
             plugin_shelf: crate::plugin_tab::Shelf::default(),
             loop_ended: None,
+            goal: None,
             help: None,
             model_pick: None,
             model_pick_opened: Instant::now(),
@@ -906,6 +911,7 @@ impl App {
         // What waited for the other session is not this one's, and its subagents end with it.
         self.queue.clear();
         self.mail.forget();
+        self.leaves_goal();
         self.talk_anew(session.beside.clone());
         self.pending.clear();
         self.transcript = Transcript {
@@ -945,7 +951,61 @@ impl App {
             self.transcript
                 .note(tr!(session_held_elsewhere), Tone::Fault);
         }
+        if let Some(kept) = self.session.goal.clone() {
+            let goal = glut_app::goal::Pursuit::opened(kept, &self.parts.home);
+            self.transcript.note(goal.stands_still(), Tone::Heed);
+            self.goal = Some(goal);
+        }
         self.ask_branch_files();
+    }
+
+    /// The conversation goes, and its goal with it: a look at the work ends.
+    fn leaves_goal(&mut self) {
+        self.goal = None;
+        self.looks_at_goal(false);
+    }
+
+    /// Glut looks at the work for the goal from now on, or no longer.
+    pub(crate) fn looks_at_goal(&mut self, on: bool) {
+        match on {
+            true => self.busy = Some(Busy::Looking),
+            false if self.busy == Some(Busy::Looking) => self.busy = None,
+            false => {}
+        }
+    }
+
+    /// Glut's look at the work ended: what was written here meanwhile goes on as after a turn.
+    pub(crate) fn looked(&mut self) {
+        if !self.working() && !self.goes_on() {
+            self.after_turn(true);
+        }
+        self.goes_free();
+    }
+
+    pub(crate) fn is_looked_at(&self) -> bool {
+        self.busy == Some(Busy::Looking)
+    }
+
+    /// The owner takes back what the goal was built on: it stands still until they let it go on.
+    fn pauses_goal(&mut self) {
+        let Some(said) = self.goal.as_mut().and_then(|goal| goal.pauses()) else {
+            return;
+        };
+        self.session.goal = self.goal.as_ref().and_then(|goal| goal.kept());
+        self.transcript.note(said, Tone::Heed);
+    }
+
+    /// Whether the goal may take its next step: nothing works, waits or is asked here.
+    pub(crate) fn rests(&self) -> bool {
+        self.takes_now()
+            && !self.has_work()
+            && !self.goes_on()
+            && self.preparing.is_none()
+            && !self.waits_for_owner()
+            && !self.asks_to_open()
+            && self.mail.answering.is_none()
+            && self.mail.waiting() == 0
+            && self.after_files.is_none()
     }
 
     /// Once per frame (TUI9b): when Glut began to work, and — in the reader mode — a line for each change of state,
@@ -1793,6 +1853,11 @@ impl App {
     /// Stops the turn under way and the subagents beside it; the session stays.
     pub fn stop_all(&mut self) {
         self.stop_turn();
+        // Its next step may wait for a subagent alone, and it would go on once that is stopped.
+        if self.goal.as_ref().is_some_and(|goal| goal.follows()) {
+            self.pauses_goal();
+            self.looks_at_goal(false);
+        }
         self.beside.as_ref().map(Beside::stop_all);
     }
 
@@ -1859,6 +1924,16 @@ impl App {
         self.keep_beside();
         // A loop that ended belongs to the conversation that goes.
         self.loop_ended = None;
+        // The goal ends for the one that is kept too, with the limit it brought.
+        if let Some(goal) = &self.goal
+            && self.session.goal.take().is_some()
+        {
+            if goal.limit().is_some() && self.session.budget == goal.limit() {
+                self.session.budget = None;
+            }
+            self.keep();
+        }
+        self.leaves_goal();
         // So does what the model told the other agents it works on, and what it changed and was told of
         // (#142).
         self.parts.pane_link.set_doing(None);
@@ -2150,7 +2225,9 @@ impl App {
         // Where this message begins, to rewind to before it; its run is known with its first snapshot.
         self.session.marks.push(crate::store::Mark {
             at: Some(self.conversation.len()),
-            prompt: crate::store::title_of(&prompt),
+            prompt: crate::store::title_of(
+                crate::tell::shown(&prompt).as_deref().unwrap_or(&prompt),
+            ),
             run: None,
         });
         self.begin_turn(session::TurnInput::Message(prompt, images));
@@ -2177,6 +2254,11 @@ impl App {
     /// A step of the run, a question, or the end of something that ran in the background.
     pub fn on_report(&mut self, report: Report) {
         self.handle(report);
+        self.goes_free();
+    }
+
+    /// What follows wherever something may have ended: what waited for that goes on.
+    pub(crate) fn goes_free(&mut self) {
         self.settle_diff();
         if !self.working() {
             self.lent = None;
@@ -2722,7 +2804,9 @@ impl App {
                     self.queue.insert(0, first);
                 }
                 // The message is the owner's to send again once the reason is gone: back in an empty input.
-                let back = !prompt.is_empty() && self.input.is_empty();
+                // A round of the goal is none of their words.
+                let theirs = !crate::tell::is_goal(&prompt);
+                let back = theirs && !prompt.is_empty() && self.input.is_empty();
                 if back {
                     self.input.insert_text(&prompt);
                 }
@@ -2768,7 +2852,7 @@ impl App {
                 let _ = reply.send(Err("this screen holds no helpers".to_owned()));
             }
             // What a team's work beside the screen came to is heard by whoever keeps the team.
-            Report::Squad(..) => {}
+            Report::Squad(..) | Report::Goal(..) => {}
             // T37c: `glut_file` asks for a model of an agent's or a skill's own — every provider's list.
             Report::PickModel(reply) => {
                 // A second ask answers the first with none: one list on the screen at a time.
@@ -3581,6 +3665,9 @@ impl App {
                 if let Some(cancel) = &self.running {
                     cancel.cancel();
                     self.last_esc = None;
+                } else if self.busy == Some(Busy::Looking) {
+                    self.last_esc = None;
+                    self.pane_request = Some(crate::panes::Request::Goal("pause".to_owned()));
                 } else if self.working() {
                     // Compacting, handing off or switching: nothing to stop, nothing to rewind yet.
                     self.last_esc = None;
@@ -4373,6 +4460,10 @@ impl App {
             }
             "close" => self.pane_request = Some(crate::panes::Request::End(rest.to_owned())),
             "loop" => self.loop_command(rest),
+            "goal" => {
+                self.owner_spoke = true;
+                self.pane_request = Some(crate::panes::Request::Goal(rest.to_owned()));
+            }
             "schedule" => self.schedule_command(rest),
             "plugins" => {
                 let source = match rest.split_once(char::is_whitespace) {
@@ -5671,7 +5762,7 @@ impl App {
             }
         }
         let Some(at) = at.filter(|_| conversation) else {
-            return;
+            return self.pauses_goal();
         };
         self.forget_prepared();
         self.forget_warm();
@@ -5702,6 +5793,7 @@ impl App {
         self.last_turn = None;
         self.context_used = 0;
         self.scroll = 0;
+        self.pauses_goal();
         self.keep();
         if self.input.is_empty() {
             self.input.insert_text(&message);
@@ -7057,7 +7149,7 @@ impl App {
     }
 
     /// A call beside the turns counts in the session's cost, in no context.
-    fn pays_beside(&mut self, usage: Usage, prices: Option<glut::Prices>) {
+    pub(crate) fn pays_beside(&mut self, usage: Usage, prices: Option<glut::Prices>) {
         if let Some(prices) = prices {
             *self.cost.get_or_insert(0.0) += prices.cost_usd(&usage);
         }
@@ -7069,7 +7161,8 @@ impl App {
 
     /// The turn is over and nothing follows it by itself: where it ended with a question, an answer is suggested.
     fn suggest_reply(&mut self) {
-        let rests = !self.has_work() && !self.goes_on() && self.queue.is_empty();
+        let follows = self.goal.as_ref().is_some_and(|goal| goal.follows());
+        let rests = !self.has_work() && !self.goes_on() && !follows && self.queue.is_empty();
         if !rests || self.budget_reached() {
             return;
         }
@@ -7677,7 +7770,9 @@ impl App {
     pub fn stands(&self) -> Stands {
         Stands {
             // A request its subagents still work for is a turn not over yet (#135).
-            turn: self.steering.is_some() || self.mail.answering.is_some(),
+            turn: self.steering.is_some()
+                || self.mail.answering.is_some()
+                || self.busy == Some(Busy::Looking),
             works: self.working(),
             open: self.picker.is_some() || !self.queue.is_empty(),
         }
@@ -8137,9 +8232,13 @@ impl App {
 
     /// Sends the owner's answer to the server and says what went: never the values, which are the owner's.
     fn answer_form(&mut self, form: crate::form::OpenForm, reply: glut::mcp::elicit::Reply) {
-        let note = glut_app::forms::answered(&form.asked.server, &reply);
+        // What came of a goal's card, the goal says.
+        let note = (form.asked.server != glut_app::goal::ASKER)
+            .then(|| glut_app::forms::answered(&form.asked.server, &reply));
         form.answer(reply);
-        self.transcript.note(note, Tone::Quiet);
+        if let Some(note) = note {
+            self.transcript.note(note, Tone::Quiet);
+        }
     }
 
     /// Ctrl+C: closes a picker, clears the input, else stops the turn, else quits on a second press.
@@ -8166,6 +8265,10 @@ impl App {
         }
         if let Some(cancel) = &self.running {
             cancel.cancel();
+            return;
+        }
+        if self.is_looked_at() {
+            self.pane_request = Some(crate::panes::Request::Goal("pause".to_owned()));
             return;
         }
         match self.quit_armed {

@@ -554,6 +554,29 @@ is no sandbox they work without a copy, under the questions of your mode.
 The limit you set with `/budget` in any of its sessions is the whole team's. Each stops after its step, so the sum can go
 over by one step of each; models without a known price do not count towards a limit in money.
 
+## A goal
+
+Only you set a goal (`/goal`) and let it go on; no model can. It works in the session you set it in, with that session's
+mode, rules and folders: a round gives no right, and what would be asked is asked. Your yes to its card lets the command
+on it run without asking, word for word, for as long as the session is open — in the sandbox as ever, and a heavy command
+or one Glut cannot read is asked about each time all the same. The model proposes that command; what stands on the card
+is what runs, and a proposal with a second line, hidden characters or a long gap never gets there. The whole command is
+shown, on the card and wherever a goal is let go on. Your hooks do not see it: it is Glut's own call, not the model's.
+
+The model that builds does not say whether the goal is reached. Glut runs the command itself, or the critic reads the
+work in a conversation of its own, where nothing can be changed and commands only read. The command runs in your folder,
+with what the model built there, so a model could bend what it rests on. Glut looks for that: where tests, a test's
+settings or the script it calls were changed since the goal was set, or new settings appeared, the critic has to agree,
+and you are told the names. Where Glut cannot compare, the critic has to agree as well, and you are told that too. This is
+a look at names and lines, not a proof: read the diff before you rely on it. In a project you trust, its own `critic.md`
+is the critic that reads.
+
+A runner's own files count also where git was told not to see them. What else git ignores is not in that look: a tool in
+`node_modules` or `.venv`, a script in an ignored folder.
+
+A goal ends on its own at its number of rounds, at the limit in money or tokens, or after three rounds that brought
+nothing new. Closed and opened again it stands still until you say otherwise.
+
 ## Snapshots and undo
 
 Before every step that may change files, Glut records the working folder in a shadow git store under

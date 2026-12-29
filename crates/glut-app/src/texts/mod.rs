@@ -2664,6 +2664,110 @@ glut::catalog! {
         squad_budget_near: &'static str,
         /// The team is at its limit; {used}, {limit}.
         squad_budget_spent: &'static str,
+        /// `/goal` where none is set.
+        goal_none: &'static str,
+        /// A second goal is refused.
+        goal_there: &'static str,
+        /// No goal in an arena's session.
+        goal_in_arena: &'static str,
+        /// No goal in a session that runs a loop.
+        goal_in_loop: &'static str,
+        /// No goal in the owner's guided team.
+        goal_in_team: &'static str,
+        /// No goal in plan mode.
+        goal_in_plan: &'static str,
+        /// The model looks for a command that shows the goal; its card follows.
+        goal_proposing: &'static str,
+        /// `/goal pause` on one that stands still.
+        goal_holds_already: &'static str,
+        /// `/goal resume` on one that is not paused.
+        goal_goes_on_already: &'static str,
+        /// `/goal resume`.
+        goal_resumed: &'static str,
+        /// `/goal stop`.
+        goal_stopped: &'static str,
+        /// The owner closed the card.
+        goal_not_set: &'static str,
+        /// `/goal resume` while the session's limit is used up.
+        goal_spent_still: &'static str,
+        /// The label of the critic's look at the work.
+        goal_judges: &'static str,
+        /// The model asks the owner `{question}` before it goes on.
+        goal_asks: &'static str,
+        /// The card a goal begins with: the goal in the owner's words, and the model the critic runs on.
+        goal_card: &'static str,
+        /// The card's field for the command.
+        goal_card_check: &'static str,
+        /// What the command is for, and what the owner allows with it.
+        goal_card_check_more: &'static str,
+        /// The card's switch for the critic beside a command.
+        goal_card_critic: &'static str,
+        /// When the critic reads beside a command.
+        goal_card_critic_more: &'static str,
+        /// The card's field for the most rounds.
+        goal_card_rounds: &'static str,
+        /// The card's field for the money the goal may cost.
+        goal_card_usd: &'static str,
+        /// The card's field for the tokens the goal may use on a subscription.
+        goal_card_tokens: &'static str,
+        /// What an empty limit means.
+        goal_card_no_limit: &'static str,
+        /// The goal above the input before its first round.
+        goal_line: &'static str,
+        /// The goal above the input, and a round in the conversation: `{round}` of at most `{most}`.
+        goal_line_round: &'static str,
+        /// The goal's card is still to come, or open.
+        goal_line_set: &'static str,
+        /// The owner said yes, and it begins.
+        goal_line_begins: &'static str,
+        /// Glut runs `{check}`.
+        goal_line_checks: &'static str,
+        /// The critic reads the work.
+        goal_line_judges: &'static str,
+        /// The model asked the owner something.
+        goal_line_waits: &'static str,
+        /// The goal stands still.
+        goal_line_held: &'static str,
+        /// What the owner can say while the goal stands still.
+        goal_held: &'static str,
+        /// All `{n}` rounds are used.
+        goal_held_rounds: &'static str,
+        /// `{n}` rounds in a row brought nothing new.
+        goal_held_still: &'static str,
+        /// The session's limit is used up.
+        goal_held_spent: &'static str,
+        /// The command could not run: `{said}`, its or Glut's words.
+        goal_held_check: &'static str,
+        /// The critic gave no clear verdict: `{said}`.
+        goal_held_verdict: &'static str,
+        /// A turn or a look failed: `{why}`.
+        goal_held_failed: &'static str,
+        /// Glut was closed while the goal was under way.
+        goal_held_closed: &'static str,
+        /// The command that passed: `{check}`.
+        goal_passed: &'static str,
+        /// The critic said that the goal is reached.
+        goal_judged: &'static str,
+        /// What the command is made of was changed; the list follows.
+        goal_weaker: &'static str,
+        /// Nobody could compare what the check is made of with how it was.
+        goal_blind: &'static str,
+        /// What the goal cost: `{cost}`, money or tokens.
+        goal_cost: &'static str,
+        /// How the folder goes back to before the goal; `{run}`: the run that kept it.
+        goal_undo: &'static str,
+        /// By what the goal is measured: `{check}`.
+        goal_by_check: &'static str,
+        /// By what the goal is measured: `{check}`, and the critic.
+        goal_by_both: &'static str,
+        /// By what the goal is measured: the critic alone.
+        goal_by_critic: &'static str,
+        /// What the owner can say while the goal is under way.
+        goal_words: &'static str,
+        /// What of the session's limit is used: `{used}` of `{limit}`.
+        goal_limit: &'static str,
+        /// The goal is reached, after `{n}` rounds.
+        goal_reached: Plural,
         /// A message that asks for an answer (#142), before its text: `{text}`.
         told_request: &'static str,
         /// The answer to a request (#142), before its text: `{request}` (`r3`), `{text}`.

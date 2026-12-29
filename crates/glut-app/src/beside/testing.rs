@@ -223,6 +223,7 @@ pub async fn in_a_repository(
     let take = helpers::Take::new(reports.clone());
     parts.tools.extend([Box::new(take) as Box<dyn glut::Tool>]);
     parts.config.cwd.clone_from(&repo);
+    parts.config.agents = Arc::new(glut::agents::Catalog::default().with_glut_own());
     parts.config.sandbox = Some(sandbox);
     parts.config.snapshots = Some(home.join(".glut").join("snapshots"));
     parts.home = home;

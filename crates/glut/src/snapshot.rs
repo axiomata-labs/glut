@@ -970,6 +970,114 @@ fn forget_repositories(git_dir: &Path, work_tree: &Path, index: &Path) -> Result
     Ok(())
 }
 
+/// The record of `run`, with `work_tree` as its store knows it.
+fn record_of(root: &Path, work_tree: &Path, run: &str) -> Result<(PathBuf, Record), String> {
+    let work_tree = work_tree
+        .real()
+        .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
+    let record = runs(root, &work_tree)
+        .into_iter()
+        .find(|record| record.run == run)
+        .ok_or_else(|| format!("no snapshots of a run {run:?} for {}", work_tree.display()))?;
+    Ok((work_tree, record))
+}
+
+/// What the file at `path` holds, as one name: the same name, the same bytes. `None`: it cannot be read.
+pub fn holds(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = Sha256::new();
+    let mut part = [0; 16 * 1024];
+    loop {
+        match file.read(&mut part).ok()? {
+            0 => return Some(format!("{:x}", hash.finalize())),
+            read => hash.update(&part[..read]),
+        }
+    }
+}
+
+/// How a folder differs from what it was before a run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Since {
+    /// What it holds now, as one name: the same name, the same files.
+    pub tree: String,
+    /// The files that were there and are changed or gone, by their paths in the folder, and those that are new.
+    pub changed: Vec<String>,
+    pub added: Vec<String>,
+}
+
+/// How `work_tree` stands now against what it was before `run`.
+///
+/// # Errors
+///
+/// No such run, a malformed record, or a git failure.
+pub fn since(root: &Path, work_tree: &Path, run: &str) -> Result<Since, String> {
+    let run = checked_run(run)?;
+    let (work_tree, record) = record_of(root, work_tree, run)?;
+    let first = record.steps.first().ok_or("a run without a step")?;
+    let from = checked_commit(&first.commit)?;
+    let git_dir = store_of(root, &work_tree);
+    let _locked = lock(&git_dir)?;
+    let tree = tree_now(&git_dir, &work_tree, run)?;
+    let named = |filter: &str| {
+        let args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            filter,
+            from,
+            tree.as_str(),
+            "--",
+        ];
+        let listed = git(&git_dir, &work_tree, &args)?;
+        let files = listed.split('\0').filter(|path| !path.is_empty());
+        Ok::<_, String>(files.map(str::to_owned).collect())
+    };
+    Ok(Since {
+        changed: named("--diff-filter=a")?,
+        added: named("--diff-filter=A")?,
+        tree,
+    })
+}
+
+/// The change from before `run` to `tree`, as [`since`] named it: what stood there then, whatever a command has done to
+/// the folder meanwhile. `None`: too large to be told whole.
+///
+/// # Errors
+///
+/// No such run, a malformed record or name, or a git failure.
+pub fn diff_to(
+    root: &Path,
+    work_tree: &Path,
+    run: &str,
+    tree: &str,
+) -> Result<Option<String>, String> {
+    let run = checked_run(run)?;
+    let (work_tree, record) = record_of(root, work_tree, run)?;
+    let first = record.steps.first().ok_or("a run without a step")?;
+    let (from, to) = (checked_commit(&first.commit)?, checked_commit(tree)?);
+    let git_dir = store_of(root, &work_tree);
+    let _locked = lock(&git_dir)?;
+    let text = between(&git_dir, &work_tree, from, to)?;
+    Ok((text.len() <= MAX_DIFF_BYTES).then_some(text))
+}
+
+/// The change from `from` to `to`, two names in the store.
+fn between(git_dir: &Path, work_tree: &Path, from: &str, to: &str) -> Result<String, String> {
+    let args = [
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-renames",
+        from,
+        to,
+        "--",
+    ];
+    git(git_dir, work_tree, &args)
+}
+
 /// The change from before step `step` (the run's first without one) to the next step's snapshot when `to_next` and
 /// there is one, else to the folder now.
 fn changed(
@@ -980,13 +1088,7 @@ fn changed(
     to_next: bool,
 ) -> Result<String, String> {
     let run = checked_run(run)?;
-    let work_tree = work_tree
-        .real()
-        .map_err(|err| format!("cannot use {}: {err}", work_tree.display()))?;
-    let record = runs(root, &work_tree)
-        .into_iter()
-        .find(|record| record.run == run)
-        .ok_or_else(|| format!("no snapshots of a run {run:?} for {}", work_tree.display()))?;
+    let (work_tree, record) = record_of(root, work_tree, run)?;
     let at = match step {
         Some(step) => record
             .steps
@@ -1007,16 +1109,7 @@ fn changed(
         Some(to) => to,
         None => tree_now(&git_dir, &work_tree, run)?,
     };
-    let args = [
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-renames",
-        from.as_str(),
-        to.as_str(),
-        "--",
-    ];
-    let mut text = git(&git_dir, &work_tree, &args)?;
+    let mut text = between(&git_dir, &work_tree, &from, &to)?;
     if text.len() > MAX_DIFF_BYTES {
         let mut cut = MAX_DIFF_BYTES;
         while !text.is_char_boundary(cut) {
@@ -1512,6 +1605,36 @@ mod tests {
             diff(&root, &folder, "--output=x", 1).is_err(),
             "no run id is an option"
         );
+    }
+
+    #[test]
+    fn what_changed_since_a_run_is_named_and_a_folder_put_back_stands_as_before() {
+        let (root, folder) = (temp("root"), temp("folder"));
+        for (name, text) in [("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")] {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        let run = keep_as(&root, &folder, &[], "branch-goal-1").unwrap();
+        let before = since(&root, &folder, &run).unwrap();
+        assert!(before.changed.is_empty() && before.added.is_empty());
+        std::fs::write(folder.join("a.txt"), "ONE").unwrap();
+        std::fs::remove_file(folder.join("b.txt")).unwrap();
+        std::fs::create_dir(folder.join("ä")).unwrap();
+        std::fs::write(folder.join("ä/new.txt"), "x").unwrap();
+        let now = since(&root, &folder, &run).unwrap();
+        assert_eq!(now.changed, ["a.txt", "b.txt"]);
+        assert_eq!(now.added, ["ä/new.txt"]);
+        assert_ne!(now.tree, before.tree);
+        std::fs::write(folder.join("a.txt"), "one").unwrap();
+        // Put back since: what stood there then is still told.
+        let diff = diff_to(&root, &folder, &run, &now.tree).unwrap().unwrap();
+        assert!(diff.contains("-one") && diff.contains("+ONE"), "{diff}");
+        let none = diff_to(&root, &folder, &run, &before.tree).unwrap();
+        assert_eq!(none.as_deref(), Some(""));
+        assert!(diff_to(&root, &folder, &run, "--output=x").is_err());
+        std::fs::write(folder.join("b.txt"), "two").unwrap();
+        std::fs::remove_dir_all(folder.join("ä")).unwrap();
+        assert_eq!(since(&root, &folder, &run).unwrap(), before);
+        assert!(since(&root, &folder, "branch-goal-2").is_err());
     }
 
     #[test]

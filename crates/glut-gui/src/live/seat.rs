@@ -19,7 +19,7 @@ use glut_app::{projects, roles};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-use super::{Hold, Live};
+use super::{Hold, Live, Work};
 use crate::asks::{self, What};
 use crate::talk::Letter;
 use crate::texts::{fill, t};
@@ -347,7 +347,9 @@ impl Agent for Live {
         let asked = self.asks.first().is_some_and(|open| !open.waits());
         Stands {
             // A request its subagents still work for is a turn not over yet (#135).
-            turn: self.steering.is_some() || self.seat.mail.answering.is_some(),
+            turn: self.steering.is_some()
+                || self.seat.mail.answering.is_some()
+                || self.work == Some(Work::Looking),
             works: self.busy(),
             open: asked || !self.waiting.is_empty() || self.hold == Hold::Pick,
         }

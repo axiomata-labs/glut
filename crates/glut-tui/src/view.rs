@@ -462,25 +462,12 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
         let width = usize::from(area.width.saturating_sub(4));
         let most = usize::from(area.height / 2).clamp(3, FORM_ROWS);
         let drawn = form.lines(width, most);
-        let first = drawn
-            .keep
-            .end
-            .saturating_sub(most)
-            .min(drawn.keep.start)
-            .min(drawn.lines.len().saturating_sub(most));
-        let window = first..first + most;
-        form.shown(
-            drawn
-                .fields
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| window.contains(row))
-                .map(|(at, _)| at),
-        );
+        let window = drawn.window(most);
+        form.was_drawn(&drawn, &window, width);
         drawn
             .lines
             .into_iter()
-            .skip(first)
+            .skip(window.start)
             .take(most)
             .collect::<Vec<_>>()
     });
@@ -603,10 +590,12 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
     // Theirs needs one row more, the live line first.
     let beside =
         beside_line(app, usize::from(area.width)).filter(|_| area.height > room.saturating_add(1));
-    // The team it leads, in what is left beyond both: its stations before its members.
-    let spare = area
+    // The team it leads, in what is left beyond both: its stations before its members. The goal goes before it.
+    let mut spare = area
         .height
         .saturating_sub(room + u16::from(live.is_some()) + u16::from(beside.is_some()));
+    let goal = goal_line(app, usize::from(area.width)).filter(|_| spare > 0);
+    spare -= u16::from(goal.is_some());
     let width = usize::from(area.width);
     let team = app.squad.as_ref().map_or_else(Vec::new, |team| {
         crate::squad::rows(team, &app.crew, app.seat, width, usize::from(spare))
@@ -617,6 +606,7 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
         side,
         ask,
         team_rows,
+        goal_row,
         queue,
         live_row,
         input,
@@ -628,6 +618,7 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
         Constraint::Length(side_height),
         Constraint::Length(ask_height),
         Constraint::Length(team.len() as u16),
+        Constraint::Length(u16::from(goal.is_some())),
         Constraint::Length(waiting.len() as u16),
         Constraint::Length(u16::from(live.is_some())),
         Constraint::Length(input_height),
@@ -637,6 +628,9 @@ fn draw_in(frame: &mut Frame, app: &mut App, area: Rect, chrome: &Chrome) {
     .areas(area);
     if let Some(beside) = beside {
         frame.render_widget(Paragraph::new(beside), beside_row);
+    }
+    if let Some(goal) = goal {
+        frame.render_widget(Paragraph::new(goal), goal_row);
     }
     let spots = team.iter().zip(team_rows.rows());
     app.squad_spots = spots
@@ -1145,6 +1139,15 @@ fn beside_line(app: &App, width: usize) -> Option<Line<'static>> {
         spans.push(hint);
     }
     Some(Line::from(spans))
+}
+
+/// How the goal stands (`/goal`), above the input; `None` without one.
+fn goal_line(app: &App, width: usize) -> Option<Line<'static>> {
+    let said = glut_app::goal::shown(app.goal.as_ref())?;
+    let said = crate::transcript::cut(&said, width.saturating_sub(3));
+    let calls = app.goal.as_ref().is_some_and(|goal| !goal.goes_on());
+    let style = if calls { theme::glow() } else { theme::quiet() };
+    Some(Line::styled(format!("  {said}"), style))
 }
 
 /// The live line of the turn under way (T75): above the input while Glut works, `None` at rest.

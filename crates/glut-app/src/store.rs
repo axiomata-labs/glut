@@ -73,6 +73,9 @@ pub struct Session {
     /// branch asks once whether its files come back; answered, it is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_files: Option<String>,
+    /// The goal it works towards (`/goal`): opened again, it stands still until the owner lets it go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::goal::Kept>,
 }
 
 fn is_nothing(kept: &glut::background::Kept) -> bool {
@@ -146,6 +149,7 @@ impl Session {
             beside: glut::background::Kept::default(),
             window: None,
             branch_files: None,
+            goal: None,
         }
     }
 
@@ -155,6 +159,16 @@ impl Session {
             usd: self.cost,
             tokens: self.used_tokens.unwrap_or(0),
         }
+    }
+
+    /// Works towards `goal` from now on, or towards none: a session with no name yet has the goal's.
+    pub fn pursues(&mut self, goal: Option<crate::goal::Kept>) {
+        if let Some(goal) = &goal
+            && self.title.is_empty()
+        {
+            self.title = title_of(&goal.aim.text);
+        }
+        self.goal = goal;
     }
 
     /// Counts `usage` to what the session spent: its tokens, and its money where the model's prices are known.
