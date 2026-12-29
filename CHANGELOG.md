@@ -53,6 +53,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 - **A plugin installed, switched or removed in a shell** changes what Glut's window draws as soon as you come back to
   it, not first in the next session.
+- **On Windows no key gets lost** when two of Glut's sessions or windows turn to the Credential Manager at the same
+  moment: it could forget what one had just written, or bring back what one had deleted. They take turns now.
 
 ## [0.6.1] — 2026-12-28
 

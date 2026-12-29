@@ -11,6 +11,9 @@ keys in the Keychain or `~/.glut/credentials.json` (0600 from the first byte, `w
 `<id>@<host>`, so a root changed in the file finds no key instead of sending the old one elsewhere. `GLUT_API_KEY`
 belongs to a one-off `--base-url` (and to hosts like Axiomata) only.
 
+Windows' Credential Manager is not safe from two that use it at once: what one deletes comes back with what the other
+writes, and what one just wrote may go (measured on Windows 11). Every call of Glut's there waits for its turn
+(`vault::Turn`, a mutex all of the owner's Gluts share by its name); another program's may still get in between.
 On macOS the file store is read only by a build with the feature `dev-keys` (T87, `secrets::FILE_ALLOWED`;
 `scripts/install-dev.sh` sets it, `glut providers store file|keychain` moves the keys): a build for others keeps the
 Keychain alone.
