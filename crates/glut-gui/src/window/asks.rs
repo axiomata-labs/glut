@@ -368,6 +368,10 @@ impl GlutWindow {
         };
         match press {
             Press::Gate(answer) => {
+                // The owner's words about a team's plan reach whoever builds it too.
+                if answer != Answer::Deny && live.asks_plan() {
+                    self.team.owner_adds(live.seat.id, &live.parts, &note);
+                }
                 live.about_plan(&note);
                 live.answer(answer);
             }

@@ -1,6 +1,6 @@
 //! A team in the owner's words: its stations, who is who, why it waits, what became of a task.
 
-use super::line::{Open, Part, Report, Stand, Station};
+use super::line::{Clash, Open, Part, Report, Stand, Station};
 use crate::arena::Took;
 use crate::text::{clean, cut};
 use crate::texts::t;
@@ -71,15 +71,27 @@ impl Open {
             Open::Found(part, said) => {
                 tr!(squad_open_found, name = part.shown(), said = end_of(said))
             }
-            Open::Conflict(why) => tr!(squad_open_conflict, why = end_of(why)),
-            Open::NoVerdict(said) => tr!(squad_open_no_verdict, said = end_of(said)),
+            Open::Conflict(Clash(parts)) => {
+                let parts = parts
+                    .iter()
+                    .map(|(at, why)| format!("{}: {}", Part::Builder(*at).shown(), end_of(why)));
+                let parts: Vec<String> = parts.collect();
+                tr!(squad_open_conflict, why = parts.join("\n\n"))
+            }
+            Open::NoVerdict(part, said) => {
+                tr!(
+                    squad_open_no_verdict,
+                    name = part.shown(),
+                    said = end_of(said)
+                )
+            }
         }
     }
 }
 
 impl Stand {
-    /// Why the team waits, and what the owner can say.
-    pub fn said(&self) -> String {
+    /// Why the team waits, and what the owner can say; `built`: there is something to bring over.
+    pub fn said(&self, built: bool) -> String {
         let why = match self {
             Stand::Rounds(open) => open.said(),
             Stand::Silent(part, why) => {
@@ -87,7 +99,11 @@ impl Stand {
             }
             Stand::Failed(why) => tr!(squad_step_failed, why = end_of(why)),
         };
-        format!("{}\n\n{why}\n\n{}", tr!(squad_waits), tr!(squad_words))
+        let words = match built {
+            true => tr!(squad_words),
+            false => tr!(squad_words_unbuilt),
+        };
+        format!("{}\n\n{why}\n\n{words}", tr!(squad_waits))
     }
 }
 
@@ -154,7 +170,7 @@ mod tests {
             ok: true,
             output: String::new(),
         };
-        let said = Stand::Rounds(Open::Checks(vec![passed, failed])).said();
+        let said = Stand::Rounds(Open::Checks(vec![passed, failed])).said(true);
         assert!(
             said.contains("$ make test\n… x") && said.contains("the end"),
             "{said}"
@@ -164,8 +180,9 @@ mod tests {
             "{said}"
         );
         assert!(said.ends_with(tr!(squad_words)));
-        let said = Stand::Silent(Part::Builder(1), "stopped".into()).said();
+        let said = Stand::Silent(Part::Builder(1), "stopped".into()).said(false);
         assert!(said.contains("2") && said.contains("stopped"), "{said}");
+        assert!(!said.contains("/team take"), "nothing is built yet: {said}");
     }
 
     #[test]

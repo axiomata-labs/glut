@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::helpers::Preview;
-use crate::worktree::{self, Tree};
+use crate::worktree::{self, Repo, Tree};
 use glut::paths::Real as _;
 
 /// An agent's own copy of the repository.
@@ -59,17 +59,41 @@ impl Copy {
     /// Why it could not be made: nothing of it is left.
     pub fn make(home: &Path, cwd: &Path, branch: &str) -> Result<Made, String> {
         let repo = worktree::repo_of(cwd)?.ok_or("this folder is no git repository")?;
+        Self::filled(home, &repo, branch, |tree| {
+            let mirrored = worktree::mirror(tree)?;
+            Ok((mirrored.start, mirrored.left_out))
+        })
+    }
+
+    /// A fresh copy that holds the tree `now` of the copy `of` and nothing else: no file git ignores, for nobody was
+    /// ever at work in it. Blocks: git runs.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be made: nothing of it is left.
+    pub fn afresh(home: &Path, of: &Tree, now: &str, branch: &str) -> Result<Made, String> {
+        Self::filled(home, &of.repo, branch, |tree| {
+            Ok((worktree::lay(of, now, tree)?, Vec::new()))
+        })
+    }
+
+    /// A clone of `repo`, and in it what `fills` puts there: the tree it begins with, and what was left out.
+    fn filled(
+        home: &Path,
+        repo: &Repo,
+        branch: &str,
+        fills: impl FnOnce(&Tree) -> Result<(String, Vec<String>), String>,
+    ) -> Result<Made, String> {
         let tree = {
             // Two made at once would find the same place free.
             static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
             let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
             // One left behind — by a Glut that ended all at once — keeps its place: this one gets another.
-            let branch = worktree::free(home, &repo, branch);
-            worktree::clone_for_arena(home, &repo, &branch)?
+            let branch = worktree::free(home, repo, branch);
+            worktree::clone_for_arena(home, repo, &branch)?
         };
-        let mirrored = worktree::mirror(&tree)
-            .and_then(|mirrored| Ok((mirrored, worktree::head(&tree.repo)?)));
-        let (mirrored, head) = mirrored.inspect_err(|_| {
+        let filled = fills(&tree).and_then(|filled| Ok((filled, worktree::head(&tree.repo)?)));
+        let ((start, left_out), head) = filled.inspect_err(|_| {
             let _ = worktree::remove(&tree, true);
         })?;
         // The copy lies outside the lead's repository: that repository's `.env` and keys are no secrets of the copy's
@@ -83,13 +107,9 @@ impl Copy {
                 .map(Path::to_path_buf),
         );
         Ok(Made {
-            copy: Copy {
-                start: mirrored.start,
-                head,
-                tree,
-            },
+            copy: Copy { start, head, tree },
             hidden,
-            left_out: mirrored.left_out,
+            left_out,
         })
     }
 }
@@ -101,10 +121,12 @@ pub struct Look {
     pub(crate) copy: Option<Copy>,
     /// The lead's folder.
     pub(crate) cwd: PathBuf,
+    /// The tree of the copy that is taken; `None`: its files as they are now.
+    pub(crate) now: Option<String>,
 }
 
 impl Look {
-    /// The copy's tree now and the files changed since the last take, as paths in the lead's folder — a file outside
+    /// The copy's tree and the files changed since the last take, as paths in the lead's folder — a file outside
     /// that folder (a lead in a subfolder of the repository), or one whose name the screen shows other than git writes
     /// it, is none it may take. Blocks: git runs.
     ///
@@ -115,7 +137,10 @@ impl Look {
         let Some(copy) = self.copy else {
             return Ok(Preview::default());
         };
-        let now = worktree::snapshot(&copy.tree)?;
+        let now = match self.now {
+            Some(now) => now,
+            None => worktree::snapshot(&copy.tree)?,
+        };
         if now == copy.start {
             return Ok(Preview {
                 now: Some(now),
@@ -174,12 +199,25 @@ mod tests {
                 name: "subagent-1".into(),
                 copy: Some(copy.clone()),
                 cwd: repo.clone(),
+                now: None,
             };
             look.run().unwrap().files
         };
         assert!(look(&made.copy).is_empty(), "nothing is its own yet");
         std::fs::write(place.join("a.txt"), "three\n").unwrap();
         assert_eq!(look(&made.copy), ["a.txt"]);
+        // One made afresh of it holds the same files, and nothing git ignores.
+        std::fs::write(place.join(".gitignore"), "built\n").unwrap();
+        std::fs::write(place.join("built"), "built").unwrap();
+        let now = worktree::snapshot(&made.copy.tree).unwrap();
+        let fresh = Copy::afresh(&home, &made.copy.tree, &now, "glut/checks").unwrap();
+        let there = &fresh.copy.tree.place;
+        assert_eq!(fresh.copy.start, now);
+        for file in ["a.txt", "new.txt", ".gitignore"] {
+            let (one, other) = (place.join(file), there.join(file));
+            assert_eq!(std::fs::read(one).unwrap(), std::fs::read(other).unwrap());
+        }
+        assert!(!there.join("built").exists() && fresh.hidden == made.hidden);
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 

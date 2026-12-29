@@ -37,6 +37,9 @@ fn writes_two() -> Vec<Value> {
     vec![writes("a.txt", "two\n"), says("Written.")]
 }
 
+/// Longer than what is waited for takes on the slowest machine: only what hangs takes it.
+const HANGS: Duration = Duration::from_secs(180);
+
 /// Its tile tells of its end, and the turn on it is yet to begin.
 fn is_back(app: &App) -> bool {
     let agents = app.transcript.agents();
@@ -68,7 +71,7 @@ impl Lead {
         let host: Arc<dyn Host> = Arc::new(crate::Standalone);
         let began = Instant::now();
         while !done(self.app()) {
-            if began.elapsed() > Duration::from_secs(20) {
+            if began.elapsed() > HANGS {
                 panic!("nothing came:\n{}", self.draws());
             }
             while let Ok((id, report)) = self.inlets.reports.try_recv() {

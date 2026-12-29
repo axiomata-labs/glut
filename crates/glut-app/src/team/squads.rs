@@ -1,13 +1,15 @@
-//! The owner's team (`/team`, [`crate::squad`]) as the window that runs it keeps it: its members seated beside the lead,
-//! each step of the line done — a member asked, a job run beside the surface, the owner told —, and what came of it
-//! handed back to the line.
+//! The owner's team (`/team`, [`crate::squad`]) as the window that runs it keeps it: its members seated beside the
+//! lead, each step of the line done — a member asked, a job run beside the surface, the owner told —, and what came of
+//! it handed back to the line.
 //!
 //! A member is a helper of the session the team was started in: it gets that session's rights and no more, and leads
 //! none itself. What it is asked is a request on the window's books, whose answer goes to the line rather than to a
-//! model.
+//! model. In a guided team nobody else writes to a member, nor it to anybody: whoever builds has no word with whoever
+//! judges.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use glut::permissions::{Answer, AskRequest, Mode};
 use glut::planning::EXIT_PLAN;
@@ -19,13 +21,13 @@ use super::helpers::MOST_HELPERS;
 use super::purse::Pot;
 use super::{Agents, Queued, Standing, Team, at, deliver_model};
 use crate::helpers::Asked;
-use crate::mail::Why;
+use crate::mail::{Delivered, Why};
 use crate::requests::{Back, Owed};
 use crate::session::{self, Report};
 use crate::squad::line::{Came, Do};
 use crate::squad::{
-    self, Brings, Checks, Choice, Did, Held, Made, Part, Place, SHUT, Sits, Squad, Station, Way,
-    Word,
+    self, Brings, Checks, Choice, Did, Held, Hold, Made, Part, Place, SHUT, Sits, Squad, Station,
+    Way, Word, Work,
 };
 use crate::text::Tone;
 use crate::{roles, tell};
@@ -42,6 +44,12 @@ impl Team {
 
     fn led_by(&mut self, lead: u64) -> Option<&mut Squad> {
         self.squads.iter_mut().find(|squad| squad.lead == lead)
+    }
+
+    /// Whether session `id` sits in a guided team it does not lead: only Glut and the owner write to it.
+    pub(super) fn is_apart(&self, id: u64) -> bool {
+        let of = |squad: &Squad| squad.is_guided() && squad.members().any(|member| member == id);
+        self.squads.iter().any(of)
     }
 
     /// The sessions the surface has to end now: members whose place another takes, or whose team is over.
@@ -102,25 +110,25 @@ impl Team {
         let mark = self.squads_made;
         let mut squad = Squad::new(mark, lead, choice);
         squad.pot = Pot::of(&*agents[here]);
-        for seat in &mut squad.seats {
-            // Known by a name no other agent has, nor plays a role of.
-            let taken = |name: &str| {
-                let named = |agent: &&mut (dyn super::Agent + '_)| {
-                    agent.name() == Some(name) || agent.role() == Some(name)
-                };
-                let leaves = |id: u64| self.leaving.contains(&id);
-                agents
-                    .iter()
-                    .any(|agent| named(agent) && !leaves(agent.id()))
-                    || standing.coming.contains(&name)
-                    || self.queue.iter().any(|queued| queued.asked.name == name)
+        // Known by a name no other agent has, nor plays a role of.
+        let taken = |name: &str| {
+            let named = |agent: &&mut (dyn super::Agent + '_)| {
+                agent.name() == Some(name) || agent.role() == Some(name)
             };
-            if taken(&seat.name) {
-                let free = (2..).map(|n| format!("{}-{n}", seat.name));
-                seat.name = free
-                    .into_iter()
-                    .find(|name| !taken(name))
-                    .unwrap_or_default();
+            let leaves = |id: u64| self.leaving.contains(&id);
+            agents
+                .iter()
+                .any(|agent| named(agent) && !leaves(agent.id()))
+                || standing.coming.contains(&name)
+                || self.queue.iter().any(|queued| queued.asked.name == name)
+        };
+        for at in 0..squad.seats.len() {
+            let own = squad.seats[at].name.clone();
+            if taken(&own) {
+                let given = |name: &str| squad.seats.iter().any(|seat| seat.name == name);
+                let free = (2..).map(|n| format!("{own}-{n}"));
+                let free = free.into_iter().find(|name| !taken(name) && !given(name));
+                squad.seats[at].name = free.unwrap_or_default();
             }
         }
         if guided {
@@ -181,6 +189,9 @@ impl Team {
         };
         let mut squad = self.squads.remove(place);
         self.requests.forget_squad(squad.mark);
+        // What it is about to bring over stays where it is, its question to the owner with it.
+        squad.over.store(true, Ordering::SeqCst);
+        squad.runs.drain(..).for_each(|run| run.abort());
         self.dismisses(&mut squad);
         if let Some(held) = squad.held.take() {
             let _ = held.reply.send(Answer::Deny);
@@ -193,6 +204,12 @@ impl Team {
                 && gate.mode() == Mode::Plan
             {
                 gate.set_mode(before);
+            }
+        }
+        // The lead's own helpers, who were on the team's limit too, stay without it.
+        for helper in self.helpers.iter().filter(|helper| helper.is_own_of(lead)) {
+            if let Some(at) = at(agents, helper.id) {
+                agents[at].parts().pane_link.set_purse(None);
             }
         }
         true
@@ -244,10 +261,23 @@ impl Team {
         if !squad.is_guided() || !squad.line.stands() {
             return Err(tr!(squad_waits_not).into());
         }
+        if word == Word::Take && !squad.line.may_take() {
+            return Err(tr!(squad_words_unbuilt).into());
+        }
         squad.forced = word == Word::Take;
         let mark = squad.mark;
         self.squad_goes(agents, mark, Came::Owner(word));
         Ok(())
+    }
+
+    /// The owner says `more` with their yes to the plan of the team session `lead` leads, before that answer goes out:
+    /// whoever builds it reads that too, not the lead alone — with what looks like a secret masked, as the `parts` of
+    /// the lead's session mask all the owner writes.
+    pub fn owner_adds(&mut self, lead: u64, parts: &session::Parts, more: &str) {
+        if let Some(squad) = self.led_by(lead).filter(|squad| squad.is_guided()) {
+            let (more, _) = session::masked(parts.config.masks.as_ref(), more);
+            squad.line.owner_adds(&more);
+        }
     }
 
     /// Makes the copies for the team `mark` beside the surface.
@@ -336,18 +366,21 @@ impl Team {
         });
     }
 
-    /// The session `id` was made for a place in a team. `false`: the place is no more, and the session goes again.
-    pub(super) fn seated(&mut self, agents: &mut Agents, id: u64, sits: &Sits) -> bool {
-        let Some(squad) = self.squad(sits.squad) else {
-            return false;
-        };
+    /// The place a session is made for as `sits` says, where it still waits for that one: not for one with new copies.
+    fn awaited(&mut self, sits: &Sits) -> Option<&mut squad::Seat> {
+        let squad = self.squad(sits.squad)?;
         let same = match (&sits.own, squad.copy_of(sits.part)) {
             (Some(theirs), Some(ours)) => Arc::ptr_eq(theirs, ours),
             (None, None) => true,
             _ => false,
         };
-        let coming = |seat: &&mut squad::Seat| seat.place == Place::Coming;
-        let Some(seat) = squad.seat(sits.part).filter(|seat| same && coming(seat)) else {
+        let seat = squad.seat(sits.part)?;
+        (same && seat.place == Place::Coming).then_some(seat)
+    }
+
+    /// The session `id` was made for a place in a team. `false`: the place is no more, and the session goes again.
+    pub(super) fn seated(&mut self, agents: &mut Agents, id: u64, sits: &Sits) -> bool {
+        let Some(seat) = self.awaited(sits) else {
             return false;
         };
         seat.place = Place::Here(id);
@@ -385,15 +418,14 @@ impl Team {
 
     /// The session for the place `sits` could not be made.
     pub(super) fn not_seated(&mut self, agents: &mut Agents, sits: &Sits, reason: &str) {
-        let Some(squad) = self.squad(sits.squad) else {
-            return;
-        };
-        let lead = squad.lead;
-        let Some(seat) = squad.seat(sits.part) else {
+        let Some(seat) = self.awaited(sits) else {
             return;
         };
         seat.place = Place::Empty;
         let due = seat.due.take().is_some();
+        let Some(lead) = self.squad(sits.squad).map(|squad| squad.lead) else {
+            return;
+        };
         let said = tr!(squad_seat_failed, name = sits.part.shown(), reason = reason);
         match due {
             true => {
@@ -405,8 +437,9 @@ impl Team {
         self.tells_lead(agents, sits.squad);
     }
 
-    /// What a member of a guided team may do now: nothing before the owner's yes; then what they said yes to — the mode,
-    /// the plan's own commands —, and no builder changes the reviewer's tests.
+    /// What a member of a guided team may do now: nothing before the owner's yes; then what they said yes to. A builder
+    /// has the mode and the plan's own commands, and changes none of the reviewer's tests. Whoever judges the work runs
+    /// only commands that read where it lies: what was built is run by Glut alone, in a copy that goes.
     fn fits_seat(&mut self, agents: &Agents, mark: u64, part: Part) {
         let Some(squad) = self.squad(mark).filter(|squad| squad.is_guided()) else {
             return;
@@ -414,14 +447,15 @@ impl Team {
         let Some(own) = squad.copy_of(part).cloned() else {
             return;
         };
-        let approved = squad.line.is_under_way();
-        let mode = squad.mode;
-        let checks = squad.line.plan().checks.clone();
-        let shut: Vec<String> = squad
-            .tests
-            .iter()
-            .map(|test| own.named(&test.path))
-            .collect();
+        let (approved, built) = (squad.line.is_under_way(), squad.line.is_built());
+        let mode = if approved { squad.mode } else { Mode::Plan };
+        let builds = matches!(part, Part::Builder(_));
+        let checks = match approved && builds {
+            true => squad.line.plan().checks.clone(),
+            false => Vec::new(),
+        };
+        let tests = squad.work.tests.iter().filter(|_| builds);
+        let shut: Vec<String> = tests.map(|test| own.named(&test.path)).collect();
         let Some(Place::Here(id)) = squad.seat(part).map(|seat| seat.place) else {
             return;
         };
@@ -430,16 +464,13 @@ impl Team {
         };
         let tools = &agents[member].parts().tools;
         if let Some(gate) = tools.gate() {
-            gate.set_mode(if approved { mode } else { Mode::Plan });
-            if approved {
-                for command in &checks {
-                    gate.allow_exactly(command);
-                }
+            gate.set_mode(mode);
+            gate.set_only_reading_commands(!builds && built);
+            for command in &checks {
+                gate.allow_exactly(command);
             }
         }
-        if matches!(part, Part::Builder(_)) {
-            tools.keep_shut(&own.cwd, &shut, SHUT);
-        }
+        tools.keep_shut(&own.cwd, &shut, SHUT);
     }
 
     fn fits_all(&mut self, agents: &Agents, mark: u64) {
@@ -461,6 +492,7 @@ impl Team {
             if came == Came::SentBack {
                 // What the critic still says of that plan is about none any more.
                 squad.waits = false;
+                squad.due = None;
                 let critic = squad.seat(Part::Critic);
                 critic.into_iter().for_each(|seat| {
                     seat.asked = None;
@@ -479,15 +511,15 @@ impl Team {
         let lead = squad.lead;
         let here = at(agents, lead)?;
         match step {
-            Do::Ready(_) => self.readies(agents, mark),
-            Do::Ask(Part::Reviewer, text) if squad.line.station() == Station::Tests => {
-                // What is there before the reviewer writes is none of its tests.
-                squad.tests_due = Some(text);
-                let own = Arc::clone(squad.copies.first()?);
+            Do::Ready => self.readies(agents, mark),
+            Do::Ask(part @ (Part::Reviewer | Part::Critic), text) if squad.before.is_none() => {
+                // First the work goes where they read it.
+                squad.due = Some((part, text));
+                let (own, tree) = (Arc::clone(squad.copies.first()?), squad.work.tree.clone());
                 self.job(agents, mark, move || {
-                    let marked = crate::worktree::snapshot(&own.copy.tree);
+                    let laid = crate::worktree::lay(&own.copy.tree, &tree, &own.copy.tree);
                     drop(own);
-                    Did::Marked(marked)
+                    Did::Laid(laid)
                 });
                 None
             }
@@ -501,72 +533,64 @@ impl Team {
             }
             Do::Offer(said) => {
                 let held = squad.held.take()?;
-                squad.passes = true;
                 offers(agents[here].reports(), mark, held, said);
                 None
             }
-            Do::Keep => {
-                let (copies, bases) = (squad.copies.clone(), squad.bases.clone());
-                let (before, tests) = (squad.before.clone(), squad.tests.clone());
+            Do::Keep(builders) => {
+                let (copies, work) = (squad.copies.clone(), squad.work.clone());
+                let before = squad.before.clone().unwrap_or_else(|| work.tree.clone());
+                self.rests_all(agents, mark);
                 self.job(agents, mark, move || {
-                    let kept = squad::keep(&copies, bases, &before, tests);
+                    let kept = squad::keep(&copies, work, &before, builders);
                     drop(copies);
                     Did::Kept(kept)
                 });
                 None
             }
-            Do::Join => {
-                let (copies, bases) = (squad.copies.clone(), squad.bases.clone());
+            Do::Join(builders) => {
+                let (copies, work) = (squad.copies.clone(), squad.work.clone());
                 self.rests_all(agents, mark);
                 self.job(agents, mark, move || {
-                    let (bases, went) = squad::join(&copies, bases);
+                    let (work, went) = squad::join(&copies, work, builders);
                     drop(copies);
-                    Did::Joined(bases, went)
+                    Did::Joined(work, went)
                 });
                 None
             }
             Do::Check(commands) => {
-                let own = Arc::clone(squad.copies.first()?);
-                let tests = squad.tests.clone();
-                let parts = Arc::clone(agents[here].parts());
-                self.rests_all(agents, mark);
-                let checks = Checks {
-                    own,
-                    tests,
-                    commands,
-                    gate: Arc::clone(parts.tools.gate()?),
-                    sandbox: parts.config.sandbox.clone(),
-                    masks: parts.config.masks.clone(),
-                };
-                let reports = agents[here].reports();
-                tokio::spawn(async move {
-                    let did = Did::Checked(checks.run().await);
-                    let _ = reports.send(Report::Squad(mark, Box::new(did)));
-                });
-                None
-            }
-            Do::Take => {
-                let own = Arc::clone(squad.copies.first()?);
-                let (mode, forced) = (squad.mode, std::mem::take(&mut squad.forced));
-                self.rests_all(agents, mark);
                 let parts = agents[here].parts();
-                let brings = Brings {
-                    own,
+                let checks = Checks {
+                    own: Hold::new(Arc::clone(squad.copies.first()?)),
+                    work: squad.work.clone(),
+                    commands,
                     cwd: parts.config.cwd.clone(),
                     home: parts.home.clone(),
                     gate: Arc::clone(parts.tools.gate()?),
-                    mode,
-                    forced,
+                    mode: squad.mode,
+                    sandbox: parts.config.sandbox.clone(),
+                    masks: parts.config.masks.clone(),
                 };
-                let reports = agents[here].reports();
-                tokio::spawn(async move {
-                    let did = Did::Taken(brings.run().await);
-                    let _ = reports.send(Report::Squad(mark, Box::new(did)));
-                });
+                self.runs(agents, mark, async { Did::Checked(checks.run().await) });
+                None
+            }
+            Do::Take => {
+                let parts = agents[here].parts();
+                let brings = Brings {
+                    own: Hold::new(Arc::clone(squad.copies.first()?)),
+                    tree: squad.work.tree.clone(),
+                    cwd: parts.config.cwd.clone(),
+                    home: parts.home.clone(),
+                    gate: Arc::clone(parts.tools.gate()?),
+                    mode: squad.mode,
+                    forced: std::mem::take(&mut squad.forced),
+                    over: Arc::clone(&squad.over),
+                };
+                self.runs(agents, mark, async { Did::Taken(brings.run().await) });
                 None
             }
             Do::Stand(why) => {
-                says(agents, lead, why.said(), Tone::Heed);
+                let said = why.said(squad.line.may_take());
+                says(agents, lead, said, Tone::Heed);
                 None
             }
             Do::End(report) => {
@@ -581,13 +605,33 @@ impl Team {
                     .glut_notes
                     .send(squad::words::over(&report));
                 says(agents, lead, report.said(took.as_ref()), tone);
+                // What the owner said yes to is over with it.
+                self.fits_all(agents, mark);
                 None
             }
         }
     }
 
-    /// What the members' commands left running ends: nothing writes while Glut puts the work together, checks it or
-    /// brings it over.
+    /// Runs `did`, which may ask the owner, beside the surface: it ends with the team.
+    fn runs(
+        &mut self,
+        agents: &Agents,
+        mark: u64,
+        did: impl Future<Output = Did> + Send + 'static,
+    ) {
+        let lead = self.squad(mark).and_then(|squad| at(agents, squad.lead));
+        let (Some(lead), Some(squad)) = (lead, self.squad(mark)) else {
+            return;
+        };
+        let reports = agents[lead].reports();
+        let run = tokio::spawn(async move {
+            let _ = reports.send(Report::Squad(mark, Box::new(did.await)));
+        });
+        squad.runs.retain(|run| !run.is_finished());
+        squad.runs.push(run.abort_handle());
+    }
+
+    /// What the members' commands left running ends before Glut puts together what they made.
     fn rests_all(&mut self, agents: &Agents, mark: u64) {
         let Some(squad) = self.squad(mark) else {
             return;
@@ -635,7 +679,7 @@ impl Team {
         let mut squad = self.squads.remove(place);
         self.requests.forget_squad(mark);
         self.dismisses(&mut squad);
-        squad.tests.clear();
+        (squad.work, squad.before) = (Work::default(), None);
         self.squads.insert(place, squad);
         self.makes_copies(agents, mark);
         None
@@ -643,13 +687,17 @@ impl Team {
 
     /// Asks `part` for `text`: at once, or as soon as somebody has its place.
     fn asks(&mut self, agents: &mut Agents, mark: u64, part: Part, text: String) -> Option<Came> {
+        // The owner's yes, or what lies there by now, may have changed what it may do.
+        self.fits_seat(agents, mark, part);
         let squad = self.squad(mark)?;
         let (lead, station) = (squad.lead, squad.line.station());
+        // Who is yet to come knows nothing of what was asked before.
+        let whole = squad.line.asked(part).map(str::to_owned);
         let seat = squad.seat(part)?;
         let id = match seat.place {
             Place::Here(id) => id,
             place => {
-                seat.due = Some(text);
+                seat.due = Some(whole.unwrap_or(text));
                 if place == Place::Empty {
                     self.queues(agents, mark, part);
                 }
@@ -676,14 +724,20 @@ impl Team {
         let token = self.requests.number();
         let message = tell::asked_in_team(&text, token);
         let (label, shown, sender) = (member.label(), member.shown(), member.sender());
-        if let Err(why) = deliver_model(member, message, true, sender, Why::Open) {
-            return silent(why);
-        }
+        let delivered = match deliver_model(member, message, true, sender, Why::Open) {
+            Ok(delivered) => delivered,
+            Err(why) => return silent(why),
+        };
         let first = text.lines().next().unwrap_or_default();
         self.note("glut", &label, NoteKind::Request(token), first);
         let back = Back::Squad { squad: mark, part };
         self.requests.owe(token, id, label, shown, back);
         self.squad(mark)?.seat(part)?.asked = Some(token);
+        if delivered == Delivered::OnEnter {
+            // The team stands still until then, and only the member's own session shows why.
+            let said = tr!(squad_held_there, name = part.shown());
+            says(agents, lead, said, Tone::Heed);
+        }
         None
     }
 
@@ -729,13 +783,13 @@ impl Team {
         }
     }
 
-    /// What Glut did beside the surface for the team `mark` is done.
-    pub(super) fn squad_did(&mut self, agents: &mut Agents, mark: u64, did: Did) {
+    /// What Glut did beside the surface for the team `mark` is done. What is left for the owner now comes back.
+    pub(super) fn squad_did(&mut self, agents: &mut Agents, mark: u64, did: Did) -> Option<Report> {
         let Some(squad) = self.squad(mark) else {
             if let Did::Copies(Ok(made)) = did {
                 squad::let_go(made.copies);
             }
-            return;
+            return None;
         };
         let came = match did {
             Did::Copies(made) => self.copies_made(agents, mark, made),
@@ -750,24 +804,28 @@ impl Team {
                 squad.waits = false;
                 Some(Came::Ready(Err(why)))
             }
-            Did::Marked(Ok(before)) => {
-                squad.before = before;
-                let due = squad.tests_due.take();
-                due.and_then(|text| self.asks(agents, mark, Part::Reviewer, text))
+            Did::Laid(laid) => {
+                let (part, text) = squad.due.take()?;
+                match laid {
+                    Ok(tree) => {
+                        // What is there before the reviewer writes is none of its tests.
+                        if squad.line.station() == Station::Tests {
+                            squad.before = Some(tree);
+                        }
+                        self.asks(agents, mark, part, text)
+                    }
+                    Err(why) => Some(Came::Silent(part, why)),
+                }
             }
-            Did::Marked(Err(why)) => {
-                squad.tests_due = None;
-                Some(Came::Silent(Part::Reviewer, why))
-            }
-            Did::Kept(Ok((tests, bases))) => {
-                let named = tests.iter().map(|test| test.path.clone()).collect();
-                (squad.tests, squad.bases) = (tests, bases);
+            Did::Kept(Ok(work)) => {
+                let named = work.tests.iter().map(|test| test.path.clone()).collect();
+                (squad.work, squad.before) = (work, None);
                 self.fits_all(agents, mark);
                 Some(Came::Kept(Ok(named)))
             }
             Did::Kept(Err(why)) => Some(Came::Kept(Err(why))),
-            Did::Joined(bases, went) => {
-                squad.bases = bases;
+            Did::Joined(work, went) => {
+                squad.work = work;
                 Some(Came::Joined(went))
             }
             Did::Checked(checks) => Some(Came::Checked(checks)),
@@ -776,6 +834,10 @@ impl Team {
                 Some(Came::Taken(Ok(files)))
             }
             Did::Taken(Err(why)) => Some(Came::Taken(Err(why))),
+            // The turn it was asked in may be over by now.
+            Did::Offered(request, reply) => {
+                return squad.line.is_asked().then_some(Report::Ask(request, reply));
+            }
             Did::Answered(None) => Some(Came::SentBack),
             Did::Answered(Some(mode)) => {
                 squad.mode = mode;
@@ -787,6 +849,7 @@ impl Team {
         if let Some(came) = came {
             self.squad_goes(agents, mark, came);
         }
+        None
     }
 
     fn copies_made(
@@ -802,7 +865,12 @@ impl Team {
         match made {
             Ok(made) => {
                 let starts = made.copies.iter().map(|own| own.copy.start.clone());
-                squad.bases = starts.collect();
+                let mut starts: VecDeque<String> = starts.collect();
+                squad.work = Work {
+                    tree: starts.pop_front().unwrap_or_default(),
+                    bases: starts.into(),
+                    tests: Vec::new(),
+                };
                 squad.stood = made.stood;
                 squad.copies = made.copies;
                 if !made.left_out.is_empty() {
@@ -838,9 +906,6 @@ impl Team {
         let (Some(plan), Some(squad)) = (plan, squad) else {
             return Some(Report::Ask(request, reply));
         };
-        if std::mem::take(&mut squad.passes) {
-            return Some(Report::Ask(request, reply));
-        }
         let mark = squad.mark;
         if squad.line.is_under_way() {
             if let Some(at) = at(agents, id) {
@@ -927,7 +992,12 @@ fn offers(
     request.note = said;
     let modes = request.scopes.clone();
     let (ours, answer) = oneshot::channel();
-    if reports.send(Report::Ask(request, ours)).is_err() {
+    // Past the line, which would hold a question about a plan as it came.
+    let offered = Did::Offered(request, ours);
+    if reports
+        .send(Report::Squad(mark, Box::new(offered)))
+        .is_err()
+    {
         return;
     }
     tokio::spawn(async move {

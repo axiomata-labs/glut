@@ -5,17 +5,19 @@
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use glut::masks::Masks;
 use glut::permissions::settings::SandboxSettings;
-use glut::permissions::{Access, Gate, Mode};
+use glut::permissions::{Access, Answer, AskRequest, Gate, Mode};
 use glut::tools::shell::{ShellOptions, shell_tools};
+use tokio::sync::oneshot;
 
-use super::line::Checked;
+use super::line::{Checked, Clash};
 use crate::arena::{Took, keep_what_goes};
 use crate::helpers::{TAKE, listed};
-use crate::own_copy::{Copy, Look};
-use crate::worktree::{self, Kept};
+use crate::own_copy::{self, Copy, Look};
+use crate::worktree::{self, Kept, Tree};
 
 /// Why no builder changes the reviewer's tests, as its model reads it.
 pub const SHUT: &str = "the reviewer of your team wrote this test, and the work is measured by it: where it is wrong, \
@@ -38,6 +40,19 @@ pub struct Own {
 }
 
 impl Own {
+    /// The copy `made`, whose members stand where `cwd` is in the lead's repository.
+    fn of(made: own_copy::Made, cwd: &Path) -> Result<Self, String> {
+        // From here on a refusal takes the folder with it.
+        let mut own = Own {
+            cwd: made.copy.tree.place.clone(),
+            held: worktree::hold(&made.copy.tree),
+            copy: made.copy,
+            hidden: made.hidden,
+        };
+        own.cwd = own.copy.stands_in(cwd)?;
+        Ok(own)
+    }
+
     /// `path`, one of the repository's, as an agent at [`Self::cwd`] names it.
     pub fn named(&self, path: &str) -> String {
         let within = self.cwd.strip_prefix(&self.copy.tree.place);
@@ -67,7 +82,28 @@ pub fn let_go(copies: Vec<Arc<Own>>) {
     }
 }
 
-/// The team's copies, made of the lead's folder as it stood then.
+/// A copy held by something that may be called off anywhere: it is let go of beside whoever drops it.
+pub struct Hold(Option<Arc<Own>>);
+
+impl Hold {
+    pub fn new(own: Arc<Own>) -> Self {
+        Hold(Some(own))
+    }
+
+    fn own(&self) -> Arc<Own> {
+        Arc::clone(self.0.as_ref().expect("held until it is dropped"))
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let_go(self.0.take().into_iter().collect());
+    }
+}
+
+/// The team's copies, made of the lead's folder as it stood then: the first is for the reviewer and the critic, who
+/// read there what Glut lays into it, and each builder has one. What the team has made so far lies in none of them: it
+/// is a tree in Glut's own store beside the first, which no command writes.
 #[derive(Debug)]
 pub struct Made {
     pub copies: Vec<Arc<Own>>,
@@ -77,25 +113,40 @@ pub struct Made {
     pub left_out: Vec<String>,
 }
 
+/// The team's work as it was put together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Its tree, in the store of the first copy.
+    pub tree: String,
+    /// The tree each builder's own changes are measured from, in the store of its copy.
+    pub bases: Vec<String>,
+    /// The reviewer's tests: they stand in it as they were written.
+    pub tests: Vec<Kept>,
+}
+
 /// What came of a job.
 #[derive(Debug)]
 pub enum Did {
     Copies(Result<Made, String>),
     /// How the lead's folder stands now.
     Stands(Result<String, String>),
-    /// The tree id of the first copy before the reviewer writes its tests there.
-    Marked(Result<String, String>),
-    /// The reviewer's tests, and what each copy's work is measured from now that it has them.
-    Kept(Result<(Vec<Kept>, Vec<String>), String>),
-    /// The builders' parts in the first copy, or what stood in the way; what each copy's work is measured from now.
-    Joined(Vec<String>, Result<(), String>),
-    Checked(Vec<Checked>),
+    /// The work lies in the first copy, whose tree this is: whoever looks at it can be asked.
+    Laid(Result<String, String>),
+    /// The reviewer's tests are part of the work, and every builder of this round has them.
+    Kept(Result<Work, String>),
+    /// What the builders of this round made is part of the work, or what of it stood in the way; and the files the
+    /// work changes by now.
+    Joined(Work, Result<Vec<String>, Clash>),
+    /// Glut's checks ran, or could not.
+    Checked(Result<Vec<Checked>, String>),
     Taken(Result<(Vec<String>, Took), String>),
+    /// The lead's question about its plan, which the owner reads now.
+    Offered(AskRequest, oneshot::Sender<Answer>),
     /// The owner answered the plan: the mode they said yes to, `None` for a no.
     Answered(Option<Mode>),
 }
 
-/// `builders` copies of the repository `cwd` lies in, below `home`. Blocks: git runs.
+/// The copies of a team of `builders` builders of the repository `cwd` lies in, below `home`. Blocks: git runs.
 ///
 /// # Errors
 ///
@@ -109,131 +160,185 @@ pub fn make(home: &Path, cwd: &Path, builders: u8) -> Result<Made, String> {
         stood,
         left_out: Vec::new(),
     };
-    for _ in 0..builders {
-        let own = Copy::make(home, cwd, "glut/team")?;
-        let held = worktree::hold(&own.copy.tree);
-        // From here on a refusal takes the folder with it.
-        let mut place = Own {
-            cwd: own.copy.tree.place.clone(),
-            copy: own.copy,
-            hidden: own.hidden,
-            held,
-        };
-        place.cwd = place.copy.stands_in(cwd)?;
-        made.left_out = own.left_out;
-        made.copies.push(Arc::new(place));
+    for _ in 0..=builders {
+        let mut copy = Copy::make(home, cwd, BRANCH)?;
+        made.left_out = std::mem::take(&mut copy.left_out);
+        made.copies.push(Arc::new(Own::of(copy, cwd)?));
     }
     Ok(made)
 }
 
-/// What the reviewer wrote into the first copy since `before`, beside the tests kept already, and laid into the other
-/// copies too. Blocks: git runs.
-pub fn keep(
-    copies: &[Arc<Own>],
-    mut bases: Vec<String>,
-    before: &str,
-    kept: Vec<Kept>,
-) -> Result<(Vec<Kept>, Vec<String>), String> {
+/// What the branch of a team's copy is called.
+const BRANCH: &str = "glut/team";
+
+/// The first copy, and those of the first `hands` builders with what their work is measured from.
+type Hands<'a> = (&'a Tree, Vec<(&'a Tree, &'a mut String)>);
+
+fn hands<'a>(
+    copies: &'a [Arc<Own>],
+    bases: &'a mut [String],
+    hands: u8,
+) -> Result<Hands<'a>, String> {
     let (first, others) = copies.split_first().ok_or("the team has no copy")?;
-    let first = &first.copy.tree;
-    let now = worktree::snapshot(first)?;
-    let tests = worktree::tests_among(first, before, &now, kept)?;
-    for (own, base) in others.iter().zip(bases.iter_mut().skip(1)) {
-        worktree::carry(first, before, &now, &own.copy.tree)?;
-        *base = worktree::snapshot(&own.copy.tree)?;
-    }
-    Ok((tests, bases))
+    let others = others.iter().map(|own| &own.copy.tree).zip(bases);
+    Ok((&first.copy.tree, others.take(usize::from(hands)).collect()))
 }
 
-/// What the other builders made since `bases`, laid into the first copy. What went in is not carried again: another try
-/// begins with what did not. Blocks: git runs.
-pub fn join(copies: &[Arc<Own>], mut bases: Vec<String>) -> (Vec<String>, Result<(), String>) {
-    let Some((first, others)) = copies.split_first() else {
-        return (bases, Ok(()));
+/// Makes what the reviewer wrote into the first copy since its tree was `before` part of `work`, and lays it into the
+/// copies of the first `builders` builders. The first time that is all it wrote: a test may need a line elsewhere that
+/// names it. Looking at its tests again it stands beside what was built, and by a builder's word: tests alone, then.
+/// Blocks: git runs.
+pub fn keep(
+    copies: &[Arc<Own>],
+    mut work: Work,
+    before: &str,
+    builders: u8,
+) -> Result<Work, String> {
+    let (first, others) = hands(copies, &mut work.bases, builders)?;
+    let now = worktree::snapshot(first)?;
+    let had = work.tests.clone();
+    work.tests = worktree::tests_among(first, before, &now, work.tests)?;
+    work.tree = match had.is_empty() {
+        true => worktree::gather(first, (before, &now), first, &work.tree, &work.tests)?,
+        false => {
+            let still = |test: &Kept| work.tests.iter().any(|now| now.path == test.path);
+            let gone: Vec<Kept> = had.into_iter().filter(|test| !still(test)).collect();
+            worktree::hold_in(first, &work.tree, &work.tests, &gone)?
+        }
     };
-    let mut stood = Vec::new();
-    for (own, base) in others.iter().zip(bases.iter_mut().skip(1)) {
-        let went = worktree::snapshot(&own.copy.tree).and_then(|now| {
-            worktree::carry(&own.copy.tree, base, &now, &first.copy.tree)?;
-            Ok(now)
+    for (copy, base) in others {
+        *base = worktree::lay(first, &work.tree, copy)?;
+    }
+    Ok(work)
+}
+
+/// Makes what the first `builders` builders changed part of `work`, and lays all of it into the copy of the first,
+/// who goes on with it if it comes back. What went in is not brought again: another try begins with what did not.
+/// With it the files the work changes, or whose part did not go in. Blocks: git runs.
+pub fn join(
+    copies: &[Arc<Own>],
+    mut work: Work,
+    builders: u8,
+) -> (Work, Result<Vec<String>, Clash>) {
+    let mut clash = Clash::default();
+    // What is not one builder's fault the first hears of: it is whom the work comes back to.
+    let went = join_into(copies, &mut work, builders, &mut clash).map_err(|why| {
+        clash.0.push((0, why));
+    });
+    match went {
+        Ok(files) if clash.0.is_empty() => (work, Ok(files)),
+        _ => (work, Err(clash)),
+    }
+}
+
+fn join_into(
+    copies: &[Arc<Own>],
+    work: &mut Work,
+    builders: u8,
+    clash: &mut Clash,
+) -> Result<Vec<String>, String> {
+    let (first, mut others) = hands(copies, &mut work.bases, builders)?;
+    for (at, (copy, base)) in (0_u8..).zip(others.iter_mut()) {
+        let went = worktree::snapshot(copy).and_then(|now| {
+            let made = (base.as_str(), now.as_str());
+            stays_in(&copies[0], copy, made)?;
+            let tree = worktree::gather(copy, made, first, &work.tree, &work.tests)?;
+            Ok((tree, now))
         });
         match went {
-            Ok(now) => *base = now,
-            Err(why) => stood.push(why),
+            Ok((tree, now)) => (work.tree, **base) = (tree, now),
+            Err(why) => clash.0.push((at, why)),
         }
     }
-    let went = match stood.is_empty() {
-        true => Ok(()),
-        false => Err(stood.join("\n")),
-    };
-    (bases, went)
+    // Where its own did not go in, that is nowhere else yet: the first keeps its folder as it is.
+    if !clash.is_the_firsts()
+        && let Some((copy, base)) = others.into_iter().next()
+    {
+        *base = worktree::lay(first, &work.tree, copy)?;
+    }
+    worktree::changed_between(first, &copies[0].copy.start, &work.tree)
+}
+
+/// Whether all that was changed in `copy` between two trees lies in the folder the team works in, which is the lead's:
+/// nothing else could be brought over in the end.
+fn stays_in(own: &Own, copy: &Tree, (start, now): (&str, &str)) -> Result<(), String> {
+    if own.cwd == own.copy.tree.place {
+        return Ok(());
+    }
+    let changed = worktree::changed_between(copy, start, now)?;
+    let outside = |path: &&String| own.named(path).starts_with("../");
+    match changed.iter().find(outside) {
+        Some(path) => Err(format!(
+            "{} lies outside the folder your team works in: put it back as it was",
+            own.named(path)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// How Glut runs a team's checks.
 pub struct Checks {
-    pub own: Arc<Own>,
-    /// The reviewer's tests, which come back as they were first.
-    pub tests: Vec<Kept>,
+    /// The first copy, whose store holds the work.
+    pub own: Hold,
+    pub work: Work,
     pub commands: Vec<String>,
-    /// The gate of the session the owner started the team in.
+    /// The lead's folder, and the home the copy they run in is made below.
+    pub cwd: PathBuf,
+    pub home: PathBuf,
+    /// The gate of the session the owner started the team in, and the mode they approved the plan into.
     pub gate: Arc<Gate>,
+    pub mode: Mode,
     pub sandbox: Option<SandboxSettings>,
     pub masks: Option<Masks>,
 }
 
 impl Checks {
-    /// Every command, one after the other, in a shell of its own that stands where the builder's does and is held as
-    /// the builder's is. The owner approved them with the plan: only what `auto` asks about is asked again.
-    pub async fn run(self) -> Vec<Checked> {
-        let failed = |command: &str, why: String| Checked {
-            command: command.to_owned(),
-            ok: false,
-            output: why,
-        };
-        let (own, tests) = (Arc::clone(&self.own), self.tests.clone());
-        let back = tokio::task::spawn_blocking(move || {
-            worktree::put_back(&own.copy.tree, &tests)?;
+    /// Every command, one after the other, each in a shell of its own, held as a builder's is — in a copy made afresh
+    /// of the work alone, where no builder ever wrote: a program one left where git looks at nothing is not there. The
+    /// owner approved them with the plan: only what `auto` asks about is asked again, and each host as in their mode.
+    ///
+    /// # Errors
+    ///
+    /// No such copy could be made: nothing was checked.
+    pub async fn run(self) -> Result<Vec<Checked>, String> {
+        let (home, cwd) = (self.home.clone(), self.cwd.clone());
+        let (own, tree) = (self.own.own(), self.work.tree.clone());
+        let fresh = tokio::task::spawn_blocking(move || {
+            let made = Copy::afresh(&home, &own.copy.tree, &tree, BRANCH);
             // Not on the runtime's threads: whoever lets go last removes the folder.
             drop(own);
-            Ok(())
+            Own::of(made?, &cwd).map(|own| Hold::new(Arc::new(own)))
         });
-        if let Err(why) = back.await.unwrap_or_else(|err| Err(err.to_string())) {
-            return self
-                .commands
-                .iter()
-                .take(1)
-                .map(|c| failed(c, why.clone()))
-                .collect();
-        }
+        let fresh = fresh.await.map_err(|err| err.to_string())??;
         let mut checked = Vec::new();
         for command in &self.commands {
-            checked.push(match self.one(command).await {
+            checked.push(match self.one(&fresh.own(), command).await {
                 Ok((ok, output)) => Checked {
                     command: command.clone(),
                     ok,
                     output: self.shown(output),
                 },
-                Err(why) => failed(command, why),
+                Err(why) => Checked {
+                    command: command.clone(),
+                    ok: false,
+                    output: why,
+                },
             });
         }
-        checked
+        Ok(checked)
     }
 
-    async fn one(&self, command: &str) -> Result<(bool, String), String> {
+    async fn one(&self, own: &Own, command: &str) -> Result<(bool, String), String> {
         let mut toolbox = glut::Toolbox::new();
-        let gate = self.gate.for_copy(&self.own.cwd).in_mode(Mode::Auto);
+        let gate = self.gate.for_copy(&own.cwd).for_checks(self.mode);
         toolbox.set_gate(Arc::new(gate));
         let mut options = ShellOptions::from_environment();
         options.sandbox.clone_from(&self.sandbox);
         options.confinement = toolbox.confinement().clone();
-        toolbox.hide(self.own.hidden.clone());
-        let tests: Vec<String> = self
-            .tests
-            .iter()
-            .map(|test| self.own.named(&test.path))
-            .collect();
-        toolbox.keep_shut(&self.own.cwd, &tests, SHUT);
-        let shell = shell_tools(&self.own.cwd, options).map_err(|err| err.to_string())?;
+        toolbox.hide(own.hidden.clone());
+        let tests = self.work.tests.iter().map(|test| own.named(&test.path));
+        toolbox.keep_shut(&own.cwd, &tests.collect::<Vec<_>>(), SHUT);
+        let shell = shell_tools(&own.cwd, options).map_err(|err| err.to_string())?;
         toolbox.extend(shell);
         let arguments = serde_json::json!({ "command": command, "timeout_secs": CHECK_SECS });
         let (ok, mut output) = toolbox.call("bash", &arguments.to_string()).await;
@@ -259,7 +364,10 @@ impl Checks {
 
 /// How the team's work is brought into the lead's folder.
 pub struct Brings {
-    pub own: Arc<Own>,
+    /// The first copy, whose store holds the work.
+    pub own: Hold,
+    /// The tree that is brought over: the one that was checked and read, whatever lies in a folder by now.
+    pub tree: String,
     /// The lead's folder, and the home the folder before is kept in.
     pub cwd: PathBuf,
     pub home: PathBuf,
@@ -268,6 +376,8 @@ pub struct Brings {
     pub mode: Mode,
     /// The owner said to bring it over as it is: onto whatever is committed there by now.
     pub forced: bool,
+    /// Set once the owner ended the team: nothing is written from then on.
+    pub over: Arc<AtomicBool>,
 }
 
 impl Brings {
@@ -277,7 +387,8 @@ impl Brings {
     ///
     /// Why nothing was: the folder is as it was.
     pub async fn run(self) -> Result<(Vec<String>, Took), String> {
-        let (own, cwd, forced) = (Arc::clone(&self.own), self.cwd.clone(), self.forced);
+        let (own, cwd, forced) = (self.own.own(), self.cwd.clone(), self.forced);
+        let tree = self.tree.clone();
         let looks = tokio::task::spawn_blocking(move || {
             let mut copy = own.copy.clone();
             if forced {
@@ -287,6 +398,7 @@ impl Brings {
                 name: "the team".to_owned(),
                 copy: Some(copy.clone()),
                 cwd,
+                now: Some(tree),
             };
             look.run().map(|preview| (copy, preview))
         });
@@ -310,13 +422,17 @@ impl Brings {
             .in_mode(self.mode)
             .judge_all(TAKE, &edits, &what)
             .await?;
-        let (home, own, files) = (self.home, self.own, preview.files);
+        let (home, own, files) = (self.home.clone(), self.own.own(), preview.files);
+        let over = self.over;
         let applied = tokio::task::spawn_blocking(move || {
             let mut kept = None;
             let taking =
                 worktree::apply_after(&copy.tree, &copy.start, &now, &copy.head, |taking| {
                     kept = keep_what_goes(&home, &copy.tree, taking)?;
-                    Ok(())
+                    match over.load(Ordering::SeqCst) {
+                        true => Err("the team was ended".into()),
+                        false => Ok(()),
+                    }
                 })?;
             drop(own);
             let deleted = taking.deleted.len();
@@ -342,7 +458,11 @@ mod tests {
         std::fs::create_dir_all(repo.join("app/src")).unwrap();
         std::fs::write(repo.join("app/src/a.txt"), "a").unwrap();
         let made = make(&home, &repo.join("app"), 2).unwrap();
-        assert_eq!(made.copies.len(), 2);
+        assert_eq!(
+            made.copies.len(),
+            3,
+            "one for each builder, one to look at it"
+        );
         let own = &made.copies[1];
         assert!(own.cwd.ends_with("app") && own.cwd.is_dir());
         for (path, named) in [
@@ -353,6 +473,20 @@ mod tests {
         ] {
             assert_eq!(own.named(path), named, "{path}");
         }
+        // Only what lies in the lead's folder can come over: more is said while somebody can still change it.
+        let work = Work {
+            tree: own.copy.start.clone(),
+            bases: vec![own.copy.start.clone(); 2],
+            tests: Vec::new(),
+        };
+        std::fs::write(own.cwd.join("src/b.txt"), "b").unwrap();
+        let (work, went) = join(&made.copies, work, 2);
+        assert_eq!(went.unwrap(), ["app/src/b.txt"]);
+        let top = &made.copies[2].copy.tree.place;
+        std::fs::write(top.join("beside.txt"), "b").unwrap();
+        let (_, went) = join(&made.copies, work, 2);
+        let Clash(stood) = went.unwrap_err();
+        assert!(matches!(&stood[..], [(1, why)] if why.contains("../beside.txt")));
         // Without a repository there is no team, and nothing is left of the try.
         let folder = home.join("folder");
         std::fs::create_dir(&folder).unwrap();

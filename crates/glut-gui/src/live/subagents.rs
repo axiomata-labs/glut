@@ -241,7 +241,7 @@ impl Live {
         }
         self.note_subagents();
         self.sub_prices.clear();
-        self.asks.clear();
+        self.asks.turn_ended();
         self.show_held();
     }
 

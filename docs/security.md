@@ -524,17 +524,29 @@ repository under `~/.glut/worktrees`, in plan mode until you approve the plan: n
 names the mode the builders work in and lets the plan's own checks run, word for word, for this task alone; a heavy
 command (`git push`, `sudo`) is asked about as ever, also where a plan names it as a check. Commands stay in the sandbox
 and cannot read your repository, so a guided team needs the sandbox and does not start where there is none (Windows 10,
-Linux without bubblewrap).
+Linux without bubblewrap). What the plan holds the work to stands first on its card, before the words of the plan.
 
-**Who builds does not judge.** The tests the reviewer wrote are closed to the builders' file tools and to their
-commands, and Glut puts them back as they were before every check. Glut runs the checks itself, in the same sandbox, and
-counts one that failed or ran past ten minutes as failed, whatever a model says of it. What this cannot catch: a builder
-that weakens a check beside the tests, say the `test` script in `package.json`. The reviewer is told to look for that,
-and you see it in the diff.
+**Who builds does not judge.** Each builder has a folder of its own, and the reviewer and the critic read the work in
+another no builder writes to. While something built lies there, their commands only read: running a stranger's work
+could change what is judged. No member of a guided team writes to another, and no other agent to them: what one says
+reaches the next through Glut alone, marked as a model's words. The list of the changed files they are given is Glut's
+own.
+
+**Only what was checked comes over.** After each round Glut gathers what the builders made into one tree, takes the
+tests the reviewer wrote as the reviewer wrote them, and from then on that tree is the work, whatever anybody writes
+into a folder. The tests are closed to the builders' file tools and commands besides. Glut runs the plan's checks
+itself, in the sandbox, in a fresh copy that holds this tree and nothing else, no file git ignores among them, and
+counts one that failed or ran past ten minutes as failed, whatever a model says of it. A host such a check reaches is
+asked about as in the mode you approved. What this cannot catch: a builder that weakens a check beside the tests, say
+the `test` script in `package.json`. The reviewer is told to look for that first, and you see it in the diff. Nor does
+the fresh copy shut out what all commands on this machine share: the package caches and the temporary folder (see the
+limits below). What the reviewer changes beside its tests, say the line that names a new test file, is part of the work
+too, open to the builders and named among the changed files; once something is built, only its tests are taken from it.
 
 **The work comes over once, at the end**, as a helper's does: one patch, checked as an arena's winner is, every file
 judged as an edit of your folder in the mode you approved, all or none, your folder in the snapshots first. Whatever you
-changed meanwhile that does not fit stops it, and it is yours to say how it goes on. Nothing is committed.
+changed meanwhile that does not fit stops it, and it is yours to say how it goes on. A critic or a reviewer that does
+not answer, or twice gives no clear word, stops it too. Nothing is committed.
 
 **Free**, the builders work in copies as a lead's helpers do, their work comes over by `take_work` alone, and where there
 is no sandbox they work without a copy, under the questions of your mode.

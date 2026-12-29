@@ -475,7 +475,7 @@ impl GlutWindow {
         let squad = self.team.squad_of(live.seat.id)?;
         let lead = self.each_live().find(|live| live.seat.id == squad.lead);
         let view = squad.view(lead.is_some_and(Live::busy));
-        let words = waits(squad).then(|| self.word_keys(squad.lead, cx));
+        let words = waits(squad).then(|| self.word_keys(squad, cx));
         let cards = (!brief).then(|| self.team_cards(live, squad.lead, &view, cx));
         Some(
             v_flex()
@@ -538,8 +538,9 @@ impl GlutWindow {
     }
 
     /// What a waiting team is told.
-    fn word_keys(&self, lead: u64, cx: &mut Context<Self>) -> AnyElement {
-        let words = [Word::Again, Word::Take, Word::Drop].map(|word| {
+    fn word_keys(&self, squad: &Squad, cx: &mut Context<Self>) -> AnyElement {
+        let lead = squad.lead;
+        let words = squad::words_for(Some(squad)).into_iter().map(|word| {
             let id = match word {
                 Word::Again => "team-again",
                 Word::Take => "team-take",
@@ -557,6 +558,7 @@ impl GlutWindow {
                 }));
             div().debug_selector(move || id.into()).child(key)
         });
+        let words: Vec<_> = words.collect();
         h_flex()
             .w_full()
             .flex_wrap()

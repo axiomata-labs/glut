@@ -216,6 +216,7 @@ impl Place {
             name: name.clone(),
             copy: Some(self.copy.clone()),
             cwd: lead.to_path_buf(),
+            now: None,
         };
         match look.run() {
             Ok(preview) if preview.files.is_empty() => {

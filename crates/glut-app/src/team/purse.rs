@@ -116,7 +116,13 @@ impl Team {
     /// What each team spent, counted anew.
     pub(super) fn counts_squads(&mut self, agents: &mut Agents) {
         for squad in &mut self.squads {
-            let ids: Vec<u64> = std::iter::once(squad.lead).chain(squad.members()).collect();
+            // Whoever else the lead started works for the same task, and on its rights: on its limit too.
+            let helpers = self.helpers.iter();
+            let helpers = helpers.filter(|helper| helper.is_own_of(squad.lead));
+            let ids: Vec<u64> = std::iter::once(squad.lead)
+                .chain(squad.members())
+                .chain(helpers.map(|helper| helper.id))
+                .collect();
             let said = squad.pot.counts(agents, &ids);
             if let (Some(said), Some(lead)) = (said, at(agents, squad.lead)) {
                 agents[lead].says(said, Tone::Heed);

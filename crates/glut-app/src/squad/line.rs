@@ -75,7 +75,7 @@ pub enum Came {
     /// The owner's yes to the plan, or their no.
     Approved,
     SentBack,
-    /// The team's copy holds the lead's folder as it is now, and every builder needed has its own — or why not.
+    /// The team's copies hold the lead's folder as it is now — or why not.
     Ready(Result<(), String>),
     /// What a member said last, its turn done.
     Answer(Part, String),
@@ -83,9 +83,11 @@ pub enum Came {
     Silent(Part, String),
     /// The files the reviewer wrote: from now on no builder changes them.
     Kept(Result<Vec<String>, String>),
-    /// What the other builders made lies in the team's copy, or what stood in the way.
-    Joined(Result<(), String>),
-    Checked(Vec<Checked>),
+    /// What the builders of this round made is part of the work, whose changed files these are — or what of it stood in
+    /// the way.
+    Joined(Result<Vec<String>, Clash>),
+    /// The checks ran, or could not.
+    Checked(Result<Vec<Checked>, String>),
     /// The files brought into the lead's folder, or why none were.
     Taken(Result<Vec<String>, String>),
     Owner(Word),
@@ -100,12 +102,12 @@ pub enum Do {
     Rework(String),
     /// The held question goes to the owner now, with what the critic said.
     Offer(Option<String>),
-    /// Make the copies as [`Came::Ready`] says, for this many builders.
-    Ready(u8),
-    /// Keep what the reviewer wrote.
-    Keep,
-    /// Bring the other builders' work into the team's copy.
-    Join,
+    /// Make the copies as [`Came::Ready`] says.
+    Ready,
+    /// Keep what the reviewer wrote, and give it to the first so many builders.
+    Keep(u8),
+    /// Make what the first so many builders changed part of the work.
+    Join(u8),
     Check(Vec<String>),
     Take,
     /// The owner reads that the line stands still, and why.
@@ -122,9 +124,20 @@ pub enum Open {
     /// The reviewer or the critic found something: their words.
     Found(Part, String),
     /// The parts do not go together, and what stood in the way.
-    Conflict(String),
-    /// The reviewer gave no verdict, though asked twice: its words.
-    NoVerdict(String),
+    Conflict(Clash),
+    /// The reviewer gave no verdict, or the critic no rating, though asked twice: their words.
+    NoVerdict(Part, String),
+}
+
+/// What the builders made does not go together: whose part did not become part of the work, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Clash(pub Vec<(u8, String)>);
+
+impl Clash {
+    /// The first builder's own did not: it is nowhere but in its folder, which stands as it was left.
+    pub fn is_the_firsts(&self) -> bool {
+        self.0.iter().any(|(at, _)| *at == 0)
+    }
 }
 
 /// Why the line waits for the owner's word.
@@ -146,6 +159,8 @@ pub struct Report {
     pub plan: TeamPlan,
     /// The files with the tests written before it was built.
     pub tests: Vec<String>,
+    /// The files the work changes, as Glut put it together.
+    pub changed: Vec<String>,
     /// Glut's last checks.
     pub checks: Vec<Checked>,
     /// How often the work went back.
@@ -206,6 +221,8 @@ pub struct Line {
     round: u8,
     /// A verdict was asked for once more.
     reminded: bool,
+    /// What builders say is wrong with a test, until whoever wrote it has read it.
+    wrong: Vec<String>,
     /// What the line did last, for a step that is tried again, and what each member was asked last.
     last: Vec<Do>,
     asked: Vec<(Part, String)>,
@@ -232,6 +249,7 @@ impl Line {
             plans: 0,
             round: 0,
             reminded: false,
+            wrong: Vec::new(),
             last: Vec::new(),
             asked: Vec::new(),
             report: Report::default(),
@@ -301,6 +319,25 @@ impl Line {
         matches!(self.phase, Phase::Standing(_))
     }
 
+    /// Whether the owner's [`Word::Take`] brings anything over: they are asked, and something was built.
+    pub fn may_take(&self) -> bool {
+        self.stands() && (self.round > 0 || self.station() >= Station::Build)
+    }
+
+    /// Whether what builders made lies in the copy the others read it in.
+    pub fn is_built(&self) -> bool {
+        self.round > 0 || self.station() > Station::Build
+    }
+
+    /// The owner says `more` with their yes to the plan: whoever builds it reads that too.
+    pub fn owner_adds(&mut self, more: &str) {
+        if self.is_asked() && !more.trim().is_empty() {
+            let plan = &mut self.plan.plan;
+            plan.push_str("\n\nWhat the owner said with their yes:\n");
+            plan.push_str(more.trim());
+        }
+    }
+
     /// Whether `part` has something to do now.
     pub fn is_on(&self, part: Part) -> bool {
         match (&self.phase, part) {
@@ -326,6 +363,14 @@ impl Line {
         u8::try_from(self.plan.parts.len()).unwrap_or(1).max(1)
     }
 
+    /// The builders at work in this round: all of them at first, then the one it comes back to.
+    fn hands(&self) -> u8 {
+        match self.round {
+            0 => self.builders(),
+            _ => 1,
+        }
+    }
+
     /// What follows from `came`. Something that fits no step — a member answered late, the owner said a word where none
     /// was asked for — changes nothing.
     pub fn takes(&mut self, came: Came) -> Vec<Do> {
@@ -334,7 +379,9 @@ impl Line {
         if !next.is_empty() && !self.stands() {
             self.last.clone_from(&next);
         }
-        for step in &next {
+        // A reminder is none of its own: who is asked anew reads the whole question.
+        let reminds = self.reminded && matches!(self.phase, Phase::Reviewing | Phase::Weighing);
+        for step in next.iter().filter(|_| !reminds) {
             if let Do::Ask(part, text) = step {
                 self.asked.retain(|(asked, _)| asked != part);
                 self.asked.push((*part, text.clone()));
@@ -361,7 +408,8 @@ impl Line {
                     ..Report::default()
                 };
                 self.round = 0;
-                self.go(Phase::Readying, vec![Do::Ready(self.builders())])
+                self.wrong.clear();
+                self.go(Phase::Readying, vec![Do::Ready])
             }
             (Phase::PlanReadying | Phase::PlanWeighed | Phase::Asked, Came::SentBack) => {
                 self.phase = Phase::Planning;
@@ -374,7 +422,7 @@ impl Line {
             }
             (Phase::Readying, Came::Ready(Ok(()))) => self.build(),
             (Phase::Testing, Came::Answer(Part::Reviewer, _)) => {
-                self.go(Phase::Keeping, vec![Do::Keep])
+                self.go(Phase::Keeping, vec![Do::Keep(self.hands())])
             }
             (Phase::Keeping, Came::Kept(Ok(files))) => {
                 self.report.tests = files;
@@ -387,12 +435,16 @@ impl Line {
             (Phase::Building(left), Came::Answer(Part::Builder(at), said)) => {
                 self.built(left, at, said)
             }
-            (Phase::Joining, Came::Joined(Ok(()))) => self.check(),
-            (at @ Phase::Joining, Came::Joined(Err(why))) if self.report.not_passed => {
-                self.stand(at, Stand::Failed(why))
+            (Phase::Joining, Came::Joined(Ok(files))) => {
+                self.report.changed = files;
+                self.joined()
             }
-            (Phase::Joining, Came::Joined(Err(why))) => self.back(Open::Conflict(why)),
-            (Phase::Checking, Came::Checked(checks)) => {
+            // The owner said to bring it over as it is: without what did not go in, or not, is theirs to say.
+            (Phase::Joining, Came::Joined(Err(clash))) if self.report.not_passed => {
+                self.asks_owner(Open::Conflict(clash))
+            }
+            (Phase::Joining, Came::Joined(Err(clash))) => self.back(Open::Conflict(clash)),
+            (Phase::Checking, Came::Checked(Ok(checks))) => {
                 self.report.checks.clone_from(&checks);
                 match checks.iter().all(|check| check.ok) {
                     true => self.review(),
@@ -401,8 +453,6 @@ impl Line {
             }
             (Phase::Reviewing, Came::Answer(Part::Reviewer, said)) => self.reviewed(said),
             (Phase::Weighing, Came::Answer(Part::Critic, said)) => self.weighed(&said),
-            // The critic is a second opinion: without it the reviewer's stands.
-            (Phase::Weighing, Came::Silent(Part::Critic, _)) => self.take(),
             (Phase::Taking, Came::Taken(Ok(files))) => {
                 self.report.files = Some(files);
                 self.end()
@@ -414,6 +464,7 @@ impl Line {
             }
             (at @ Phase::Readying, Came::Ready(Err(why)))
             | (at @ Phase::Keeping, Came::Kept(Err(why)))
+            | (at @ Phase::Checking, Came::Checked(Err(why)))
             | (at @ Phase::Taking, Came::Taken(Err(why))) => self.stand(at, Stand::Failed(why)),
             _ => Vec::new(),
         }
@@ -435,12 +486,16 @@ impl Line {
         self.go(Phase::Standing(again), vec![Do::Stand(why)])
     }
 
+    /// What `part` was asked last, in full.
+    pub fn asked(&self, part: Part) -> Option<&str> {
+        let asked = self.asked.iter().find(|(asked, _)| *asked == part);
+        asked.map(|(_, text)| text.as_str())
+    }
+
     /// What `part` was asked last, to be asked once more.
     fn asked_of(&self, part: Part) -> Vec<Do> {
-        let asked = self.asked.iter().filter(|(asked, _)| *asked == part);
-        asked
-            .map(|(part, text)| Do::Ask(*part, text.clone()))
-            .collect()
+        let asked = self.asked(part).map(|text| Do::Ask(part, text.to_owned()));
+        asked.into_iter().collect()
     }
 
     /// While the line stands for one builder the others go on: what they say counts.
@@ -477,6 +532,7 @@ impl Line {
             built.push_str("\n\n");
         }
         built.push_str(said);
+        self.wrong.extend(words::tests_wrong(said));
     }
 
     fn planned(&mut self, plan: TeamPlan) -> Vec<Do> {
@@ -484,7 +540,7 @@ impl Line {
         if !self.weighs() {
             return self.offer(None);
         }
-        self.go(Phase::PlanReadying, vec![Do::Ready(self.builders())])
+        self.go(Phase::PlanReadying, vec![Do::Ready])
     }
 
     fn offer(&mut self, said: Option<String>) -> Vec<Do> {
@@ -521,23 +577,37 @@ impl Line {
             return Vec::new();
         };
         left.remove(place);
-        let wrong = words::tests_wrong(&said);
         self.says_built(&said);
         if !left.is_empty() {
             self.phase = Phase::Building(left);
             return Vec::new();
         }
-        let joins = self.round == 0 && self.builders() > 1;
-        match wrong {
-            // Whoever wrote the tests says whether one is wrong, never whoever has to pass them.
-            Some(why) if !joins && !self.report.tests.is_empty() && self.round < MOST_ROUNDS => {
-                self.round += 1;
-                let asks = words::tests_again(&why, &self.report.tests);
-                self.go(Phase::Testing, vec![Do::Ask(Part::Reviewer, asks)])
-            }
-            _ if joins => self.go(Phase::Joining, vec![Do::Join]),
-            _ => self.check(),
+        self.join()
+    }
+
+    fn join(&mut self) -> Vec<Do> {
+        self.go(Phase::Joining, vec![Do::Join(self.hands())])
+    }
+
+    /// The work of this round is put together.
+    fn joined(&mut self) -> Vec<Do> {
+        if !self.report.not_passed && self.round < MOST_ROUNDS && self.doubts_tests() {
+            self.round += 1;
+            return self.tests_again();
         }
+        self.check()
+    }
+
+    /// A builder says that a test is wrong, and nobody has looked at it since.
+    fn doubts_tests(&self) -> bool {
+        !self.wrong.is_empty() && !self.report.tests.is_empty()
+    }
+
+    /// Whoever wrote the tests says whether one is wrong, never whoever has to pass them.
+    fn tests_again(&mut self) -> Vec<Do> {
+        let why = std::mem::take(&mut self.wrong).join("\n");
+        let asks = words::tests_again(&why, &self.plan, &self.report.tests);
+        self.go(Phase::Testing, vec![Do::Ask(Part::Reviewer, asks)])
     }
 
     fn check(&mut self) -> Vec<Do> {
@@ -561,11 +631,12 @@ impl Line {
         let Some(passes) = words::verdict(&said) else {
             // Once more, then the owner decides.
             if self.reminded {
-                return self.asks_owner(Open::NoVerdict(said));
+                return self.asks_owner(Open::NoVerdict(Part::Reviewer, said));
             }
             self.reminded = true;
             return vec![Do::Ask(Part::Reviewer, words::ask_verdict())];
         };
+        self.reminded = false;
         self.report.reviewed.clone_from(&said);
         match passes {
             false => self.back(Open::Found(Part::Reviewer, said)),
@@ -578,12 +649,19 @@ impl Line {
     }
 
     fn weighed(&mut self, said: &str) -> Vec<Do> {
-        self.report.rating = words::rating(said);
-        match self.report.rating {
-            Some(rating) if rating < GOOD_ENOUGH => {
-                self.back(Open::Found(Part::Critic, said.to_owned()))
+        let Some(rating) = words::rating(said) else {
+            // As with the reviewer: words without a number let nothing through.
+            if self.reminded {
+                return self.asks_owner(Open::NoVerdict(Part::Critic, said.to_owned()));
             }
-            _ => self.take(),
+            self.reminded = true;
+            return vec![Do::Ask(Part::Critic, words::ask_rating())];
+        };
+        self.reminded = false;
+        self.report.rating = Some(rating);
+        match rating < GOOD_ENOUGH {
+            true => self.back(Open::Found(Part::Critic, said.to_owned())),
+            false => self.take(),
         }
     }
 
@@ -614,27 +692,29 @@ impl Line {
     }
 
     fn owner_said(&mut self, again: Again, word: Word) -> Vec<Do> {
-        // The owner's word to bring it over held for that once.
-        self.report.not_passed = false;
+        self.reminded = false;
+        // The owner's word to bring it over holds until it is there, whatever stands in the way.
+        if !matches!(again, Again::Step(Phase::Taking, _)) {
+            self.report.not_passed = false;
+        }
         match (word, again) {
             (Word::Again, Again::Step(phase, does)) => self.go(phase, does),
             (Word::Again, Again::Round(why)) => {
                 self.round += 1;
-                self.rework(words::open(&why))
+                match why {
+                    // The checks cannot pass where the test is wrong.
+                    Open::Checks(_) if self.doubts_tests() => self.tests_again(),
+                    why => self.rework(words::open(&why)),
+                }
             }
             // Before anything is built there is nothing to bring over.
-            (Word::Take, Again::Step(phase, _)) if Self::station_of(&phase) < Station::Build => {
-                Vec::new()
-            }
+            (Word::Take, _) if !self.may_take() => Vec::new(),
+            (Word::Take, Again::Step(Phase::Taking, _)) => self.take(),
             (Word::Take, again) => {
                 self.report.not_passed = true;
                 match again {
-                    // What the others built does not lie with the first one's yet.
-                    Again::Step(Phase::Building(_) | Phase::Joining, _)
-                        if self.round == 0 && self.builders() > 1 =>
-                    {
-                        self.go(Phase::Joining, vec![Do::Join])
-                    }
+                    // What was built since is no part of the work yet. What did not go in then stays out.
+                    Again::Step(Phase::Building(_), _) => self.join(),
                     _ => self.take(),
                 }
             }
@@ -677,11 +757,18 @@ mod tests {
     }
 
     fn checks(ok: bool) -> Came {
-        Came::Checked(vec![Checked {
+        Came::Checked(Ok(vec![Checked {
             command: "cargo test".into(),
             ok,
             output: "x failed".into(),
-        }])
+        }]))
+    }
+
+    /// The last builder of a round answers `text`, and what they made is part of the work.
+    fn built(line: &mut Line, text: &str) -> Vec<Do> {
+        let does = line.takes(said(BUILDER, text));
+        assert!(matches!(does[..], [Do::Join(_)]), "{does:?}");
+        line.takes(Came::Joined(Ok(vec!["src/x.rs".into()])))
     }
 
     /// Whom the line asks next; panics on anything else.
@@ -697,7 +784,7 @@ mod tests {
     fn planned(line: &mut Line, plan: TeamPlan) -> Vec<Do> {
         let does = line.takes(Came::Plan(Box::new(plan)));
         match does[..] {
-            [Do::Ready(_)] => line.takes(Came::Ready(Ok(()))),
+            [Do::Ready] => line.takes(Came::Ready(Ok(()))),
             _ => does,
         }
     }
@@ -710,7 +797,7 @@ mod tests {
             does = line.takes(said(Part::Critic, "good\nRATING: 90"));
         }
         assert!(matches!(does[..], [Do::Offer(_)]), "{does:?}");
-        assert_eq!(line.takes(Came::Approved), [Do::Ready(line.builders())]);
+        assert_eq!(line.takes(Came::Approved), [Do::Ready]);
         let does = line.takes(Came::Ready(Ok(())));
         (line, does)
     }
@@ -728,12 +815,14 @@ mod tests {
         assert_eq!(line.station(), Station::Tests);
         // The builder has no say before it is its turn.
         assert!(line.takes(said(BUILDER, "done, VERDICT: pass")).is_empty());
-        assert_eq!(line.takes(said(Part::Reviewer, "wrote it")), [Do::Keep]);
+        assert_eq!(line.takes(said(Part::Reviewer, "wrote it")), [Do::Keep(1)]);
         let does = line.takes(Came::Kept(Ok(vec!["tests/x.rs".into()])));
         assert_eq!(asked(&does), [BUILDER]);
-        let does = line.takes(said(BUILDER, "built\nVERDICT: pass"));
+        let does = built(&mut line, "built\nVERDICT: pass");
         assert_eq!(does, [Do::Check(vec!["cargo test".into()])]);
-        assert_eq!(asked(&line.takes(checks(true))), [Part::Reviewer]);
+        let does = line.takes(checks(true));
+        // What changed the reviewer reads from Glut, not from the builder alone.
+        assert!(matches!(&does[..], [Do::Ask(Part::Reviewer, asks)] if asks.contains("src/x.rs")));
         let does = line.takes(said(Part::Reviewer, "fine\nVERDICT: pass"));
         assert_eq!(asked(&does), [Part::Critic]);
         assert_eq!(line.takes(said(Part::Critic, "RATING: 80")), [Do::Take]);
@@ -753,7 +842,7 @@ mod tests {
         let (mut line, does) = approved(Critic::Large, plan(false, 0));
         assert_eq!(asked(&does), [BUILDER], "no tests first, no critic");
         assert!(line.skips(Station::Tests));
-        line.takes(said(BUILDER, "built"));
+        built(&mut line, "built");
         line.takes(checks(true));
         assert_eq!(
             line.takes(said(Part::Reviewer, "VERDICT: pass")),
@@ -782,10 +871,7 @@ mod tests {
         let silent = Came::Silent(Part::Critic, "it was stopped".into());
         assert!(matches!(line.takes(silent)[..], [Do::Offer(Some(_))]));
         line.takes(Came::SentBack);
-        assert_eq!(
-            line.takes(Came::Plan(Box::new(plan(true, 2)))),
-            [Do::Ready(2)]
-        );
+        assert_eq!(line.takes(Came::Plan(Box::new(plan(true, 2)))), [Do::Ready]);
         assert!(line.is_asking());
         let does = line.takes(Came::Ready(Err("no room".into())));
         assert_eq!(does, [Do::Offer(Some("no room".into()))]);
@@ -807,17 +893,17 @@ mod tests {
     #[test]
     fn work_goes_back_twice_whoever_finds_the_fault_and_then_the_owner_decides() {
         let (mut line, _) = approved(Critic::Always, plan(false, 0));
-        line.takes(said(BUILDER, "built"));
+        built(&mut line, "built");
         // Round one: Glut's checks.
         let does = line.takes(checks(false));
         assert!(matches!(&does[..], [Do::Ask(BUILDER, why)] if why.contains("x failed")));
-        line.takes(said(BUILDER, "fixed"));
+        built(&mut line, "fixed");
         line.takes(checks(true));
         // Round two: the reviewer's.
         let does = line.takes(said(Part::Reviewer, "it leaks\nVERDICT: rework"));
         assert!(matches!(&does[..], [Do::Ask(BUILDER, why)] if why.contains("it leaks")));
         assert_eq!(line.round(), 2);
-        line.takes(said(BUILDER, "fixed"));
+        built(&mut line, "fixed");
         line.takes(checks(true));
         line.takes(said(Part::Reviewer, "VERDICT: pass"));
         let does = line.takes(said(Part::Critic, "ugly\nRATING: 30"));
@@ -828,7 +914,7 @@ mod tests {
         assert!(line.stands());
         // One more round is one, and stands again.
         assert_eq!(asked(&line.takes(Came::Owner(Word::Again))), [BUILDER]);
-        line.takes(said(BUILDER, "fixed"));
+        built(&mut line, "fixed");
         assert!(matches!(line.takes(checks(false))[..], [Do::Stand(_)]));
         assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Take]);
         let does = line.takes(Came::Taken(Ok(Vec::new())));
@@ -837,15 +923,32 @@ mod tests {
 
     #[test]
     fn a_wrong_test_goes_to_whoever_wrote_it_not_to_the_builder() {
-        let (mut line, _) = approved(Critic::Never, plan(true, 0));
-        line.takes(said(Part::Reviewer, "wrote"));
-        line.takes(Came::Kept(Ok(vec!["tests/x.rs".into()])));
-        let does = line.takes(said(BUILDER, "stuck\nTESTS: it asks for port 80"));
+        let (mut line, _) = approved(Critic::Never, plan(true, 2));
+        assert_eq!(line.takes(said(Part::Reviewer, "wrote")), [Do::Keep(2)]);
+        let kept = || Came::Kept(Ok(vec!["tests/x.rs".into()]));
+        line.takes(kept());
+        // Whichever builder says it, and whoever answers last.
+        let second = said(Part::Builder(1), "stuck\nTESTS: it asks for port 80");
+        assert!(line.takes(second).is_empty());
+        let does = built(&mut line, "done");
         assert!(matches!(&does[..], [Do::Ask(Part::Reviewer, why)] if why.contains("port 80")));
         assert_eq!(line.round(), 1, "it counts as a round");
-        line.takes(said(Part::Reviewer, "right, changed"));
-        let does = line.takes(Came::Kept(Ok(vec!["tests/x.rs".into()])));
-        assert_eq!(asked(&does), [BUILDER]);
+        assert_eq!(line.takes(said(Part::Reviewer, "right")), [Do::Keep(1)]);
+        assert_eq!(asked(&line.takes(kept())), [BUILDER]);
+        // Said once it is looked at once; the rounds used up, the owner's word sends it there.
+        assert!(matches!(built(&mut line, "done")[..], [Do::Check(_)]));
+        line.takes(checks(false));
+        assert!(matches!(
+            built(&mut line, "no way\nTESTS: port 80 still")[..],
+            [Do::Check(_)]
+        ));
+        assert!(matches!(line.takes(checks(false))[..], [Do::Stand(_)]));
+        let does = line.takes(Came::Owner(Word::Again));
+        assert!(matches!(&does[..], [Do::Ask(Part::Reviewer, why)] if why.contains("still")));
+        // There is work by now, though the tests are at hand: it can be brought over.
+        line.takes(Came::Silent(Part::Reviewer, "it was stopped".into()));
+        assert!(line.station() == Station::Tests && line.may_take());
+        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Take]);
     }
 
     #[test]
@@ -856,14 +959,19 @@ mod tests {
         assert!(line.takes(said(Part::Builder(1), "b done")).is_empty());
         assert!(!line.is_on(Part::Builder(1)) && line.is_on(BUILDER));
         assert!(line.takes(said(Part::Builder(1), "again")).is_empty());
-        assert_eq!(line.takes(said(BUILDER, "a done")), [Do::Join]);
-        let does = line.takes(Came::Joined(Err("src/a.rs".into())));
+        assert_eq!(line.takes(said(BUILDER, "a done")), [Do::Join(2)]);
+        let clash = Clash(vec![(1, "src/a.rs".into())]);
+        let does = line.takes(Came::Joined(Err(clash)));
         assert!(matches!(&does[..], [Do::Ask(BUILDER, why)] if why.contains("src/a.rs")));
-        // From then on there is one builder, and nothing to join.
-        assert!(matches!(
-            line.takes(said(BUILDER, "done"))[..],
-            [Do::Check(_)]
-        ));
+        // From then on there is one builder.
+        assert_eq!(line.takes(said(BUILDER, "done")), [Do::Join(1)]);
+        let does = line.takes(Came::Joined(Ok(Vec::new())));
+        assert!(matches!(does[..], [Do::Check(_)]));
+        // Checks that could not run are nobody's fault: the owner is told, and they run once more.
+        let does = line.takes(Came::Checked(Err("no room".into())));
+        assert!(matches!(does[..], [Do::Stand(Stand::Failed(_))]));
+        let does = line.takes(Came::Owner(Word::Again));
+        assert!(matches!(does[..], [Do::Check(_)]));
     }
 
     #[test]
@@ -891,12 +999,14 @@ mod tests {
             [Part::Builder(1)]
         );
         line.takes(said(Part::Builder(1), "b"));
-        line.takes(Came::Joined(Ok(())));
+        line.takes(Came::Joined(Ok(Vec::new())));
         line.takes(checks(true));
         line.takes(said(Part::Reviewer, "VERDICT: pass"));
         let does = line.takes(Came::Taken(Err("you changed src/a.rs meanwhile".into())));
         assert!(matches!(does[..], [Do::Stand(Stand::Failed(_))]));
-        assert_eq!(line.takes(Came::Owner(Word::Again)), [Do::Take]);
+        // It had passed, and has, whatever stood in the way of bringing it over.
+        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Take]);
+        assert!(!line.report.not_passed);
         line.takes(Came::Taken(Err("still".into())));
         let does = line.takes(Came::Owner(Word::Drop));
         assert!(matches!(&does[..], [Do::End(report)] if report.files.is_none()));
@@ -908,11 +1018,20 @@ mod tests {
         let (mut line, _) = approved(Critic::Never, plan(false, 2));
         line.takes(said(Part::Builder(1), "b"));
         line.takes(Came::Silent(BUILDER, "it was stopped".into()));
-        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Join]);
-        let does = line.takes(Came::Joined(Err("src/a.rs".into())));
-        assert!(matches!(does[..], [Do::Stand(Stand::Failed(_))]));
-        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Join]);
-        assert_eq!(line.takes(Came::Joined(Ok(()))), [Do::Take]);
+        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Join(2)]);
+        let clash = || Came::Joined(Err(Clash(vec![(1, "src/a.rs".into())])));
+        let conflict = |does: &[Do]| matches!(does, [Do::Stand(Stand::Rounds(Open::Conflict(_)))]);
+        assert!(conflict(&line.takes(clash())));
+        // Once more is a round on what stood in the way.
+        let does = line.takes(Came::Owner(Word::Again));
+        assert!(matches!(&does[..], [Do::Ask(BUILDER, why)] if why.contains("src/a.rs")));
+        line.takes(Came::Silent(BUILDER, "it was stopped".into()));
+        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Join(1)]);
+        assert!(conflict(&line.takes(clash())));
+        // Said again with that known, it comes over without what did not go in.
+        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Take]);
+        line.takes(Came::Taken(Err("your folder changed".into())));
+        assert_eq!(line.takes(Came::Owner(Word::Again)), [Do::Take]);
         let does = line.takes(Came::Taken(Ok(Vec::new())));
         assert!(matches!(&does[..], [Do::End(report)] if report.not_passed));
     }
@@ -924,23 +1043,74 @@ mod tests {
         line.takes(Came::Approved);
         let does = line.takes(Came::Ready(Err("no room".into())));
         assert!(matches!(does[..], [Do::Stand(Stand::Failed(_))]));
+        assert!(!line.may_take());
         assert!(line.takes(Came::Owner(Word::Take)).is_empty() && line.stands());
-        assert_eq!(line.takes(Came::Owner(Word::Again)), [Do::Ready(1)]);
+        assert_eq!(line.takes(Came::Owner(Word::Again)), [Do::Ready]);
     }
 
     #[test]
     fn a_reviewer_without_a_verdict_is_asked_once_more_then_the_owner_decides() {
         let (mut line, _) = approved(Critic::Never, plan(false, 0));
-        line.takes(said(BUILDER, "built"));
+        built(&mut line, "built");
         line.takes(checks(true));
+        let whole = line.asked(Part::Reviewer).unwrap().to_owned();
         assert_eq!(
             asked(&line.takes(said(Part::Reviewer, "looks good"))),
             [Part::Reviewer]
         );
+        // Who comes in its place, or is asked again later, reads all of it.
+        assert_eq!(line.asked(Part::Reviewer), Some(whole.as_str()));
         let does = line.takes(said(Part::Reviewer, "looks good"));
         assert!(
-            matches!(does[..], [Do::Stand(Stand::Rounds(Open::NoVerdict(_)))]),
+            matches!(
+                does[..],
+                [Do::Stand(Stand::Rounds(Open::NoVerdict(Part::Reviewer, _)))]
+            ),
             "{does:?}"
         );
+    }
+
+    #[test]
+    fn work_the_critic_did_not_get_to_waits_for_the_owner() {
+        let (mut line, _) = approved(Critic::Always, plan(false, 0));
+        built(&mut line, "built");
+        line.takes(checks(true));
+        let does = line.takes(said(Part::Reviewer, "VERDICT: pass"));
+        assert!(asked_critic(&does));
+        let does = line.takes(Came::Silent(Part::Critic, "you stopped it".into()));
+        assert!(matches!(
+            does[..],
+            [Do::Stand(Stand::Silent(Part::Critic, _))]
+        ));
+        assert!(asked_critic(&line.takes(Came::Owner(Word::Again))));
+        // Its words without a number let nothing through: it is asked once more, then the owner.
+        let whole = line.asked(Part::Critic).unwrap().to_owned();
+        let doubts = || said(Part::Critic, "it drops the check of who asks");
+        assert!(asked_critic(&line.takes(doubts())));
+        assert_eq!(line.asked(Part::Critic), Some(whole.as_str()));
+        let does = line.takes(doubts());
+        assert!(
+            matches!(
+                does[..],
+                [Do::Stand(Stand::Rounds(Open::NoVerdict(Part::Critic, _)))]
+            ),
+            "{does:?}"
+        );
+        assert_eq!(line.takes(Came::Owner(Word::Take)), [Do::Take]);
+    }
+
+    #[test]
+    fn what_the_owner_says_with_their_yes_stands_in_the_plan_everybody_reads() {
+        let mut line = Line::new(Critic::Never);
+        line.owner_adds("too early");
+        planned(&mut line, plan(false, 0));
+        line.owner_adds("  but in French\n");
+        line.takes(Came::Approved);
+        line.owner_adds("too late");
+        let does = line.takes(Came::Ready(Ok(())));
+        let [Do::Ask(BUILDER, asks)] = &does[..] else {
+            panic!("{does:?}")
+        };
+        assert!(asks.contains("but in French") && !asks.contains("too "));
     }
 }

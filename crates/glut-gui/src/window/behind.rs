@@ -963,7 +963,8 @@ impl GlutWindow {
                     .team
                     .helpers_of(live.seat.id)
                     .chain(self.team.helper(live.seat.id))
-                    .any(|helper| helper.copy.is_some()),
+                    .any(|helper| helper.copy.is_some())
+                    || self.team.squad_would_lose(live.seat.id),
             })
     }
 
@@ -994,7 +995,10 @@ impl GlutWindow {
             looping: self.each_live().any(|live| live.looping.is_some())
                 || self.begins.iter().any(|begin| begin.round.is_some()),
             unread: !self.begins.is_empty() || self.behind.iter().any(unread),
-            copies: self.team.has_copies(),
+            copies: self.team.has_copies()
+                || self
+                    .each_live()
+                    .any(|live| self.team.squad_would_lose(live.seat.id)),
             arena: self.arenas.runs(),
         }
     }

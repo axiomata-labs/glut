@@ -80,6 +80,9 @@ pub(crate) fn todo_spec() -> ToolSpec {
 const MOST_ACCEPT: usize = 20;
 const MOST_CHECKS: usize = 5;
 const MOST_POINT_CHARS: usize = 600;
+/// The most characters of what a part of a team's plan is called, and of what is built there.
+const MOST_NAME_CHARS: usize = 60;
+const MOST_PART_CHARS: usize = 3_000;
 
 /// The plan of a run that plans for a team ([`crate::RunConfig::team_plan`]): what one agent alone would keep in its
 /// head stands in it, for the owner to say yes to and for the team to be held to.
@@ -169,6 +172,17 @@ impl TeamPlan {
             })
             .collect::<Option<_>>()
             .ok_or("each of `parts` needs a `name` and a `task`")?;
+        let fits = |part: &PlanPart| {
+            part.name.chars().count() <= MOST_NAME_CHARS
+                && !part.name.chars().any(char::is_control)
+                && part.task.chars().count() <= MOST_PART_CHARS
+        };
+        if !parts.iter().all(fits) {
+            return Err(format!(
+                "a part's `name` is one line of at most {MOST_NAME_CHARS} characters, its `task` at most \
+                 {MOST_PART_CHARS}"
+            ));
+        }
         if parts.len() > usize::from(builders.max(1)) {
             return Err(format!(
                 "`parts` holds at most {builders}: your team has no more builders"
@@ -218,8 +232,10 @@ fn team_plan_spec(builders: u8) -> ToolSpec {
         "checks": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "The project's own commands Glut runs in the sandbox to check the work (tests, lints), each \
-                            on one line; they have no network."
+            "description": "The project's own commands Glut runs in the sandbox to check the work (tests, lints), one \
+                            after the other, each on one line and done within ten minutes. They begin in a fresh copy \
+                            of the work, as on a build server: nothing git ignores is there, so what installs its \
+                            packages comes first (`npm ci`)."
         },
         "size": {
             "type": "string",
@@ -1031,6 +1047,14 @@ mod tests {
                 "at most 5",
             ),
             (json!({"parts": [{"name": "a"}]}), "`task`"),
+            (
+                json!({"parts": [{"name": "a\nb", "task": "x"}]}),
+                "one line",
+            ),
+            (
+                json!({"parts": [{"name": "a", "task": "x".repeat(3_001)}]}),
+                "3000",
+            ),
             (json!({"plan": ""}), "plan"),
         ] {
             let refused = TeamPlan::of_call(&call(more.clone()), 3).unwrap_err();

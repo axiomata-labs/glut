@@ -153,6 +153,15 @@ impl Folder {
         self.0.remove(name)
     }
 
+    /// Removes the folder `name`, which holds nothing.
+    ///
+    /// # Errors
+    ///
+    /// What the system says; a folder with something in it.
+    pub(crate) fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+        self.0.remove_folder(name)
+    }
+
     /// Makes `name` here a copy of `file` that shares its bytes until one of them is written.
     ///
     /// # Errors
@@ -394,6 +403,10 @@ mod system {
             Ok(rustix::fs::unlinkat(&self.0, name, AtFlags::empty())?)
         }
 
+        pub(super) fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+            Ok(rustix::fs::unlinkat(&self.0, name, AtFlags::REMOVEDIR)?)
+        }
+
         pub(super) fn set_rights(&self, like: &Metadata) -> io::Result<()> {
             let mode = Mode::from_raw_mode(like.permissions().mode() as _) | Mode::RWXU;
             Ok(rustix::fs::fchmod(&self.0, mode)?)
@@ -559,6 +572,10 @@ mod system {
 
         pub(super) fn remove(&self, name: &OsStr) -> io::Result<()> {
             Ok(self.0.remove_file(name)?)
+        }
+
+        pub(super) fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+            Ok(self.0.remove_dir(name)?)
         }
 
         /// Who may enter a folder comes from the one it lies in, where it is made.

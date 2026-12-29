@@ -12,20 +12,21 @@ mod view;
 pub(crate) mod words;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use glut::permissions::{Answer, AskRequest, Mode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
+use tokio::task::AbortHandle;
 
-pub use chosen::{Asks, Row, rows};
-pub(crate) use jobs::{Brings, Checks, SHUT, join, keep, let_go, make};
+pub use chosen::{Asks, Row, rows, words as words_for};
+pub(crate) use jobs::{Brings, Checks, Hold, SHUT, Work, join, keep, let_go, make};
 pub use jobs::{Did, Made, Own};
-pub use line::{Critic, Part, Report, Stand, Station, Word};
+pub use line::{Clash, Critic, Part, Report, Stand, Station, Word};
 pub use view::{Member, Stage, View};
 
 use crate::arena::Took;
 use crate::team::Pot;
-use crate::worktree::Kept;
 use line::Line;
 
 /// The most builders a team has.
@@ -153,10 +154,10 @@ pub struct Squad {
     pub choice: Choice,
     pub(crate) line: Line,
     pub(crate) seats: Vec<Seat>,
-    /// The copies a guided team works in: the first for everybody but the other builders, who have one each.
+    /// The copies of a guided team ([`Made::copies`]).
     pub(crate) copies: Vec<Arc<Own>>,
-    /// The tree id each copy's work is measured from.
-    pub(crate) bases: Vec<String>,
+    /// What it has made so far.
+    pub(crate) work: Work,
     /// How the lead's folder stood when the copies were made of it.
     pub(crate) stood: String,
     /// The copies hold work that is over: the next task gets new ones, and new members.
@@ -166,16 +167,18 @@ pub struct Squad {
     /// The line waits for the copies.
     pub(crate) waits: bool,
     pub(crate) held: Option<Held>,
-    /// The lead's next question about a plan is the one the critic has seen: it goes to the owner.
-    pub(crate) passes: bool,
     /// The mode the owner approved the plan into, and the lead's own before the team.
     pub(crate) mode: Mode,
     pub(crate) mode_before: Option<Mode>,
-    /// The first copy's tree before the reviewer wrote its tests, and the files with them.
-    pub(crate) before: String,
-    pub(crate) tests: Vec<Kept>,
-    /// What the reviewer is asked for once it is written down how the copy stood before.
-    pub(crate) tests_due: Option<String>,
+    /// The first copy's tree before the reviewer began to write its tests: what is there since is theirs, however
+    /// often it is asked. `None`: it writes none now.
+    pub(crate) before: Option<String>,
+    /// Who is asked for what, once the work lies where they read it.
+    pub(crate) due: Option<(Part, String)>,
+    /// What runs beside the surface for it and may ask the owner: it ends with the team.
+    pub(crate) runs: Vec<AbortHandle>,
+    /// The team is over: what still runs changes nothing any more.
+    pub(crate) over: Arc<AtomicBool>,
     /// The owner said to bring the work over as it is.
     pub(crate) forced: bool,
     /// How the last work lies in the lead's folder.
@@ -204,18 +207,18 @@ impl Squad {
             seats: seats.collect(),
             choice,
             copies: Vec::new(),
-            bases: Vec::new(),
+            work: Work::default(),
             stood: String::new(),
             worn: false,
             makes: false,
             waits: false,
             held: None,
-            passes: false,
             mode: Mode::Plan,
             mode_before: None,
-            before: String::new(),
-            tests: Vec::new(),
-            tests_due: None,
+            before: None,
+            due: None,
+            runs: Vec::new(),
+            over: Arc::default(),
             forced: false,
             took: None,
             told: false,
@@ -259,10 +262,10 @@ impl Squad {
         self.seats.iter_mut().find(|seat| seat.part == part)
     }
 
-    /// The copy `part` works in.
+    /// The copy `part` works in: a builder in its own, whoever judges the work where no builder writes.
     pub(crate) fn copy_of(&self, part: Part) -> Option<&Arc<Own>> {
         match part {
-            Part::Builder(at) => self.copies.get(usize::from(at)),
+            Part::Builder(at) => self.copies.get(usize::from(at) + 1),
             _ => self.copies.first(),
         }
     }

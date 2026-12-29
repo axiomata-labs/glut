@@ -1923,16 +1923,19 @@ impl Panes {
             return false;
         };
         let others: Vec<String> = (0..self.list.len())
-            .filter(|other| *other != at && self.list[*other].app.would_lose())
+            .filter(|other| *other != at && self.would_lose(*other))
             .map(|other| self.working_label(other))
             .collect();
-        let works = !others.is_empty() || self.list[at].app.would_lose();
+        let works = !others.is_empty() || self.would_lose(at);
         let armed = self.quit_armed.is_some_and(|since| since.elapsed() < ARMED);
         if !works || armed {
             return true;
         }
         self.quit_armed = Some(Instant::now());
         let mut others = others;
+        // A team that waits for the owner works at nothing, and would go all the same.
+        let team = self.team.squad_would_lose(self.list[at].id);
+        others.extend(team.then(|| tr!(squad_title).to_owned()));
         let app = &mut self.list[at].app;
         app.quit = false;
         // Its own subagents by their names, which a turn of its own needs none beside.
@@ -1943,6 +1946,11 @@ impl Panes {
             tr!(still_works_quit, who = text::listed(&others))
         });
         false
+    }
+
+    /// Whether something would be lost with the pane at `at`: what it works at, or what the team it leads made.
+    fn would_lose(&self, at: usize) -> bool {
+        self.list[at].app.would_lose() || self.team.squad_would_lose(self.list[at].id)
     }
 
     /// The pane at `at` as the owner is told that it works: with the subagents beside its turns by name (#135).
@@ -1964,7 +1972,7 @@ impl Panes {
             return self.active().tell(glut_app::reasons::told(&reason));
         }
         let working: Vec<String> = (0..self.list.len())
-            .filter(|at| self.list[*at].app.would_lose())
+            .filter(|at| self.would_lose(*at))
             .map(|at| self.working_label(at))
             .collect();
         if working.is_empty() {
@@ -2099,9 +2107,11 @@ impl Panes {
         let armed = self
             .close_armed
             .is_some_and(|(armed, since)| armed == number && since.elapsed() < ARMED);
-        if self.active().would_lose() && !armed {
+        if self.would_lose(self.active) && !armed {
             self.close_armed = Some((number, Instant::now()));
+            let team = self.team.squad_would_lose(id);
             let named = self.active().beside_named();
+            let named = named.or(team.then(|| tr!(squad_title).to_owned()));
             let who = named.filter(|_| !self.active().working());
             return self.active().tell(match who {
                 Some(who) => tr!(close_beside, who = who),

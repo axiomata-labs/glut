@@ -636,12 +636,7 @@ impl Live {
     /// What the owner wrote about the plan on the card, before it is answered: it joins the conversation as their word,
     /// right after the plan's answer, whether that is yes or no.
     pub fn about_plan(&mut self, note: &str) {
-        if !self
-            .asks
-            .first()
-            .and_then(asks::Open::gate)
-            .is_some_and(GateAsk::is_plan)
-        {
+        if !self.asks_plan() {
             return;
         }
         let note = note.trim();
@@ -656,6 +651,12 @@ impl Live {
                 self.wait(note, Vec::new());
             }
         }
+    }
+
+    /// Whether the question on the card is about a plan.
+    pub fn asks_plan(&self) -> bool {
+        let first = self.asks.first().and_then(asks::Open::gate);
+        first.is_some_and(GateAsk::is_plan)
     }
 
     /// The owner answered the server's question on the card.
@@ -1469,12 +1470,7 @@ impl Live {
             );
         }
         let guide = self.guide.take();
-        // A turn that ends drops its open questions: each counts as no. A subagent beside it still waits for its own.
-        if self.subagents() > 0 {
-            self.asks.leave_subagents();
-        } else {
-            self.asks.clear();
-        }
+        self.asks.turn_ended();
         self.offered_plans.clear();
         if let Some(plan) = &mut self.plan
             && plan.state == plan::State::Waiting
@@ -2042,16 +2038,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_turn_that_ends_drops_its_questions_as_no_and_a_called_off_one_goes() {
+    fn a_turn_that_ends_takes_its_questions_along_and_a_called_off_one_goes() {
         let mut live = live();
-        let (request, answer, reply) = asked("bash", "cargo test");
+        let (request, own, reply) = asked("bash", "cargo test");
         live.take(Report::Ask(request, reply));
+        // The team's work is offered beside the turn, by Glut itself.
+        let (request, answer, reply) = asked("take_work", "the team's work");
+        live.take(Report::Ask(request, reply));
+        // The gate that asked goes with the turn.
+        drop(own);
         live.ended(None, Vec::new());
-        assert!(live.asks.is_empty());
-        assert!(
-            answer.blocking_recv().is_err(),
-            "dropped: the gate reads no"
+        let left = live.asks.first().and_then(asks::Open::gate);
+        assert_eq!(
+            left.map(|gate| gate.request.tool.as_str()),
+            Some("take_work")
         );
+        assert!(live.answer(Answer::Allow));
+        assert_eq!(answer.blocking_recv().ok(), Some(Answer::Allow));
+        assert!(live.asks.is_empty());
         let (request, answer, reply) = asked("bash", "cargo test");
         live.take(Report::Ask(request, reply));
         drop(answer);

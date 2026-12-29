@@ -51,6 +51,11 @@ pub struct Helper {
 }
 
 impl Helper {
+    /// Whether session `lead` started it itself: it has no place in the owner's team.
+    pub(super) fn is_own_of(&self, lead: u64) -> bool {
+        self.lead == lead && self.sits.is_none()
+    }
+
     /// The copy of a guided team it works in: what is done there is Glut's to bring over.
     fn shares(&self) -> Option<&Arc<Own>> {
         self.sits.as_ref()?.own.as_ref()
@@ -189,13 +194,6 @@ impl Building {
         }
         let shared = self.queued.sits.as_mut().and_then(|sits| sits.own.take());
         squad::let_go(shared.into_iter().collect());
-    }
-
-    /// The working tree it works in, where that is a copy.
-    pub fn tree(&self) -> Option<&Tree> {
-        let shared = self.queued.sits.as_ref().and_then(|sits| sits.own.as_ref());
-        let own = self.copy.as_ref().or(shared.map(|own| &own.copy));
-        own.map(|copy| &copy.tree)
     }
 }
 
@@ -625,6 +623,7 @@ impl Team {
             name: name.to_owned(),
             copy,
             cwd: lead.cwd().to_path_buf(),
+            now: None,
         })
     }
 

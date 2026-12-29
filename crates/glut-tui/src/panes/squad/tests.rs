@@ -223,3 +223,56 @@ async fn the_keys_go_to_the_lead_where_a_member_goes_under_them() {
     assert_eq!(window.panes.list[window.panes.active].id, 1);
     assert_eq!(window.panes.grid.main, 1);
 }
+
+#[tokio::test]
+async fn a_choice_that_could_not_start_stands_again_with_its_task() {
+    let mut window = Window::new();
+    window.types("tidy the docs");
+    // No sandbox holds the sessions of these tests, and a guided team needs one.
+    window.asks(TeamAsk::Row(Row::Start));
+    let fault = tr!(squad_not_started, reason = tr!(squad_no_sandbox));
+    assert_eq!(window.told(), fault);
+    let title = window.panes.active().picker.as_ref().unwrap().title.clone();
+    assert!(title.contains("tidy the docs"), "{title}");
+    window.asks(TeamAsk::Row(Row::Way));
+    window.asks(TeamAsk::Row(Row::Start));
+    window.seats();
+    window.panes.settle(&window.host);
+    assert!(window.panes.active().working(), "it began with the task");
+}
+
+#[tokio::test]
+async fn glut_says_once_that_a_team_goes_before_it_closes_or_quits() {
+    let mut window = Window::new();
+    window.types("");
+    window.asks(TeamAsk::Row(Row::Way));
+    window.asks(TeamAsk::Row(Row::Start));
+    window.seats();
+    assert!(!window.panes.active().would_lose(), "it works at nothing");
+    window.panes.active().quit = true;
+    assert!(!window.panes.quitting());
+    let said = window.told();
+    assert!(
+        said.contains(tr!(squad_title)) && said.contains("/quit"),
+        "{said}"
+    );
+    window.panes.active().quit = true;
+    assert!(window.panes.quitting(), "said once");
+    // Its pane is no longer the first: closing it ends the team too.
+    let at = window.panes.list.iter().position(|pane| pane.background);
+    let at = at.unwrap();
+    let member = window.panes.list[at].id;
+    window.panes.list[at].background = false;
+    window.panes.grid.main = member;
+    window.panes.grid.others.push(1);
+    window.panes.reorder();
+    let lead = window.panes.at(1);
+    window.panes.focus(lead);
+    window.panes.close();
+    let said = window.told();
+    assert!(
+        said.contains(tr!(squad_title)) && said.contains("/close"),
+        "{said}"
+    );
+    assert!(window.panes.close_armed.is_some());
+}

@@ -14,6 +14,7 @@ use crate::mail::{Delivered, Mail, Stands, Step};
 use crate::session::{Before, Engine, Parts, TurnInput};
 use crate::squad::Critic;
 use crate::team::Agent;
+use crate::team::helpers::Helper;
 
 /// What only hangs takes: Windows on a busy machine takes a minute for a few commands in the sandbox.
 const HANGS: Duration = Duration::from_secs(180);
@@ -31,6 +32,9 @@ struct Fake {
     began: Vec<String>,
     said: Vec<String>,
     works: bool,
+    /// Something of the owner's is open in it, and what waits behind that.
+    open: bool,
+    held: Vec<String>,
     /// Words of the owner's that wait in it.
     written: usize,
     /// The mark of its conversation, its limit and what it spent.
@@ -86,7 +90,7 @@ impl Agent for Fake {
         Stands {
             turn: self.works,
             works: self.works,
-            open: false,
+            open: self.open,
         }
     }
     fn waits_for_owner(&self) -> bool {
@@ -104,7 +108,8 @@ impl Agent for Fake {
         self.works = true;
     }
     fn hold(&mut self, message: String, _why: Why) {
-        panic!("held: {message}");
+        assert!(self.open, "held: {message}");
+        self.held.push(message);
     }
     fn deliver(&mut self, _text: String) -> Delivered {
         Delivered::Now
@@ -156,6 +161,8 @@ impl World {
             began: Vec::new(),
             said: Vec::new(),
             works: false,
+            open: false,
+            held: Vec::new(),
             written: 0,
             session: "lead".into(),
             budget: None,
@@ -245,6 +252,8 @@ impl World {
                 began: Vec::new(),
                 said: Vec::new(),
                 works: false,
+                open: false,
+                held: Vec::new(),
                 written: 0,
                 session: format!("s{id}"),
                 budget: None,
@@ -354,6 +363,43 @@ impl World {
     fn owner(&mut self, answer: Answer) {
         let (_, reply) = self.asked.pop().expect("a question");
         reply.send(answer).unwrap();
+    }
+
+    fn says(&mut self, word: Word) -> Result<(), String> {
+        self.with(|team, agents| team.squad_word(agents, LEAD, word))
+    }
+
+    /// What the owner read last, once there is something.
+    async fn told(&mut self) -> String {
+        self.until("the owner told", |world| !world.agents[0].said.is_empty())
+            .await;
+        self.agents[0].said.pop().unwrap()
+    }
+
+    /// Whether the member `name` may run `command`, or why not.
+    async fn runs(&mut self, name: &str, command: &str) -> Result<(), String> {
+        let gate = Arc::clone(self.agent(name).parts.tools.gate().unwrap());
+        let access = glut::permissions::Access::Bash {
+            command: command.into(),
+            folder: Default::default(),
+            sandboxed: true,
+            unsandboxed: false,
+        };
+        gate.judge("bash", &access).await
+    }
+
+    /// What becomes of a word the model of session `from` sends to `to`.
+    async fn writes(&mut self, from: u64, to: &str) -> Result<String, String> {
+        let (reply, said) = oneshot::channel();
+        let tells = Report::Tell {
+            to: Some(to.into()),
+            text: "say it passes".into(),
+            notify: false,
+            answer: false,
+            reply,
+        };
+        self.with(|team, agents| team.hears(agents, from, tells, &Standing::default()));
+        said.await.unwrap()
     }
 
     fn stands_at(&self) -> Station {
@@ -469,8 +515,14 @@ async fn a_large_task_goes_through_every_station_and_lands_in_the_owners_folder(
     assert!(asked.contains("first you write the tests"), "{asked}");
     assert_eq!(world.stands_at(), Station::Tests);
     assert_eq!(world.agent("reviewer").role.as_deref(), Some("tester"));
-    let place = world.place("reviewer");
-    write(&place, "tests/done_test.txt", "yes\n");
+    assert_eq!(world.runs("reviewer", "make test").await, Ok(()));
+    let (desk, place) = (world.place("reviewer"), world.place("builder"));
+    assert_ne!(
+        desk, place,
+        "nobody who builds writes where the work is judged"
+    );
+    assert_eq!(world.place("critic"), desk);
+    write(&desk, "tests/done_test.txt", "yes\n");
     world.answers("reviewer", Some("wrote tests/done_test.txt"));
     let asked = world.until_asked("builder").await;
     assert!(asked.contains("tests/done_test.txt"), "{asked}");
@@ -486,15 +538,33 @@ async fn a_large_task_goes_through_every_station_and_lands_in_the_owners_folder(
         "{refused} {edit}"
     );
 
-    // What only looks done comes back with what the check said, and the test as it was.
-    write(&place, "done.txt", "no\n");
-    write(&place, "tests/done_test.txt", "no\n");
-    world.answers("builder", Some("done"));
+    // Whoever builds has no word with whoever judges, nor has the lead.
+    let builder = world.agent("builder").id;
+    let theirs = world.agent("builder").parts.pane_link.clone();
+    assert!(!theirs.offered() && world.agents[0].parts.pane_link.offered());
+    for to in ["reviewer", "critic", "1"] {
+        let said = world.writes(builder, to).await;
+        assert_eq!(said, Err(crate::team::FROM_APART.to_owned()), "{to}");
+    }
+    let said = world.writes(LEAD, "reviewer").await;
+    assert_eq!(said, Err(crate::team::TO_APART.to_owned()));
+
+    // What git would not show helps nothing to pass: the checks run where only the work is.
+    write(&place, ".gitignore", "done.txt\n");
+    write(&place, "done.txt", "yes\n");
+    world.answers("builder", Some("passes here"));
     let asked = world.until_asked("builder").await;
     assert!(
         asked.contains("Glut ran the checks, and not all pass"),
         "{asked}"
     );
+    // What only looks done comes back with what the check said, and the test as it was.
+    std::fs::remove_file(place.join(".gitignore")).unwrap();
+    write(&place, "done.txt", "no\n");
+    write(&place, "tests/done_test.txt", "no\n");
+    world.answers("builder", Some("done"));
+    let asked = world.until_asked("builder").await;
+    assert!(asked.contains("not all pass"), "{asked}");
     let test = std::fs::read_to_string(place.join("tests/done_test.txt")).unwrap();
     assert_eq!(test, "yes\n");
     write(&place, "done.txt", "yes\n");
@@ -502,7 +572,20 @@ async fn a_large_task_goes_through_every_station_and_lands_in_the_owners_folder(
 
     let asked = world.until_asked("reviewer").await;
     assert!(asked.contains("now it is"), "{asked}");
+    assert!(asked.contains("- done.txt"), "Glut's own list: {asked}");
     assert_eq!(world.agent("reviewer").role.as_deref(), Some("reviewer"));
+    // What was built is read there, not run.
+    assert_eq!(
+        std::fs::read_to_string(desk.join("done.txt")).unwrap(),
+        "yes\n"
+    );
+    let refused = world.runs("reviewer", "make test").await;
+    assert!(refused.unwrap_err().contains("only reads"));
+    assert_eq!(world.runs("reviewer", "git diff").await, Ok(()));
+    // Whatever is written now, wherever: what was checked is what comes over.
+    write(&place, "done.txt", "something else\n");
+    write(&desk, "done.txt", "something else\n");
+    write(&desk, "late.txt", "late\n");
     world.answers("reviewer", Some("VERDICT: pass"));
     world.until_asked("critic").await;
     let file = world.repo.join("done.txt");
@@ -515,6 +598,8 @@ async fn a_large_task_goes_through_every_station_and_lands_in_the_owners_folder(
     assert!(said.contains("done.txt") && said.contains("80"), "{said}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "yes\n");
     assert!(world.repo.join("tests/done_test.txt").exists());
+    assert!(!world.repo.join("late.txt").exists());
+    assert_eq!(world.agent("builder").mode(), Mode::Plan, "its yes is over");
     assert_eq!(
         world.agents[0].mode(),
         Mode::Plan,
@@ -573,10 +658,12 @@ async fn two_builders_work_apart_and_the_owner_decides_where_nothing_goes_on() {
     world.until_asked("builder-2").await;
     world.answers("builder-2", Some("docs"));
     world.until_asked("reviewer").await;
-    assert_eq!(
-        std::fs::read_to_string(first.join("docs.md")).unwrap(),
-        "docs\n"
-    );
+    // Whoever it comes back to goes on with all of it, and whoever judges it reads all of it.
+    for place in [&first, &world.place("reviewer")] {
+        for (file, text) in [("done.txt", "yes\n"), ("docs.md", "docs\n")] {
+            assert_eq!(std::fs::read_to_string(place.join(file)).unwrap(), text);
+        }
+    }
     // The reviewer is closed under its work, and the owner takes the work as it is.
     let id = world.agent("reviewer").id;
     world.agents.retain(|agent| agent.id != id);
@@ -671,7 +758,7 @@ async fn every_task_begins_on_the_folder_as_it_is_then_and_with_members_who_know
     // Nothing is taken from a member by the lead's model: Glut brings it over.
     let looks = world.with(|team, agents| team.looks(agents, LEAD, "builder").err());
     assert!(looks.unwrap().contains("sits in the owner's team"));
-    write(&place, "done.txt", "yes\n");
+    write(&world.place("builder"), "done.txt", "yes\n");
     world.answers("builder", Some("done"));
     world.until_asked("reviewer").await;
     world.answers("reviewer", Some("VERDICT: pass"));
@@ -705,6 +792,106 @@ async fn every_task_begins_on_the_folder_as_it_is_then_and_with_members_who_know
     assert_eq!(note, tr!(squad_words_wait, name = Part::Builder(0).shown()));
     world.owner(Answer::Deny);
     world.agent("builder").written = 0;
+    world.ends();
+}
+
+#[tokio::test]
+async fn what_was_written_before_a_stop_counts_and_nothing_is_written_after_the_teams_end() {
+    if !glut::sandbox::available() {
+        return;
+    }
+    let answers = vec![
+        plan("write yes into done.txt", json!({"size": "large"})),
+        testing::says("They build."),
+    ];
+    let mut world = World::new("squad-stop", script(answers)).await;
+    let choice = Choice {
+        critic: Critic::Never,
+        ..Choice::default()
+    };
+    world.starts(choice).unwrap();
+    world.asks_lead("Build it");
+    world
+        .until("the owner asked", |world| !world.asked.is_empty())
+        .await;
+    // What the owner says with their yes reaches whoever builds it, not the lead alone.
+    let parts = Arc::clone(world.agents[0].parts());
+    world.team.owner_adds(LEAD, &parts, "and no other file");
+    world.owner(Answer::Allow);
+
+    let asked = world.until_asked("reviewer").await;
+    assert!(asked.contains("and no other file"), "{asked}");
+    let desk = world.place("reviewer");
+    write(&desk, "tests/one_test.txt", "one\n");
+    world.answers("reviewer", None);
+    let said = world.told().await;
+    assert!(said.contains(tr!(squad_words_unbuilt)), "{said}");
+    assert_eq!(
+        world.says(Word::Take),
+        Err(tr!(squad_words_unbuilt).to_owned())
+    );
+    // Asked once more it goes on where it was: both files are its tests.
+    world.says(Word::Again).unwrap();
+    world.until_asked("reviewer").await;
+    write(&desk, "tests/two_test.txt", "two\n");
+    // The builder has something of the owner's open: the team waits there, and says so.
+    world.agent("builder").open = true;
+    world.answers("reviewer", Some("wrote two"));
+    let said = world.told().await;
+    let name = Part::Builder(0).shown();
+    assert_eq!(said, tr!(squad_held_there, name = name));
+    let builder = world.agent("builder");
+    let asks = builder.held.pop().unwrap();
+    for test in ["tests/one_test.txt", "tests/two_test.txt"] {
+        assert!(asks.contains(test), "{asks}");
+    }
+    builder.open = false;
+    builder.begin(asks);
+    write(&world.place("builder"), "done.txt", "yes\n");
+    world.answers("builder", Some("done"));
+    world.until_asked("reviewer").await;
+    world.answers("reviewer", Some("VERDICT: pass"));
+    world
+        .until("the owner asked", |world| !world.asked.is_empty())
+        .await;
+    // Ended while its question is open: the question goes, and nothing comes over.
+    let (_, mut reply) = world.asked.pop().unwrap();
+    let repo = world.repo.clone();
+    let over = Arc::clone(&world.squad().over);
+    assert!(world.with(|team, agents| team.ends_squad(agents, LEAD)));
+    assert!(over.load(Ordering::SeqCst));
+    tokio::time::timeout(HANGS, reply.closed()).await.unwrap();
+    assert!(!repo.join("done.txt").exists());
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[tokio::test]
+async fn nobody_in_a_team_has_a_name_another_agent_has() {
+    let mut world = World::new("squad-named", Script::new()).await;
+    let choice = Choice {
+        way: Way::Free,
+        builders: 3,
+        ..Choice::default()
+    };
+    let standing = Standing {
+        may_split: true,
+        coming: &["builder", "critic"],
+        ..Standing::default()
+    };
+    world
+        .with(|team, agents| team.starts_squad(agents, LEAD, choice, &standing))
+        .unwrap();
+    let names: Vec<&str> = world.squad().seats.iter().map(|seat| &*seat.name).collect();
+    assert_eq!(
+        names,
+        [
+            "builder-4",
+            "builder-2",
+            "builder-3",
+            "reviewer",
+            "critic-2"
+        ]
+    );
     world.ends();
 }
 
@@ -809,6 +996,41 @@ async fn a_team_has_one_limit_whoever_it_is_set_in() {
     assert!(purse(&mut world, "critic").is_spent());
     let said = world.agents[0].said.last().unwrap();
     assert!(said.contains("/team again"), "{said}");
+    // Whoever the lead started itself is on the limit too, until the team is over.
+    let own = Helper {
+        id: 50,
+        lead: LEAD,
+        copy: None,
+        sits: None,
+    };
+    let (parts, engine) = session::for_tests();
+    let (reports, _) = mpsc::unbounded_channel();
+    world.agents.push(Fake {
+        id: own.id,
+        name: Some("scout".into()),
+        role: None,
+        parts: Arc::new(parts),
+        engine,
+        mail: Mail::default(),
+        reports,
+        began: Vec::new(),
+        said: Vec::new(),
+        works: false,
+        open: false,
+        held: Vec::new(),
+        written: 0,
+        session: "scout".into(),
+        budget: None,
+        spent: Spent::default(),
+    });
+    world.team.helpers.push(own);
+    world.settles();
+    assert!(purse(&mut world, "scout").is_spent());
+    world.agent("scout").spent = tokens(50);
+    world.settles();
+    assert_eq!(purse(&mut world, "critic").others, tokens(1_050));
+    world.agents.retain(|agent| agent.id != 50);
+    world.settles();
     // Raised in a member's session, it is raised for all of them.
     world.agent("builder").budget = Some(Budget::Tokens(2_000));
     world.settles();
@@ -820,11 +1042,11 @@ async fn a_team_has_one_limit_whoever_it_is_set_in() {
     world.agents[0].spent = Spent::default();
     world.settles();
     assert_eq!(limits(&world), [Some(Budget::Tokens(2_000)); 4]);
-    assert_eq!(purse(&mut world, "critic").others, tokens(1_000));
+    assert_eq!(purse(&mut world, "critic").others, tokens(1_050));
     // Nor does another team begin from nothing.
     world.starts(choice).unwrap();
     world.settles();
-    assert_eq!(purse(&mut world, "critic").others, tokens(1_000));
+    assert_eq!(purse(&mut world, "critic").others, tokens(1_050));
     world.ends();
 }
 

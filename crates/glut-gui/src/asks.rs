@@ -200,19 +200,12 @@ impl Asks {
         self.open.iter().any(Open::waits)
     }
 
-    /// The turn ended: each counts as no.
-    pub fn clear(&mut self) {
-        self.open.clear();
-    }
-
-    /// The turn ended, subagents beside it go on: its own questions count as no, theirs stand.
-    pub fn leave_subagents(&mut self) {
+    /// The turn ended, and each question of its own counts as no. What somebody else still waits to hear stands: a
+    /// subagent beside the turn, the team the session leads.
+    pub fn turn_ended(&mut self) {
         let first = self.open.front().map(|open| open.number);
-        self.open.retain(|open| match &open.what {
-            What::Gate(gate) => gate.request.from.is_some() && !open.abandoned(),
-            What::Server(..) | What::Model(_) => !open.abandoned(),
-            What::Waits(_) => false,
-        });
+        self.open
+            .retain(|open| !matches!(open.what, What::Waits(_)) && !open.abandoned());
         if self.open.front().map(|open| open.number) != first {
             self.restart();
         }

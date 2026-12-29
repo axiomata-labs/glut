@@ -3,6 +3,7 @@
 //! Unix says so by the mode a file is made with and by whose it is; Windows by a list of rights, which a file takes
 //! from its folder. So on Windows a folder made here names the user alone, and what is made in it needs nothing more.
 
+use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -125,49 +126,81 @@ pub fn is_same(one: &Path, other: &Path) -> bool {
 
 /// Writes `bytes` as the file at `path` below the folder `top`, a program where it `runs`: each folder from the one
 /// above it, made where it is missing and none through a link, and what stands in the file's place taken away first —
-/// a link itself, never what it leads to. A file that holds these bytes already is left as it is, whatever its line
-/// ends.
+/// a link itself, never what it leads to, and folders where no file is left in them.
 ///
 /// # Errors
 ///
-/// What the system says; a folder in the file's place, or a link in a folder's.
+/// What the system says; a folder with something in it in the file's place, or a link in a folder's.
 pub fn write_below(top: &Path, path: &str, bytes: &[u8], runs: bool) -> io::Result<()> {
-    let wrong = || io::Error::from(io::ErrorKind::InvalidInput);
-    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let mut parts = parents.split('/').filter(|part| !part.is_empty());
-    let plain = |part: &str| !part.is_empty() && part != "." && part != "..";
-    if !plain(name) || !parts.clone().all(plain) || crate::paths::is_read_otherwise(path) {
-        return Err(wrong());
-    }
+    let (parts, name) = below(path)?;
     let top = Folder::open(&top.real()?)?;
-    let folder = parts.try_fold(top, |at, part| at.made(part.as_ref()))?;
-    let name = std::ffi::OsStr::new(name);
+    let folder = parts
+        .into_iter()
+        .try_fold(top, |at, part| at.made(part.as_ref()))?;
+    let name = name.as_ref();
     if folder.has(name) {
         match folder.entry(name)? {
-            Entry::File(file, _) => {
-                // Twice as long at the most, a line's end two bytes for one.
-                let most = bytes.len() as u64 * 2 + 1;
-                let mut there = Vec::new();
-                io::Read::read_to_end(&mut io::Read::take(file, most), &mut there)?;
-                if there == bytes || without_returns(&there) == without_returns(bytes) {
-                    return Ok(());
-                }
-            }
-            Entry::Folder(..) => return Err(wrong()),
-            Entry::Link | Entry::None => {}
+            Entry::Folder(..) => remove_hollow(&folder, name, MOST_DEEP)?,
+            _ => folder.remove(name)?,
         }
-        folder.remove(name)?;
     }
     let mut file = folder.new_file(name)?;
     io::Write::write_all(&mut file, bytes)?;
     system::readable(&file, runs)
 }
 
-/// `bytes` with every `\r\n` as `\n`.
-fn without_returns(bytes: &[u8]) -> Vec<u8> {
-    let followed = |at: usize| bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n');
-    let kept = (0..bytes.len()).filter(|at| !followed(*at));
-    kept.map(|at| bytes[at]).collect()
+/// How deep folders without a file may lie in one another where a file is to stand.
+const MOST_DEEP: u8 = 64;
+
+/// Removes the folder `name` of `parent` with the folders in it, `deep` below one another at most. Git knows no folder
+/// without a file: what is left of one whose files went stands in nobody's way.
+fn remove_hollow(parent: &Folder, name: &OsStr, deep: u8) -> io::Result<()> {
+    let full = || io::Error::from(io::ErrorKind::IsADirectory);
+    let deeper = deep.checked_sub(1).ok_or_else(full)?;
+    {
+        let folder = parent.folder(name)?;
+        let inner: Vec<_> = folder.names()?.collect::<io::Result<_>>()?;
+        for name in inner {
+            match folder.entry(&name)? {
+                Entry::Folder(..) => remove_hollow(&folder, &name, deeper)?,
+                _ => return Err(full()),
+            }
+        }
+    }
+    parent.remove_folder(name)
+}
+
+/// Removes the file or link at `path` below the folder `top`, each folder on the way from the one above it and none
+/// through a link. One that is not there is gone already.
+///
+/// # Errors
+///
+/// What the system says; a link in a folder's place.
+pub fn remove_below(top: &Path, path: &str) -> io::Result<()> {
+    let (parts, name) = below(path)?;
+    let top = Folder::open(&top.real()?)?;
+    let mut parts = parts.into_iter();
+    let gone = parts
+        .try_fold(top, |at, part| at.folder(part.as_ref()))
+        .and_then(|folder| folder.remove(name.as_ref()));
+    match gone {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        gone => gone,
+    }
+}
+
+/// The folders on the way of `path`, one below another, and its name.
+fn below(path: &str) -> io::Result<(Vec<&str>, &str)> {
+    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parts: Vec<&str> = parents.split('/').filter(|part| !part.is_empty()).collect();
+    let plain = |part: &str| !part.is_empty() && part != "." && part != "..";
+    if !plain(name)
+        || !parts.iter().all(|part| plain(part))
+        || crate::paths::is_read_otherwise(path)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((parts, name))
 }
 
 /// Opens the file at `path` below the folder `top` for reading, each folder from the one above it and none through a
@@ -583,11 +616,8 @@ mod tests {
         write_below(&top, "tests/deep/one", b"one\ntwo\n", false).unwrap();
         let one = top.join("tests/deep/one");
         assert_eq!(read(&one), "one\ntwo\n");
-        // What holds the same is left as it is, line ends aside; what does not is written anew.
+        // Whatever became of it, it is written anew, and a program where it was one.
         std::fs::write(&one, "one\r\ntwo\r\n").unwrap();
-        write_below(&top, "tests/deep/one", b"one\ntwo\n", false).unwrap();
-        assert_eq!(read(&one), "one\r\ntwo\r\n");
-        std::fs::write(&one, "one\ntwo\nand more").unwrap();
         write_below(&top, "tests/deep/one", b"one\ntwo\n", true).unwrap();
         assert_eq!(read(&one), "one\ntwo\n");
         assert!(!cfg!(unix) || is_program(&one, &one.metadata().unwrap()));
@@ -603,7 +633,19 @@ mod tests {
         );
         link(&outside, top.join("led")).unwrap();
         assert!(write_below(&top, "led/theirs", b"mine", false).is_err());
+        assert!(remove_below(&top, "led/theirs").is_err());
         assert_eq!(read(&theirs), "theirs");
+        assert!(write_below(&top, "tests/deep", b"mine", false).is_err());
+        // A link goes itself; what is gone already is no fault.
+        remove_below(&top, "led").unwrap();
+        assert!(!top.join("led").exists() && theirs.exists());
+        remove_below(&top, "tests/deep/one").unwrap();
+        remove_below(&top, "tests/deep/one").unwrap();
+        // Folders nothing is left in make room for a file, and none that holds one.
+        write_below(&top, "tests/deep", b"flat", false).unwrap();
+        assert_eq!(read(&top.join("tests/deep")), "flat");
+        remove_below(&top, "none/of/it").unwrap();
+        assert!(!one.exists() && remove_below(&top, "tests/../../outside/theirs").is_err());
         for path in [
             "",
             "tests",

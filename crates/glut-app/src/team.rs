@@ -364,6 +364,12 @@ fn folder_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Who judges the work of a guided team hears nothing from whoever built it but what Glut hands on.
+const FROM_APART: &str = "you work in the owner's team: write to nobody. What you have to say belongs in your answer, \
+                          which Glut hands on";
+const TO_APART: &str =
+    "that agent works in the owner's guided team: only Glut and the owner write to it";
+
 /// The list `tell` points at where it does not name the others itself.
 const SEE_WHO: &str = "call `who` for the others: it says how to reach each. Their numbers are for you alone — to \
                        the owner, name another by its role or what it works on";
@@ -416,6 +422,7 @@ impl Team {
                 _ => others().map(|other| described[other].clone()).collect(),
             };
             link.set(agent.number(), lines);
+            link.set_apart(self.is_apart(id));
             let team = others().map(|other| {
                 let profile = &here[other];
                 let (branch, doing) = (profile.branch.as_deref(), profile.doing.as_deref());
@@ -498,10 +505,7 @@ impl Team {
                 None
             }
             Report::Ask(request, reply) => self.squad_asked(agents, id, request, reply),
-            Report::Squad(mark, did) => {
-                self.squad_did(agents, mark, *did);
-                None
-            }
+            Report::Squad(mark, did) => self.squad_did(agents, mark, *did),
             Report::Done(outcome, conversation) => {
                 self.ended(agents, id, &outcome);
                 Some(Report::Done(outcome, conversation))
@@ -586,6 +590,12 @@ impl Team {
                 None => return Err("name the pane or agent: there are several".into()),
             },
         };
+        if self.is_apart(id) {
+            return Err(FROM_APART.into());
+        }
+        if self.is_apart(agents[target].id()) {
+            return Err(TO_APART.into());
+        }
         self.counts(&mut *agents[source], "messages to other panes", answer)?;
         let label = agents[target].label();
         // A request is marked by its number, which the answering turn carries back.
