@@ -143,7 +143,7 @@ pub struct Piece {
     pub scanned: bool,
     /// Words, and it shows something they do not tell.
     pub drawn: bool,
-    /// How many characters of the text nobody sees who looks at the part.
+    /// How many characters of the part's text nobody sees who looks at it, the space between words left out.
     pub hidden: u32,
 }
 

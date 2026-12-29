@@ -48,7 +48,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   one with `@`, paste or drag it into the terminal or the window: Glut says what it is, and one from outside your
   project is copied for the session, so the model can read it and never change it. Subagents, helpers, teams, loops and
   a goal's critic can read it too. What a plugin may read stands in its rights (`read-pdf`, `pictures`) before you
-  install it, and one that reads documents can neither keep them nor pass them on.
+  install it, and one that reads documents can neither keep them nor pass them on. Words nobody sees on a page are
+  counted and told as such: what a stranger hid in a file does not pass for what stands in it.
+- **Local models that see pictures get them.** In the terminal and the window Glut asks Ollama and LM Studio which of
+  your models see pictures, so an image or a scanned page the model opens is shown to it. Until now only pictures you
+  attached yourself reached a local model.
 - **A critic.** Glut brings a fourth role beside `reviewer`, `tester` and `docs`: the reviewer says whether something is
   built right, the critic whether it is the right thing and good enough — at most five points, the weightiest first, and
   a rating. It only reads. `/split as critic` starts one beside you, `/bg as critic` one in the background, best on

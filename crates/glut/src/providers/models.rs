@@ -4,6 +4,7 @@
 //! `prices` and `contextWindow` in `settings.json` still beat what a list says.
 
 use super::catalog::Protocol;
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,11 +27,16 @@ const MAX_LIST_BYTES: usize = 8 * 1024 * 1024;
 /// After a failed fetch the kept list is used this long before the provider is asked again, so a provider without a
 /// list (or one that is down) does not hold up every run.
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+/// How long a server without a key has to say more about its models than their ids. The list is there without it.
+const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most models asked about one by one (an Ollama whose list does not say what they can do).
+const MOST_ASKED_SINGLY: usize = 60;
 /// A price per million tokens above this is no price but a provider's mistake (or a lie to a budget).
 const MAX_PRICE_PER_M: f64 = 10_000.0;
 /// What a kept list holds: a list of an older format (one kept before the account's allowed models were asked) is
-/// fetched again however young it is.
-pub const FORMAT: u32 = 2;
+/// fetched again however young it is, and so is one from before Ollama and LM Studio were asked which models see
+/// pictures.
+pub const FORMAT: u32 = 3;
 /// The models.dev catalog: OpenCode's own description of every provider's models, where a gateway's list (ids
 /// alone) finds each model's API, window and prices.
 const DESCRIPTIONS_URL: &str = "https://models.dev/api.json";
@@ -119,7 +125,7 @@ pub struct ModelInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<Api>,
     /// Whether the model sees images (T45): OpenRouter's `architecture.input_modalities`, models.dev's
-    /// `modalities.input`; `None`: unknown.
+    /// `modalities.input`, what Ollama and LM Studio tell on addresses of their own; `None`: unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
 }
@@ -280,9 +286,25 @@ pub async fn fetch(endpoint: &ModelEndpoint, protocol: Protocol) -> Result<Model
     }
     let value = get_json(&client, &format!("{base}/models"), endpoint, protocol).await?;
     // The ChatGPT plan's list is a list of its own (PV4): `models`, each with a slug and a display name.
-    let models = parse(&value)
+    let mut models = parse(&value)
         .or_else(|| plan_models(&value))
         .ok_or("no model list: no `data` array")?;
+    // The list of a server at home holds ids alone.
+    if endpoint.api_key.is_none()
+        && models.iter().all(|model| model.images.is_none())
+        && let Some(host) = base.strip_suffix("/v1")
+    {
+        let mut seeing = HashMap::new();
+        // The model this is for first, should there be more than are asked about.
+        let mut ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        ids.sort_by_key(|id| *id != endpoint.model);
+        let asked = seeing_at_home(&client, host, &ids, &mut seeing);
+        // What it has said until then counts.
+        let _ = tokio::time::timeout(DESCRIBE_TIMEOUT, asked).await;
+        for model in &mut models {
+            model.images = seeing.get(&model.id).copied();
+        }
+    }
     // OpenRouter says which of them this account may use; a provider without such a list allows them all, and a
     // failed ask leaves the list as it is.
     let allowed = if crate::model::is_openrouter(root) && endpoint.api_key.is_some() {
@@ -304,6 +326,92 @@ pub async fn fetch(endpoint: &ModelEndpoint, protocol: Protocol) -> Result<Model
         models,
         allowed,
     })
+}
+
+/// Finds which of the models `ids` see images, as the server at `host` says on its own addresses: Ollama's, else LM
+/// Studio's, whose `/v1/models` say nothing of it. A model it tells nothing of is missing in `seeing`. No context
+/// window is taken from there: both tell the largest a model could have, not the one they run it with.
+async fn seeing_at_home(
+    client: &reqwest::Client,
+    host: &str,
+    ids: &[&str],
+    seeing: &mut HashMap<String, bool>,
+) {
+    let ask = async |path: &str| {
+        let request = client.get(format!("{host}{path}"));
+        capped(request, None, MAX_LIST_BYTES)
+            .await
+            .unwrap_or_default()
+    };
+    if let Some(entries) = ask("/api/tags")
+        .await
+        .get("models")
+        .and_then(Value::as_array)
+    {
+        let told =
+            |entry: &Value| Some((entry.get("model")?.as_str()?.to_owned(), can_see(entry)?));
+        seeing.extend(entries.iter().filter_map(told));
+        // An older Ollama tells it of one model at a time.
+        for id in ids.iter().take(MOST_ASKED_SINGLY) {
+            if seeing.contains_key(*id) {
+                continue;
+            }
+            let asked = client
+                .post(format!("{host}/api/show"))
+                .header("content-type", "application/json")
+                .body(serde_json::json!({ "model": id }).to_string());
+            let answer = capped(asked, None, MAX_LIST_BYTES)
+                .await
+                .unwrap_or_default();
+            if let Some(sees) = can_see(&answer) {
+                seeing.insert((*id).to_owned(), sees);
+            }
+        }
+        return;
+    }
+    if let Some(entries) = ask("/api/v1/models")
+        .await
+        .get("models")
+        .and_then(Value::as_array)
+    {
+        let told = |entry: &Value| {
+            Some((
+                entry.get("key")?.as_str()?.to_owned(),
+                entry.get("capabilities")?.get("vision")?.as_bool()?,
+            ))
+        };
+        seeing.extend(entries.iter().filter_map(told));
+        return;
+    }
+    // LM Studio before 0.4: a model that sees is of a type of its own.
+    let answer = ask("/api/v0/models").await;
+    let told = |entry: &Value| {
+        Some((
+            entry.get("id")?.as_str()?.to_owned(),
+            entry.get("type")?.as_str()? == "vlm",
+        ))
+    };
+    let entries = answer.get("data").and_then(Value::as_array);
+    seeing.extend(entries.into_iter().flatten().filter_map(told));
+}
+
+/// Whether what Ollama says of a model has `vision` among its capabilities. llama.cpp's server answers at the same
+/// address with words of its own: its `multimodal` may be ears alone, so that is unknown, and never blind.
+fn can_see(told: &Value) -> Option<bool> {
+    let names = told.get("capabilities")?.as_array()?;
+    let has = |name: &str| names.iter().any(|one| one.as_str() == Some(name));
+    (has("vision") || !has("multimodal")).then(|| has("vision"))
+}
+
+/// An endpoint that is asked without a key.
+fn keyless() -> ModelEndpoint {
+    ModelEndpoint {
+        base_url: String::new(),
+        api_key: None,
+        model: String::new(),
+        effort: None,
+        versioned: true,
+    }
 }
 
 /// A gateway's list: the ids from the gateway (`{root}/v1/models`, with the key), what each speaks and costs from
@@ -377,17 +485,10 @@ async fn descriptions(
     client: &reqwest::Client,
     id: &str,
 ) -> Result<serde_json::Map<String, Value>, String> {
-    let keyless = ModelEndpoint {
-        base_url: String::new(),
-        api_key: None,
-        model: String::new(),
-        effort: None,
-        versioned: true,
-    };
     let value = get_capped(
         client,
         DESCRIPTIONS_URL,
-        &keyless,
+        &keyless(),
         Protocol::ChatCompletions,
         MAX_DESCRIPTIONS_BYTES,
     )
@@ -497,6 +598,15 @@ async fn get_capped(
     } else if let Some(key) = &endpoint.api_key {
         request = request.bearer_auth(key);
     }
+    capped(request, endpoint.api_key.as_deref(), limit).await
+}
+
+/// `request`'s answer as JSON, of at most `limit` bytes; an error shows no `key`.
+async fn capped(
+    request: reqwest::RequestBuilder,
+    key: Option<&str>,
+    limit: usize,
+) -> Result<Value, String> {
     let mut response = request
         .send()
         .await
@@ -522,7 +632,7 @@ async fn get_capped(
     if !status.is_success() {
         // The key out first, then cut: a cut through it would leave its beginning.
         let text = String::from_utf8_lossy(&body);
-        let text = crate::model::redact(&text, endpoint.api_key.as_deref());
+        let text = crate::model::redact(&text, key);
         let text: String = text.chars().take(300).collect();
         return Err(format!(
             "the provider answered {status}: {}",
@@ -886,6 +996,102 @@ mod tests {
             "only what the account may use"
         );
         assert_eq!(back.get("a/b").unwrap().created, Some(1_700_000_000));
+    }
+
+    /// What a server at home answers `asked` (`/v1/models` first), as the models of its list and the paths asked.
+    async fn at_home(answers: &[Value]) -> (Vec<(String, Option<bool>)>, Vec<String>) {
+        let answers = answers
+            .iter()
+            .map(|answer| Answer::ok(answer.clone()))
+            .collect();
+        let api = FakeApi::spawn(answers).await;
+        let endpoint = ModelEndpoint {
+            base_url: format!("{}/v1", api.base_url),
+            ..keyless()
+        };
+        let list = fetch(&endpoint, Protocol::ChatCompletions).await.unwrap();
+        let seen = list
+            .models
+            .into_iter()
+            .map(|model| (model.id, model.images))
+            .collect();
+        let path = |head: &str| head.split(' ').nth(1).unwrap_or_default().to_owned();
+        let asked = api
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(head, _)| path(head))
+            .collect();
+        (seen, asked)
+    }
+
+    /// Without it no scan and no picture a model asks for would reach a local model, which mostly sees them.
+    #[tokio::test]
+    async fn a_server_at_home_is_asked_which_models_see() {
+        let list = json!({"data": [{"id": "llava"}, {"id": "qwen"}]});
+        let seen = |llava, qwen| vec![("llava".to_owned(), llava), ("qwen".to_owned(), qwen)];
+        let tags = json!({"models": [
+            {"model": "llava", "capabilities": ["completion", "vision"]},
+            {"model": "qwen", "capabilities": ["completion", "tools"]},
+        ]});
+        let (told, asked) = at_home(&[list.clone(), tags]).await;
+        assert_eq!(told, seen(Some(true), Some(false)));
+        assert_eq!(asked, ["/v1/models", "/api/tags"]);
+
+        let llama_cpp = json!({"models": [
+            {"model": "llava", "capabilities": ["completion", "multimodal"]},
+            {"model": "qwen", "capabilities": ["completion"]},
+        ]});
+        let (told, _) = at_home(&[list.clone(), llama_cpp, json!({})]).await;
+        assert_eq!(
+            told,
+            seen(None, Some(false)),
+            "its `multimodal` may be ears"
+        );
+
+        let older = json!({"models": [{"model": "llava"}, {"model": "qwen"}]});
+        let show = json!({"capabilities": ["vision"], "model_info": {"a.context_length": 262_144}});
+        let (told, asked) = at_home(&[list.clone(), older, show, json!({})]).await;
+        assert_eq!(
+            told,
+            seen(Some(true), None),
+            "nothing said is unknown, not blind"
+        );
+        assert_eq!(asked[2..], ["/api/show", "/api/show"]);
+
+        let studio = json!({"models": [
+            {"type": "llm", "key": "llava", "capabilities": {"vision": true}},
+            {"type": "embedding", "key": "qwen"},
+        ]});
+        let other = json!({"error": "Unexpected endpoint or method. (GET /api/tags)"});
+        let (told, _) = at_home(&[list.clone(), other.clone(), studio]).await;
+        assert_eq!(told, seen(Some(true), None));
+        let before =
+            json!({"data": [{"id": "llava", "type": "vlm"}, {"id": "qwen", "type": "llm"}]});
+        let (told, _) = at_home(&[list.clone(), other.clone(), other.clone(), before]).await;
+        assert_eq!(told, seen(Some(true), Some(false)));
+
+        let (told, _) = at_home(&[list, other.clone(), other.clone(), other]).await;
+        assert_eq!(
+            told,
+            seen(None, None),
+            "a server that knows none of it keeps its list"
+        );
+    }
+
+    /// Whoever has a key, or says it in the list itself, is asked nothing more.
+    #[tokio::test]
+    async fn a_provider_with_a_key_is_not_asked_beside_its_list() {
+        let list = json!({"data": [{"id": "a"}]});
+        let api = FakeApi::spawn(vec![Answer::ok(list.clone()), Answer::ok(list)]).await;
+        let endpoint = ModelEndpoint {
+            base_url: format!("{}/v1", api.base_url),
+            api_key: Some("key".into()),
+            ..keyless()
+        };
+        fetch(&endpoint, Protocol::ChatCompletions).await.unwrap();
+        assert_eq!(api.seen.lock().unwrap().len(), 1);
     }
 
     /// A provider that repeats the key it refused: a cut through it would show its beginning.

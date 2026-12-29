@@ -423,6 +423,9 @@ impl Answer<'_> {
                 " · {} of its characters are invisible to who looks at it",
                 piece.hidden
             );
+            if from == 0 && !is_cut && may_be_laid_over(piece) {
+                line.push_str(": a text recognition laid them over a scan, or somebody hid them");
+            }
         }
         if piece.scanned {
             line.push_str(" · hardly any words, a scan or a drawing");
@@ -531,6 +534,18 @@ impl Answer<'_> {
     }
 }
 
+/// Whether nobody sees the words of a part that shows something else, or hardly any. A scanner's program may have
+/// recognized them and laid them over its picture, so they can be found and copied; Glut cannot tell that from words
+/// somebody hid beside a picture, so it says both.
+fn may_be_laid_over(piece: &Piece) -> bool {
+    let chars = piece
+        .text
+        .chars()
+        .filter(|letter| !letter.is_whitespace())
+        .count();
+    piece.drawn && u64::from(piece.hidden) * 10 >= chars as u64 * 9
+}
+
 /// A range as `pages` takes it.
 fn written(at: Place, last: u32) -> String {
     let from = match at.after {
@@ -628,6 +643,24 @@ mod tests {
         let arguments = r#"{"path":"a.pdf"}"#;
         let first = desk.tools.call("read_file", arguments).await;
         assert_eq!(first, desk.tools.call("read_file", arguments).await);
+    }
+
+    /// Most scans that can be searched are so: told as hidden words alone, each would pass for a fraud.
+    #[tokio::test]
+    async fn words_over_a_scan_may_be_a_recognition_s() {
+        let desk = Desk::with_reader("laid-over", &["read-pdf"]);
+        let text = "!drawn\n!hidden 8\nall of it\u{c}!drawn\n!hidden 5\nonly a part of it";
+        let called = desk.reads(text, json!({}), None).await.text;
+        let told = "8 of its characters are invisible to who looks at it: a text recognition laid them over a scan, or \
+                    somebody hid them]";
+        assert!(
+            called.contains(&format!("page 1 of 2 · {told}")),
+            "{called}"
+        );
+        assert!(
+            called.contains("page 2 of 2 · 5 of its characters are invisible to who looks at it]"),
+            "{called}"
+        );
     }
 
     #[tokio::test]

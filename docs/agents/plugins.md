@@ -129,6 +129,10 @@ its file's name or of the plugin's belongs on such a line: a part's name and a p
 `MAX_TOOL_OUTPUT_CHARS`, Glut's lines counted): what does not fit is named with the `pages` that go on from there, never
 moved into the result store. The masks see text alone, so a page is shown as a picture only after the whole answer
 stands and nothing in its words is a secret by any page of it; what stands in a scan alone nobody can tell.
+`hidden` counts what nobody sees on a page. Words a scanner's program laid unseen over its picture are all of a page's,
+beside a picture: where that may be so (`may_be_laid_over`), Glut names it as one reading beside the other, or every
+searchable scan would pass for a fraud. Never as the only one: a logo and hidden orders look the same to it, and Glut
+would vouch for them.
 
 **What the owner gives from outside** is copied (`documents::keep`) under its hash and read only while it still is that
 (`Documents::read`), so a command cannot put another there; the model gets a name, never the owner's path. It is copied
