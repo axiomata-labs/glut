@@ -184,6 +184,51 @@ A flag of `glut run` alone, never a setting, a surface's switch or a guess of Gl
 and refuses the machine itself, Toolbx/Distrobox and a reachable engine. Only commands and file changes run unasked by
 it, and it picks no mode (`auto` would let MCP and the web through) — never widen either.
 
+## No other program acts or looks for a command
+
+*`NOT_BY_OTHERS`, `OUTSIDE_TOOLS`, `outside_tests.rs`, macOS*
+
+Seatbelt holds the command, not the service it asks. Until 0.6.1 only Apple's tools were refused (`open`, `osascript`),
+and a program built or a script run in the sandbox could ask the same services itself. These ways led outside with the
+profile as it was (tried 2026-12-29 on 27.2.1, each with the tests' own program, `outside.c`):
+
+- **Launch Services**: `LSOpenCFURLRef` on an app the command had written ran it without a sandbox (`lsopen`).
+- **An app's own XPC service**: a bundle with one in `Contents/XPCServices`, its program started plainly, and
+  `xpc_connection_create` had launchd start the service, no sandbox around it. Closed for every name: the asking bundle
+  is looked through first, so with `com.apple.…` allowed the command's own service took such a name and was out again.
+  What it costs: WebKit's views and Metal code compiled at run time; `swiftc`, `actool`, `xcodebuild build`, headless
+  pictures of a GPUI window and the usual interpreters were tried and work.
+- **`cfprefsd`** wrote any program's settings for `defaults write` (`user-preference-write`); within one process
+  `UserDefaults` works as before.
+- **`lldb -p`** attached to a program outside and ran code in it, where the developer mode is on (the task ports).
+- **The terminal**: a command is in the session of the terminal Glut runs in, and `/dev/tty` was open to it, so
+  `TIOCSTI` typed there: it could answer Glut's own card. Any other terminal of the owner's could be read, and `revoke`
+  on one closed it under the owner. Both device names are shut now, `revoke` by `file-revoke`. `(deny hid-control)`
+  alone refused the typing as well, in the security audit's tries. A session of its own (`setsid`, bubblewrap's
+  `--new-session`) would need `fork` in place of `posix_spawn` in a window's process of many threads, and would not stop
+  `revoke`: left out.
+- **A background `URLSession`** had `nsurlsessiond` fetch from and send to any host, past the run's network gate (the
+  gate is a proxy on localhost; everything else is `(deny network*)`, but the daemon is not the command). The lookup is
+  shut; an in-process `URLSession` goes through the gate as before. **Left open: `trustd`.** It acts on the
+  `caIssuers` address in a certificate the command hands it (the audit of 0.6.2 saw it take one up, and turn down
+  localhost); shut, no TLS works. So never write that nothing gets past the gate.
+
+Beside them, shut by the lookup of the service though no way out was tried: login items and agents, which app opens
+what, simulators, `testmanagerd`. **Apple events** are stopped by the lookup of `com.apple.coreservices.appleevents`;
+`(deny appleevent-send)` alone let them through to the receiver, where only the owner's consent stood. **launchd** takes
+no job from a sandbox and no set-uid program starts in one: Seatbelt's own doing, under `(allow default)` too
+(`job-creation`, `forbidden-exec-sugid`).
+
+**Rights of the terminal** are inherited by all it starts: the two devices are shut by operation, the services by name.
+Open on purpose, and said in `docs/security.md`: a picture from the window server itself (a program under test needs
+that server), and what Accessibility and Input Monitoring give, which no Mac at hand could try. `posix_spawn` could
+disclaim the responsible process (`responsibility_spawnattrs_setdisclaim`, private) and so all of these at once, but the
+system would then ask for every command in a project under `~/Documents`.
+
+**`(if (defined? …))`** stands around the newer operations: one the system does not know refuses the whole profile. It
+also hides a misspelt name, so each goes into the tests' `SHUT`, which asks `sandbox_check` and opens nothing. When a
+rule here changes, run its test once without it: it must fail.
+
 ## A command reads no other program's environment
 
 *`Policy::profile`, macOS*

@@ -88,6 +88,41 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 - **On Windows a program that is not there** ends a command with exit code 127, as in every other shell, and no longer
   with the 1 of a program that ran and failed.
 
+## [0.6.2] — 2026-12-30
+
+A security release for macOS: a set of ways a command could act or reach outside the sandbox through the system's
+services, found by audit, are closed. Not every service of macOS was tried ([what is
+left](docs/security.md#known-limits-and-remaining-risks)). Linux and Windows had these ways shut
+already. The window on Linux takes a fixed library besides.
+
+### Fixed
+
+- **On macOS a command no longer has an app, its services or a debugger act for it.** The tools that do so (`open`,
+  `osascript`) were refused, but a program a command had built, or a script, could ask the system's services itself. So
+  it could have an app it had just written started outside the sandbox, or a service such an app brings along; write the
+  settings of any other program (`defaults write`); and get into a running program of yours with a debugger, where
+  macOS's developer mode is on. All of it is shut, and with it login items, the choice of the app a file opens with,
+  Apple events and made-up key presses. A debugger works as before on what the command itself started.
+- **On macOS no command uses your terminal.** It could read and write the one Glut runs in and type into it, and so
+  answer a question of Glut's, read what you typed in another, or close one of yours.
+- **On macOS a command no longer hands a download or an upload to the system's download daemon.** Glut's network gate
+  is a proxy on localhost, and a command connects to nothing else; but that daemon (`nsurlsessiond`) fetched from or
+  sent to any host for it, past the gate. It is shut to commands now.
+- **On macOS most of your terminal's rights no longer pass to a command.** Whoever had let their terminal use the
+  microphone, the camera or the clipboard had let every command of a model's use them too. Microphone, camera,
+  clipboard, the services for screen recording, calendars, reminders, contacts, photos, location and home are shut to
+  commands now, and the folders of calendars, reminders, notes, photos, voice memos and calls with them. [What stays
+  open](docs/security.md) if your terminal may record the screen or control the computer is said there.
+
+### Changed
+
+- **`pbcopy`, `pbpaste` and `screencapture` run only outside the sandbox** on macOS, where you are asked. So do tests
+  that show a page in WebKit, compile Metal code while they run, or drive a simulator or another app's window. A run
+  without a screen has nobody to ask: there they fail. Code that uses a background `URLSession` fails in the sandbox. A
+  hook runs in the sandbox too: one that used the clipboard, or rang the bell through `/dev/tty`, no longer does.
+- **The window on Linux takes zbus 5.19.2 and 6.11.0**: with the ones before, a single message could cut a program
+  off from the desktop's message bus ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)).
+
 ## [0.6.1] — 2026-12-28
 
 A security release: two ways past the sandbox to a `.env` are closed.
@@ -841,6 +876,7 @@ its own; this release brings together:
   over sessions, images, export, eight languages, a screen-reader mode.
 - **Editors**: plugins for Neovim, VS Code and JetBrains, and the Agent Client Protocol.
 
+[0.6.2]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.2
 [0.6.1]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.1
 [0.6.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.6.0
 [0.5.0]: https://github.com/axiomata-labs/glut/releases/tag/v0.5.0
