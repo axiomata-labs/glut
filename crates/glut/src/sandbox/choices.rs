@@ -1,9 +1,10 @@
 //! The owner's choices about the sandbox (T59, 2026-11-01): `~/.glut/sandbox.json`, written only by `/sandbox` and
 //! `glut sandbox` — never `settings.json`, a project's `.glut/` or a model — and read again before every command.
 //!
-//! One choice so far: every git folder read-only to a command. Then no command commits, and none makes a git
+//! Every git folder read-only to a command. Then no command commits, and none makes a git
 //! folder's runnable part (`commondir`, `config.worktree`) either — the gap Linux's sandbox leaves while a command
-//! runs, closed for every repository the search finds.
+//! runs, closed for every repository the search finds. No command without a sandbox. And the services of macOS the owner
+//! opened to commands, by name ([`super::services`]).
 
 use std::path::{Path, PathBuf};
 
@@ -13,17 +14,20 @@ use crate::error::HarnessError;
 
 /// The file's name in `~/.glut`.
 pub const FILE: &str = "sandbox.json";
-/// The most the file may hold: a switch or two.
-const MAX_FILE_BYTES: u64 = 4 * 1024;
+/// The most the file may hold: a switch or two and some names.
+const MAX_FILE_BYTES: u64 = 16 * 1024;
 
 /// What the owner chose.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Choices {
     /// Every git folder read-only to a command: no commit from the sandbox.
     pub git_read_only: bool,
     /// Without a sandbox here, no command runs at all (T94): rather none than one only the rules hold.
     pub required: bool,
+    /// The services of macOS the owner opened to every command, beside those all reach ([`super::services`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<String>,
 }
 
 impl Choices {
@@ -60,32 +64,48 @@ impl Choices {
     }
 
     /// The choices a command runs under: a file that cannot be read keeps both switches on — one the owner turned on
-    /// is not lost to a broken file. A switch set then starts from these, and the file is whole again.
+    /// is not lost to a broken file — and opens no service.
     pub fn in_force(home: &Path) -> Self {
-        let here = Self::load(home).unwrap_or(Self::STRICT);
-        // Where Glut keeps its own folder elsewhere (`GLUT_HOME`), `/sandbox` writes its switches there while a
-        // command's policy is built from the user's home: each switch holds as the stricter of the two files.
-        match crate::permissions::settings::home_dir() {
-            Ok(glut) if glut.as_path() != home => {
-                here.stricter(Self::load(&glut).unwrap_or(Self::STRICT))
-            }
-            _ => here,
+        // A test's home stands alone: what the owner chose on this machine is none of its business.
+        let glut = match cfg!(test) {
+            true => None,
+            false => crate::permissions::settings::home_dir().ok(),
+        };
+        Self::of_homes(home, glut.as_deref())
+    }
+
+    /// Where Glut keeps its own folder elsewhere (`glut`, by `GLUT_HOME`), `/sandbox` writes there while a command's
+    /// policy is built from the user's home: each switch holds as the stricter of the two files. A service is open by
+    /// the file `/sandbox` writes alone, or one could be open that it neither shows nor shuts.
+    fn of_homes(home: &Path, glut: Option<&Path>) -> Self {
+        let held = |home: &Path| Self::load(home).unwrap_or(Self::STRICT);
+        let here = held(home);
+        let Some(glut) = glut.filter(|glut| *glut != home) else {
+            return here;
+        };
+        let theirs = held(glut);
+        Choices {
+            git_read_only: here.git_read_only || theirs.git_read_only,
+            required: here.required || theirs.required,
+            services: theirs.services,
         }
     }
 
-    /// What a file that cannot be read counts as: every switch on.
+    /// The choices to set a switch in and save under `home`: the switches as they are in force — a broken file is whole
+    /// again with that —, the services as this home's own file has them.
+    pub fn to_change(home: &Path) -> Self {
+        Choices {
+            services: Self::load(home).unwrap_or(Self::STRICT).services,
+            ..Self::in_force(home)
+        }
+    }
+
+    /// What a file that cannot be read counts as: every switch on, no service opened.
     const STRICT: Choices = Choices {
         git_read_only: true,
         required: true,
+        services: Vec::new(),
     };
-
-    /// Each switch on where either is.
-    fn stricter(self, other: Choices) -> Choices {
-        Choices {
-            git_read_only: self.git_read_only || other.git_read_only,
-            required: self.required || other.required,
-        }
-    }
 
     /// Writes the choices under `home`, only the owner able to read them.
     ///
@@ -111,22 +131,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_switch_holds_as_the_stricter_of_two_homes() {
-        let off = Choices {
-            git_read_only: false,
-            required: false,
+    fn each_switch_holds_as_the_stricter_of_two_homes_and_services_are_those_glut_shows() {
+        let base = std::env::temp_dir().join(format!("glut-sandbox-homes-{}", std::process::id()));
+        crate::own::goes_with_the_test(&base);
+        let (user, glut) = (base.join("user"), base.join("glut"));
+        let chosen = |git_read_only, required, service: &str| Choices {
+            git_read_only,
+            required,
+            services: vec![service.to_owned()],
         };
-        let git = Choices {
-            git_read_only: true,
-            required: false,
-        };
-        let required = Choices {
-            git_read_only: false,
-            required: true,
-        };
-        assert_eq!(off.stricter(off), off);
-        assert_eq!(git.stricter(required), Choices::STRICT);
-        assert_eq!(off.stricter(git), git);
+        chosen(true, false, "org.example.user").save(&user).unwrap();
+        chosen(false, false, "org.example.glut")
+            .save(&glut)
+            .unwrap();
+        let of = |glut: Option<&Path>| Choices::of_homes(&user, glut);
+        assert_eq!(of(None), chosen(true, false, "org.example.user"));
+        assert_eq!(of(Some(&user)), of(None));
+        assert_eq!(of(Some(&glut)), chosen(true, false, "org.example.glut"));
+        std::fs::write(Choices::path(&glut), "{ not json").unwrap();
+        assert_eq!(of(Some(&glut)), Choices::STRICT);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -136,16 +160,17 @@ mod tests {
         crate::own::goes_with_the_test(&home);
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Choices::load(&home).unwrap(), Choices::default());
-        Choices {
+        let chosen = Choices {
             git_read_only: true,
             required: false,
-        }
-        .save(&home)
-        .unwrap();
-        assert!(Choices::load(&home).unwrap().git_read_only);
+            services: vec!["com.apple.metadata.mds".into()],
+        };
+        chosen.save(&home).unwrap();
+        assert_eq!(Choices::load(&home).unwrap(), chosen);
         std::fs::write(Choices::path(&home), "{ not json").unwrap();
         assert!(Choices::load(&home).is_err());
         assert!(Choices::in_force(&home).git_read_only);
+        assert_eq!(Choices::to_change(&home), Choices::STRICT);
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

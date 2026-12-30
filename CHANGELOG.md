@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Added
 
+- **Glut names the service a failed command was refused**, behind its output, to you and to the model alike.
+  `/sandbox service allow <name>` opens one for every command, `/sandbox service remove <name>` shuts it again, and
+  `glut sandbox service` does the same outside Glut. What got a command out of the sandbox stays shut even so.
+- **Commands open terminals of their own on macOS**: `script`, `expect` and tests of terminal programs work in the
+  sandbox. Yours stay shut to them, and so does `/dev/tty`.
 - **Diagrams in the terminal too**: a plugin that draws code blocks, as Mermaid's does, draws them in the terminal as it
   does in the window, in the theme's colours, light and dark. It takes a terminal that draws images: Ghostty, kitty,
   WezTerm or iTerm2. A click on the drawing shows its source and back, and so does ⏎ in the reading view. Elsewhere, in
@@ -62,6 +67,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   (`wait_secs`), and is told when it ends. Stopped as before is a command you let out of the sandbox or at the Keychain,
   one in an arena, one a plugin, a script or a subagent beside the conversation runs, a .NET build that hangs in the
   sandbox, and one for which eight others already run in the background.
+- **For those who build on the library**: `sandbox::choices::Choices` holds the services the owner opened and is no
+  longer `Copy`; `sandbox::Policy` has two new fields, `services` and `asks`.
 - **For those who build on the library**: `glut::images::png` and `part_of_png` make a PNG of pixels and of a part of
   one; what draws a code block is `glut_app::drawings` now, shared by every surface, and `Screen::DrawingTerminal` is a
   terminal in which drawings stand. `RunConfig::talks` keeps what a run's subagents said, once each is done
@@ -74,8 +81,23 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   drawing: a surface implements `goal::Seat`. Documents are `glut::documents`, `glut::plugins::documents` and
   `Toolbox::documents`; the plugin interface is `glut:plugin@0.1.2`, and plugins built against an earlier one run on.
 
+### Changed
+
+- **On macOS a command reaches a short list of the system's services alone.** Until now those known as a way out were
+  shut and the rest of some two thousand open. Now every service is shut but fifteen Glut looked at one by one, and the
+  ports by which the processes of a Chromium under test find each other; what a new macOS brings along is shut too. Shut
+  with it: a command could move your mouse, switch off the system's keyboard shortcuts, change your screen's resolution
+  and draw over it, have a disk of yours ejected, add a font for all your programs, and send them notifications of any
+  content. Windows of a program under test, Electron, `mdfind`, `mdls`, `dscl`, `spctl`, `diskutil` and `fdesetup` no
+  longer work in the sandbox, nor do fonts you installed yourself ([what it costs, and how you open
+  them](docs/security.md#known-limits-and-remaining-risks)).
+- **On macOS a command takes no service's name of its own any more**, but for the browsers' and those you open that are
+  not Apple's: a program of yours that asked for one would have talked to the command.
+
 ### Fixed
 
+- **`sandbox.denyRead` holds for the settings of programs too** on macOS: with a file in `~/Library/Preferences` shut,
+  `defaults` still read it to a command.
 - **A question may wait as long as you like.** A turn that had asked you something ended at its time limit when you came
   back after twenty minutes, and what it was at was lost. In a session the clock stands still now while Glut waits for
   you; `glut run` counts that time as before.
@@ -120,6 +142,7 @@ already. The window on Linux takes a fixed library besides.
   that show a page in WebKit, compile Metal code while they run, or drive a simulator or another app's window. A run
   without a screen has nobody to ask: there they fail. Code that uses a background `URLSession` fails in the sandbox. A
   hook runs in the sandbox too: one that used the clipboard, or rang the bell through `/dev/tty`, no longer does.
+  Video coded by the graphics hardware (`h264_videotoolbox` in `ffmpeg`) fails too, which was not said here at first.
 - **The window on Linux takes zbus 5.19.2 and 6.11.0**: with the ones before, a single message could cut a program
   off from the desktop's message bus ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)).
 

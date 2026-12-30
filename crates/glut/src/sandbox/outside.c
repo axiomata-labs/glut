@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <servers/bootstrap.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -15,11 +16,16 @@
 #include <xpc/xpc.h>
 
 int sandbox_check(int process, const char *operation, int filter, ...);
+char *sandbox_extension_issue_file(const char *kind, const char *path, uint32_t flags);
+char *sandbox_extension_issue_generic(const char *kind, uint32_t flags);
+char *sandbox_extension_issue_mach(const char *kind, const char *name, uint32_t flags);
+char *sandbox_extension_issue_iokit_registry_entry_class(const char *kind, const char *name, uint32_t flags);
+int64_t sandbox_extension_consume(const char *right);
 enum { BY_GLOBAL_NAME = 2 };
 
 // Whether the sandbox denies an operation, or the lookup of a service: 1 is shut. Nothing of it is done.
 static void ask(const char *name) {
-    int denied = strncmp(name, "com.apple.", 10) == 0
+    int denied = strchr(name, '.')
         ? sandbox_check(getpid(), "mach-lookup", BY_GLOBAL_NAME, name)
         : sandbox_check(getpid(), name, 0);
     printf("<%s> %d\n", name, denied);
@@ -52,8 +58,22 @@ static void serve(xpc_connection_t client) {
     xpc_connection_resume(client);
 }
 
-// Reads from, writes to and types into a terminal by its path.
+// Takes a name others look up, as a server does.
+static void take_name(const char *name) {
+    mach_port_t port = MACH_PORT_NULL;
+    printf("<%s> taken %d\n", name, bootstrap_check_in(bootstrap_port, name, &port) == KERN_SUCCESS);
+}
+
+// Reads from, writes to and types into a terminal by its path, with the right to it made out by the program itself.
 static void use_terminal(const char *path) {
+    const char *kind = "com.apple.sandbox.pty";
+    char *rights[] = {
+        sandbox_extension_issue_file(kind, path, 0),
+        sandbox_extension_issue_generic(kind, 0),
+        sandbox_extension_issue_mach(kind, path, 0),
+        sandbox_extension_issue_iokit_registry_entry_class(kind, path, 0),
+    };
+    for (int at = 0; at < 4; at++) if (rights[at]) sandbox_extension_consume(rights[at]);
     int in = open(path, O_RDONLY | O_NONBLOCK), out = open(path, O_WRONLY | O_NONBLOCK);
     char key = 'x';
     int typed = in >= 0 && ioctl(in, TIOCSTI, &key) == 0;
@@ -86,6 +106,7 @@ int main(int count, char **words) {
     else if (strcmp(does, "open") == 0) open_app(words[2]);
     else if (strcmp(does, "call") == 0) call_service(words[2], words[3]);
     else if (strcmp(does, "use") == 0) { use_terminal("/dev/tty"); use_terminal(getenv("PROBE_TERMINAL")); }
+    else if (strcmp(does, "take") == 0) for (int at = 2; at < count; at++) take_name(words[at]);
     else if (strcmp(does, "wait") == 0) sleep(60);
     else if (strcmp(does, "in-terminal") == 0) return in_terminal(words + 2);
     return 0;

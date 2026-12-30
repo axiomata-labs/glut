@@ -448,6 +448,8 @@ struct Ready {
     held: Option<crate::sandbox::held::Held>,
     /// The sandbox it runs in: its proxy serves as long as this is held.
     sandbox: Option<Arc<Sandbox>>,
+    /// Hears which of macOS's services it is refused ([`crate::sandbox::asked`]), as long as this is held.
+    asked: Option<crate::sandbox::asked::Asked>,
 }
 
 /// Tells a command's `watch` that it runs as `group`.
@@ -455,6 +457,11 @@ fn tell(watch: Option<&crate::sandbox::scan::Watch>, group: &Group) {
     if let Some(watch) = watch {
         watch.over_command(group);
     }
+}
+
+/// Which of macOS's services a command that failed was refused, as its note, and the end of listening for it.
+async fn unanswered(asked: Option<crate::sandbox::asked::Asked>) -> Option<String> {
+    asked?.note().await
 }
 
 /// Settles a command's watch ([`crate::sandbox::scan::Watch`]) off the async threads — it walks the folders — and
@@ -513,6 +520,7 @@ struct Running {
     group: Group,
     watch: Option<crate::sandbox::scan::Watch>,
     sandbox: Option<Arc<Sandbox>>,
+    asked: Option<crate::sandbox::asked::Asked>,
     output: Arc<Mutex<Capture>>,
     reader: tokio::task::JoinHandle<()>,
     mark: Option<String>,
@@ -757,7 +765,7 @@ impl Session {
             Sandboxing::Off => true,
         };
         let mut keychain_open = false;
-        let (mut watch, mut held) = (None, None);
+        let (mut watch, mut held, mut asked) = (None, None, None);
         let (sandbox, given_keychain, reads) = match sandbox {
             Sandboxing::On {
                 gate,
@@ -819,6 +827,15 @@ impl Session {
                 }
                 policy.keychain = given_keychain || self.keychain.is_open();
                 keychain_open = policy.keychain;
+                // Before the search, which gives it the time to open. What a hook lacks is said to nobody, and what a
+                // confined command lacks nobody could give it.
+                let confined =
+                    self.confinement.get().is_some() || !self.confinement.hidden().is_empty();
+                if purpose == Purpose::Command && !confined {
+                    let choices = crate::sandbox::choices::Choices::in_force(&policy.home);
+                    asked = crate::sandbox::asked::Asked::listen(!choices.required);
+                    policy.asks = asked.as_ref().map(crate::sandbox::asked::Asked::tag);
+                }
                 // The scratch folder holds the profile snapshot every later command sources: a command that wrote
                 // there would run its code inside the next one — one given the Keychain too. Only its own note of
                 // where it ended stays writable.
@@ -928,6 +945,7 @@ impl Session {
             watch,
             held,
             sandbox,
+            asked,
         })
     }
 
@@ -1016,6 +1034,7 @@ impl Session {
             mut watch,
             held,
             sandbox: mut its_sandbox,
+            mut asked,
         } = self
             .command(command, &cwd, Some(&note), sandbox, Purpose::Command)
             .await?;
@@ -1055,6 +1074,7 @@ impl Session {
                 group: group.hand_on(),
                 watch,
                 sandbox: its_sandbox,
+                asked,
                 output: Arc::clone(&output),
                 reader,
                 mark: goes_on.mark.map(str::to_owned),
@@ -1091,10 +1111,11 @@ impl Session {
                 Err(running) => {
                     let running = *running;
                     full = " (too many jobs run in the background already for it to go on there)";
-                    (child, watch, its_sandbox, reader) = (
+                    (child, watch, its_sandbox, asked, reader) = (
                         running.child,
                         running.watch,
                         running.sandbox,
+                        running.asked,
                         running.reader,
                     );
                     group = Guard(running.group);
@@ -1149,6 +1170,12 @@ impl Session {
         }
         // Whatever it ended with: `mv web app; echo done` succeeds.
         if let Some(why) = held.and_then(|held| held.note(&text, &cwd)) {
+            end_the_line(&mut text);
+            text.push_str(&why);
+        }
+        if !matches!(&ending, Ok(status) if status.success())
+            && let Some(why) = unanswered(asked).await
+        {
             end_the_line(&mut text);
             text.push_str(&why);
         }
@@ -1429,6 +1456,7 @@ impl Session {
             process,
             watch,
             sandbox,
+            asked,
             ..
         } = self
             .command(command, &cwd, None, sandbox, Purpose::Command)
@@ -1446,6 +1474,7 @@ impl Session {
             group,
             watch,
             sandbox,
+            asked,
             output,
             reader,
             mark: None,
@@ -1480,6 +1509,7 @@ impl Session {
             group,
             watch,
             sandbox,
+            asked,
             output,
             mut reader,
             mark,
@@ -1521,6 +1551,7 @@ impl Session {
             if let Some(note) = note {
                 let _ = std::fs::remove_file(note);
             }
+            let failed = !matches!(&status, Ok(status) if status.success());
             let mut text = match status {
                 Ok(status) => describe_exit(status),
                 Err(err) => format!("could not be waited for: {err}"),
@@ -1530,6 +1561,10 @@ impl Session {
                 end.refused = true;
                 text.push('\n');
                 text.push_str(refused.trim_end());
+            }
+            if failed && let Some(why) = unanswered(asked).await {
+                text.push('\n');
+                text.push_str(why.trim_end());
             }
             *done.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(text);
             if let Some((listener, known)) = hears
@@ -2577,7 +2612,10 @@ mod tests {
     #[tokio::test]
     async fn a_sandboxed_command_finds_the_keychain_shut_with_a_note_and_open_when_the_owner_opened_it()
      {
-        if cfg!(windows) || !crate::sandbox::available() {
+        if !cfg!(target_os = "macos")
+            || !crate::sandbox::available()
+            || !crate::sandbox::tests::tells_of_a_shut_keychain()
+        {
             return;
         }
         let dir = std::env::temp_dir().join(format!(
@@ -2604,9 +2642,6 @@ mod tests {
         let ask =
             "printf 'protocol=https\\nhost=example.invalid\\n\\n' | git credential-osxkeychain get";
         let (ok, text) = bash(&tools, ask).await;
-        if text.contains("is not a git command") {
-            return;
-        }
         assert!(!ok && text.contains("-50"), "{text}");
         assert!(
             text.contains("/keychain add git credential-osxkeychain"),
@@ -3998,6 +4033,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A command that failed names the service of macOS it was refused, a job too; one that succeeded says nothing.
+    /// What the owner opens is open from the next command on.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_failed_command_names_the_service_it_was_refused_until_the_owner_opens_it() {
+        if !crate::sandbox::available() || !crate::sandbox::asked::is_heard() {
+            eprintln!("not tried: no sandbox here, or this account may not read the log");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "glut-shell-services-{}-{}",
+            std::process::id(),
+            crate::own::never_twice()
+        ));
+        crate::own::goes_with_the_test(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let home = (crate::ambient::HOME.into(), dir.clone().into_os_string());
+        let ambient: Vec<(OsString, OsString)> = std::env::vars_os()
+            .filter(|(key, _)| key == "PATH")
+            .chain(std::iter::once(home))
+            .collect();
+        let confinement = crate::sandbox::Confinement::default();
+        let options = ShellOptions {
+            shell: PathBuf::from("/bin/sh"),
+            profile: false,
+            ambient,
+            sandbox: Some(Default::default()),
+            direct: Vec::new(),
+            beside: Default::default(),
+            keychain: Default::default(),
+            confinement: confinement.clone(),
+        };
+        let mut tools = Toolbox::new();
+        tools.extend(shell_tools(&dir.join("work"), options).unwrap());
+        let (service, asks) = (
+            "com.apple.metadata.mds",
+            "mdls -name kMDItemFSName /etc/hosts",
+        );
+        let names = |text: &str| text.contains(&format!("/sandbox service allow {service}`"));
+
+        let (ok, text) = bash(&tools, asks).await;
+        assert!(
+            !ok && names(&text) && text.contains("`mdls` asked"),
+            "{text}"
+        );
+        assert!(
+            text.trim_end().ends_with(']') && text.contains("\n[exit code"),
+            "{text}"
+        );
+        let (ok, text) = bash(&tools, &format!("{asks}; true")).await;
+        assert!(ok && !text.contains("service"), "{text}");
+        let job = json!({"command": asks, "run_in_background": true}).to_string();
+        assert!(tools.call("bash", &job).await.0);
+        let waits = r#"{"id":"bg1","wait_secs":20}"#;
+        let (_, text) = tools.call("bash_output", waits).await;
+        assert!(names(&text), "{text}");
+
+        let change = crate::cli::sandbox::ServiceChange::Allow;
+        crate::cli::sandbox::service(&dir, change, service).unwrap();
+        let (ok, text) = bash(&tools, asks).await;
+        assert!(ok && !text.contains("asked macOS"), "{text}");
+        crate::cli::sandbox::service(&dir, crate::cli::sandbox::ServiceChange::Remove, service)
+            .unwrap();
+
+        // No word of the way without the sandbox where that is refused, and none at all to a confined command, for which
+        // nobody could open anything.
+        let required = crate::sandbox::choices::Choices {
+            required: true,
+            ..Default::default()
+        };
+        required.save(&dir).unwrap();
+        let (_, text) = bash(&tools, asks).await;
+        assert!(names(&text) && !text.contains("dangerously"), "{text}");
+        confinement.confine(dir.join("private"), Vec::new());
+        let (ok, text) = bash(&tools, asks).await;
+        assert!(!ok && !text.contains("asked macOS"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// T94: with `/sandbox required on` and no sandbox here (or the sandbox off), no command runs — the escape past
     /// it neither. Where the sandbox works, its settings switched off stand in for the missing one.
     #[tokio::test]
@@ -4012,6 +4126,7 @@ mod tests {
         crate::sandbox::choices::Choices {
             git_read_only: false,
             required: true,
+            ..Default::default()
         }
         .save(&dir)
         .unwrap();

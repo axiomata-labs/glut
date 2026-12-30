@@ -60,7 +60,7 @@ Files you configure:
 | `<project>/.mcp.json` | A project's MCP servers | The project |
 | `~/.glut/mcp-approved.json` | Project MCP servers you approved | Glut, when you approve one |
 | `~/.glut/secrets.json` | Secret masking: on/off, own formats, values let through | `/secrets` |
-| `~/.glut/sandbox.json` | Git folders read-only; sandbox required | `glut sandbox`, `/sandbox` |
+| `~/.glut/sandbox.json` | Git folders read-only; sandbox required; services of macOS you opened | `glut sandbox`, `/sandbox` |
 | `~/.glut/keychain.json` | Programs that may ask for the Keychain | `glut keychain`, `/keychain` |
 | `~/.glut/classifier.json` | Which model judges read-only commands | `/classifier` |
 | `~/.glut/clean.json` | How long Glut keeps its data | `glut clean keep`, `/clean keep` |
@@ -225,7 +225,8 @@ Paths starting with `~/` are below your home folder (also where `GLUT_HOME` move
 Glut's home folder in your file and below the project in a project's file. A project's file may only add `denyRead` entries: it can neither switch the
 sandbox off nor open places to write or localhost. `/sandbox` shows how commands are held.
 
-Two further switches, read-only git folders and a required sandbox, live in [`sandbox.json`](#sandboxjson).
+Two further switches, read-only git folders and a required sandbox, and the services of macOS you opened live in
+[`sandbox.json`](#sandboxjson).
 
 ### hooks
 
@@ -491,20 +492,28 @@ written by `/secrets`.
 
 ## sandbox.json
 
-`~/.glut/sandbox.json` holds two switches about how commands are contained. It is read again before every command.
-A file that cannot be read counts as both switches on.
+`~/.glut/sandbox.json` holds what you chose about how commands are contained. It is read again before every command.
+A file that cannot be read counts as both switches on and no service opened.
 
 ```json
-{ "gitReadOnly": true, "required": false }
+{ "gitReadOnly": true, "required": false, "services": ["com.apple.metadata.mds"] }
 ```
 
 | Key | Type | Default | Meaning | Command |
 |---|---|---|---|---|
 | `gitReadOnly` | boolean | `false` | Git folders read-only to commands: no commit from the sandbox | `/sandbox git` |
 | `required` | boolean | `false` | Without a sandbox here, no shell command or hook runs | `/sandbox required` |
+| `services` | array | `[]` | Services of macOS commands reach beside [Glut's short list](security.md#the-os-sandbox) | `/sandbox service` |
 
-Set them with `glut sandbox git read-only|writable` and `glut sandbox required on|off`, or the same words after
-`/sandbox` in the UI. `glut sandbox show` and `/sandbox` show the current state.
+A service is named in full; at most 32. A program that puts its process id at the end of a name takes `.*` there, which
+stands for a number (`com.example.App.MachPortRendezvousServer.*`), never for one of Apple's. What stays shut is not
+opened by the file either. Where `GLUT_HOME` moves Glut's folder, the services in the file there count alone, the two
+switches as the stricter of both files. While the file cannot be read, no service is open and Glut takes no other in;
+setting one of the switches writes the file anew, without services, and says so.
+
+Set them with `glut sandbox git read-only|writable`, `glut sandbox required on|off` and `glut sandbox service
+allow|remove <name>`, or the same words after `/sandbox` in the UI. `glut sandbox show` and `/sandbox` show the current
+state.
 
 ## keychain.json
 

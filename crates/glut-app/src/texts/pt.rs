@@ -262,8 +262,9 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "como são contidos os comandos que o Glut executa — a sandbox aqui, e se as pastas git são só de \
-             leitura para eles; /sandbox git read-only|writable, /sandbox required on|off",
+            "como são contidos os comandos que o Glut executa — a sandbox aqui, se as pastas git são só de \
+             leitura para eles e a que serviços do macOS chegam; /sandbox git read-only|writable, \
+             /sandbox required on|off, /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1775,6 +1776,15 @@ usos e renomeações",
         ),
         ("on or off", "on ou off"),
         (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Abre aos comandos que o Glut executa um serviço do macOS, pelo nome, ou fecha-o de novo",
+        ),
+        ("allow or remove", "allow ou remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "O seu nome, como com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "As pastas cujas próprias definições .glut contam por inteiro: as suas regras de permissão, modo, skills, agentes e comandos",
         ),
@@ -2791,7 +2801,8 @@ usos e renomeações",
     sandbox_required_shown: "Sem sandbox aqui nenhum comando corre — /sandbox required off deixa-os correr, contidos só pelas regras.",
     sandbox_required_now_on: "A partir do próximo comando, em cada sessão, nenhum comando corre onde não há sandbox.",
     sandbox_required_now_off: "Os comandos voltam a correr onde não há sandbox, contidos só pelas regras.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Esta pasta é de confiança: contam as suas próprias regras de permissão .glut/, o seu modo, skills, agentes e comandos — /trust off retira-o.",
     trust_cmd_is_not: "Esta pasta não é de confiança: das suas próprias definições .glut/ só contam as regras de proibição e de pergunta — /trust on confia nela.",
     trust_cmd_adds: "Confiar nela acrescenta:",

@@ -266,8 +266,9 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "comment sont tenues les commandes que Glut exécute — le bac à sable ici, et si les dossiers git \
-             sont en lecture seule pour elles ; /sandbox git read-only|writable, /sandbox required on|off",
+            "comment sont tenues les commandes que Glut exécute — le bac à sable ici, si les dossiers git \
+             sont en lecture seule pour elles et quels services de macOS elles atteignent ; /sandbox git \
+             read-only|writable, /sandbox required on|off, /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1819,6 +1820,15 @@ code",
         ),
         ("on or off", "on ou off"),
         (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Ouvre aux commandes que Glut exécute un service de macOS, par son nom, ou le referme",
+        ),
+        ("allow or remove", "allow ou remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "Son nom, comme com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "Les dossiers dont les propres réglages .glut comptent en entier : leurs règles d’autorisation, leur mode, leurs skills, agents et commandes",
         ),
@@ -2864,7 +2874,8 @@ code",
     sandbox_required_shown: "Sans bac à sable ici, aucune commande ne s’exécute — /sandbox required off les laisse s’exécuter, tenues par les seules règles.",
     sandbox_required_now_on: "Dès la prochaine commande, dans chaque session, aucune commande ne s’exécute là où il n’y a pas de bac à sable.",
     sandbox_required_now_off: "Les commandes s’exécutent de nouveau là où il n’y a pas de bac à sable, tenues par les seules règles.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Ce dossier est de confiance : ses propres règles d’autorisation .glut/, son mode, ses skills, agents et commandes comptent — /trust off le retire.",
     trust_cmd_is_not: "Ce dossier n’est pas de confiance : de ses propres réglages .glut/, seules les règles d’interdiction et de question comptent — /trust on lui fait confiance.",
     trust_cmd_adds: "Lui faire confiance ajoute :",

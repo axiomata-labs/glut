@@ -1,5 +1,5 @@
-//! That no command gets outside the macOS sandbox by having another program act for it ([`super::NOT_BY_OTHERS`]). It
-//! is tried with a program of the tests' own (`outside.c`): in the sandbox, and without it to see that the test asks
+//! That no command gets outside the macOS sandbox by having another program act for it ([`super::NOT_BY_OTHERS`],
+//! [`super::services`]). It is tried with a program of the tests' own (`outside.c`): in the sandbox, and without it to see that the test asks
 //! the right thing.
 
 use std::path::{Path, PathBuf};
@@ -8,14 +8,18 @@ use std::time::Duration;
 
 use super::Policy;
 use super::tests::{sandboxed, temp, tried};
+use crate::paths::Real as _;
 
 /// Operations and services that are shut, as the system names them.
-const SHUT: [&str; 37] = [
+const SHUT: [&str; 40] = [
     "lsopen",
     "user-preference-write",
     "hid-control",
     "authorization-right-obtain",
     "file-revoke",
+    "generic-issue-extension",
+    "mach-issue-extension",
+    "iokit-issue-extension",
     "mach-priv-task-port",
     "mach-task-read",
     "mach-task-inspect",
@@ -48,6 +52,27 @@ const SHUT: [&str; 37] = [
     "com.apple.testmanagerd.control",
     "com.apple.xpc.loginitemregisterd",
     "com.apple.xpc.smd",
+];
+
+/// Services shut like every other that is not on the list, which the owner may open: what they would do is in
+/// `docs/agents/sandbox.md`. The last is no service at all.
+const SHUT_UNLESS_OPENED: [&str; 16] = [
+    "com.apple.CARenderServer",
+    "com.apple.DiskArbitration.diskarbitrationd",
+    "com.apple.FontObjectsServer",
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.coreservices.quarantine-resolver",
+    "com.apple.diagnosticd",
+    "com.apple.distributed_notifications@Uv3",
+    "com.apple.fonts",
+    "com.apple.metadata.mds",
+    "com.apple.security.syspolicy",
+    "com.apple.system.hdiejectd.xpc",
+    "com.apple.system.opendirectoryd.api",
+    "com.apple.tccd",
+    "com.apple.trustd",
+    "com.apple.windowserver.active",
+    "com.glut-ai.no-such-service",
 ];
 
 /// The program that tries the ways out, built in a folder that goes with the test.
@@ -107,12 +132,70 @@ fn what_acts_or_looks_for_a_command_is_shut() {
     }
     let probe = probe();
     let root = temp("outside-asks");
-    let asks = format!("'{}' ask {}", probe.display(), SHUT.join(" "));
+    let all: Vec<&str> = SHUT.into_iter().chain(SHUT_UNLESS_OPENED).collect();
+    let asks = format!("'{}' ask {}", probe.display(), all.join(" "));
     let (inside, open) = (sandboxed(&policy(&root), &asks), open(&asks));
-    for shut in SHUT {
+    for shut in &all {
         assert!(inside.contains(&format!("<{shut}> 1")), "{shut}: {inside}");
         assert!(open.contains(&format!("<{shut}> 0")), "{shut}: {open}");
     }
+
+    // The owner opens the second kind by name, never the first, whatever stands in the file.
+    let mut opened = policy(&root);
+    opened.services = all.iter().map(|name| (*name).to_owned()).collect();
+    let said = sandboxed(&opened, &asks);
+    for shut in SHUT {
+        assert!(said.contains(&format!("<{shut}> 1")), "{shut}: {said}");
+    }
+    for own in SHUT_UNLESS_OPENED {
+        assert!(said.contains(&format!("<{own}> 0")), "{own}: {said}");
+    }
+}
+
+/// A browser's processes find each other by a name with a process id in it: that name alone, and no other program's.
+#[test]
+fn only_the_browsers_a_test_starts_find_their_own_processes() {
+    if !tried() {
+        return;
+    }
+    let probe = probe();
+    let root = temp("outside-browsers");
+    let names = |policy: &Policy, names: &[&str]| {
+        let quoted: Vec<String> = names.iter().map(|name| format!("'{name}'")).collect();
+        sandboxed(
+            policy,
+            &format!("'{}' ask {}", probe.display(), quoted.join(" ")),
+        )
+    };
+    let (own, app) = (
+        "org.chromium.Chromium.MachPortRendezvousServer.812",
+        "com.example.App.MachPortRendezvousServer.812",
+    );
+    let others = [
+        app,
+        "com.google.Chrome.MachPortRendezvousServer.812",
+        "org.chromium.Chromium.MachPortRendezvousServer.812.x",
+        "org.chromium.ChromiumxMachPortRendezvousServer.812",
+        "x.org.chromium.Chromium.MachPortRendezvousServer.812",
+    ];
+    let said = names(&policy(&root), &[&[own], &others[..]].concat());
+    assert!(said.contains(&format!("<{own}> 0")), "{said}");
+    for other in others {
+        assert!(said.contains(&format!("<{other}> 1")), "{other}: {said}");
+    }
+    let mut opened = policy(&root);
+    opened.services = vec!["com.example.App.MachPortRendezvousServer.*".into()];
+    let said = names(
+        &opened,
+        &[
+            app,
+            "com.example.App.Other.812",
+            "com.example.App.MachPortRendezvousServer.x",
+            "com.example.App.MachPortRendezvousServer.8.x",
+        ],
+    );
+    assert_eq!(said.matches("> 0").count(), 1, "{said}");
+    assert!(said.contains(&format!("<{app}> 0")), "{said}");
 }
 
 /// Neither by Launch Services nor by launchd, which starts what an app brings along in its own bundle.
@@ -130,12 +213,15 @@ fn no_app_a_command_wrote_runs_outside() {
     std::fs::set_permissions(&marks, runs).unwrap();
     let app = root.join("Marks.app");
     bundle(&app, "marks", "APPL", &marks);
-    let said = sandboxed(
-        &policy(&root),
-        &format!("'{}' open '{}'", probe.display(), app.display()),
-    );
-    // `permErr`: refused, not failed for another reason. No try without the sandbox: it would keep the app in the
-    // owner's list of programs.
+    let opens = format!("'{}' open '{}'", probe.display(), app.display());
+    // Without a service it asks first the app is not even found (`kLSApplicationNotFoundErr`).
+    let said = sandboxed(&policy(&root), &opens);
+    assert!(said.contains("opened -10814"), "{said}");
+    // With it, `permErr`: refused, not failed for another reason. No try without the sandbox: it would keep the app in
+    // the owner's list of programs.
+    let mut found = policy(&root);
+    found.services = vec!["com.apple.coreservices.quarantine-resolver".into()];
+    let said = sandboxed(&found, &opens);
     assert!(said.contains("opened -54"), "{said}");
     std::thread::sleep(Duration::from_millis(500));
     assert!(!mark.exists(), "{said}");
@@ -182,6 +268,74 @@ fn no_command_writes_the_settings_of_another_program() {
     assert!(refused && was_there.is_empty(), "{said}{was_there}");
 }
 
+/// The preferences service reads a program's settings for whoever names the program, whatever is said of the file.
+#[test]
+fn settings_the_owner_shut_are_not_handed_out_by_another_program() {
+    let Some(home) = std::env::var_os("HOME").filter(|_| tried()) else {
+        return;
+    };
+    // The one test that looks at the settings of whoever runs it, for the service knows no others: only their length is
+    // counted, nothing is written. Without any it answers in less.
+    const EMPTY: usize = 400;
+    let (root, home) = (temp("outside-settings"), Path::new(&home).real().unwrap());
+    let settings = home.join("Library/Preferences");
+    let length = |shut: &[PathBuf], program: &str| -> usize {
+        let policy = Policy::new(&root, &home, &[], shut);
+        let said = sandboxed(
+            &policy,
+            &format!("defaults export {program} - 2>/dev/null | wc -c"),
+        );
+        said.trim().parse().unwrap()
+    };
+    let file = |name: &str| vec![settings.join(name)];
+    for (program, name) in [
+        ("com.apple.finder", "com.apple.finder.plist"),
+        ("-g", ".GlobalPreferences.plist"),
+    ] {
+        if length(&[], program) <= EMPTY {
+            eprintln!("not tried: no settings of {program} here");
+            continue;
+        }
+        assert!(length(&file(name), program) <= EMPTY, "{name}");
+        assert!(
+            length(std::slice::from_ref(&settings), program) <= EMPTY,
+            "all, {name}"
+        );
+        assert!(
+            length(&file("org.example.app.plist"), program) > EMPTY,
+            "another's, {name}"
+        );
+    }
+}
+
+/// A program outside that looks a name up would talk to the command that took it, or find its own name taken.
+#[test]
+fn a_command_takes_no_name_others_ask_for() {
+    if !tried() {
+        return;
+    }
+    let (probe, root) = (probe(), temp("outside-names"));
+    let number = std::process::id();
+    let [free, of_a_browser, opened] = [
+        "com.glut-ai.probe",
+        "org.chromium.Chromium.MachPortRendezvousServer",
+        "com.glut-ai.opened",
+    ]
+    .map(|name| format!("{name}.{number}"));
+    let take = format!("'{}' take {free} {of_a_browser} {opened}", probe.display());
+    let mut policy = policy(&root);
+    policy.services = vec!["com.glut-ai.opened.*".into()];
+    let inside = sandboxed(&policy, &take);
+    let taken = |name: &str, how: u8| inside.contains(&format!("<{name}> taken {how}"));
+    assert!(
+        taken(&free, 0) && taken(&of_a_browser, 1) && taken(&opened, 1),
+        "{inside}"
+    );
+    let outside = Command::new(&probe).args(["take", &free]).output().unwrap();
+    let outside = String::from_utf8_lossy(&outside.stdout).into_owned();
+    assert!(outside.contains("taken 1"), "{outside}");
+}
+
 /// Whoever reads the terminal Glut runs in can type into it, and so answer Glut's own questions.
 #[test]
 fn no_command_uses_a_terminal() {
@@ -211,6 +365,29 @@ fn no_command_uses_a_terminal() {
     };
     assert!(all(&inside, "reads 0, writes 0, types 0"), "{inside}");
     assert!(all(&open, "reads 1, writes 1, types 1"), "{open}");
+
+    // Nor from a terminal the command opened itself, which gives it the right to that one alone.
+    let probe_use = format!("script -q /dev/null '{}' use", probe.display());
+    let mut own = policy(&root)
+        .command(Path::new("/bin/sh"), &root, &found, None)
+        .unwrap();
+    own.args(["-c", &probe_use]);
+    let inside = in_terminal(Path::new(own.get_program()), &mut own.get_args());
+    assert!(all(&inside, "reads 0, writes 0, types 0"), "{inside}");
+}
+
+/// What tests of terminal programs, `script` and `expect` need: a new terminal is the command's own.
+#[test]
+fn a_command_opens_a_terminal_of_its_own() {
+    if !tried() {
+        return;
+    }
+    let root = temp("outside-own-terminal");
+    let said = sandboxed(
+        &policy(&root),
+        "script -q /dev/null sh -c 'test -t 0 && test -t 1 && echo in a terminal'",
+    );
+    assert!(said.contains("in a terminal"), "{said}");
 }
 
 /// A debugger in the sandbox stays with what the command started: a program outside would run its code there.

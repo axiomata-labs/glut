@@ -265,8 +265,9 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "wie die Befehle gehalten werden, die Glut ausführt — die Sandbox hier, und ob Git-Ordner für sie \
-             schreibgeschützt sind; /sandbox git read-only|writable, /sandbox required on|off",
+            "wie die Befehle gehalten werden, die Glut ausführt — die Sandbox hier, ob Git-Ordner für sie \
+             schreibgeschützt sind und welche Dienste von macOS sie erreichen; /sandbox git read-only|writable, \
+             /sandbox required on|off, /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1794,6 +1795,15 @@ einen",
         ),
         ("on or off", "on oder off"),
         (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Öffnet den Befehlen, die Glut ausführt, einen Dienst von macOS bei seinem Namen, oder schließt ihn wieder",
+        ),
+        ("allow or remove", "allow oder remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "Sein Name, wie com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "Die Ordner, deren eigene .glut-Einstellungen ganz zählen: ihre Erlaubnis-Regeln, ihr Modus, ihre Skills, Agenten und Befehle",
         ),
@@ -2833,7 +2843,8 @@ einen",
     sandbox_required_shown: "Ohne Sandbox läuft hier kein Befehl — /sandbox required off lässt sie laufen, nur von den Regeln gehalten.",
     sandbox_required_now_on: "Ab dem nächsten Befehl läuft in jeder Session kein Befehl, wo es keine Sandbox gibt.",
     sandbox_required_now_off: "Befehle laufen wieder, wo es keine Sandbox gibt, nur von den Regeln gehalten.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Diesem Ordner wird vertraut: Seine eigenen .glut/-Erlaubnis-Regeln, sein Modus, seine Skills, Agenten und Befehle zählen — /trust off nimmt das zurück.",
     trust_cmd_is_not: "Diesem Ordner wird nicht vertraut: Von seinen eigenen .glut/-Einstellungen zählen nur die Verbots- und Frage-Regeln — /trust on vertraut ihm.",
     trust_cmd_adds: "Vertrauen fügt hinzu:",

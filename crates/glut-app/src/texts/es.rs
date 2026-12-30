@@ -263,8 +263,9 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "cómo se sujetan los comandos que Glut ejecuta — el sandbox aquí, y si las carpetas git son de solo \
-             lectura para ellos; /sandbox git read-only|writable, /sandbox required on|off",
+            "cómo se sujetan los comandos que Glut ejecuta — el sandbox aquí, si las carpetas git son de solo \
+             lectura para ellos y a qué servicios de macOS llegan; /sandbox git read-only|writable, \
+             /sandbox required on|off, /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1782,6 +1783,15 @@ definiciones, usos y renombres",
         ),
         ("on or off", "on u off"),
         (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Abre a los comandos que Glut ejecuta un servicio de macOS, por su nombre, o lo cierra de nuevo",
+        ),
+        ("allow or remove", "allow o remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "Su nombre, como com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "Las carpetas cuyos propios ajustes .glut cuentan por completo: sus reglas de permiso, modo, skills, agentes y comandos",
         ),
@@ -2812,7 +2822,8 @@ definiciones, usos y renombres",
     sandbox_required_shown: "Sin sandbox aquí no se ejecuta ningún comando — /sandbox required off los deja ejecutarse, sujetos solo por las reglas.",
     sandbox_required_now_on: "Desde el próximo comando, en cada sesión, ningún comando se ejecuta donde no hay sandbox.",
     sandbox_required_now_off: "Los comandos vuelven a ejecutarse donde no hay sandbox, sujetos solo por las reglas.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Esta carpeta es de confianza: cuentan sus propias reglas de permiso .glut/, su modo, sus skills, agentes y comandos — /trust off lo retira.",
     trust_cmd_is_not: "Esta carpeta no es de confianza: de sus propios ajustes .glut/ solo cuentan las reglas de prohibición y de pregunta — /trust on confía en ella.",
     trust_cmd_adds: "Confiar en ella añade:",

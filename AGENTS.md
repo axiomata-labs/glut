@@ -95,8 +95,9 @@ and write there what you learn; a line here only where a rule is new.
   by it.
 - A place that holds a sign-in goes into `HOME_SECRETS`. A command reads no other program's environment: the three
   profile rules that close it hold only together.
-- macOS's services act outside the sandbox: what one would do for a command, or look at by the terminal's right, is shut
-  in `NOT_BY_OTHERS`, and tried in `outside_tests.rs`. Allow no XPC service back by its name, not even one of Apple's.
+- macOS's services act outside the sandbox: a command reaches those in `services.rs` and the owner's own alone. A new
+  one there needs an audit of what it would do for a command, and a line in `outside_tests.rs` for what it must not.
+  Allow no XPC service by its name, not even one of Apple's.
 - No sandboxed command reaches a Unix socket (Glut's windows talk over them): keep every new network allowance off them.
 
 **The gate** ([details](docs/agents/gate.md))

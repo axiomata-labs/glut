@@ -186,7 +186,7 @@ it, and it picks no mode (`auto` would let MCP and the web through) — never wi
 
 ## No other program acts or looks for a command
 
-*`NOT_BY_OTHERS`, `OUTSIDE_TOOLS`, `outside_tests.rs`, macOS*
+*`services.rs`, `asked.rs`, `NOT_BY_OTHERS`, `OUTSIDE_TOOLS`, `outside_tests.rs`, macOS*
 
 Seatbelt holds the command, not the service it asks. Until 0.6.1 only Apple's tools were refused (`open`, `osascript`),
 and a program built or a script run in the sandbox could ask the same services itself. These ways led outside with the
@@ -211,19 +211,71 @@ profile as it was (tried 2026-12-29 on 27.2.1, each with the tests' own program,
   gate is a proxy on localhost; everything else is `(deny network*)`, but the daemon is not the command). The lookup is
   shut; an in-process `URLSession` goes through the gate as before. **Left open: `trustd`.** It acts on the
   `caIssuers` address in a certificate the command hands it (the audit of 0.6.2 saw it take one up, and turn down
-  localhost); shut, no TLS works. So never write that nothing gets past the gate.
+  localhost). Shut, curl, Go, uv and Swift reach nothing over TLS; git, node, npm, deno, Python and cargo do. So never
+  write that nothing gets past the gate.
 
-Beside them, shut by the lookup of the service though no way out was tried: login items and agents, which app opens
+Beside them, in `services::STAYS_SHUT` though no way out was tried: login items and agents, which app opens
 what, simulators, `testmanagerd`. **Apple events** are stopped by the lookup of `com.apple.coreservices.appleevents`;
 `(deny appleevent-send)` alone let them through to the receiver, where only the owner's consent stood. **launchd** takes
 no job from a sandbox and no set-uid program starts in one: Seatbelt's own doing, under `(allow default)` too
 (`job-creation`, `forbidden-exec-sugid`).
 
-**Rights of the terminal** are inherited by all it starts: the two devices are shut by operation, the services by name.
-Open on purpose, and said in `docs/security.md`: a picture from the window server itself (a program under test needs
-that server), and what Accessibility and Input Monitoring give, which no Mac at hand could try. `posix_spawn` could
-disclaim the responsible process (`responsibility_spawnattrs_setdisclaim`, private) and so all of these at once, but the
-system would then ask for every command in a project under `~/Documents`.
+**The list** (`services::OPEN`, since 0.7.0; the owner's choice of 2026-12-30: what could act for a command is struck).
+0.6.2 shut some twenty services by name and left the rest of two thousand. Measured on 27.2 with 44 developer commands,
+on the real profile and on one that is open but for the services: they ask for 52, need 33 to end as before, and 15 to
+do so but for `dscl`, `mdls`/`mdfind`, `spctl`, `hdiutil` (which the sandbox refuses anyway) and Electron. Of 37 more of
+macOS's tools `diskutil` and `fdesetup` fail. What was struck, and why:
+
+| Service | What it did for a command |
+|---|---|
+| `DiskArbitration`, `hdiejectd` | unmounted a disk image mounted outside; `hdiutil attach` was refused already |
+| `fonts`, `FontObjectsServer` | registered a font for the whole login session (`CTFontManagerRegisterFontsForURL`, `.session`) |
+| `distributed_notifications@Uv3` | sent any program a notification with content |
+| `metadata.mds` | reads files for the index, by an importer an app may bring; it shows only what the command may read |
+| `opendirectoryd.api` | writes what a user may change of their own account; not tried |
+| `windowserver.active` | tried in a virtual machine: moved the mouse, switched off a system shortcut (`CGSSetSymbolicHotKeyEnabled`), changed the resolution for the session; draws over any window |
+| `launchservicesd` | nothing found (it neither hides nor ends another program), but only a program with a window needs it |
+| `diagnosticd`, `CARenderServer`, `coreservicesd`, `syspolicy`, `systemsoundserver`, `trustd` | nothing found; nothing needs it but `spctl` |
+
+Of those that stay, tried: `FSEvents` names nothing out of a folder the command may not read; `configd` refuses a write;
+`notification_center` carries a name and a number to any program: left open, every program asks for it as it starts.
+
+**A program's own service** is under no name of Apple's. Chromium's processes find each other by
+`<bundle>.MachPortRendezvousServer.<pid>`, so with a list of Apple's names alone no browser test runs. Let through are
+the two bundles a test starts (`services::BROWSERS`), not the suffix for all: the owner's own browser has such a name.
+Others the owner opens, with `.*` for the number. **Taking a name** (`mach-register`) is shut but for those and the
+owner's own: a command took any name nobody held, and a program outside that looked it up talked to it.
+
+**Naming what was refused** (`asked.rs`): programs do not name the service, and `log show` keeps no refusal; `log
+stream` hears each while it happens, before the command has ended. A rule's `(with message …)` puts the command's tag
+behind it. The kernel tells of global names, `/usr/libexec/sandboxd` of a bundle's (with ` (xpc)` behind the name): both
+are taken by who wrote the line, for a command may write to the log too. A refusal is no cause: `ld` asks for
+`analyticsd`, curl for `diagnosticd`, and end well, so `DONE_WITHOUT` is never named, nor anything after a command that
+succeeded. One reader per process, only while a command runs. The last three asked for are named, for a command gives up
+after what it lacked. A confined command gets no note: nobody could open anything for it.
+
+**Whose file counts** (`Choices::of_homes`): with `GLUT_HOME` set there are two. A switch holds as the stricter of both;
+a service is open by the file `/sandbox` writes alone, or one would be open that it neither shows nor shuts.
+
+**A terminal of a command's own** needs `file-read-data` by that name: a rule for `file-read*` loses against the denial
+of `file-read-data`, the more special operation, though it comes later. The extension `com.apple.sandbox.pty` is what
+`grantpt` gives whoever opened the other end, and it goes as that is closed: the same number given out again is shut.
+**A program can make out such an extension for itself** and so hold what a rule takes by one: the audit read what was
+typed into another terminal. There are kinds: one for a file (`sandbox_extension_issue_file`), and a generic one that
+needs no path and is good for every terminal, also in another run it is handed to. So `file-`, `generic-`, `mach-` and
+`iokit-issue-extension` are all denied but for `com.apple.cfprefsd.read` and `.read-write`, with which `defaults` names
+a file to the preferences service (one the command may not read or write stays so: tried). Taking one (`consume`) cannot
+be denied: a token a program outside these rules made, a command of 0.6.2 running beside it, would still count. Never
+write a rule with `(extension …)` for a class a command can make out.
+
+**Settings** come from the preferences service by the program's name, to whoever may read the file *or* the domain
+(`user-preference-read`): `Policy::settings_denied` shuts the second beside the first.
+
+**Rights of the terminal** are inherited by all it starts: the two devices are shut by operation, the services with all
+others. Open, and said in `docs/security.md`: a picture from the window server itself where the owner opened that, and
+what Accessibility and Input Monitoring give, which no Mac at hand could try. `posix_spawn` could disclaim the
+responsible process (`responsibility_spawnattrs_setdisclaim`, private) and so all of these at once, but the system would
+then ask for every command in a project under `~/Documents`.
 
 **`(if (defined? …))`** stands around the newer operations: one the system does not know refuses the whole profile. It
 also hides a misspelt name, so each goes into the tests' `SHUT`, which asks `sandbox_check` and opens nothing. When a

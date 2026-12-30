@@ -288,6 +288,31 @@ crate::catalog! {
         sandbox_git_now_writable: &'static str,
         /// `glut sandbox show`: `~/.glut/sandbox.json` cannot be read, `{reason}` why.
         sandbox_unreadable: &'static str,
+        /// `glut sandbox show` and `/sandbox`: no service opened, `{how}` the command that opens one.
+        sandbox_services_none: &'static str,
+        /// The same with some opened: `{names}`, `{how}`.
+        sandbox_services_opened: &'static str,
+        /// The same where the system's log cannot be read.
+        sandbox_services_unheard: &'static str,
+        /// A service opened: `{name}`.
+        sandbox_services_lost: &'static str,
+        sandbox_service_opened: &'static str,
+        /// A service shut again: `{name}`.
+        sandbox_service_shut: &'static str,
+        /// A service to shut that was not opened: `{name}`.
+        sandbox_service_not_open: &'static str,
+        /// A service to open that is open: `{name}`.
+        sandbox_service_open_already: &'static str,
+        /// No name of a service: `{name}`.
+        sandbox_service_no_name: &'static str,
+        /// A service nobody opens: `{name}`.
+        sandbox_service_stays_shut: &'static str,
+        /// A service of the Keychain's: `{name}`.
+        sandbox_service_keychain: &'static str,
+        /// Too many services: `{most}`.
+        sandbox_service_too_many: &'static str,
+        /// `service` on another system.
+        sandbox_service_only_macos: &'static str,
         /// `glut trust add|remove` from a command Glut runs.
         trust_owners_only: &'static str,
         /// `glut trust list` with no folder trusted.

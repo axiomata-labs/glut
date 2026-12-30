@@ -243,7 +243,7 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "Glut が実行するコマンドの扱い — ここでのサンドボックスと、Git フォルダがコマンドに読み取り専用かどうか。/sandbox git read-only|writable, /sandbox required on|off",
+            "Glut が実行するコマンドの扱い — ここでのサンドボックス、Git フォルダがコマンドに読み取り専用かどうか、コマンドが使える macOS のサービス。/sandbox git read-only|writable, /sandbox required on|off, /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1697,6 +1697,15 @@ pub const TEXTS: Texts = Texts {
         ),
         ("on or off", "on または off"),
         (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Glut が実行するコマンドに macOS のサービスを名前で開く、または再び閉じる",
+        ),
+        ("allow or remove", "allow または remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "その名前。例: com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "自身の .glut 設定がすべて有効になるフォルダ：その許可ルール、モード、Skill、エージェント、コマンド",
         ),
@@ -2663,7 +2672,8 @@ pub const TEXTS: Texts = Texts {
     sandbox_required_shown: "ここではサンドボックスがないとコマンドは実行されません — /sandbox required off でルールだけに守られて実行されます。",
     sandbox_required_now_on: "次のコマンドから、すべてのセッションで、サンドボックスのない場所ではコマンドは実行されません。",
     sandbox_required_now_off: "サンドボックスのない場所でも、ルールだけに守られて再びコマンドが実行されます。",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "このフォルダは信頼されています：その .glut/ の許可ルール、モード、Skill、エージェント、コマンドが有効です — /trust off で取り消せます。",
     trust_cmd_is_not: "このフォルダは信頼されていません：その .glut/ の設定のうち、拒否と確認のルールだけが有効です — /trust on で信頼します。",
     trust_cmd_adds: "信頼すると加わるもの：",

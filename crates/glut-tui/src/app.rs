@@ -14326,6 +14326,35 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sandbox_opens_a_service_by_its_name_keeps_the_switches_and_says_why_one_stays_shut() {
+        let home = std::env::temp_dir().join(format!(
+            "glut-tui-services-{}-{}",
+            std::process::id(),
+            glut::own::never_twice()
+        ));
+        glut::own::goes_with_the_test(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let mut app = app_in(&home, &[], &home);
+        let kept = || glut::sandbox::choices::Choices::load(&home).unwrap();
+        let mds = "com.apple.metadata.mds";
+        typed(&mut app, &format!("/sandbox service allow {mds}"));
+        assert_eq!(kept().services, [mds]);
+        typed(&mut app, "/sandbox git read-only");
+        assert!(kept().git_read_only && kept().services == [mds]);
+        typed(&mut app, "/sandbox service allow com.apple.replayd");
+        assert_eq!(kept().services, [mds]);
+        let said = last_note(&app);
+        assert!(said.contains("stays shut"), "{said}");
+        typed(&mut app, &format!("/sandbox service remove {mds}"));
+        assert!(kept().services.is_empty() && kept().git_read_only);
+        typed(&mut app, "/sandbox service");
+        let said = last_note(&app);
+        assert!(said.contains("service allow"), "{said}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn loop_keeps_where_a_loop_ends_and_hands_a_loop_to_the_screen() {
         let (mut app, _reports) = app();
