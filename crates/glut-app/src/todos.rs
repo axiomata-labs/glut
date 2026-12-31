@@ -77,8 +77,8 @@ pub enum Row {
 pub struct Todos {
     /// The list found in the working folder; `None`: there is none yet.
     path: Option<PathBuf>,
-    /// When the file read was changed last: a different time reads it again.
-    modified: Option<SystemTime>,
+    /// How the file read looked: where it looks different, it is read again.
+    looked: Option<Look>,
     /// When the folder was searched last and held no list.
     searched: Option<Instant>,
     text: String,
@@ -94,6 +94,14 @@ pub struct Todos {
     pub keys: bool,
     /// Why the file could not be read at the last look.
     pub fault: Option<String>,
+}
+
+/// What tells a file that changed from one that did not: its time, and its size, for two changes can fall into one tick
+/// of a clock.
+type Look = (Option<SystemTime>, u64);
+
+fn look(meta: &std::fs::Metadata) -> Look {
+    (meta.modified().ok(), meta.len())
 }
 
 impl Todos {
@@ -113,16 +121,16 @@ impl Todos {
         self.path.as_deref()
     }
 
-    /// Reads the list again if it changed since the last look (or appeared, or went): one look at its time while it
-    /// stays where it was, the folder searched only when it is not there. Says whether anything of it is new.
+    /// Reads the list again if it changed since the last look (or appeared, or went): one look at its time and size
+    /// while it stays where it was, the folder searched only when it is not there. Says whether anything of it is new.
     pub fn refresh(&mut self, cwd: &Path) -> bool {
         let still = self
             .path
             .as_ref()
             .and_then(|path| path.symlink_metadata().ok())
             .filter(|meta| meta.is_file());
-        let (path, modified) = match still {
-            Some(meta) => (self.path.clone(), meta.modified().ok()),
+        let (path, looked) = match still {
+            Some(meta) => (self.path.clone(), Some(look(&meta))),
             None => {
                 if self.path.is_none()
                     && self.searched.is_some_and(|at| at.elapsed() < SEARCH_EVERY)
@@ -131,21 +139,18 @@ impl Todos {
                 }
                 let path = find(cwd);
                 self.searched = path.is_none().then(Instant::now);
-                let modified = path
+                let looked = path
                     .as_ref()
                     .and_then(|path| path.symlink_metadata().ok())
-                    .and_then(|meta| meta.modified().ok());
-                (path, modified)
+                    .map(|meta| look(&meta));
+                (path, looked)
             }
         };
-        if path == self.path
-            && modified == self.modified
-            && (path.is_some() || self.text.is_empty())
-        {
+        if path == self.path && looked == self.looked && (path.is_some() || self.text.is_empty()) {
             return false;
         }
         self.path = path;
-        self.modified = modified;
+        self.looked = looked;
         self.in_place.clear();
         let read = match &self.path {
             Some(path) => read(path).map(Option::unwrap_or_default),
@@ -340,10 +345,7 @@ impl Todos {
         if changed != now {
             write(&path, &changed).map_err(Failure::Unwritable)?;
         }
-        self.modified = path
-            .symlink_metadata()
-            .ok()
-            .and_then(|meta| meta.modified().ok());
+        self.looked = path.symlink_metadata().ok().map(|meta| look(&meta));
         self.path = Some(path);
         self.fault = None;
         self.take(changed);
@@ -664,9 +666,16 @@ mod tests {
         std::fs::write(dir.join("TODO.md"), "- [ ] rewritten\n").unwrap();
         todos.chosen = 1;
         assert_eq!(todos.press(&dir), Err(Failure::Changed));
+        assert!(todos.refresh(&dir));
+        // A second change within one tick of the clock: the time says nothing of it.
+        let time = std::fs::metadata(dir.join("TODO.md")).unwrap().modified();
         std::fs::write(dir.join("TODO.md"), "- [ ] rewritten\n- [x] gone\n").unwrap();
-        todos.modified = None;
-        todos.refresh(&dir);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join("TODO.md"));
+        file.unwrap().set_modified(time.unwrap()).unwrap();
+        assert!(todos.refresh(&dir));
+        assert!(!todos.refresh(&dir), "nothing new");
         assert_eq!((todos.open(), todos.done()), (1, 1));
         assert_eq!(todos.clean(&dir).unwrap(), 1);
         assert_eq!(
