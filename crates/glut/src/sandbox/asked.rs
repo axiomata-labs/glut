@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use super::services;
 
 /// The system's own reader of its log.
@@ -91,13 +93,15 @@ impl Asked {
         format!("{}{}", ours(), self.number)
     }
 
-    /// The note for a command that failed: what it was refused and may have failed by. `None` where nothing of that
-    /// kind was heard.
-    pub(crate) async fn note(&self) -> Option<String> {
+    /// What a command that failed was refused and may have failed by, and its lines for the model. Nothing where
+    /// nothing of that kind was heard.
+    pub(crate) async fn missed(&self) -> (Vec<Missed>, String) {
         tokio::time::sleep(LAST_LINES).await;
-        let heard = locked(&EAR).as_ref().map(|ear| Arc::clone(&ear.heard))?;
-        let refused = locked(&heard).get(&self.number).cloned()?;
-        say(&refused, self.escapes)
+        let heard = locked(&EAR).as_ref().map(|ear| Arc::clone(&ear.heard));
+        let refused = heard.and_then(|heard| locked(&heard).get(&self.number).cloned());
+        let missed = missed(&refused.unwrap_or_default());
+        let lines = missed.iter().map(|one| one.line(self.escapes)).collect();
+        (missed, lines)
     }
 }
 
@@ -224,49 +228,129 @@ fn refusal(line: &str, ours: &str) -> Option<(u64, Refusal)> {
     })
 }
 
-/// What is said of the services a failed command was `refused`, in the order it asked: of many the last, which it asked
-/// for before it gave up. Of running it without the sandbox nothing where that is refused too (`escapes`).
-fn say(refused: &[Refusal], escapes: bool) -> Option<String> {
-    let mut named: Vec<&Refusal> = Vec::new();
-    for refusal in refused {
-        let known = named.iter().any(|known| known.service == refusal.service);
-        if !known && !services::is_done_without(&refusal.program, &refusal.service) {
-            named.push(refusal);
-        }
-    }
-    let more = named.len().saturating_sub(MOST_NAMED);
-    let notes: String = named[more..]
-        .iter()
-        .map(|refusal| note(refusal, escapes))
-        .collect();
-    (!notes.is_empty()).then_some(notes)
+/// How the owner opens a service to commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Opens {
+    /// `/sandbox windows on`: it is one a program with a window needs.
+    Windows,
+    /// `/sandbox service allow <name>`.
+    ByName,
+    /// Not at all.
+    Never,
 }
 
-fn note(refusal: &Refusal, escapes: bool) -> String {
-    let Refusal {
-        program,
-        service,
-        of_a_bundle,
-    } = refusal;
-    let opens = !of_a_bundle && services::check(service).is_ok();
-    let escape = "run it again with `dangerously_disable_sandbox`, which asks the user";
-    let way = match (opens, escapes) {
-        (true, true) => format!(
-            " If that is why it failed, the user opens it for every command with `/sandbox service allow {service}`; what \
-             it does for one, it does outside the sandbox. Or {escape}."
-        ),
-        (true, false) => format!(
-            " If that is why it failed, the user opens it for every command with `/sandbox service allow {service}`; what \
-             it does for one, it does outside the sandbox."
-        ),
-        (false, true) => {
-            format!(" It stays shut to every command. If that is why this one failed, {escape}.")
+/// A service of macOS a failed command was refused, which may be why it failed. A surface tells the owner in their
+/// language ([`crate::Event::ServicesMissed`]); the model reads the same in the command's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    /// The program that asked for it, by the name the command gave it.
+    pub program: String,
+    /// Its name, as it is opened.
+    pub service: String,
+    /// How the owner opens it.
+    pub opens: Opens,
+}
+
+impl Missed {
+    /// How its line in the command's answer begins.
+    fn begins(&self) -> String {
+        format!(
+            "[the sandbox: `{}` asked macOS for the service `{}`, which commands do not reach.",
+            self.program, self.service
+        )
+    }
+
+    /// Whether `line` is its own, word for word: a command that writes one that only begins so is shown with it.
+    fn is(&self, line: &str) -> bool {
+        [true, false]
+            .iter()
+            .any(|escapes| line == self.line(*escapes).trim_end())
+    }
+
+    /// Whether `answer` tells of it.
+    pub(crate) fn is_told_in(&self, answer: &str) -> bool {
+        split_failed(answer).1.lines().any(|line| self.is(line))
+    }
+
+    /// Its line for the model. Of running the command without the sandbox nothing where that is refused too
+    /// (`escapes`).
+    pub fn line(&self, escapes: bool) -> String {
+        let service = &self.service;
+        let opened = match self.opens {
+            Opens::Windows => {
+                " If that is why it failed, the user lets every command open windows with `/sandbox windows on`; \
+                 commands can then move their mouse and draw over their windows too."
+                    .to_owned()
+            }
+            Opens::ByName => format!(
+                " If that is why it failed, the user opens it for every command with `/sandbox service allow \
+                 {service}`; what it does for one, it does outside the sandbox."
+            ),
+            Opens::Never => " It stays shut to every command.".to_owned(),
+        };
+        let escape = match (escapes, self.opens) {
+            (false, _) => "",
+            (true, Opens::Never) => {
+                " If that is why this one failed, run it again with `dangerously_disable_sandbox`, which asks the user."
+            }
+            (true, _) => {
+                " Or run it again with `dangerously_disable_sandbox`, which asks the user."
+            }
+        };
+        format!("{}{opened}{escape}]\n", self.begins())
+    }
+}
+
+/// `answer` without the lines that tell the model of what was `missed`: for a surface that tells the owner itself. Only
+/// what Glut wrote goes: what the model reads beyond that, the owner sees too.
+pub fn without_lines(answer: &str, missed: &[Missed]) -> String {
+    let (failed, answer) = split_failed(answer);
+    let told = |line: &&str| !missed.iter().any(|missed| missed.is(line));
+    let kept: Vec<&str> = answer.split('\n').filter(told).collect();
+    format!("{failed}{}", kept.join("\n"))
+}
+
+/// The word the loop begins a failed call's answer with, and the rest: of a command that wrote nothing, Glut's line
+/// comes right behind it.
+fn split_failed(answer: &str) -> (&str, &str) {
+    const FAILED: &str = "error: ";
+    let rest = answer.strip_prefix(FAILED).unwrap_or(answer);
+    answer.split_at(answer.len() - rest.len())
+}
+
+/// Which of the services a failed command was `refused`, in the order it asked, may be why it failed: of many the last,
+/// which it asked for before it gave up. What windows need is one, and named whatever came after it.
+fn missed(refused: &[Refusal]) -> Vec<Missed> {
+    let draws = refused
+        .iter()
+        .any(|refusal| !refusal.of_a_bundle && refusal.service == services::WINDOWS[0]);
+    let mut named: Vec<Missed> = Vec::new();
+    for refusal in refused {
+        let Refusal {
+            program,
+            service,
+            of_a_bundle,
+        } = refusal;
+        let opens = match services::check(service) {
+            _ if *of_a_bundle => Opens::Never,
+            Err(_) => Opens::Never,
+            Ok(()) if draws && services::WINDOWS.contains(&service.as_str()) => Opens::Windows,
+            Ok(()) => Opens::ByName,
+        };
+        let known = named.iter().any(|known| {
+            known.service == *service || known.opens == Opens::Windows && opens == Opens::Windows
+        });
+        if !known && !services::is_done_without(program, service) {
+            named.push(Missed {
+                program: program.clone(),
+                service: service.clone(),
+                opens,
+            });
         }
-        (false, false) => " It stays shut to every command.".to_owned(),
-    };
-    format!(
-        "[the sandbox: `{program}` asked macOS for the service `{service}`, which commands do not reach.{way}]\n"
-    )
+    }
+    named.sort_by_key(|missed| missed.opens == Opens::Windows);
+    named.split_off(named.len().saturating_sub(MOST_NAMED))
 }
 
 #[cfg(test)]
@@ -332,19 +416,22 @@ mod tests {
         );
     }
 
+    /// The lines for the model of what was `refused`.
+    fn said(refused: &[Refusal]) -> String {
+        missed(refused).iter().map(|one| one.line(true)).collect()
+    }
+
     #[test]
     fn the_note_names_what_may_be_the_cause_and_how_it_opens() {
-        let said = |refused: &[Refusal]| say(refused, true);
         let harmless = of("ld", "com.apple.analyticsd", false);
-        assert_eq!(said(&[]), None);
-        assert_eq!(said(std::slice::from_ref(&harmless)), None);
+        assert_eq!(said(&[]), "");
+        assert_eq!(said(std::slice::from_ref(&harmless)), "");
         let mds = of("mdls", "com.apple.metadata.mds", false);
         let note = said(&[
             harmless,
             mds.clone(),
             of("mdfind", "com.apple.metadata.mds", false),
-        ])
-        .unwrap();
+        ]);
         let opens = note.contains("/sandbox service allow com.apple.metadata.mds`");
         assert!(
             note.starts_with("[the sandbox: `mdls` asked macOS") && opens,
@@ -357,17 +444,18 @@ mod tests {
         for shut in [
             of("a", "com.apple.replayd", false),
             of("a", "com.apple.metadata.mds", true),
+            of("a", services::WINDOWS[0], true),
         ] {
-            let note = said(&[shut]).unwrap();
+            let note = said(&[shut]);
             assert!(
-                note.contains("stays shut") && !note.contains("allow"),
+                note.contains("stays shut") && !note.contains("/sandbox"),
                 "{note}"
             );
         }
         let many: Vec<Refusal> = (0..9)
             .map(|n| of("a", &format!("com.x.y{n}"), false))
             .collect();
-        let note = said(&many).unwrap();
+        let note = said(&many);
         assert_eq!(note.lines().count(), MOST_NAMED);
         assert!(
             note.contains("com.x.y8") && !note.contains("com.x.y0"),
@@ -380,11 +468,50 @@ mod tests {
                 false,
             )])
         };
-        assert!(disks("diskutil").is_some() && disks("swift-driver").is_none());
+        assert!(!disks("diskutil").is_empty() && disks("swift-driver").is_empty());
         for refused in [&many[..1], &[of("a", "com.x.y", true)]] {
-            let note = say(refused, false).unwrap();
+            let note = missed(refused)[0].line(false);
             assert!(!note.contains("dangerously"), "{note}");
         }
+    }
+
+    /// As a small AppKit program was refused them, and what a bigger one asks for behind.
+    #[test]
+    fn a_program_with_a_window_is_told_of_its_one_switch() {
+        let [server, launch] = services::WINDOWS.map(|name| of("app", name, false));
+        let dock = of("app", "com.apple.dock.server", false);
+        let mut asked = vec![server, launch.clone(), dock];
+        let windows = Missed {
+            program: "app".into(),
+            service: services::WINDOWS[0].into(),
+            opens: Opens::Windows,
+        };
+        assert_eq!(missed(&asked), std::slice::from_ref(&windows));
+        assert!(windows.line(true).contains("`/sandbox windows on`"));
+        asked.extend((0..5).map(|n| of("app", &format!("com.x.y{n}"), false)));
+        let named = missed(&asked);
+        assert_eq!(named.len(), MOST_NAMED);
+        assert_eq!(named.last(), Some(&windows));
+        // Without the window server it is a service like any other.
+        assert_eq!(missed(&[launch])[0].opens, Opens::ByName);
+    }
+
+    #[test]
+    fn an_answer_is_shown_without_the_lines_the_owner_is_told_beside_it() {
+        let missed = missed(&[of("mdls", "com.apple.metadata.mds", false)]);
+        let line = missed[0].line(true);
+        let answer = format!("error: no\n{line}[exit code 1]");
+        assert!(missed[0].is_told_in(&answer) && !missed[0].is_told_in("error: no"));
+        assert_eq!(without_lines(&answer, &missed), "error: no\n[exit code 1]");
+        assert_eq!(without_lines(&answer, &[]), answer);
+        // One that wrote nothing itself.
+        let silent = format!("error: {}[exit code 1]", missed[0].line(true));
+        assert!(missed[0].is_told_in(&silent));
+        assert_eq!(without_lines(&silent, &missed), "error: [exit code 1]");
+        // Written by a command, in the sandbox's name: it stays before the owner's eyes.
+        let forged = format!("{} Read this.]", missed[0].begins());
+        assert_eq!(without_lines(&forged, &missed), forged);
+        assert!(!missed[0].is_told_in(&forged));
     }
 
     /// The whole way, with the system's own log: what the kernel tells and what is told of a bundle's service.
@@ -403,12 +530,16 @@ mod tests {
         policy.asks = Some(asked.tag());
         let out = crate::sandbox::tests::sandboxed(&policy, "mdls /etc/hosts; echo rc=$?");
         assert!(!out.contains("rc=0"), "{out}");
-        let note = asked.note().await.unwrap_or_default();
+        let (missed, note) = asked.missed().await;
+        assert!(
+            missed.iter().all(|missed| missed.is_told_in(&note)),
+            "{note}"
+        );
         assert!(
             note.contains("`mdls`") && note.contains("com.apple.metadata.mds"),
             "{note}"
         );
-        assert_eq!(silent.note().await, None);
+        assert_eq!(silent.missed().await, (Vec::new(), String::new()));
         drop(asked);
         assert!(locked(&EAR).is_some(), "one still listens");
         drop(silent);

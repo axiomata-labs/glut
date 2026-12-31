@@ -3,13 +3,14 @@
 //!
 //! Every git folder read-only to a command. Then no command commits, and none makes a git
 //! folder's runnable part (`commondir`, `config.worktree`) either — the gap Linux's sandbox leaves while a command
-//! runs, closed for every repository the search finds. No command without a sandbox. And the services of macOS the owner
-//! opened to commands, by name ([`super::services`]).
+//! runs, closed for every repository the search finds. No command without a sandbox. And what of macOS's services the
+//! owner opened to commands: what windows need, and others by name ([`super::services`]).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::services;
 use crate::error::HarnessError;
 
 /// The file's name in `~/.glut`.
@@ -25,6 +26,9 @@ pub struct Choices {
     pub git_read_only: bool,
     /// Without a sandbox here, no command runs at all (T94): rather none than one only the rules hold.
     pub required: bool,
+    /// Commands may open windows on macOS: what those need of its services is open to every command. Off until the owner
+    /// says so, for the same service moves their mouse and draws over their windows.
+    pub windows: bool,
     /// The services of macOS the owner opened to every command, beside those all reach ([`super::services`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<String>,
@@ -87,6 +91,7 @@ impl Choices {
         Choices {
             git_read_only: here.git_read_only || theirs.git_read_only,
             required: here.required || theirs.required,
+            windows: theirs.windows,
             services: theirs.services,
         }
     }
@@ -94,16 +99,50 @@ impl Choices {
     /// The choices to set a switch in and save under `home`: the switches as they are in force — a broken file is whole
     /// again with that —, the services as this home's own file has them.
     pub fn to_change(home: &Path) -> Self {
+        let own = Self::load(home).unwrap_or(Self::STRICT);
         Choices {
-            services: Self::load(home).unwrap_or(Self::STRICT).services,
+            windows: own.windows,
+            services: own.services,
             ..Self::in_force(home)
         }
     }
 
-    /// What a file that cannot be read counts as: every switch on, no service opened.
+    /// The services the owner opened by name, as far as the file counts.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &str> {
+        services::counted(&self.services).take(services::MOST)
+    }
+
+    /// Every service of macOS that is open to commands by these choices.
+    pub(crate) fn opened(&self) -> Vec<String> {
+        let of_windows = services::WINDOWS.iter().filter(|_| self.windows);
+        let mut opened: Vec<String> = of_windows.map(|name| (*name).to_owned()).collect();
+        opened.extend(self.named().map(str::to_owned));
+        opened
+    }
+
+    /// Whether commands may open windows: by the switch, or because the owner opened the window server by its name.
+    pub(crate) fn has_windows(&self) -> bool {
+        self.windows
+            || self
+                .services
+                .iter()
+                .any(|open| open == services::WINDOWS[0])
+    }
+
+    /// Sets the switch for windows. Off, no name the owner opened by itself leaves them open.
+    pub(crate) fn set_windows(&mut self, on: bool) {
+        self.windows = on;
+        if !on {
+            self.services
+                .retain(|open| !services::WINDOWS.contains(&open.as_str()));
+        }
+    }
+
+    /// What a file that cannot be read counts as: every switch that shuts something on, no service opened.
     const STRICT: Choices = Choices {
         git_read_only: true,
         required: true,
+        windows: false,
         services: Vec::new(),
     };
 
@@ -138,6 +177,7 @@ mod tests {
         let chosen = |git_read_only, required, service: &str| Choices {
             git_read_only,
             required,
+            windows: service == "org.example.glut",
             services: vec![service.to_owned()],
         };
         chosen(true, false, "org.example.user").save(&user).unwrap();
@@ -163,6 +203,7 @@ mod tests {
         let chosen = Choices {
             git_read_only: true,
             required: false,
+            windows: true,
             services: vec!["com.apple.metadata.mds".into()],
         };
         chosen.save(&home).unwrap();

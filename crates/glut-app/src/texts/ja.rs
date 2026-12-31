@@ -243,7 +243,7 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "Glut が実行するコマンドの扱い — ここでのサンドボックス、Git フォルダがコマンドに読み取り専用かどうか、コマンドが使える macOS のサービス。/sandbox git read-only|writable, /sandbox required on|off, /sandbox service allow|remove <name>",
+            "Glut が実行するコマンドの扱い — ここでのサンドボックス、Git フォルダがコマンドに読み取り専用かどうか、macOS でウィンドウを開くかどうか、コマンドが使えるそのサービス。/sandbox git read-only|writable, /sandbox required on|off, /sandbox windows on|off, /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1697,6 +1697,10 @@ pub const TEXTS: Texts = Texts {
         ),
         ("on or off", "on または off"),
         (
+            "Sets whether the commands Glut runs may open windows on macOS (on: they can also move your mouse)",
+            "Glut が実行するコマンドが macOS でウィンドウを開いてよいかを決める（on: マウスを動かすこともできる）",
+        ),
+        (
             "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
             "Glut が実行するコマンドに macOS のサービスを名前で開く、または再び閉じる",
         ),
@@ -2315,6 +2319,9 @@ pub const TEXTS: Texts = Texts {
     nudged_pressed: "Glut が独自のメッセージでモデルにタスクリストの更新を求めました",
     nudged_open: "Glut がモデルに続行を求めました：リストにまだ未完了の項目があります",
     nudged_announced: "Glut がモデルに予告したステップの実行を求めました",
+    missed_windows: "`{program}` は macOS にウィンドウの描画を求めましたが、コマンドには許可されていません。失敗の原因がこれなら: /sandbox windows on ですべてのコマンドに許可します。その場合、マウスを動かしたり、ほかのウィンドウの上に描いたりもできます。",
+    missed_service: "`{program}` はコマンドが使えない macOS のサービスを求めました。失敗の原因がこれなら: /sandbox service allow {service} ですべてのコマンドに開きます。コマンドのために行うことは、サンドボックスの外で行われます。",
+    missed_shut: "`{program}` は macOS に {service} を求めました。このサービスはすべてのコマンドに閉じたままで、失敗の原因かもしれません。",
     nudged_repeated: "Glut は同じ呼び出しを再実行しませんでした：モデルが直前のステップをもう一度送りました",
     nudged_reading: "Glut はモデルに、何ステップも読むだけだったと伝えました：変更を始めるか、何が不明か言うように",
     mode_now: "{mode} モードになりました",
@@ -2673,7 +2680,7 @@ pub const TEXTS: Texts = Texts {
     sandbox_required_now_on: "次のコマンドから、すべてのセッションで、サンドボックスのない場所ではコマンドは実行されません。",
     sandbox_required_now_off: "サンドボックスのない場所でも、ルールだけに守られて再びコマンドが実行されます。",
     sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
-                    /sandbox service allow <name>, /sandbox service remove <name>",
+                    /sandbox windows on, /sandbox windows off, /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "このフォルダは信頼されています：その .glut/ の許可ルール、モード、Skill、エージェント、コマンドが有効です — /trust off で取り消せます。",
     trust_cmd_is_not: "このフォルダは信頼されていません：その .glut/ の設定のうち、拒否と確認のルールだけが有効です — /trust on で信頼します。",
     trust_cmd_adds: "信頼すると加わるもの：",

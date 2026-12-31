@@ -39,6 +39,13 @@ const OPEN: [&str; 15] = [
 const BROWSERS: &str =
     r"^(org\.chromium\.Chromium|com\.github\.Electron)\.MachPortRendezvousServer\.[0-9]+$";
 
+/// What a program with a window needs, the window server first: one switch of the owner's opens both
+/// (`/sandbox windows on`). Through the first a command also moves the mouse and draws over other windows.
+pub(crate) const WINDOWS: [&str; 2] = [
+    "com.apple.windowserver.active",
+    "com.apple.coreservices.launchservicesd",
+];
+
 /// How the names begin that stay shut though the owner opened them: through these a command got outside, or looks at the
 /// owner by a right their terminal was given. A begin, not a whole name: one service has several.
 const STAYS_SHUT: [&str; 24] = [
@@ -193,10 +200,10 @@ pub fn check(name: &str) -> Result<(), Unfit> {
     }
 }
 
-/// Those of the services the owner's file names that it opens: what [`check`] turns down there opens nothing.
+/// Those of `opened` that open something: what [`check`] turns down does not, whatever a file says.
 pub(crate) fn counted(opened: &[String]) -> impl Iterator<Item = &str> {
     let named = opened.iter().map(String::as_str);
-    named.filter(|name| check(name).is_ok()).take(MOST)
+    named.filter(|name| check(name).is_ok())
 }
 
 /// The profile's rules: everything shut, then the list, the owner's own (`opened`) and the Keychain where the command
@@ -217,7 +224,7 @@ pub(super) fn rules(opened: &[String], keychain: bool, tag: Option<&str>) -> Str
         let _ = writeln!(out, "  (global-name \"{name}\")");
     }
     let mut own = format!("  (global-name-regex #\"{BROWSERS}\")\n");
-    for name in counted(opened) {
+    for name in counted(opened).take(MOST + WINDOWS.len()) {
         let filter = match family(name) {
             Some(family) => format!(
                 "  (global-name-regex #\"^{}\\.[0-9]+$\")\n",
@@ -281,6 +288,14 @@ mod tests {
         assert_eq!(check("com.apple.SecurityServer"), Err(Unfit::Keychain));
         for name in ["com.apple.nsurlsessiond", "com.apple.pasteboard.1"] {
             assert_eq!(check(name), Err(Unfit::StaysShut), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_windows_need_is_shut_and_can_be_opened() {
+        for name in WINDOWS {
+            assert_eq!(check(name), Ok(()), "{name}");
+            assert!(!is_done_without("a", name), "{name}");
         }
     }
 

@@ -403,6 +403,8 @@ struct Live {
     ahead: Mutex<Option<glut::Ahead>>,
     /// The host behind the router said last (T88): a change is said, not every answer.
     served: Mutex<Option<String>>,
+    /// The last call answered and what it wrote: what the owner is told beside it goes from that.
+    answered: Mutex<(String, String)>,
     /// The summary under way, by the id the editor knows it by, and how many there were.
     compacting: Mutex<Option<String>>,
     compactions: AtomicU32,
@@ -464,6 +466,7 @@ impl Live {
             deleted: AtomicBool::new(false),
             ahead: Mutex::new(None),
             served: Mutex::new(None),
+            answered: Mutex::default(),
             compacting: Mutex::new(None),
             compactions: AtomicU32::new(0),
             closed: tokio::sync::Notify::new(),
@@ -2094,6 +2097,10 @@ async fn told(peer: &Peer, live: &Live, event: &Event) {
                 }),
                 None => false,
             };
+            *live
+                .answered
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = (id.clone(), output.clone());
             json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": id,
@@ -2135,6 +2142,27 @@ async fn told(peer: &Peer, live: &Live, event: &Event) {
             return;
         }
         Event::Error { .. } | Event::Nudged { .. } => {
+            if let Some((text, tone)) = crate::transcript::glut_note(event) {
+                note(peer, live, &text, tone).await;
+            }
+            return;
+        }
+        // In the owner's language, so the lines for the model go from what the call wrote.
+        Event::ServicesMissed { id, missed, .. } => {
+            let answered = live
+                .answered
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone();
+            if answered.0 == *id {
+                let left = glut::sandbox::asked::without_lines(&answered.1, missed);
+                let update = json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": id,
+                    "content": [{"type": "content", "content": text_block(&shown(&left))}],
+                });
+                peer.update(&live.id, update).await;
+            }
             if let Some((text, tone)) = crate::transcript::glut_note(event) {
                 note(peer, live, &text, tone).await;
             }
@@ -2691,6 +2719,38 @@ mod tests {
         };
         assert!(live.is_back(&quick, false));
         assert!(live.sent_by("t1") == Some(Sent::Back) && live.sent_by("t1").is_none());
+        editor.leaves();
+    }
+
+    #[tokio::test]
+    async fn a_missed_service_is_told_below_the_call_and_not_twice() {
+        let mut editor = Editor::new(Script::new()).await;
+        let (peer, live) = (Arc::clone(&editor.peer), Arc::clone(&editor.live));
+        let missed = glut::sandbox::asked::Missed {
+            program: "app".into(),
+            service: "com.x.y".into(),
+            opens: glut::sandbox::asked::Opens::ByName,
+        };
+        let answer = format!("no\n{}[exit code 1]", missed.line(true));
+        told(&peer, &live, &Event::tool_call(1, "c1", "bash", "{}")).await;
+        let result = Event::tool_result(1, "c1", "bash", false, &answer);
+        told(&peer, &live, &result).await;
+        editor.until(stands("c1", "failed")).await;
+        let event = Event::ServicesMissed {
+            turn: 1,
+            id: "c1".into(),
+            missed: vec![missed],
+        };
+        told(&peer, &live, &event).await;
+        let updates = editor.until(holds("/sandbox service allow com.x.y")).await;
+        let call = updates
+            .iter()
+            .find(|update| update["toolCallId"] == "c1")
+            .expect("it is shown anew");
+        assert_eq!(
+            call["content"][0]["content"]["text"], "no\n[exit code 1]",
+            "{updates:?}"
+        );
         editor.leaves();
     }
 

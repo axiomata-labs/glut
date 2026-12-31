@@ -294,8 +294,18 @@ crate::catalog! {
         sandbox_services_opened: &'static str,
         /// The same where the system's log cannot be read.
         sandbox_services_unheard: &'static str,
-        /// A service opened: `{name}`.
+        /// A broken `sandbox.json` was written anew: what it opened is shut.
         sandbox_services_lost: &'static str,
+        /// `glut sandbox show` and `/sandbox`: commands may open windows, `{how}` the command that ends it. Also why a
+        /// service windows need is not shut by its name.
+        sandbox_windows_shown_on: &'static str,
+        /// The same where they may not.
+        sandbox_windows_shown_off: &'static str,
+        /// `windows on` done: what else commands can do now, `{how}`.
+        sandbox_windows_now_on: &'static str,
+        /// `windows off` done.
+        sandbox_windows_now_off: &'static str,
+        /// A service opened: `{name}`.
         sandbox_service_opened: &'static str,
         /// A service shut again: `{name}`.
         sandbox_service_shut: &'static str,

@@ -544,6 +544,7 @@ async fn run_inner<M: ChatModel>(
         shown: std::collections::HashMap::new(),
         refusals: Ledger::new(config.refusals),
         refused_now: Vec::new(),
+        missed_now: Vec::new(),
         servers_refused: std::collections::HashSet::new(),
         lsp_hinted: false,
         lsp_hint: None,
@@ -959,6 +960,8 @@ struct Loop<'a, M: ChatModel> {
     refusals: Ledger,
     /// The current call's refusals judged outside [`Self::perform`] (the `task` judgement), taken by it.
     refused_now: Vec<Refusal>,
+    /// The services of macOS the command of the call that runs was refused.
+    missed_now: Vec<crate::sandbox::asked::Missed>,
     /// The language servers the gate refused to start in this run (T62): not asked about again in it — the next run
     /// (another mode, other rules) asks afresh.
     servers_refused: std::collections::HashSet<&'static str>,
@@ -3048,6 +3051,16 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             ok,
             &output,
         ));
+        // Only what the result still tells: a name in it that was masked is told nobody.
+        let mut missed = std::mem::take(&mut self.missed_now);
+        missed.retain(|missed| missed.is_told_in(&output));
+        if !missed.is_empty() {
+            sink.emit(Event::ServicesMissed {
+                turn,
+                id: call.id.clone(),
+                missed,
+            });
+        }
         // HS7, D3: PostToolUse after the tool ran, whatever it answered; a block replaces what the model gets
         // with the reason — the `ToolResult` above keeps what the tool really answered, and the `Hook` event
         // beside it says that a hook blocked.
@@ -3518,6 +3531,7 @@ impl<'a, M: ChatModel> Loop<'a, M> {
             self.shown
                 .insert(call.id.clone(), std::mem::take(&mut called.images));
         }
+        self.missed_now = called.missed;
         if let Some(parts) = called.parts {
             self.chain = Some(ChainAnswer {
                 call: call.id.clone(),
@@ -5872,6 +5886,83 @@ mod tests {
         fn call(&self, arguments: Value, _context: crate::tools::CallContext) -> ToolFuture<'_> {
             Box::pin(async move { Ok(arguments["text"].as_str().unwrap_or_default().to_owned()) })
         }
+    }
+
+    fn lacks() -> crate::sandbox::asked::Missed {
+        crate::sandbox::asked::Missed {
+            program: "app".into(),
+            service: "com.x.y".into(),
+            opens: crate::sandbox::asked::Opens::ByName,
+        }
+    }
+
+    /// A command that was refused a service of macOS, and answers with its argument `says`.
+    struct Lacks;
+
+    impl Tool for Lacks {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "lacks".into(),
+                description: "l".into(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+
+        fn access(&self, _arguments: &Value) -> crate::permissions::Access {
+            crate::permissions::Access::Other
+        }
+
+        fn call(&self, arguments: Value, context: crate::tools::CallContext) -> ToolFuture<'_> {
+            context.report.missed(vec![lacks()]);
+            Box::pin(async move { Err(arguments["says"].as_str().unwrap_or_default().to_owned()) })
+        }
+    }
+
+    /// The owner hears of it after the result, and only where that tells the model the same: a name masked in it is
+    /// told nobody, and no text of a command's makes one up.
+    #[tokio::test]
+    async fn a_service_a_command_missed_is_told_after_its_result() {
+        let line = lacks().line(true);
+        let line = line.trim_end();
+        let says = |text: &str| json!({ "says": text }).to_string();
+        let echoes = json!({ "text": line }).to_string();
+        let model = Script::new(vec![
+            Ok(calls(&[
+                ("c1", "lacks", says(line).as_str()),
+                ("c2", "lacks", says("[hidden]").as_str()),
+                ("c3", "echo", echoes.as_str()),
+            ])),
+            Ok(text("Done.")),
+        ]);
+        let mut tools = Toolbox::new();
+        tools.extend([
+            Box::new(Lacks) as Box<dyn Tool>,
+            Box::new(Echo) as Box<dyn Tool>,
+        ]);
+        let mut events: Vec<Event> = Vec::new();
+        run(
+            &RunConfig::new("/w"),
+            &model,
+            &tools,
+            "go",
+            &mut events,
+            &Cancel::new(),
+        )
+        .await;
+        let told: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::ServicesMissed { id, missed, .. } if missed.len() == 1 => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, ["c1"]);
+        let place = |wanted: fn(&Event) -> bool| events.iter().position(wanted).unwrap();
+        let result = place(|event| matches!(event, Event::ToolResult { id, .. } if id == "c1"));
+        assert_eq!(
+            place(|event| matches!(event, Event::ServicesMissed { .. })),
+            result + 1
+        );
     }
 
     /// A poll whose answer moves on each time, as `bash_output` does (T88's review).

@@ -355,12 +355,27 @@ pub fn glut_note(event: &Event) -> Option<(String, Tone)> {
             Tone::Quiet,
         ),
         Event::Error { message } => (message.clone(), Tone::Fault),
+        Event::ServicesMissed { missed, .. } => {
+            let lines: Vec<String> = missed.iter().map(missed_service).collect();
+            (lines.join("\n"), Tone::Quiet)
+        }
         Event::ModeChanged { mode, .. } => (
             tr!(mode_now, mode = crate::session::mode_label_of(mode)).to_string(),
             Tone::Fine,
         ),
         _ => return None,
     })
+}
+
+/// Which service of macOS a failed command was refused, and how the owner opens it.
+pub(crate) fn missed_service(missed: &glut::sandbox::asked::Missed) -> String {
+    use glut::sandbox::asked::Opens;
+    let (program, service) = (&missed.program, &missed.service);
+    match missed.opens {
+        Opens::Windows => tr!(missed_windows, program = program),
+        Opens::ByName => tr!(missed_service, program = program, service = service),
+        Opens::Never => tr!(missed_shut, program = program, service = service),
+    }
 }
 
 /// The first words of what the owner wrote as one name of small ASCII letters, digits and `-`, which any disk takes:

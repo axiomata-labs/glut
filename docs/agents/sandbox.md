@@ -252,10 +252,23 @@ behind it. The kernel tells of global names, `/usr/libexec/sandboxd` of a bundle
 are taken by who wrote the line, for a command may write to the log too. A refusal is no cause: `ld` asks for
 `analyticsd`, curl for `diagnosticd`, and end well, so `DONE_WITHOUT` is never named, nor anything after a command that
 succeeded. One reader per process, only while a command runs. The last three asked for are named, for a command gives up
-after what it lacked. A confined command gets no note: nobody could open anything for it.
+after what it lacked. A program with a window asks for `services::WINDOWS` first and for much behind them: those are
+named as one, whatever came after, with their one switch. The model reads English lines in the answer; the owner is told
+by `Event::ServicesMissed`, in their language, with what opening it costs, and a surface takes the model's lines out of
+what it shows (`without_lines`): only those that are Glut's word for word, or a command could write to the model what
+the owner does not see. It comes from what Glut heard, never from the text of an answer, which a command writes. So a
+session read back shows the English lines alone: nothing in a kept answer proves them Glut's. Of a job's end the first
+to tell takes it: the news of the end (`EndedJob::missed`), or `bash_output`. A confined command gets no note: nobody
+could open anything for it.
+
+**The switch for windows** (`Choices::windows`, `/sandbox windows on`): what a program with a window needs, both
+services at once, for nobody knows their names. Off as it comes (Codex, Claude Code's and Gemini's sandboxes shut the
+window server too): what a command does through it, nobody sees, while a program that lacks it says so. `windows off`
+also takes the two names the owner opened by themselves, or it would not be true.
 
 **Whose file counts** (`Choices::of_homes`): with `GLUT_HOME` set there are two. A switch holds as the stricter of both;
-a service is open by the file `/sandbox` writes alone, or one would be open that it neither shows nor shuts.
+a service, and the switch for windows, is open by the file `/sandbox` writes alone, or one would be open that it neither
+shows nor shuts.
 
 **A terminal of a command's own** needs `file-read-data` by that name: a rule for `file-read*` loses against the denial
 of `file-read-data`, the more special operation, though it comes later. The extension `com.apple.sandbox.pty` is what

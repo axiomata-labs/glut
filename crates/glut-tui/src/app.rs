@@ -14352,6 +14352,12 @@ pub(crate) mod tests {
         typed(&mut app, "/sandbox service");
         let said = last_note(&app);
         assert!(said.contains("service allow"), "{said}");
+        typed(&mut app, "/sandbox windows on");
+        assert!(kept().windows && kept().git_read_only);
+        let said = last_note(&app);
+        assert!(said.contains("/sandbox windows off"), "{said}");
+        typed(&mut app, "/sandbox windows off");
+        assert!(!kept().windows && kept().git_read_only);
         let _ = std::fs::remove_dir_all(&home);
     }
 

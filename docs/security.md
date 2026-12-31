@@ -254,11 +254,11 @@ where a command reaches no such service, and on Windows (below).
 
 A program may need a service that is shut. Where a command fails and was refused one, Glut names it behind the output,
 as what may be the cause: a program asks for several it does well without. `/sandbox service allow <name>` opens it, for
-every command in every session and project, `/sandbox service remove <name>` shuts it again. What such a service does
-for a command, it does outside the sandbox. It is your word alone, never a project's or a model's, and some stay shut
-even so: those through which a command got outside or could look at you, and every service an app brings along in its
-own bundle. Glut reads the names in the system's log while the command runs; an account that is no administrator's may
-not read it, and `/sandbox` says so.
+every command in every session and project, `/sandbox service remove <name>` shuts it again; for what a window needs
+there is one switch, `/sandbox windows on`. What such a service does for a command, it does outside the sandbox. It is
+your word alone, never a project's or a model's, and some stay shut even so: those through which a command got outside
+or could look at you, and every service an app brings along in its own bundle. Glut reads the names in the system's log
+while the command runs; an account that is no administrator's may not read it, and `/sandbox` says so.
 
 **Use your terminal.** A command neither reads nor writes the terminal Glut runs in, nor closes it, nor any other of
 yours. So it draws no question of its own there, and types no answer to one of Glut's. It may open a new terminal of its
@@ -674,17 +674,16 @@ and `cargo` do without. A command can keep the Mac awake, and send other program
 at most a number. The two names Chromium and Electron use under test can be taken by a command too: a Chromium of your
 own you start meanwhile may then fail to start. On Linux a command reaches none of the desktop's services at all.
 
-**What the short list costs on macOS.** A program shows no window, and Electron does not start. That takes two services:
-`/sandbox service allow com.apple.windowserver.active` and `/sandbox service allow
-com.apple.coreservices.launchservicesd`. With them every command can also move your mouse, switch off the system's
+**What the short list costs on macOS.** A program shows no window, and Electron does not start. `/sandbox windows on`
+lets them, in every session and project. With it every command can also move your mouse, switch off the system's
 keyboard shortcuts, change your screen's resolution, draw over other windows, Glut's questions among them, and read
-which are open, with their titles and pictures if your terminal may record the screen: open them while you need them.
-`mdfind` and `mdls`, `dscl`, `spctl`, `diskutil` and `fdesetup` need a service that is shut, and so do fonts you
-installed yourself, by their names: a program that draws with one takes another without a word (`/sandbox service allow
-com.apple.fonts` opens them, and lets a command add a font for all your programs). Video coded by the graphics hardware
-(`h264_videotoolbox` in `ffmpeg`) needs a service of an app's bundle, which stays shut; `libx264` works. A browser under
-test runs without a window and with its own sandbox off (Chromium's headless shell); Firefox and a full Chromium do not
-start.
+which are open, with their titles and pictures if your terminal may record the screen: `/sandbox windows off` once you
+no longer need it, which holds for every command begun after it. `mdfind` and `mdls`, `dscl`, `spctl`, `diskutil` and
+`fdesetup` need a service that is shut, and so do fonts you installed yourself, by their names: a program that draws
+with one takes another without a word (`/sandbox service allow com.apple.fonts` opens them, and lets a command add a
+font for all your programs). Video coded by the graphics hardware (`h264_videotoolbox` in `ffmpeg`) needs a service of
+an app's bundle, which stays shut; `libx264` works. A browser under test runs without a window and with its own sandbox
+off (Chromium's headless shell); Firefox and a full Chromium do not start.
 
 **`curl` on Windows may not learn that a certificate was called back.** Where the server does not hand that along,
 Windows asks for it past every proxy, and the sandbox lets nothing past its own. A certificate Windows knows as called

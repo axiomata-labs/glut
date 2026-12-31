@@ -213,6 +213,13 @@ pub enum Event {
         chars_before: usize,
         chars_after: usize,
     },
+    /// The command of a call failed and was refused these services of macOS, which may be why: for the owner, in their
+    /// language and with the way to open them. The model reads the same in the result, which comes before this.
+    ServicesMissed {
+        turn: u32,
+        id: String,
+        missed: Vec<crate::sandbox::asked::Missed>,
+    },
     /// Secrets in a call's result were replaced before anything saw it (T58): the placeholders put in, one per place.
     Masked {
         turn: u32,

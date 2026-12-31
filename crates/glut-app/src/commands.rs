@@ -452,10 +452,11 @@ pub const COMMANDS: [Command; 78] = [
     command(
         Topic::Settings,
         "sandbox",
-        "[git read-only|writable] [required on|off] [service allow|remove <name>]",
+        "[git read-only|writable] [required on|off] [windows on|off] [service allow|remove <name>]",
         "how the commands Glut runs are contained — the sandbox here, whether git folders are read-only to them, \
-         whether none runs without a sandbox and which services of macOS they reach; /sandbox git \
-         read-only|writable, /sandbox required on|off, /sandbox service allow|remove <name>",
+         whether none runs without a sandbox, whether they open windows on macOS and which of its services they \
+         reach; /sandbox git read-only|writable, /sandbox required on|off, /sandbox windows on|off, /sandbox service \
+         allow|remove <name>",
     ),
     command(
         Topic::Settings,
@@ -1384,6 +1385,7 @@ mod tests {
                 "tokens",
                 "tree",
                 "warn",
+                "windows",
                 "writable",
                 "write",
             ]

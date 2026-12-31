@@ -150,6 +150,18 @@ fn what_acts_or_looks_for_a_command_is_shut() {
     for own in SHUT_UNLESS_OPENED {
         assert!(said.contains(&format!("<{own}> 0")), "{own}: {said}");
     }
+
+    // The switch for windows opens what those need, and nothing else.
+    let mut choices = super::choices::Choices::default();
+    choices.set_windows(true);
+    let mut windows = policy(&root);
+    windows.services = choices.opened();
+    let said = sandboxed(&windows, &asks);
+    for asked in &all {
+        let open = super::services::WINDOWS.contains(asked);
+        let told = format!("<{asked}> {}", if open { 0 } else { 1 });
+        assert!(said.contains(&told), "{told}: {said}");
+    }
 }
 
 /// A browser's processes find each other by a name with a process id in it: that name alone, and no other program's.

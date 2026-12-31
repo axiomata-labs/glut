@@ -446,6 +446,8 @@ These are the kinds of events, with their fields:
   restores it.
 - `mode_changed` (`turn`, `mode`): the run left plan mode.
 - `lean` (`turn`, `id`, `what`, `chars_before`, `chars_after`): what compact output or relocation saved.
+- `services_missed` (`turn`, `id`, `missed`): the command of a call failed and was refused these services of macOS,
+  which may be why; each with its `program`, its `service` and how it `opens` (`windows`, `by_name`, `never`).
 - `masked` (`turn`, `id`, `hidden`): secrets in a result were replaced by placeholders.
 - `nudged` (`turn`, `kind`): Glut reminded the model, or asked it to go on. `kind` is one of `reminder`, `open_items`,
   `announced`, `repeated`, `reading`, `no_list` or `pressed`.

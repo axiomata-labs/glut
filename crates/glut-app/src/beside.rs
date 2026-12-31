@@ -458,15 +458,20 @@ impl Beside {
     }
 }
 
-/// The owner's line on a background job that ended by itself.
+/// The owner's line on a background job that ended by itself, and below it each service of macOS it may have failed by.
 pub fn job_line(job: &EndedJob) -> String {
     let command = text::clean(&job.command).replace('\n', " ");
-    tr!(
+    let mut line = tr!(
         job_ended,
         id = job.id,
         ending = text::clean(&job.ending),
         command = text::cut(&command, COMMAND_COLUMNS)
-    )
+    );
+    for missed in &job.missed {
+        line.push('\n');
+        line.push_str(&text::missed_service(missed));
+    }
+    line
 }
 
 /// What of `kept` belongs to `conversation`, a part of the one it was kept with: the subagents it still waits for, one

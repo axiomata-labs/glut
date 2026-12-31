@@ -929,7 +929,7 @@ impl Policy {
     pub fn with_choices_now(mut self) -> Policy {
         let choices = choices::Choices::in_force(&self.home);
         self.git_read_only = choices.git_read_only;
-        self.services = choices.services;
+        self.services = choices.opened();
         self
     }
 

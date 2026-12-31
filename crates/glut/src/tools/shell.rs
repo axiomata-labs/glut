@@ -37,6 +37,7 @@ use crate::model::ToolSpec;
 use crate::paths::Real as _;
 use crate::permissions::{Access, Gate};
 use crate::programs;
+use crate::sandbox::asked::Missed;
 use crate::sandbox::dotnet::{self, DotnetHome};
 use crate::sandbox::proxy::Proxy;
 
@@ -459,9 +460,11 @@ fn tell(watch: Option<&crate::sandbox::scan::Watch>, group: &Group) {
     }
 }
 
-/// Which of macOS's services a command that failed was refused, as its note, and the end of listening for it.
-async fn unanswered(asked: Option<crate::sandbox::asked::Asked>) -> Option<String> {
-    asked?.note().await
+/// Which of macOS's services a command that failed was refused, with the lines for the model, and the end of listening
+/// for it.
+async fn unanswered(asked: Option<crate::sandbox::asked::Asked>) -> Option<(Vec<Missed>, String)> {
+    let told = asked?.missed().await;
+    (!told.0.is_empty()).then_some(told)
 }
 
 /// Settles a command's watch ([`crate::sandbox::scan::Watch`]) off the async threads — it walks the folders — and
@@ -509,6 +512,8 @@ struct Job {
     mark: Option<String>,
     /// How it ended, once it has.
     ended: Arc<Mutex<Option<String>>>,
+    /// The services of macOS it was refused and may have failed by, until the owner is told with its end.
+    missed: Arc<Mutex<Vec<Missed>>>,
     /// Its end is no news to the model: it read it, was told, or stopped the job itself.
     known: Arc<AtomicBool>,
 }
@@ -1023,6 +1028,7 @@ impl Session {
         stop: &StopFlag,
         sandbox: Sandboxing,
         goes_on: Option<GoesOn<'_>>,
+        report: &crate::tools::Report,
     ) -> Result<String, String> {
         let (cwd, moved_back) = self.start_dir();
         let note = self.scratch.join(format!(
@@ -1174,10 +1180,11 @@ impl Session {
             text.push_str(&why);
         }
         if !matches!(&ending, Ok(status) if status.success())
-            && let Some(why) = unanswered(asked).await
+            && let Some((missed, why)) = unanswered(asked).await
         {
             end_the_line(&mut text);
             text.push_str(&why);
+            report.missed(missed);
         }
         let _ = std::fs::remove_file(&note);
         drop(its_sandbox);
@@ -1521,6 +1528,8 @@ impl Session {
             .go_on(mark.as_deref());
         let ended = Arc::new(Mutex::new(None));
         let (waiter_group, done) = (group.clone(), Arc::clone(&ended));
+        let missed = Arc::new(Mutex::new(Vec::new()));
+        let its_missed = Arc::clone(&missed);
         let of = crate::background::apart().map(|apart| apart.key.clone());
         let number = self.next_job.fetch_add(1, Ordering::Relaxed);
         let id = format!("bg{number}");
@@ -1535,6 +1544,7 @@ impl Session {
             command: command.to_owned(),
             ending: String::new(),
             refused: false,
+            missed: Vec::new(),
         };
         tokio::spawn(async move {
             let status = child.wait().await;
@@ -1562,9 +1572,12 @@ impl Session {
                 text.push('\n');
                 text.push_str(refused.trim_end());
             }
-            if failed && let Some(why) = unanswered(asked).await {
+            if failed && let Some((missed, why)) = unanswered(asked).await {
                 text.push('\n');
                 text.push_str(why.trim_end());
+                *its_missed
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = missed;
             }
             *done.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(text);
             if let Some((listener, known)) = hears
@@ -1575,6 +1588,11 @@ impl Session {
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clone();
                 if let Some(listener) = listener {
+                    let mut missed = its_missed
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    end.missed = std::mem::take(&mut *missed);
+                    drop(missed);
                     listener(&end);
                 }
             }
@@ -1602,6 +1620,7 @@ impl Session {
             read: 0,
             mark,
             ended,
+            missed,
             known,
         });
         Ok((id, said))
@@ -1616,7 +1635,12 @@ impl Session {
     }
 
     /// What job `id` wrote since the last look, and whether it still runs; `waited`: the model waited for its end.
-    fn job_output(&self, id: &str, waited: bool) -> Result<String, String> {
+    fn job_output(
+        &self,
+        id: &str,
+        waited: bool,
+        report: &crate::tools::Report,
+    ) -> Result<String, String> {
         let mut jobs = self
             .jobs
             .lock()
@@ -1646,9 +1670,18 @@ impl Session {
         job.read = upto;
         if ended.is_some() {
             job.known.store(true, Ordering::SeqCst);
+            let mut missed = job
+                .missed
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            report.missed(std::mem::take(&mut *missed));
         }
         let state = match ended {
-            Some(ending) => format!("[{id} ended: {ending}]"),
+            // The sandbox's words behind it stand in lines of their own.
+            Some(ending) => match ending.split_once('\n') {
+                Some((how, why)) => format!("[{id} ended: {how}]\n{why}"),
+                None => format!("[{id} ended: {ending}]"),
+            },
             // Whoever waited is told for how long by now: the same answer over and over ends a run (T88), as it should
             // where a model only asks again and again.
             None if waited => format!(
@@ -1729,6 +1762,7 @@ impl Session {
                     command: job.command.clone(),
                     ending: ending.to_owned(),
                     refused,
+                    missed: Vec::new(),
                 })
             })
             .collect()
@@ -2333,12 +2367,26 @@ impl Tool for Bash {
                 let marked = super::output::marked(&chain, &mark, self.0.family.builtin());
                 let ran = self
                     .0
-                    .run(&marked, limit, &stop, sandbox, goes_on(Some(&mark)))
+                    .run(
+                        &marked,
+                        limit,
+                        &stop,
+                        sandbox,
+                        goes_on(Some(&mark)),
+                        &context.report,
+                    )
                     .await;
                 unmarked(ran, &mark, &chain.parts, &context.report)
             } else {
                 self.0
-                    .run(&args.command, limit, &stop, sandbox, goes_on(None))
+                    .run(
+                        &args.command,
+                        limit,
+                        &stop,
+                        sandbox,
+                        goes_on(None),
+                        &context.report,
+                    )
                     .await
             };
             // T74: a failure that reads like the shut Keychain gets Glut's note of how the owner opens it.
@@ -2434,7 +2482,8 @@ impl Tool for BashOutput {
                 let limit = Duration::from_secs(secs).min(MAX_TIMEOUT);
                 self.0.wait_for_job(&args.id, limit, &context.stop).await;
             }
-            self.0.job_output(&args.id, args.wait_secs.is_some())
+            self.0
+                .job_output(&args.id, args.wait_secs.is_some(), &context.report)
         })
     }
 }
@@ -4072,6 +4121,10 @@ mod tests {
             "mdls -name kMDItemFSName /etc/hosts",
         );
         let names = |text: &str| text.contains(&format!("/sandbox service allow {service}`"));
+        let told = |called: &crate::tools::Called| match called.missed.as_slice() {
+            [missed] => missed.program == "mdls" && missed.service == service,
+            _ => false,
+        };
 
         let (ok, text) = bash(&tools, asks).await;
         assert!(
@@ -4087,15 +4140,46 @@ mod tests {
         let job = json!({"command": asks, "run_in_background": true}).to_string();
         assert!(tools.call("bash", &job).await.0);
         let waits = r#"{"id":"bg1","wait_secs":20}"#;
-        let (_, text) = tools.call("bash_output", waits).await;
-        assert!(names(&text), "{text}");
+        let stop = StopFlag::default();
+        let called = tools.call_reporting("bash_output", waits, &stop).await;
+        assert!(names(&called.text), "{}", called.text);
+        assert!(
+            called
+                .text
+                .contains("[bg1 ended: exit code 1]\n[the sandbox"),
+            "{}",
+            called.text
+        );
+        assert!(told(&called), "{:?}", called.missed);
+        // The owner is told once, the model as often as it asks.
+        let called = tools.call_reporting("bash_output", waits, &stop).await;
+        assert!(names(&called.text) && called.missed.is_empty());
+        // Where somebody hears of a job's end, that is where the owner is told.
+        let (tells, mut ends) = tokio::sync::mpsc::unbounded_channel();
+        tools.on_job_end(Arc::new(move |job| {
+            let _ = tells.send(job.clone());
+        }));
+        assert!(tools.call("bash", &job).await.0);
+        let end = tokio::time::timeout(Duration::from_secs(20), ends.recv()).await;
+        let end = end.unwrap().unwrap();
+        assert!(
+            matches!(end.missed.as_slice(), [missed] if missed.service == service),
+            "{end:?}"
+        );
+        let called = tools
+            .call_reporting("bash_output", r#"{"id":"bg2"}"#, &stop)
+            .await;
+        assert!(names(&called.text) && called.missed.is_empty());
+        let asked = json!({ "command": asks }).to_string();
+        let called = tools.call_reporting("bash", &asked, &stop).await;
+        assert!(told(&called), "{:?}", called.missed);
 
         let change = crate::cli::sandbox::ServiceChange::Allow;
-        crate::cli::sandbox::service(&dir, change, service).unwrap();
+        crate::cli::sandbox::service(&dir, "/sandbox", change, service).unwrap();
         let (ok, text) = bash(&tools, asks).await;
         assert!(ok && !text.contains("asked macOS"), "{text}");
-        crate::cli::sandbox::service(&dir, crate::cli::sandbox::ServiceChange::Remove, service)
-            .unwrap();
+        let change = crate::cli::sandbox::ServiceChange::Remove;
+        crate::cli::sandbox::service(&dir, "/sandbox", change, service).unwrap();
 
         // No word of the way without the sandbox where that is refused, and none at all to a confined command, for which
         // nobody could open anything.

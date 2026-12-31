@@ -7,9 +7,12 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
 
 ### Added
 
-- **Glut names the service a failed command was refused**, behind its output, to you and to the model alike.
-  `/sandbox service allow <name>` opens one for every command, `/sandbox service remove <name>` shuts it again, and
-  `glut sandbox service` does the same outside Glut. What got a command out of the sandbox stays shut even so.
+- **Glut names the service a failed command was refused**, below its output and in your language. `/sandbox service
+  allow <name>` opens one for every command, `/sandbox service remove <name>` shuts it again, and `glut sandbox service`
+  does the same outside Glut. What got a command out of the sandbox stays shut even so.
+- **`/sandbox windows on`** lets commands on macOS open windows, for tests of a program with a window or of Electron;
+  `glut sandbox windows on` does the same outside Glut. It is off as it comes: such a command can also move your mouse,
+  draw over other windows, Glut's questions too, and take pictures of the screen if your terminal may record it.
 - **Commands open terminals of their own on macOS**: `script`, `expect` and tests of terminal programs work in the
   sandbox. Yours stay shut to them, and so does `/dev/tty`.
 - **Diagrams in the terminal too**: a plugin that draws code blocks, as Mermaid's does, draws them in the terminal as it
@@ -68,7 +71,8 @@ follow [Semantic Versioning](https://semver.org/) — while Glut is at 0.x, a mi
   one in an arena, one a plugin, a script or a subagent beside the conversation runs, a .NET build that hangs in the
   sandbox, and one for which eight others already run in the background.
 - **For those who build on the library**: `sandbox::choices::Choices` holds the services the owner opened and is no
-  longer `Copy`; `sandbox::Policy` has two new fields, `services` and `asks`.
+  longer `Copy`; `sandbox::Policy` has two new fields, `services` and `asks`. A run tells of a refused service by a new
+  event, `services_missed`, and `tools::Called` and `tools::EndedJob` have the field `missed`.
 - **For those who build on the library**: `glut::images::png` and `part_of_png` make a PNG of pixels and of a part of
   one; what draws a code block is `glut_app::drawings` now, shared by every surface, and `Screen::DrawingTerminal` is a
   terminal in which drawings stand. `RunConfig::talks` keeps what a run's subagents said, once each is done

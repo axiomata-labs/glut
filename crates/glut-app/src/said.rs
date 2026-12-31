@@ -179,15 +179,22 @@ pub fn classifier(home: &Path, rest: &str) -> Said {
 }
 
 /// `/sandbox`: how the commands Glut runs are held — the sandbox here, whether git folders are read-only to them
-/// (T59), whether none runs without a sandbox (T94) and which of macOS's services they reach: the owner's switches, kept
-/// in `~/.glut/sandbox.json` for every session from its next command.
+/// (T59), whether none runs without a sandbox (T94), whether they open windows and which other of macOS's services they
+/// reach: the owner's switches, kept in `~/.glut/sandbox.json` for every session from its next command.
 pub fn sandbox(parts: &Parts, rest: &str) -> Said {
-    use glut::cli::sandbox::{ServiceChange, keep, service, services_shown};
+    use glut::cli::sandbox::{ServiceChange, keep, service, services_shown, windows};
     use glut::sandbox::choices::Choices;
+    const HOW: &str = "/sandbox";
     let words: Vec<&str> = rest.split_whitespace().collect();
     match words.as_slice() {
-        ["service", "allow", name] => return service(&parts.home, ServiceChange::Allow, name),
-        ["service", "remove", name] => return service(&parts.home, ServiceChange::Remove, name),
+        ["service", "allow", name] => {
+            return service(&parts.home, HOW, ServiceChange::Allow, name);
+        }
+        ["service", "remove", name] => {
+            return service(&parts.home, HOW, ServiceChange::Remove, name);
+        }
+        ["windows", "on"] => return windows(&parts.home, HOW, true),
+        ["windows", "off"] => return windows(&parts.home, HOW, false),
         _ => {}
     }
     // A switch changed keeps the other as it stands; an unreadable file starts from what it holds in force.
@@ -237,7 +244,7 @@ pub fn sandbox(parts: &Parts, rest: &str) -> Said {
         text.push('\n');
         text.push_str(tr!(sandbox_required_shown));
     }
-    if let Some(services) = services_shown(&parts.home, "/sandbox").filter(|_| enabled) {
+    if let Some(services) = services_shown(&parts.home, HOW).filter(|_| enabled) {
         text.push('\n');
         text.push_str(&services);
     }
