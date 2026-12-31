@@ -367,7 +367,8 @@ mod tests {
                 "[IO.File]::WriteAllText(\"$PWD\\begun\", ''); \
                  cmd /c 'ping -n 3 127.0.0.1 >nul & echo late >late'; sleep 5"
             }
-            false => "touch begun; (sleep 1; touch late) & sleep 5",
+            // What it started waits for a word that comes once nobody waits for it: a slow machine changes nothing.
+            false => "touch begun; (until [ -e go ]; do sleep 0.05; done; touch late) & sleep 60",
         };
         let running = tokio::spawn(async move { run(command, &at).await });
         while !folder.join("begun").exists() {
@@ -375,6 +376,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         running.abort();
+        assert!(running.await.unwrap_err().is_cancelled());
+        std::fs::write(folder.join("go"), "").unwrap();
         tokio::time::sleep(Duration::from_millis(2500)).await;
         let late = mark.exists();
         std::fs::remove_dir_all(&folder).unwrap();
