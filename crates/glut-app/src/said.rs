@@ -179,13 +179,26 @@ pub fn classifier(home: &Path, rest: &str) -> Said {
 }
 
 /// `/sandbox`: how the commands Glut runs are held — the sandbox here, whether git folders are read-only to them
-/// (T59) and whether none runs without a sandbox (T94): the owner's switches, kept in `~/.glut/sandbox.json` for
-/// every session from its next command.
+/// (T59), whether none runs without a sandbox (T94), whether they open windows and which other of macOS's services they
+/// reach: the owner's switches, kept in `~/.glut/sandbox.json` for every session from its next command.
 pub fn sandbox(parts: &Parts, rest: &str) -> Said {
+    use glut::cli::sandbox::{ServiceChange, keep, service, services_shown, windows};
     use glut::sandbox::choices::Choices;
+    const HOW: &str = "/sandbox";
     let words: Vec<&str> = rest.split_whitespace().collect();
+    match words.as_slice() {
+        ["service", "allow", name] => {
+            return service(&parts.home, HOW, ServiceChange::Allow, name);
+        }
+        ["service", "remove", name] => {
+            return service(&parts.home, HOW, ServiceChange::Remove, name);
+        }
+        ["windows", "on"] => return windows(&parts.home, HOW, true),
+        ["windows", "off"] => return windows(&parts.home, HOW, false),
+        _ => {}
+    }
     // A switch changed keeps the other as it stands; an unreadable file starts from what it holds in force.
-    let mut choices = Choices::in_force(&parts.home);
+    let mut choices = Choices::to_change(&parts.home);
     let said = match words.as_slice() {
         [] => None,
         ["git", "read-only"] => {
@@ -207,8 +220,7 @@ pub fn sandbox(parts: &Parts, rest: &str) -> Said {
         _ => return Err(tr!(sandbox_usage).to_string()),
     };
     if let Some(said) = said {
-        choices.save(&parts.home).map_err(|err| err.to_string())?;
-        return Ok(said.to_string());
+        return keep(&parts.home, &choices, said);
     }
     let enabled = parts
         .config
@@ -231,6 +243,10 @@ pub fn sandbox(parts: &Parts, rest: &str) -> Said {
     if Choices::in_force(&parts.home).required {
         text.push('\n');
         text.push_str(tr!(sandbox_required_shown));
+    }
+    if let Some(services) = services_shown(&parts.home, HOW).filter(|_| enabled) {
+        text.push('\n');
+        text.push_str(&services);
     }
     Ok(text)
 }

@@ -1672,6 +1672,12 @@ glut::catalog! {
         nudged_open: &'static str,
         /// Glut asked the model to take the step it announced (T73).
         nudged_announced: &'static str,
+        /// A failed command's `{program}` asked for what windows need.
+        missed_windows: &'static str,
+        /// It asked for `{service}`, which the owner can open.
+        missed_service: &'static str,
+        /// It asked for `{service}`, which nobody opens.
+        missed_shut: &'static str,
         /// Glut did not run a step repeated exactly (T73b).
         nudged_repeated: &'static str,
         /// Glut told the model it only read for many steps (T73b).

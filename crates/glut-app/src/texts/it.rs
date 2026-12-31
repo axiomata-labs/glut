@@ -266,8 +266,10 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "come sono tenuti i comandi che Glut esegue — la sandbox qui, e se le cartelle git sono in sola \
-             lettura per loro; /sandbox git read-only|writable, /sandbox required on|off",
+            "come sono tenuti i comandi che Glut esegue — la sandbox qui, se le cartelle git sono in sola lettura \
+             per loro, se aprono finestre su macOS e quali dei suoi servizi raggiungono; /sandbox git \
+             read-only|writable, /sandbox required on|off, /sandbox windows on|off, /sandbox service allow|remove \
+             <name>",
         ),
         (
             "trust",
@@ -1806,6 +1808,19 @@ usi e rinomine",
         ),
         ("on or off", "on o off"),
         (
+            "Sets whether the commands Glut runs may open windows on macOS (on: they can also move your mouse)",
+            "Stabilisce se i comandi che Glut esegue possono aprire finestre su macOS (on: possono anche muovere il tuo mouse)",
+        ),
+        (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Apre ai comandi che Glut esegue un servizio di macOS, per nome, o lo richiude",
+        ),
+        ("allow or remove", "allow o remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "Il suo nome, come com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "Le cartelle le cui impostazioni .glut contano per intero: le loro regole di permesso, modalità, skill, agenti e comandi",
         ),
@@ -2445,6 +2460,9 @@ usi e rinomine",
     nudged_pressed: "Glut ha chiesto al modello con un messaggio a parte di aggiornare la sua lista di compiti",
     nudged_open: "Glut ha chiesto al modello di continuare: la sua lista ha ancora punti aperti",
     nudged_announced: "Glut ha chiesto al modello di fare il passo annunciato",
+    missed_windows: "`{program}` ha chiesto a macOS di disegnare una finestra, e i comandi non possono. Se è fallito per questo: /sandbox windows on lo permette a tutti i comandi; possono allora anche muovere il tuo mouse e disegnare sopra altre finestre.",
+    missed_service: "`{program}` ha chiesto a macOS un servizio che i comandi non raggiungono. Se è fallito per questo: /sandbox service allow {service} lo apre a tutti i comandi; ciò che fa per uno, lo fa fuori dalla sandbox.",
+    missed_shut: "`{program}` ha chiesto {service} a macOS. Resta chiuso per tutti i comandi, e forse è fallito per questo.",
     nudged_repeated: "Glut non ha rieseguito le stesse chiamate: il modello ha rimandato il suo ultimo passo",
     nudged_reading: "Glut ha detto al modello che ha solo letto per molti passi: iniziare la modifica o dire cosa non \
                      è chiaro",
@@ -2836,7 +2854,8 @@ usi e rinomine",
     sandbox_required_shown: "Senza sandbox qui non gira nessun comando — /sandbox required off li lascia girare, tenuti solo dalle regole.",
     sandbox_required_now_on: "Dal prossimo comando, in ogni sessione, nessun comando gira dove non c’è una sandbox.",
     sandbox_required_now_off: "I comandi girano di nuovo dove non c’è una sandbox, tenuti solo dalle regole.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox windows on, /sandbox windows off, /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Questa cartella è fidata: contano le sue regole di permesso .glut/, la sua modalità, i suoi skill, agenti e comandi — /trust off lo ritira.",
     trust_cmd_is_not: "Questa cartella non è fidata: delle sue impostazioni .glut/ contano solo le regole di divieto e di domanda — /trust on la rende fidata.",
     trust_cmd_adds: "Fidarsi aggiunge:",

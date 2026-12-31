@@ -265,8 +265,10 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "wie die Befehle gehalten werden, die Glut ausführt — die Sandbox hier, und ob Git-Ordner für sie \
-             schreibgeschützt sind; /sandbox git read-only|writable, /sandbox required on|off",
+            "wie die Befehle gehalten werden, die Glut ausführt — die Sandbox hier, ob Git-Ordner für sie \
+             schreibgeschützt sind, ob sie auf macOS Fenster öffnen und welche seiner Dienste sie erreichen; \
+             /sandbox git read-only|writable, /sandbox required on|off, /sandbox windows on|off, /sandbox service \
+             allow|remove <name>",
         ),
         (
             "trust",
@@ -1794,6 +1796,19 @@ einen",
         ),
         ("on or off", "on oder off"),
         (
+            "Sets whether the commands Glut runs may open windows on macOS (on: they can also move your mouse)",
+            "Legt fest, ob die Befehle, die Glut ausführt, auf macOS Fenster öffnen dürfen (on: sie können auch deine Maus bewegen)",
+        ),
+        (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Öffnet den Befehlen, die Glut ausführt, einen Dienst von macOS bei seinem Namen, oder schließt ihn wieder",
+        ),
+        ("allow or remove", "allow oder remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "Sein Name, wie com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "Die Ordner, deren eigene .glut-Einstellungen ganz zählen: ihre Erlaubnis-Regeln, ihr Modus, ihre Skills, Agenten und Befehle",
         ),
@@ -2438,6 +2453,9 @@ einen",
                      aktualisieren",
     nudged_open: "Glut hat das Modell weitermachen lassen: seine Liste hat noch offene Punkte",
     nudged_announced: "Glut hat das Modell den angekündigten Schritt machen lassen",
+    missed_windows: "`{program}` wollte über macOS ein Fenster zeichnen, das dürfen Befehle nicht. Falls es daran lag: /sandbox windows on erlaubt es allen Befehlen; sie können dann auch deine Maus bewegen und über andere Fenster zeichnen.",
+    missed_service: "`{program}` fragte macOS nach einem Dienst, den Befehle nicht erreichen. Falls es daran lag: /sandbox service allow {service} öffnet ihn für alle Befehle; was er für einen tut, tut er außerhalb der Sandbox.",
+    missed_shut: "`{program}` fragte macOS nach {service}. Der Dienst bleibt für alle Befehle zu, vielleicht scheiterte es daran.",
     nudged_repeated: "Glut hat dieselben Aufrufe nicht noch einmal ausgeführt: das Modell schickte seinen letzten \
                       Schritt erneut",
     nudged_reading: "Glut hat dem Modell gesagt, dass es viele Schritte nur gelesen hat: die Änderung beginnen oder \
@@ -2833,7 +2851,8 @@ einen",
     sandbox_required_shown: "Ohne Sandbox läuft hier kein Befehl — /sandbox required off lässt sie laufen, nur von den Regeln gehalten.",
     sandbox_required_now_on: "Ab dem nächsten Befehl läuft in jeder Session kein Befehl, wo es keine Sandbox gibt.",
     sandbox_required_now_off: "Befehle laufen wieder, wo es keine Sandbox gibt, nur von den Regeln gehalten.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox windows on, /sandbox windows off, /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Diesem Ordner wird vertraut: Seine eigenen .glut/-Erlaubnis-Regeln, sein Modus, seine Skills, Agenten und Befehle zählen — /trust off nimmt das zurück.",
     trust_cmd_is_not: "Diesem Ordner wird nicht vertraut: Von seinen eigenen .glut/-Einstellungen zählen nur die Verbots- und Frage-Regeln — /trust on vertraut ihm.",
     trust_cmd_adds: "Vertrauen fügt hinzu:",

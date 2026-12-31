@@ -774,6 +774,18 @@ impl Transcript {
                     self.note(text, tone);
                 }
             }
+            // Said below the call in the owner's language, so the lines for the model go from what it wrote.
+            Event::ServicesMissed { id, missed, .. } => {
+                if let Some(block) = self.tool(id)
+                    && let Kind::Tool { output, .. } = &mut block.kind
+                {
+                    *output = glut::sandbox::asked::without_lines(output, missed);
+                    block.touch();
+                }
+                if let Some((text, tone)) = glut_note(event) {
+                    self.note(text, tone);
+                }
+            }
             // A summary and a mode are said at any depth, as they always were.
             Event::Compacted { .. } | Event::ModeChanged { .. } => {
                 if let Some((text, tone)) = glut_note(event) {
@@ -1775,6 +1787,31 @@ mod tests {
             matches!(&stream.blocks[0].kind, Kind::Answer { text, streaming: false } if text == "Das mache ich nicht.")
         );
         assert!(matches!(&stream.blocks[1].kind, Kind::Note { .. }));
+    }
+
+    #[test]
+    fn a_missed_service_is_told_below_the_call_and_not_twice() {
+        let missed = glut::sandbox::asked::Missed {
+            program: "mdls".into(),
+            service: "com.apple.metadata.mds".into(),
+            opens: glut::sandbox::asked::Opens::ByName,
+        };
+        let mut stream = Transcript::default();
+        let asks = r#"{"command":"mdls a"}"#;
+        stream.take(&Event::tool_call(1, "c1", "bash", asks));
+        let answer = format!("no\n{}[exit code 1]", missed.line(true));
+        stream.take(&Event::tool_result(1, "c1", "bash", false, &answer));
+        stream.take(&Event::ServicesMissed {
+            turn: 1,
+            id: "c1".into(),
+            missed: vec![missed],
+        });
+        let [call, note] = stream.blocks.as_slice() else {
+            panic!("a call and a note");
+        };
+        assert!(matches!(&call.kind, Kind::Tool { output, .. } if output == "no\n[exit code 1]"));
+        assert!(matches!(&note.kind, Kind::Note { text, .. }
+                if text.contains("/sandbox service allow com.apple.metadata.mds")));
     }
 
     #[test]

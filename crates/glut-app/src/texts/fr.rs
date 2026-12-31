@@ -266,8 +266,10 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "comment sont tenues les commandes que Glut exécute — le bac à sable ici, et si les dossiers git \
-             sont en lecture seule pour elles ; /sandbox git read-only|writable, /sandbox required on|off",
+            "comment sont tenues les commandes que Glut exécute — le bac à sable ici, si les dossiers git sont en \
+             lecture seule pour elles, si elles ouvrent des fenêtres sur macOS et quels de ses services elles \
+             atteignent ; /sandbox git read-only|writable, /sandbox required on|off, /sandbox windows on|off, \
+             /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1819,6 +1821,19 @@ code",
         ),
         ("on or off", "on ou off"),
         (
+            "Sets whether the commands Glut runs may open windows on macOS (on: they can also move your mouse)",
+            "Définit si les commandes que Glut exécute peuvent ouvrir des fenêtres sur macOS (on : elles peuvent aussi déplacer ta souris)",
+        ),
+        (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Ouvre aux commandes que Glut exécute un service de macOS, par son nom, ou le referme",
+        ),
+        ("allow or remove", "allow ou remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "Son nom, comme com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "Les dossiers dont les propres réglages .glut comptent en entier : leurs règles d’autorisation, leur mode, leurs skills, agents et commandes",
         ),
@@ -2467,6 +2482,9 @@ code",
     nudged_pressed: "Glut a demandé au modèle, dans un message à part, de mettre à jour sa liste de tâches",
     nudged_open: "Glut a demandé au modèle de continuer : sa liste a encore des points ouverts",
     nudged_announced: "Glut a demandé au modèle de faire l'étape annoncée",
+    missed_windows: "`{program}` a demandé à macOS de dessiner une fenêtre, ce que les commandes ne peuvent pas. Si c’est la cause de l’échec : /sandbox windows on le permet à toutes les commandes ; elles peuvent alors aussi déplacer ta souris et dessiner par-dessus d’autres fenêtres.",
+    missed_service: "`{program}` a demandé à macOS un service que les commandes n’atteignent pas. Si c’est la cause de l’échec : /sandbox service allow {service} l’ouvre à toutes les commandes ; ce qu’il fait pour l’une d’elles, il le fait hors du bac à sable.",
+    missed_shut: "`{program}` a demandé {service} à macOS. Ce service reste fermé à toutes les commandes, c’est peut-être la cause de l’échec.",
     nudged_repeated: "Glut n'a pas relancé les mêmes appels : le modèle a renvoyé sa dernière étape",
     nudged_reading: "Glut a dit au modèle qu'il n'a fait que lire pendant de nombreuses étapes : commencer le \
                      changement ou dire ce qui est flou",
@@ -2864,7 +2882,8 @@ code",
     sandbox_required_shown: "Sans bac à sable ici, aucune commande ne s’exécute — /sandbox required off les laisse s’exécuter, tenues par les seules règles.",
     sandbox_required_now_on: "Dès la prochaine commande, dans chaque session, aucune commande ne s’exécute là où il n’y a pas de bac à sable.",
     sandbox_required_now_off: "Les commandes s’exécutent de nouveau là où il n’y a pas de bac à sable, tenues par les seules règles.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox windows on, /sandbox windows off, /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Ce dossier est de confiance : ses propres règles d’autorisation .glut/, son mode, ses skills, agents et commandes comptent — /trust off le retire.",
     trust_cmd_is_not: "Ce dossier n’est pas de confiance : de ses propres réglages .glut/, seules les règles d’interdiction et de question comptent — /trust on lui fait confiance.",
     trust_cmd_adds: "Lui faire confiance ajoute :",

@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::model::ToolSpec;
 use crate::permissions::{Access, Gate};
+use crate::sandbox::asked::Missed;
 
 /// The most characters of one tool result the conversation gets (Glut lean, N2). A bigger result (a huge file, a broad
 /// search) would eat the context window in one step: the loop keeps its head and tail and relocates the whole into the
@@ -80,6 +81,8 @@ struct Said {
     /// Images the answer shows (T45, `read_file`): the file's bytes, which the loop keeps and the model is sent —
     /// never in the answer's text, which a file could forge.
     images: Vec<Vec<u8>>,
+    /// The services of macOS the command was refused and may have failed by.
+    missed: Vec<Missed>,
 }
 
 impl Report {
@@ -100,9 +103,17 @@ impl Report {
             .push(bytes);
     }
 
-    fn take(&self) -> (Option<Vec<Part>>, Vec<Vec<u8>>) {
-        let mut said = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        (said.parts.take(), std::mem::take(&mut said.images))
+    /// The services of macOS a failed command was refused, which the answer tells the model of.
+    pub(crate) fn missed(&self, missed: Vec<Missed>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .missed
+            .extend(missed);
+    }
+
+    fn take(&self) -> Said {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|poison| poison.into_inner()))
     }
 }
 
@@ -120,6 +131,8 @@ pub struct Called {
     pub images: Vec<Vec<u8>>,
     /// The owner wrote their own version of the edit (T91): the path and what they changed against the model's.
     pub owners: Option<(String, String)>,
+    /// The services of macOS a failed command was refused, which may be why it failed.
+    pub missed: Vec<Missed>,
 }
 
 /// A tool the model can call.
@@ -197,6 +210,9 @@ pub struct EndedJob {
     /// The sandbox refused it something, or moved away what it made. `bash_output` says what: the words name files of
     /// the command's choosing, so they stand in no line of Glut's.
     pub refused: bool,
+    /// The services of macOS it was refused and may have failed by, for whoever hears of its end first: where the model
+    /// read that before ([`Called::missed`]), none.
+    pub missed: Vec<Missed>,
 }
 
 /// Who hears of a job's end: called on a thread of the runtime, and not to wait there.
@@ -491,6 +507,7 @@ impl Toolbox {
             parts: None,
             images: Vec::new(),
             owners: None,
+            missed: Vec::new(),
         };
         if stop.load(Ordering::SeqCst) {
             return refused("error: the run was stopped".into());
@@ -593,7 +610,11 @@ impl Toolbox {
             owners => (text, owners),
         };
         // The parts lie in the tool's own text; an error's prefix moves them along.
-        let (parts, images) = report.take();
+        let Said {
+            parts,
+            images,
+            missed,
+        } = report.take();
         let parts = parts.map(|parts| {
             parts
                 .into_iter()
@@ -609,6 +630,7 @@ impl Toolbox {
             parts,
             images,
             owners,
+            missed,
         }
     }
 }

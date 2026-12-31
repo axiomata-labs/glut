@@ -5,7 +5,7 @@ it runs the tool-calling loop and reports every step as an `Event`. The program 
 This page covers what another program needs in order to do the same. The crate structure is described in
 [`architecture.md`](architecture.md), and the security model in [`security.md`](security.md).
 
-This page describes the code as it stands. The crate is at version `0.6.1`, and its API is not stable yet.
+This page describes the code as it stands. The crate is at version `0.6.2`, and its API is not stable yet.
 
 ## Adding the dependency
 
@@ -446,6 +446,8 @@ These are the kinds of events, with their fields:
   restores it.
 - `mode_changed` (`turn`, `mode`): the run left plan mode.
 - `lean` (`turn`, `id`, `what`, `chars_before`, `chars_after`): what compact output or relocation saved.
+- `services_missed` (`turn`, `id`, `missed`): the command of a call failed and was refused these services of macOS,
+  which may be why; each with its `program`, its `service` and how it `opens` (`windows`, `by_name`, `never`).
 - `masked` (`turn`, `id`, `hidden`): secrets in a result were replaced by placeholders.
 - `nudged` (`turn`, `kind`): Glut reminded the model, or asked it to go on. `kind` is one of `reminder`, `open_items`,
   `announced`, `repeated`, `reading`, `no_list` or `pressed`.

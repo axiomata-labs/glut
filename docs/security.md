@@ -220,31 +220,68 @@ alone) where you have none. What else .NET needs is among [the limits](#known-li
   `/Volumes`.
 - `~/.glut` is never writable to a command.
 
-**Read** everything except the owner's secrets: about a hundred and fifty places such as `~/.ssh`, `~/.aws`, `~/.gnupg`,
-`~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other agents'
-sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, password managers, shell histories (see
-`HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`, `.env.*`, `*.env` and `.envrc` in the working folder
-is closed too; on macOS in your whole home folder, so in your other projects as well, but for the package caches. In
-the working folder a command there sees the size and the time of such a file, which git needs for its `status`, never
-a word of it. That goes by where the file lies: a project you let commands write in (`sandbox.allowWrite`) can be moved
-elsewhere by one, and its `.env` read there. A folder you add with `/folder` is held like the working one.
-Where such a name is a link, what it leads to is held as well: the keys behind a linked `.env` (in the project or your
-home folder, not a system file), the folder behind a linked `.claude`. No command changes or removes such a link: macOS
-refuses it, on Linux Glut puts the link back once the command has ended. A new `.env` link that appears while a command
-runs goes to `~/.glut/quarantine`, since it would close what it leads to for every later command. One that leads to
-another project's secret `.env`, where no command writes, stays. Make any other such link while no command runs.
-You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may add, never remove. On Linux a
-covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
+**Read** everything except the owner's secrets: over a hundred and seventy places such as `~/.ssh`, `~/.aws`,
+`~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`, `~/.kube`, the Keychains folder, `~/.glut`, other
+agents' sign-ins (`~/.claude`, `~/.codex`, …), browser, mail and messenger data, on macOS calendars, notes and the photo
+library, password managers, shell histories (see `HOME_SECRETS` in `crates/glut/src/sandbox/mod.rs`). Every `.env`,
+`.env.*`, `*.env` and `.envrc` in the working folder is closed too; on macOS in your whole home folder, so in your other
+projects as well, but for the package caches. In the working folder a command there sees the size and the time of such a
+file, which git needs for its `status`, never a word of it. That goes by where the file lies: a project you let commands
+write in (`sandbox.allowWrite`) can be moved elsewhere by one, and its `.env` read there. A folder you add with
+`/folder` is held like the working one. Where such a name is a link, what it leads to is held as well: the keys behind a
+linked `.env` (in the project or your home folder, not a system file), the folder behind a linked `.claude`. No command
+changes or removes such a link: macOS refuses it, on Linux Glut puts the link back once the command has ended. A new
+`.env` link that appears while a command runs goes to `~/.glut/quarantine`, since it would close what it leads to for
+every later command. One that leads to another project's secret `.env`, where no command writes, stays. Make any other
+such link while no command runs. You can add places with `sandbox.denyRead` in `~/.glut/settings.json`; a project may
+add, never remove. On Linux a covered secret is a mode-000 placeholder, so a read fails instead of returning empty.
 
 **Start** no program that drives other applications: `osascript`, `open`, `automator`, `shortcuts`, `launchctl` and
-`security` (the Keychain's tool) are refused on macOS; on Linux `systemctl`, `systemd-run`, `crontab` and `at` are
-covered the same way.
+`security` (the Keychain's tool) are refused on macOS, as are `pbcopy`, `pbpaste` and `screencapture`; on Linux
+`systemctl`, `systemd-run`, `crontab` and `at` are covered the same way.
+
+**Have another program act for it.** On macOS a program can ask some two thousand services of the system to do what it
+may not do itself, and they do it outside the sandbox. A command reaches fifteen of them, looked at one by one: they
+tell it who the users are, take a line for the log, check a certificate. Beside them it reaches the ports by which the
+processes of a Chromium or an Electron under test find each other, the Keychain where you opened that, and what you open
+yourself. Every other is shut, one nobody has thought of and one a new macOS brings along too ([what the open ones
+leave](#known-limits-and-remaining-risks)). So a command has no app started and none of the services an app brings
+along, changes no settings of a program (`defaults write`), no login item and no app a file opens with, gets into no
+program outside with a debugger, sends no Apple events and makes up no key presses, and hands no background download or
+upload to a system daemon to fetch or send past the network gate. Nor does it take the name of a service itself, for a
+program of yours to ask. A debugger still works on what the command itself started. The same ways are shut on Linux,
+where a command reaches no such service, and on Windows (below).
+
+A program may need a service that is shut. Where a command fails and was refused one, Glut names it behind the output,
+as what may be the cause: a program asks for several it does well without. `/sandbox service allow <name>` opens it, for
+every command in every session and project, `/sandbox service remove <name>` shuts it again; for what a window needs
+there is one switch, `/sandbox windows on`. What such a service does for a command, it does outside the sandbox. It is
+your word alone, never a project's or a model's, and some stay shut even so: those through which a command got outside
+or could look at you, and every service an app brings along in its own bundle. Glut reads the names in the system's log
+while the command runs; an account that is no administrator's may not read it, and `/sandbox` says so.
+
+**Use your terminal.** A command neither reads nor writes the terminal Glut runs in, nor closes it, nor any other of
+yours. So it draws no question of its own there, and types no answer to one of Glut's. It may open a new terminal of its
+own, as `script`, `expect` and the tests of terminal programs do; `/dev/tty` stays shut there too, so a program that
+asks for a password that way cannot.
+
+**Use what your terminal may.** On macOS a right you gave your terminal holds for all that is started in it. Shut to a
+command are the microphone and the camera, and the services for the clipboard, screen recording, calendars, reminders,
+contacts, photos, your location and your home. Two rights may still reach it, if you gave them to your terminal: where
+that may record the screen and you opened the window server to commands, a program made for it can ask that for a
+picture; and what *Accessibility* and *Input Monitoring* allow is not known to be shut in full. A terminal needs neither
+of the three for Glut. On Linux a command reaches neither clipboard, screen, sound nor camera, on Windows no clipboard.
+
+What needs one of these — a test that drives a window, a simulator, a copy to the clipboard, a page in WebKit, Metal
+code compiled while the program runs — the model asks you to run outside the sandbox. A hook of yours and a run without
+a screen have nobody to ask: there it fails.
 
 **Signal** only its own processes, and on macOS see the arguments and the environment of those alone: a key in the
 environment of another program of yours stays there. On Linux a command sees no other process at all.
 
-**Reach the network** only through the run's proxy on localhost (below). Other local services — a database, another
-agent's server, Glut's own window sockets — are closed unless you set `sandbox.allowLocalBinding`.
+**Reach the network** only through the run's proxy on localhost (below); on macOS the system's check of certificates is
+[an exception](#known-limits-and-remaining-risks). Other local services — a database, another agent's server, Glut's own
+window sockets — are closed unless you set `sandbox.allowLocalBinding`.
 
 **The Keychain is shut** (macOS). The sandbox denies the Mach services the Keychain is reached through, so `gh`,
 `git`'s credential helper and the like find no stored token. A program on the owner's list (`/keychain`,
@@ -629,6 +666,24 @@ an error. On macOS .NET makes no connection without the Keychain, so a command t
 `dotnet add package`) fails there until you open it (`/keychain open`, for every command of the session) — or run it
 yourself, with a `!` before it; what builds and runs from fetched packages needs neither. `dotnet test` with VSTest
 listens on localhost, which on macOS takes `sandbox.allowLocalBinding`.
+
+**On macOS fifteen services are open to a command.** What was found of them: the check of certificates (`trustd`) asks
+an address a certificate names, past the run's proxy, and a command may bring a certificate of its own. Without that
+check `curl`, Go, `uv` and Swift programs reach nothing over TLS, so it stays open; `git`, `node`, `npm`, `deno`, Python
+and `cargo` do without. A command can keep the Mac awake, and send other programs a notification that holds a name and
+at most a number. The two names Chromium and Electron use under test can be taken by a command too: a Chromium of your
+own you start meanwhile may then fail to start. On Linux a command reaches none of the desktop's services at all.
+
+**What the short list costs on macOS.** A program shows no window, and Electron does not start. `/sandbox windows on`
+lets them, in every session and project. With it every command can also move your mouse, switch off the system's
+keyboard shortcuts, change your screen's resolution, draw over other windows, Glut's questions among them, and read
+which are open, with their titles and pictures if your terminal may record the screen: `/sandbox windows off` once you
+no longer need it, which holds for every command begun after it. `mdfind` and `mdls`, `dscl`, `spctl`, `diskutil` and
+`fdesetup` need a service that is shut, and so do fonts you installed yourself, by their names: a program that draws
+with one takes another without a word (`/sandbox service allow com.apple.fonts` opens them, and lets a command add a
+font for all your programs). Video coded by the graphics hardware (`h264_videotoolbox` in `ffmpeg`) needs a service of
+an app's bundle, which stays shut; `libx264` works. A browser under test runs without a window and with its own sandbox
+off (Chromium's headless shell); Firefox and a full Chromium do not start.
 
 **`curl` on Windows may not learn that a certificate was called back.** Where the server does not hand that along,
 Windows asks for it past every proxy, and the sandbox lets nothing past its own. A certificate Windows knows as called

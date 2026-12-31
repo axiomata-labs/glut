@@ -262,8 +262,10 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "como são contidos os comandos que o Glut executa — a sandbox aqui, e se as pastas git são só de \
-             leitura para eles; /sandbox git read-only|writable, /sandbox required on|off",
+            "como são contidos os comandos que o Glut executa — a sandbox aqui, se as pastas git são só de leitura \
+             para eles, se abrem janelas no macOS e a quais dos seus serviços chegam; /sandbox git \
+             read-only|writable, /sandbox required on|off, /sandbox windows on|off, /sandbox service allow|remove \
+             <name>",
         ),
         (
             "trust",
@@ -1775,6 +1777,19 @@ usos e renomeações",
         ),
         ("on or off", "on ou off"),
         (
+            "Sets whether the commands Glut runs may open windows on macOS (on: they can also move your mouse)",
+            "Define se os comandos que o Glut executa podem abrir janelas no macOS (on: também podem mover o teu rato)",
+        ),
+        (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "Abre aos comandos que o Glut executa um serviço do macOS, pelo nome, ou fecha-o de novo",
+        ),
+        ("allow or remove", "allow ou remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "O seu nome, como com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "As pastas cujas próprias definições .glut contam por inteiro: as suas regras de permissão, modo, skills, agentes e comandos",
         ),
@@ -2402,6 +2417,9 @@ usos e renomeações",
     nudged_pressed: "O Glut pediu ao modelo, numa mensagem própria, que atualizasse a sua lista de tarefas",
     nudged_open: "O Glut pediu ao modelo que continuasse: a lista ainda tem itens abertos",
     nudged_announced: "O Glut pediu ao modelo que desse o passo que anunciou",
+    missed_windows: "`{program}` pediu ao macOS para desenhar uma janela, e os comandos não podem. Se falhou por isso: /sandbox windows on permite-o a todos os comandos; podem então também mover o teu rato e desenhar sobre outras janelas.",
+    missed_service: "`{program}` pediu ao macOS um serviço a que os comandos não chegam. Se falhou por isso: /sandbox service allow {service} abre-o a todos os comandos; o que faz por um, faz fora da sandbox.",
+    missed_shut: "`{program}` pediu {service} ao macOS. Continua fechado para todos os comandos, e talvez tenha falhado por isso.",
     nudged_repeated: "O Glut não executou de novo as mesmas chamadas: o modelo reenviou seu último passo",
     nudged_reading: "O Glut disse ao modelo que só leu por muitos passos: começar a mudança ou dizer o que não está \
                      claro",
@@ -2791,7 +2809,8 @@ usos e renomeações",
     sandbox_required_shown: "Sem sandbox aqui nenhum comando corre — /sandbox required off deixa-os correr, contidos só pelas regras.",
     sandbox_required_now_on: "A partir do próximo comando, em cada sessão, nenhum comando corre onde não há sandbox.",
     sandbox_required_now_off: "Os comandos voltam a correr onde não há sandbox, contidos só pelas regras.",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox windows on, /sandbox windows off, /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "Esta pasta é de confiança: contam as suas próprias regras de permissão .glut/, o seu modo, skills, agentes e comandos — /trust off retira-o.",
     trust_cmd_is_not: "Esta pasta não é de confiança: das suas próprias definições .glut/ só contam as regras de proibição e de pergunta — /trust on confia nela.",
     trust_cmd_adds: "Confiar nela acrescenta:",

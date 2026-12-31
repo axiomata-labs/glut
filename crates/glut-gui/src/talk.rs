@@ -889,6 +889,15 @@ impl Talk {
                 };
                 self.settle(id, state, output, self.cut(*truncated));
             }
+            // Said below the call in the owner's language, so the lines for the model go from what it wrote.
+            Event::ServicesMissed { id, missed, .. } => {
+                if let Some(call) = self.call(id) {
+                    call.output = glut::sandbox::asked::without_lines(&call.output, missed);
+                }
+                if let Some((note, tone)) = text::glut_note(event) {
+                    self.say(text::clean(&note), tone);
+                }
+            }
             // What Glut itself says of a step — an error, a summary made, a word to the model —, as the terminal
             // and an editor say it.
             other => {
@@ -1236,6 +1245,29 @@ mod tests {
         let call = talk.call("c1").expect("it stands");
         assert_eq!(call.target, "Fix the parser: 2: is mine");
         assert_eq!(call.asked.as_deref(), Some("2: is mine"));
+    }
+
+    #[test]
+    fn a_missed_service_is_told_below_the_call_and_not_twice() {
+        let missed = glut::sandbox::asked::Missed {
+            program: "app".into(),
+            service: "com.apple.windowserver.active".into(),
+            opens: glut::sandbox::asked::Opens::Windows,
+        };
+        let mut talk = Talk::default();
+        talk.event(&Event::tool_call(1, "c1", "bash", r#"{"command":"./app"}"#));
+        let answer = format!("no\n{}[exit code 1]", missed.line(true));
+        talk.event(&Event::tool_result(1, "c1", "bash", false, &answer));
+        talk.event(&Event::ServicesMissed {
+            turn: 1,
+            id: "c1".into(),
+            missed: vec![missed],
+        });
+        let call = talk.call("c1").expect("it stands");
+        assert_eq!(call.output, "no\n[exit code 1]");
+        let told = matches!(talk.said.last(), Some(Said::Note { text, .. })
+            if text.contains("/sandbox windows on") && !text.contains("windowserver"));
+        assert!(told, "{:?}", talk.said);
     }
 
     #[test]

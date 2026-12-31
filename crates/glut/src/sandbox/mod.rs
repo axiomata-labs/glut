@@ -19,6 +19,7 @@
 pub mod alone;
 #[cfg(any(windows, test))]
 mod app_keys;
+pub mod asked;
 pub mod built;
 #[cfg(unix)]
 pub mod bwrap;
@@ -34,12 +35,15 @@ pub mod linux;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/lists.rs"]
 mod lists;
+#[cfg(all(test, target_os = "macos"))]
+mod outside_tests;
 pub mod places;
 pub mod proxy;
 mod rules;
 pub mod scan;
 #[cfg(unix)]
 pub mod seccomp;
+pub mod services;
 #[cfg(any(target_os = "linux", windows))]
 pub mod watcher;
 #[cfg(windows)]
@@ -98,7 +102,7 @@ const HOME_WRITABLE_FILES: [&str; 1] = [".cargo/.package-cache"];
 /// Folders and files below the home folder no command reads: keys and credentials, Axiomata's, Lohe's and the
 /// harness's own configuration (`~/.axiomata/config.toml` and `~/.lohe/config.toml` hold API keys, `~/.lohe` the
 /// secrets of its agent sessions), other agents' credentials, browser and mail data.
-const HOME_SECRETS: [&str; 162] = [
+const HOME_SECRETS: [&str; 174] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -143,6 +147,19 @@ const HOME_SECRETS: [&str; 162] = [
     "Library/Mail",
     "Library/Messages",
     "Library/Application Support/AddressBook",
+    // The owner's days, notes, pictures and calls: macOS guards them, but not from a terminal it gave the whole disk.
+    "Library/Calendars",
+    "Library/Group Containers/group.com.apple.calendar",
+    "Library/Reminders",
+    "Library/Group Containers/group.com.apple.reminders",
+    "Library/Group Containers/group.com.apple.notes",
+    "Library/Group Containers/group.com.apple.VoiceMemos.shared",
+    "Library/Containers/com.apple.mail",
+    "Pictures/Photos Library.photoslibrary",
+    "Library/Application Support/CallHistoryDB",
+    "Library/HomeKit",
+    "Library/Biome",
+    "Library/Suggestions",
     // Linux's (T59): the desktop's keyrings and password store, browsers and chat as they keep them there.
     ".local/share/keyrings",
     ".password-store",
@@ -333,11 +350,11 @@ const GIT_FOLDERS_PATTERN: &str = "(/modules/[^/]+)*(/modules|/worktrees(/[^/]+)
 const ENV_FILES_PATTERN: &str =
     "(\\.[eE][nN][vV](\\..*)?|[^/]*\\.[eE][nN][vV]|\\.[eE][nN][vV][rR][cC](\\..*)?)";
 
-/// Programs that drive other applications through Apple Events or Launch Services — `tell app "Terminal" to do
-/// script` would run anything outside the sandbox. Seatbelt's `appleevent-send`, `lsopen` and `mach-lookup` rules do
-/// not stop them (tried on macOS 2026-10-13); refusing to start them does, also through a link, and a copy of such a
-/// system program is killed by macOS itself.
-const APPLE_EVENT_TOOLS: [&str; 7] = [
+/// macOS's own programs through which a command would act outside the sandbox or look at the owner — `tell app
+/// "Terminal" to do script` would run anything there. What a program of the command's own could ask for in their place
+/// is shut by [`NOT_BY_OTHERS`]; refusing to start these says so in plain words, also through a link, and a copy of
+/// such a system program is killed by macOS itself.
+const OUTSIDE_TOOLS: [&str; 10] = [
     "/usr/bin/osascript",
     "/usr/bin/osacompile",
     "/usr/bin/open",
@@ -347,7 +364,48 @@ const APPLE_EVENT_TOOLS: [&str; 7] = [
     "/bin/launchctl",
     // The Keychain's own tool reaches Glut's stored keys and sign-ins past the read-deny list (PV4's audit).
     "/usr/bin/security",
+    "/usr/bin/pbcopy",
+    "/usr/bin/pbpaste",
+    "/usr/sbin/screencapture",
 ];
+
+/// What no command has another program do for it, beside the services it may ask ([`services`]): a program built or a
+/// script run in the sandbox can ask macOS itself, and what that does is done outside (how each was tried:
+/// `docs/agents/sandbox.md`):
+///
+/// - Launch Services starts an app the command has just written.
+/// - The preferences service writes the settings of every program, the command the terminal starts with among them.
+/// - A debugger gets into any program of the user's that is not hardened, and runs code there.
+/// - The terminal Glut runs in takes key presses from whoever may read it: a command could answer Glut's own
+///   questions, or close the terminal under the owner (`revoke`). One the command opens itself is its own: the system
+///   gives whoever opens a new one the right to its other end (`com.apple.sandbox.pty`), and takes it back as it closes.
+/// - A right of that kind (an extension) a program can also make out for itself, for any file or for none in
+///   particular (`generic`, good for every terminal), and then hold: so none is made out here, and where that cannot
+///   be shut no terminal is opened either. The two left are what `defaults` hands the preferences service with a file's path; that asks
+///   all the same whether the command may read or write it.
+/// - Key presses and clicks made up drive what the owner has let their terminal drive.
+///
+/// And what looks at the owner by a right their terminal was given: microphone and camera. One operation the system does
+/// not know would refuse the whole profile, so the newer ones ask first.
+const NOT_BY_OTHERS: &str = r##"(deny lsopen user-preference-write hid-control authorization-right-obtain file-revoke)
+(deny file-read-data (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(deny file-issue-extension)
+(if (defined? 'mach-issue-extension) (deny mach-issue-extension))
+(if (defined? 'iokit-issue-extension) (deny iokit-issue-extension))
+(if (defined? 'generic-issue-extension) (deny generic-issue-extension))
+(if (defined? 'generic-issue-extension) (allow file-read-data file-write-data
+  (literal "/dev/ptmx")
+  (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))))
+(allow file-issue-extension (extension-class "com.apple.cfprefsd.read" "com.apple.cfprefsd.read-write"))
+(deny mach-priv-task-port)
+(allow mach-priv-task-port (target same-sandbox))
+(if (defined? 'mach-task-read) (deny mach-task-read))
+(if (defined? 'mach-task-read) (allow mach-task-read (target same-sandbox)))
+(if (defined? 'mach-task-inspect) (deny mach-task-inspect))
+(if (defined? 'mach-task-inspect) (allow mach-task-inspect (target same-sandbox)))
+(if (defined? 'device-microphone) (deny device-microphone))
+(if (defined? 'device-camera) (deny device-camera))
+"##;
 
 /// An arena model's confinement (T61): once set, its commands write their own folder alone — no shared temporary
 /// folder or package cache, no git folder but the one below it — with their temporary files and caches in a private
@@ -690,6 +748,10 @@ pub struct Policy {
     pub confined_home: Option<PathBuf>,
     /// The command only reads in the working folder and those beside it ([`Policy::reading`]).
     pub reads: bool,
+    /// The services of macOS the owner opened beside those every command reaches ([`services`]).
+    pub services: Vec<String>,
+    /// What a refused service is written to the system's log under, for the note that names it ([`asked`]).
+    pub asks: Option<String>,
 }
 
 impl Policy {
@@ -744,11 +806,14 @@ impl Policy {
             notes: Vec::new(),
             quarantine: home.join(crate::providers::DIR).join("quarantine"),
             covers: home.join(crate::providers::DIR).join("sandbox"),
-            git_read_only: choices::Choices::in_force(home).git_read_only,
+            git_read_only: false,
             home: home.to_path_buf(),
             confined_home: None,
             reads: false,
+            services: Vec::new(),
+            asks: None,
         }
+        .with_choices_now()
     }
 
     /// This policy with `folders` beside the working folder (T60c), their repositories' git folders with them.
@@ -768,16 +833,50 @@ impl Policy {
         policy
     }
 
+    /// The settings of programs a command may not read, for the preferences service beside the files they lie in: it
+    /// hands them out by the program's name to whoever may read either.
+    fn settings_denied(&self) -> String {
+        let settings = self.home.join("Library/Preferences");
+        let by_host = settings.join("ByHost");
+        let mut out = String::new();
+        for place in &self.read_denied {
+            if settings.starts_with(place) || *place == by_host {
+                return "(deny user-preference-read)\n".into();
+            }
+            let file = place.strip_prefix(&settings).ok().and_then(Path::to_str);
+            let Some(file) = file.and_then(|file| file.strip_suffix(".plist")) else {
+                continue;
+            };
+            let program = match file.strip_prefix("ByHost/") {
+                // Those for this machine alone have its number behind the program's name.
+                Some(file) => file.rsplit_once('.').map_or(file, |(program, _)| program),
+                None => file,
+            };
+            let program = match program {
+                // Those that hold for every program.
+                ".GlobalPreferences" => "kCFPreferencesAnyApplication",
+                program => program,
+            };
+            let program = quoted(Path::new(program));
+            out.push_str(&format!(
+                "(deny user-preference-read (preference-domain {program}))\n"
+            ));
+        }
+        out
+    }
+
     /// This policy for a confined command ([`Confinement`]): nothing written but the working folder, its own git
     /// folder and the private home — not the shared temporary folder, the package caches, the folders beside it nor
-    /// the owner's extra writable places —, nothing read of what it hides, and no localhost beside the proxy. The home
-    /// is taken as it was resolved when set: never resolved again, where the model may have put a link.
+    /// the owner's extra writable places —, none of the services the owner opened, nothing read of what it hides, and
+    /// no localhost beside the proxy. The home is taken as it was resolved when set: never resolved again, where the
+    /// model may have put a link.
     pub fn confined(mut self, confined: &Confined) -> Policy {
         self.writable = vec![confined.home.clone()];
         self.read_denied.extend(confined.hidden.iter().cloned());
         self.local_binding = false;
         self.confined_home = Some(confined.home.clone());
         self.writable_files.clear();
+        self.services.clear();
         self.beside.clear();
         self.git_dirs.retain(|dir| dir.starts_with(&self.root));
         // The owner's `/sandbox git read-only` keeps the owner's tools from running what a command planted in a git
@@ -828,7 +927,9 @@ impl Policy {
     /// This policy with the owner's choices as they stand now ([`choices::Choices`], read before every command): a
     /// switch turned in another window holds from the next command on.
     pub fn with_choices_now(mut self) -> Policy {
-        self.git_read_only = choices::Choices::in_force(&self.home).git_read_only;
+        let choices = choices::Choices::in_force(&self.home);
+        self.git_read_only = choices.git_read_only;
+        self.services = choices.opened();
         self
     }
 
@@ -1116,7 +1217,7 @@ impl Policy {
         for file in &self.writable_files {
             out.push_str(&format!("  (literal {})\n", quoted(file)));
         }
-        out.push_str("  (regex #\"^/dev/(null|tty|zero|fd/[0-9]+|stdout|stderr)$\"))\n");
+        out.push_str("  (regex #\"^/dev/(null|zero|fd/[0-9]+|stdout|stderr)$\"))\n");
         if self.reads {
             // Also where the folder lies in one that is written (the temporary one), and what is written lies in it.
             out.push_str("(deny file-write*\n");
@@ -1279,6 +1380,7 @@ impl Policy {
             out.push_str(&format!("  (subpath {})\n", quoted(path)));
         }
         out.push_str(")\n");
+        out.push_str(&self.settings_denied());
         // A working folder inside a hidden one — a Studio session's worktree lives in `~/.axiomata/worktrees` — is read
         // again, and only it: the rest of the hidden folder stays hidden, and a secret inside the working folder too.
         if self
@@ -1337,10 +1439,11 @@ impl Policy {
         }
         // Driving other applications: not from here.
         out.push_str("(deny process-exec\n");
-        for tool in APPLE_EVENT_TOOLS {
+        for tool in OUTSIDE_TOOLS {
             out.push_str(&format!("  (literal \"{tool}\")\n"));
         }
         out.push_str(")\n");
+        out.push_str(NOT_BY_OTHERS);
         // Signals only within the sandbox: a command may stop what it started, never the owner's other programs.
         // (`(target others)` does not do this — tried on macOS 2026-10-13; `same-sandbox` does.)
         out.push_str("(deny signal)\n(allow signal (target same-sandbox))\n");
@@ -1352,15 +1455,13 @@ impl Policy {
             "(deny process-info-pidinfo)\n(allow process-info-pidinfo (target same-sandbox))\n\
              (deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))\n",
         );
-        // The Keychain (T74): a stored key or sign-in is reached through securityd's Mach services, past every file
-        // rule above — shut unless this command was given it.
-        if !self.keychain {
-            out.push_str("(deny mach-lookup\n");
-            for service in crate::keychain::MACH_SERVICES {
-                out.push_str(&format!("  (global-name \"{service}\")\n"));
-            }
-            out.push_str(")\n");
-        }
+        // The services: the short list, the owner's own, and the Keychain's where this command was given it (T74) — a
+        // stored key or sign-in is reached through securityd, past every file rule above.
+        out.push_str(&services::rules(
+            &self.services,
+            self.keychain,
+            self.asks.as_deref(),
+        ));
         // The network: only the run's proxy — not the other services on this machine (the Opencode service, a
         // database), unless the owner opened localhost.
         out.push_str("(deny network*)\n");
@@ -1645,14 +1746,14 @@ pub(crate) mod tests {
 
     /// Whether the scripts here run in a sandbox: `sh` runs them. What they try, PowerShell tries on Windows
     /// (`crates/glut-tui/tests/windows_sandbox.rs`).
-    fn tried() -> bool {
+    pub(super) fn tried() -> bool {
         cfg!(unix) && available()
     }
 
     /// Runs `script` with `sh` in the sandbox of `policy`, in its working folder, as Glut runs a command there — on
     /// Linux with the search before it and what it made that the sandbox refuses moved away after, the note of that
     /// appended ([`scan::Watch`]); stdout and stderr together.
-    fn sandboxed(policy: &Policy, script: &str) -> String {
+    pub(super) fn sandboxed(policy: &Policy, script: &str) -> String {
         sandboxed_relayed(policy, script, None)
     }
 
@@ -1703,6 +1804,7 @@ pub(crate) mod tests {
         let private = root.join(".git/glut-home");
         let owner = PathBuf::from("/owner");
         policy.local_binding = true;
+        policy.services = vec!["org.example.opened".into()];
         let confined = policy.confined(&Confined {
             home: private.clone(),
             hidden: vec![owner.clone()],
@@ -1713,12 +1815,34 @@ pub(crate) mod tests {
         assert_eq!(confined.git_dirs, [root.join(".git")]);
         assert!(!confined.git_read_only);
         let profile = confined.profile();
-        assert!(
-            !profile.contains("/owner/.git") && !profile.contains("/extra"),
-            "{profile}"
-        );
+        for owners in ["/owner/.git", "/extra", "org.example.opened"] {
+            assert!(!profile.contains(owners), "{owners}: {profile}");
+        }
         let environment = Confinement::default();
         assert!(environment.environment().is_empty());
+    }
+
+    #[test]
+    fn denied_settings_are_named_by_their_program() {
+        let of = |places: &[&str]| {
+            let settings = PathBuf::from("/h/Library/Preferences");
+            let policy = Policy {
+                home: PathBuf::from("/h"),
+                read_denied: places.iter().map(|place| settings.join(place)).collect(),
+                ..Policy::default()
+            };
+            policy.settings_denied()
+        };
+        let one = |program: &str| {
+            format!("(deny user-preference-read (preference-domain \"{program}\"))\n")
+        };
+        assert_eq!(of(&["org.a.plist", "netlify"]), one("org.a"));
+        assert_eq!(of(&["ByHost/org.a.b.0A-1B.plist"]), one("org.a.b"));
+        let every = one("kCFPreferencesAnyApplication");
+        assert_eq!(of(&[".GlobalPreferences.plist"]), every);
+        for all in ["", "ByHost", "/h/Library", "/h"] {
+            assert_eq!(of(&[all]), "(deny user-preference-read)\n", "{all}");
+        }
     }
 
     #[test]
@@ -3325,6 +3449,21 @@ pub(crate) mod tests {
         assert!(!root.join(".git/commondir").exists(), "{out}");
     }
 
+    /// Whether git's Keychain helper is here and says so where it reaches nothing, tried without any service: the one
+    /// of macOS 15 ends in silence, as it does where it finds no key.
+    pub(crate) fn tells_of_a_shut_keychain() -> bool {
+        let shut = "(version 1)(allow default)(deny mach-lookup)";
+        let ask =
+            "printf 'protocol=https\\nhost=example.invalid\\n\\n' | git credential-osxkeychain get";
+        let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+        let tried = command.args(["-p", shut, "/bin/sh", "-c", ask]).output();
+        let tells = tried.is_ok_and(|out| String::from_utf8_lossy(&out.stderr).contains("-50"));
+        if !tells {
+            eprintln!("not tried: no Keychain helper here that tells of a shut one");
+        }
+        tells
+    }
+
     #[test]
     fn the_keychain_is_shut_to_a_command_unless_it_was_given_it() {
         if !tried() {
@@ -3332,19 +3471,22 @@ pub(crate) mod tests {
         }
         let (home, root) = (temp("kc-home"), temp("kc-root"));
         let mut policy = Policy::new(&root, &home, &[], &[]);
+        let named = |policy: &Policy| policy.profile().contains(crate::keychain::MACH_SERVICES[0]);
+        assert!(!named(&policy));
+        policy.keychain = true;
+        assert!(named(&policy));
+        policy.keychain = false;
         // git's own Keychain helper, asked for a host nobody keeps a key for: shut, securityd is out of reach (-50);
         // open, it finds nothing and says so with silence.
         let ask = "printf 'protocol=https\\nhost=example.invalid\\n\\n' | git credential-osxkeychain get; echo rc=$?";
-        let shut = sandboxed(&policy, ask);
-        if shut.contains("is not a git command") {
+        if !tells_of_a_shut_keychain() {
             return;
         }
+        let shut = sandboxed(&policy, ask);
         assert!(shut.contains("-50") && !shut.contains("rc=0"), "{shut}");
         policy.keychain = true;
         let open = sandboxed(&policy, ask);
         assert!(open.contains("rc=0") && !open.contains("-50"), "{open}");
-        // TLS trust is no Keychain business: it stays where it was.
-        assert!(!policy.profile().contains("mach-lookup"));
     }
 
     #[test]

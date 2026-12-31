@@ -202,7 +202,7 @@ pub const TEXTS: Texts = Texts {
         ),
         (
             "sandbox",
-            "Glut 运行的命令如何被约束 — 这里的沙箱，以及 Git 文件夹对它们是否只读；/sandbox git read-only|writable, /sandbox required on|off",
+            "Glut 运行的命令如何被约束 — 这里的沙箱、Git 文件夹对它们是否只读、它们能否在 macOS 上打开窗口，以及能使用它的哪些服务；/sandbox git read-only|writable, /sandbox required on|off, /sandbox windows on|off, /sandbox service allow|remove <name>",
         ),
         (
             "trust",
@@ -1592,6 +1592,19 @@ pub const TEXTS: Texts = Texts {
         ),
         ("on or off", "on 或 off"),
         (
+            "Sets whether the commands Glut runs may open windows on macOS (on: they can also move your mouse)",
+            "设置 Glut 运行的命令是否可以在 macOS 上打开窗口（on：它们也能移动你的鼠标）",
+        ),
+        (
+            "Opens one of macOS's services to the commands Glut runs, by its name, or shuts it again",
+            "按名称向 Glut 运行的命令打开 macOS 的一项服务，或重新关闭它",
+        ),
+        ("allow or remove", "allow 或 remove"),
+        (
+            "Its name, as in com.apple.metadata.mds",
+            "它的名称，如 com.apple.metadata.mds",
+        ),
+        (
             "The folders whose own .glut settings count in full: their allow rules, mode, skills, agents and commands",
             "其自身 .glut 设置完全生效的文件夹：它们的允许规则、模式、Skill、代理和命令",
         ),
@@ -2173,6 +2186,9 @@ pub const TEXTS: Texts = Texts {
     nudged_pressed: "Glut 用一条单独的消息要求模型更新它的任务清单",
     nudged_open: "Glut 让模型继续：它的清单仍有未完成项",
     nudged_announced: "Glut 让模型执行它宣布的那一步",
+    missed_windows: "`{program}` 请求 macOS 绘制窗口，而命令不被允许。如果失败是因为这个：/sandbox windows on 可允许所有命令；它们随后还能移动你的鼠标并在其他窗口上绘制。",
+    missed_service: "`{program}` 请求了命令无法使用的一项 macOS 服务。如果失败是因为这个：/sandbox service allow {service} 可向所有命令打开它；它为命令所做的事，都在沙箱之外进行。",
+    missed_shut: "`{program}` 向 macOS 请求了 {service}。它对所有命令保持关闭，这可能是失败的原因。",
     nudged_repeated: "Glut 没有再次执行相同的调用：模型又发送了它的上一步",
     nudged_reading: "Glut 告诉模型它已连续很多步只在阅读：开始修改，或说明哪里不清楚",
     mode_now: "现在处于 {mode} 模式",
@@ -2525,7 +2541,8 @@ pub const TEXTS: Texts = Texts {
     sandbox_required_shown: "这里没有沙箱就不会运行任何命令 — /sandbox required off 让它们只受规则约束地运行。",
     sandbox_required_now_on: "从下一个命令起，在每个会话中，没有沙箱的地方不会运行任何命令。",
     sandbox_required_now_off: "在没有沙箱的地方，命令重新只受规则约束地运行。",
-    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off",
+    sandbox_usage: "/sandbox, /sandbox git read-only, /sandbox git writable, /sandbox required on, /sandbox required off, \
+                    /sandbox windows on, /sandbox windows off, /sandbox service allow <name>, /sandbox service remove <name>",
     trust_cmd_is: "此文件夹受信任：它自己的 .glut/ 允许规则、模式、Skill、代理和命令都生效 — /trust off 收回信任。",
     trust_cmd_is_not: "此文件夹不受信任：它自己的 .glut/ 设置中只有拒绝和询问规则生效 — /trust on 信任它。",
     trust_cmd_adds: "信任它会加入：",
