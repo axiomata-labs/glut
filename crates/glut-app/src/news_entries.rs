@@ -18,6 +18,141 @@ pub struct Entry {
 /// Every release's highlights, newest first.
 pub const NEWS: &[Entry] = &[
     Entry {
+        version: "0.7.0",
+        en: &[
+            "`/team` puts a team on your task: one session leads, others build, review and doubt, each on the model \
+             you pick. Glut takes the task from a plan you approve through tests, building and checks, and what was \
+             checked comes into your folder at the end.",
+            "`/goal` works round after round until a goal is reached. A command Glut runs itself shows it, or a \
+             critic reads the work: the model that builds never decides that it is done. It stops at your limit.",
+            "All agents stand on one page: who waits for you, who works, what each does and costs. With a subagent \
+             that is done you can go on yourself, as a session of its own. A command that takes longer than its time \
+             goes on in the background instead of being stopped.",
+            "With a plugin the model reads PDFs, page by page and on your own machine, and sees a scan as a picture. \
+             Diagrams a plugin draws stand in the terminal too now, in Ghostty, kitty, WezTerm and iTerm2.",
+            "On macOS commands reach only a short list of the system's services now. So a program with a window, \
+             Electron, `mdfind` and a few others no longer work in the sandbox. Glut tells you when that may be why a \
+             command failed, and `/sandbox windows on` lets commands open windows.",
+        ],
+        de: &[
+            "`/team` setzt ein Team auf deine Aufgabe: Eine Session leitet, andere entwickeln, prüfen und zweifeln, \
+             jede auf dem Modell, das du wählst. Glut bringt die Aufgabe vom Plan, den du annimmst, über Tests, \
+             Entwicklung und Prüfungen, und am Ende kommt das Geprüfte in deinen Ordner.",
+            "`/goal` arbeitet Runde um Runde, bis ein Ziel erreicht ist. Das zeigt ein Befehl, den Glut selbst \
+             ausführt, oder ein Kritiker liest die Arbeit: Nie entscheidet das Modell, das entwickelt, dass es fertig \
+             ist. An deinem Limit ist Schluss.",
+            "Alle Agenten stehen auf einer Seite: wer auf dich wartet, wer arbeitet, was jeder tut und kostet. Mit \
+             einem fertigen Subagenten kannst du selbst weitermachen, als eigene Session. Ein Befehl, der länger \
+             braucht als seine Zeit, läuft im Hintergrund weiter, statt abgebrochen zu werden.",
+            "Mit einem Plugin liest das Modell PDFs, Seite für Seite und auf deinem eigenen Rechner, und sieht einen \
+             Scan als Bild. Diagramme, die ein Plugin zeichnet, stehen jetzt auch im Terminal, in Ghostty, kitty, \
+             WezTerm und iTerm2.",
+            "Unter macOS erreichen Befehle nur noch eine kurze Liste von Diensten des Systems. Ein Programm mit \
+             Fenster, Electron, `mdfind` und einige andere gehen deshalb in der Sandbox nicht mehr. Glut sagt dir, \
+             wenn ein Befehl vielleicht daran gescheitert ist, und `/sandbox windows on` erlaubt Befehlen, Fenster zu \
+             öffnen.",
+        ],
+        fr: &[
+            "`/team` met une équipe sur votre tâche : une session dirige, d'autres réalisent, relisent et doutent, \
+             chacune sur le modèle de votre choix. Glut mène la tâche du plan que vous approuvez aux tests, à la \
+             réalisation et aux vérifications, et ce qui a été vérifié arrive à la fin dans votre dossier.",
+            "`/goal` travaille tour après tour jusqu'à ce qu'un objectif soit atteint. Une commande que Glut exécute \
+             lui-même le montre, ou un critique lit le travail : le modèle qui réalise ne décide jamais que c'est \
+             fini. Glut s'arrête à votre limite.",
+            "Tous les agents tiennent sur une page : qui vous attend, qui travaille, ce que chacun fait et coûte. \
+             Vous pouvez continuer vous-même avec un sous-agent qui a fini, dans une session à part. Une commande qui \
+             dépasse son temps continue en arrière-plan au lieu d'être arrêtée.",
+            "Avec un plugin, le modèle lit les PDF, page par page et sur votre propre machine, et voit un scan comme \
+             une image. Les diagrammes qu'un plugin dessine s'affichent maintenant aussi dans le terminal, avec \
+             Ghostty, kitty, WezTerm et iTerm2.",
+            "Sous macOS, les commandes n'atteignent plus qu'une courte liste de services du système. Un programme \
+             avec une fenêtre, Electron, `mdfind` et quelques autres ne fonctionnent donc plus dans le bac à sable. \
+             Glut vous dit quand c'est peut-être la cause d'un échec, et `/sandbox windows on` permet aux commandes \
+             d'ouvrir des fenêtres.",
+        ],
+        it: &[
+            "`/team` mette una squadra sul tuo compito: una sessione guida, altre sviluppano, rivedono e dubitano, \
+             ognuna sul modello che scegli. Glut porta il compito dal piano che approvi ai test, allo sviluppo e ai \
+             controlli, e alla fine ciò che è stato controllato arriva nella tua cartella.",
+            "`/goal` lavora giro dopo giro finché un obiettivo non è raggiunto. Lo mostra un comando che Glut esegue \
+             da sé, oppure un critico legge il lavoro: il modello che sviluppa non decide mai di aver finito. Al tuo \
+             limite si ferma.",
+            "Tutti gli agenti stanno su una pagina: chi ti aspetta, chi lavora, che cosa fa e quanto costa ciascuno. \
+             Con un subagente che ha finito puoi continuare tu, in una sessione a sé. Un comando che supera il suo \
+             tempo continua in background invece di essere fermato.",
+            "Con un plugin il modello legge i PDF, pagina per pagina e sul tuo computer, e vede una scansione come \
+             immagine. I diagrammi disegnati da un plugin appaiono ora anche nel terminale, in Ghostty, kitty, \
+             WezTerm e iTerm2.",
+            "Su macOS i comandi raggiungono ormai solo un breve elenco di servizi del sistema. Un programma con una \
+             finestra, Electron, `mdfind` e pochi altri quindi non funzionano più nella sandbox. Glut ti dice quando \
+             un comando forse è fallito per questo, e `/sandbox windows on` permette ai comandi di aprire finestre.",
+        ],
+        es: &[
+            "`/team` pone un equipo en tu tarea: una sesión dirige, otras desarrollan, revisan y dudan, cada una con \
+             el modelo que elijas. Glut lleva la tarea desde el plan que apruebas por las pruebas, el desarrollo y \
+             las comprobaciones, y al final lo comprobado llega a tu carpeta.",
+            "`/goal` trabaja ronda tras ronda hasta alcanzar un objetivo. Lo muestra un comando que Glut ejecuta por \
+             sí mismo, o un crítico lee el trabajo: el modelo que desarrolla nunca decide que ha terminado. Se \
+             detiene en tu límite.",
+            "Todos los agentes están en una página: quién te espera, quién trabaja, qué hace y cuánto cuesta cada \
+             uno. Con un subagente que ha terminado puedes seguir tú, en una sesión propia. Un comando que supera su \
+             tiempo sigue en segundo plano en lugar de detenerse.",
+            "Con un plugin el modelo lee archivos PDF, página por página y en tu propio equipo, y ve un escaneo como \
+             imagen. Los diagramas que dibuja un plugin aparecen ahora también en el terminal, en Ghostty, kitty, \
+             WezTerm e iTerm2.",
+            "En macOS los comandos solo llegan ya a una lista corta de servicios del sistema. Por eso un programa con \
+             ventana, Electron, `mdfind` y algunos más ya no funcionan en el sandbox. Glut te dice cuándo un comando \
+             quizá falló por eso, y `/sandbox windows on` permite a los comandos abrir ventanas.",
+        ],
+        zh: &[
+            "`/team` 为你的任务组建一个团队：一个会话负责带领，其他成员开发、审查和质疑，每个成员使用你选择的模型。\
+             Glut 带着任务从你批准的计划开始，经过测试、开发和检查，最后把检查过的成果放进你的文件夹。",
+            "`/goal` 一轮接一轮地工作，直到达到目标。由 Glut 自己运行的命令来证明，或由评论者阅读成果：负责开发的模\
+             型从不自己决定已经完成。到达你的上限就会停止。",
+            "所有代理都在一个页面上：谁在等你，谁在工作，每个代理在做什么、花费多少。已完成的子代理可以由你接着用，\
+             作为一个单独的会话。超过时限的命令会转到后台继续运行，而不是被停止。",
+            "装上插件后，模型可以在你自己的电脑上逐页阅读 PDF，并把扫描页当作图片查看。插件绘制的图表现在也能显示在\
+             终端里：Ghostty、kitty、WezTerm 和 iTerm2。",
+            "在 macOS 上，命令现在只能使用一份简短清单中的系统服务。因此带窗口的程序、Electron、`mdfind` 和少数其他\
+             程序在沙箱中不再可用。命令可能因此失败时，Glut 会告诉你；`/sandbox windows on` 可允许命令打开窗口。",
+        ],
+        ja: &[
+            "`/team` はあなたのタスクにチームを組みます。一つのセッションがリーダーになり、ほかのメンバーが開発、レ\
+             ビュー、批評を、それぞれあなたが選んだモデルで行います。Glut は、あなたが承認した計画からテスト、開発\
+             、確認へとタスクを進め、最後に確認済みの成果をあなたのフォルダーに入れます。",
+            "`/goal` は目標を達成するまでラウンドを重ねて作業します。達成したかどうかは、Glut 自身が実行するコマン\
+             ドが示すか、批評役が成果を読んで判断します。開発したモデルが自分で完了を決めることはありません。あなた\
+             が決めた上限で止まります。",
+            "すべてのエージェントが一つのページに並びます。誰があなたを待ち、誰が働き、それぞれが何をしていくらかか\
+             ったかが分かります。終わったサブエージェントとは、独立したセッションとしてあなた自身が続けられます。制\
+             限時間を超えたコマンドは、止められずにバックグラウンドで続きます。",
+            "プラグインを入れると、モデルが PDF をあなたのコンピューター上で 1 ページずつ読み、スキャンは画像として\
+             見ます。プラグインが描く図は、ターミナル（Ghostty、kitty、WezTerm、iTerm2）にも表示されるようになりま\
+             した。",
+            "macOS では、コマンドが使えるシステムのサービスは短い一覧のものだけになりました。そのため、ウィンドウを\
+             持つプログラム、Electron、`mdfind` などはサンドボックスの中では動きません。コマンドの失敗がそのせいか\
+             もしれないときは Glut が知らせます。`/sandbox windows on` でコマンドがウィンドウを開けるようになります\
+             。",
+        ],
+        pt: &[
+            "`/team` coloca uma equipe na sua tarefa: uma sessão lidera, outras desenvolvem, revisam e duvidam, cada \
+             uma no modelo que você escolher. O Glut leva a tarefa do plano que você aprova pelos testes, pelo \
+             desenvolvimento e pelas verificações, e no fim o que foi verificado chega à sua pasta.",
+            "`/goal` trabalha rodada após rodada até alcançar um objetivo. Quem mostra isso é um comando que o \
+             próprio Glut executa, ou um crítico lê o trabalho: o modelo que desenvolve nunca decide que terminou. No \
+             seu limite, ele para.",
+            "Todos os agentes ficam em uma página: quem espera por você, quem trabalha, o que cada um faz e quanto \
+             custa. Com um subagente que terminou, você mesmo pode continuar, em uma sessão própria. Um comando que \
+             passa do seu tempo continua em segundo plano em vez de ser interrompido.",
+            "Com um plugin, o modelo lê PDFs, página por página e no seu próprio computador, e vê uma digitalização \
+             como imagem. Os diagramas que um plugin desenha agora aparecem também no terminal, no Ghostty, kitty, \
+             WezTerm e iTerm2.",
+            "No macOS, os comandos agora só alcançam uma lista curta de serviços do sistema. Por isso, um programa \
+             com janela, o Electron, o `mdfind` e alguns outros não funcionam mais na sandbox. O Glut avisa quando um \
+             comando talvez tenha falhado por isso, e `/sandbox windows on` permite que os comandos abram janelas.",
+        ],
+    },
+    Entry {
         version: "0.6.2",
         en: &[
             "A security release for macOS — please update. A command could have the system's own services act for it, \

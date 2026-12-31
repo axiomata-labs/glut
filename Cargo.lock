@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "axiomata-files"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -712,8 +712,8 @@ dependencies = [
 
 [[package]]
 name = "axiomata-plugin"
-version = "0.1.0"
-source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#c4619064ffa2dbb7f93c63c261b51ce9a93850b2"
+version = "0.1.2"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#503483fd38ce9a11ae9ccd57227bd7bdee0404cb"
 dependencies = [
  "axiomata-files",
  "reqwest",
@@ -728,8 +728,8 @@ dependencies = [
 
 [[package]]
 name = "axiomata-projects"
-version = "0.1.0"
-source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#c4619064ffa2dbb7f93c63c261b51ce9a93850b2"
+version = "0.1.1"
+source = "git+https://github.com/axiomata-labs/Axiomata-Foundation?branch=main#503483fd38ce9a11ae9ccd57227bd7bdee0404cb"
 dependencies = [
  "axiomata-files",
  "serde",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "glut"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "axiomata-files",
  "axiomata-plugin",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "glut-app"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "axiomata-files",
  "axiomata-projects",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "glut-gui"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "embed-resource",
@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "glut-tui"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "clap",
